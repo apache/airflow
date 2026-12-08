@@ -32,6 +32,9 @@ if TYPE_CHECKING:
     from airflowctl.api.datamodels.device_authorization import DeviceAuthorization
 
 _SLOW_DOWN_INCREMENT = 5
+_MAX_BACKOFF_INTERVAL = 60
+# ``time.sleep`` can return after the deadline, and httpx fails at once on a timeout that is not positive.
+_MIN_REQUEST_TIMEOUT = 1.0
 # A proxy, the API server or its identity provider answers these while it restarts or is overloaded.
 _TRANSIENT_STATUS_CODES = frozenset({502, 503, 504})
 
@@ -54,6 +57,11 @@ def _find_oauth_error(error: httpx.HTTPStatusError) -> str | None:
     return code if isinstance(code, str) else None
 
 
+def _compute_backoff_interval(interval: int) -> int:
+    """Double the poll interval after a failed poll, as RFC 8628 section 3.5 recommends, up to a minute."""
+    return max(interval, min(interval * 2, _MAX_BACKOFF_INTERVAL))
+
+
 def _show_device_code(authorization: DeviceAuthorization) -> None:
     """Tell the user where to approve the login, on stderr because ``auth token`` prints the token on stdout."""
     console = Console(stderr=True, soft_wrap=True)
@@ -67,43 +75,44 @@ def _show_device_code(authorization: DeviceAuthorization) -> None:
 
 
 def wait_for_device_token(
-    *, authorization: DeviceAuthorization, request_token: Callable[[], str], timeout: float
+    *, authorization: DeviceAuthorization, request_token: Callable[[float], str], timeout: float
 ) -> str:
     """
     Show the code to the user, poll the token endpoint until they approve the login and return the CLI token.
 
     :param authorization: response of the ``device_authorization_endpoint``
-    :param request_token: send the ``device_code`` grant to the token endpoint and return the access token
+    :param request_token: send the ``device_code`` grant to the token endpoint, waiting at most the given
+        seconds, and return the access token
     :param timeout: seconds to wait, capped by the lifetime of the device code
     """
     wait = min(timeout, authorization.expires_in)
     deadline = time.monotonic() + wait
     interval = authorization.interval
-    if interval > wait:
+    if interval >= wait:
         raise AirflowCtlDeviceCodeLoginException(
-            f"The server asks to poll every {interval} seconds, longer than the {wait:g} second timeout."
+            f"The server asks to poll every {interval} seconds, "
+            f"which leaves no time to poll within the {wait:g} second timeout."
         )
     _show_device_code(authorization)
     poll_failed = False
     while True:
-        if time.monotonic() + interval > deadline:
+        if time.monotonic() + interval >= deadline:
             raise AirflowCtlDeviceCodeLoginException(f"No login completed within {wait:g} seconds.")
         time.sleep(interval)
         try:
-            return request_token()
+            return request_token(max(deadline - time.monotonic(), _MIN_REQUEST_TIMEOUT))
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             # The request was never sent, so it cannot have used the code.
-            interval += _SLOW_DOWN_INCREMENT
+            interval = _compute_backoff_interval(interval)
             continue
         except httpx.TransportError:
-            # RFC 8628 section 3.5: after a connection timeout or failure, poll less often and keep going.
             poll_failed = True
-            interval += _SLOW_DOWN_INCREMENT
+            interval = _compute_backoff_interval(interval)
             continue
         except httpx.HTTPStatusError as e:
             if e.response.status_code in _TRANSIENT_STATUS_CODES:
                 poll_failed = True
-                interval += _SLOW_DOWN_INCREMENT
+                interval = _compute_backoff_interval(interval)
                 continue
             error = _find_oauth_error(e)
             if error == "authorization_pending":

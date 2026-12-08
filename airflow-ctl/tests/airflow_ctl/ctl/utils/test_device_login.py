@@ -53,6 +53,7 @@ def _status_error(status_code: int, **kwargs) -> httpx.HTTPStatusError:
 class FakeClock:
     def __init__(self):
         self.now = 0.0
+        self.oversleep = 0.0
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
@@ -60,7 +61,7 @@ class FakeClock:
 
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
-        self.now += seconds
+        self.now += seconds + self.oversleep
 
 
 @pytest.fixture
@@ -72,12 +73,12 @@ def clock():
         yield fake
 
 
-def _request_token() -> str:
+def _request_token(timeout: float) -> str:
     raise NotImplementedError
 
 
 def _make_request_token(*outcomes: str | httpx.HTTPError) -> mock.Mock:
-    def request_token() -> str:
+    def request_token(timeout: float) -> str:
         outcome = remaining.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
@@ -156,6 +157,7 @@ def test_wait_for_device_token(clock, slow_down, capsys):
 def test_wait_for_device_token_polls_less_often_after_transient_error(clock, error):
     request_token = _make_request_token(
         error,
+        error,
         _status_error(400, json={"detail": "authorization_pending"}),
         "TOKEN",
     )
@@ -163,7 +165,27 @@ def test_wait_for_device_token_polls_less_often_after_transient_error(clock, err
     token = wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=300)
 
     assert token == "TOKEN"
-    assert clock.sleeps == [5, 10, 10]
+    assert clock.sleeps == [5, 10, 20, 20]
+
+
+@pytest.mark.parametrize(
+    ("interval", "failures", "expected_sleeps"),
+    [
+        pytest.param(5, 6, [5, 10, 20, 40, 60, 60, 60], id="capped"),
+        pytest.param(90, 1, [90, 90], id="interval-above-cap"),
+    ],
+)
+def test_wait_for_device_token_backoff_is_capped(clock, interval, failures, expected_sleeps):
+    request_token = _make_request_token(*[httpx.ConnectError("connection refused")] * failures, "TOKEN")
+
+    token = wait_for_device_token(
+        authorization=AUTHORIZATION.model_copy(update={"interval": interval}),
+        request_token=request_token,
+        timeout=600,
+    )
+
+    assert token == "TOKEN"
+    assert clock.sleeps == expected_sleeps
 
 
 @pytest.mark.parametrize(
@@ -254,13 +276,14 @@ def test_wait_for_device_token_raises_other_errors(clock, error):
 
 
 @pytest.mark.parametrize(
-    ("timeout", "expires_in", "expected_polls"),
+    ("timeout", "expires_in", "expected_request_timeouts"),
     [
-        pytest.param(12, 600, 2, id="timeout"),
-        pytest.param(300, 12, 2, id="code-lifetime"),
+        pytest.param(12, 600, [7, 2], id="timeout"),
+        pytest.param(300, 12, [7, 2], id="code-lifetime"),
+        pytest.param(10, 600, [5], id="no-poll-at-deadline"),
     ],
 )
-def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_polls):
+def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_request_timeouts):
     request_token = mock.create_autospec(
         _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
     )
@@ -275,16 +298,36 @@ def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_po
             timeout=timeout,
         )
 
-    assert request_token.call_count == expected_polls
+    assert request_token.call_args_list == [mock.call(t) for t in expected_request_timeouts]
     assert clock.now <= min(timeout, expires_in)
+
+
+def test_wait_for_device_token_request_timeout_is_positive_after_late_sleep(clock):
+    clock.oversleep = 0.4
+    request_token = mock.create_autospec(
+        _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
+    )
+
+    with pytest.raises(AirflowCtlDeviceCodeLoginException, match="No login completed"):
+        wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=10.5)
+
+    assert request_token.call_args_list == [mock.call(pytest.approx(5.1)), mock.call(1.0)]
 
 
 @pytest.mark.parametrize(
     ("timeout", "interval", "message"),
     [
-        pytest.param(3, 5, "poll every 5 seconds, longer than the 3 second timeout", id="short-timeout"),
         pytest.param(
-            300, 900, "poll every 900 seconds, longer than the 300 second timeout", id="long-interval"
+            3, 5, "poll every 5 seconds, which leaves no time to poll within the 3 second", id="short-timeout"
+        ),
+        pytest.param(
+            5, 5, "poll every 5 seconds, which leaves no time to poll within the 5 second", id="equal-timeout"
+        ),
+        pytest.param(
+            300,
+            900,
+            "poll every 900 seconds, which leaves no time to poll within the 300 second",
+            id="long-interval",
         ),
     ],
 )

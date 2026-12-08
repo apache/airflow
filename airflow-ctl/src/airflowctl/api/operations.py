@@ -148,6 +148,10 @@ def _parse_json_or_str(value: str) -> Any:
         return value
 
 
+def _cap_timeout(default: float | None, cap: float) -> float:
+    return cap if default is None else min(default, cap)
+
+
 # Generic Server Response Error
 class ServerResponseError(httpx.HTTPStatusError):
     """Server response error (Generic)."""
@@ -410,13 +414,25 @@ class LoginOperations:
         """Start a device code login and return the code the user must approve."""
         return DeviceAuthorization.model_validate_json(self.client.post(device_authorization_url).content)
 
-    def login_with_device_code(self, token_url: str, device_code: str) -> LoginResponse:
-        """Redeem an approved device code for a CLI token."""
+    def login_with_device_code(self, token_url: str, device_code: str, *, timeout: float) -> LoginResponse:
+        """
+        Redeem an approved device code for a CLI token.
+
+        The request is not retried, and each of its phases (connect, write, read) waits at most
+        ``timeout`` seconds.
+        """
+        default = self.client.timeout
         response = self.client.post(
             token_url,
             json={"grant_type": DEVICE_CODE_GRANT_TYPE, "device_code": device_code},
+            timeout=httpx.Timeout(
+                connect=_cap_timeout(default.connect, timeout),
+                read=_cap_timeout(default.read, timeout),
+                write=_cap_timeout(default.write, timeout),
+                pool=_cap_timeout(default.pool, timeout),
+            ),
             # Polling gets a 400 until the user approves the login.
-            extensions={"airflowctl_suppress_error_log": True},
+            extensions={"airflowctl_suppress_error_log": True, "airflowctl_no_retry": True},
         )
         return LoginResponse.model_validate_json(response.content)
 

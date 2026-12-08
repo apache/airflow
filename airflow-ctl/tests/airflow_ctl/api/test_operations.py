@@ -3131,20 +3131,45 @@ class TestAuthOperations:
 
         assert response.model_dump() == authorization
 
-    def test_login_with_device_code(self):
+    @pytest.mark.parametrize(
+        ("timeout", "expected_timeouts"),
+        [
+            pytest.param(12, {"connect": 5.0, "read": 12, "write": 12, "pool": 12}, id="read-capped"),
+            pytest.param(2, {"connect": 2, "read": 2, "write": 2, "pool": 2}, id="all-capped"),
+            pytest.param(300, {"connect": 5.0, "read": 30, "write": 30, "pool": 30}, id="client-defaults"),
+        ],
+    )
+    def test_login_with_device_code(self, timeout, expected_timeouts):
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert str(request.url) == "http://server/auth/token/cli"
             assert json.loads(request.content) == {
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
                 "device_code": "device-code",
             }
+            assert request.extensions["timeout"] == expected_timeouts
             return httpx.Response(201, json={"access_token": "TOKEN"})
 
         client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
 
-        response = client.login.login_with_device_code("http://server/auth/token/cli", "device-code")
+        response = client.login.login_with_device_code(
+            "http://server/auth/token/cli", "device-code", timeout=timeout
+        )
 
         assert response.access_token == "TOKEN"
+
+    def test_login_with_device_code_is_not_retried(self):
+        requests = []
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            raise httpx.ConnectError("connection refused", request=request)
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        with pytest.raises(httpx.ConnectError):
+            client.login.login_with_device_code("http://server/auth/token/cli", "device-code", timeout=12)
+
+        assert len(requests) == 1
 
     @patch("airflowctl.api.client.log", spec=structlog.stdlib.BoundLogger)
     def test_login_with_device_code_pending_is_not_logged(self, mock_log):
@@ -3156,7 +3181,7 @@ class TestAuthOperations:
         )
 
         with pytest.raises(ServerResponseError):
-            client.login.login_with_device_code("http://server/auth/token/cli", "device-code")
+            client.login.login_with_device_code("http://server/auth/token/cli", "device-code", timeout=12)
 
         mock_log.warning.assert_not_called()
 
