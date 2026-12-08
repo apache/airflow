@@ -2686,9 +2686,8 @@ class TestCheckMetrics:
         ]
         assert {tags["final_attempt"] for tags in counted} == {"true"}
 
-    @mock.patch.object(BranchSQLOperator, "skip_all_except", autospec=True)
     @mock.patch.object(BranchSQLOperator, "get_db_hook", autospec=True)
-    def test_branch_operator_sends_no_metrics(self, mock_get_db_hook, mock_skip, mock_stats):
+    def test_branch_operator_sends_no_metrics(self, mock_get_db_hook, mock_stats):
         """Choosing the false branch is normal, not a failed data quality check."""
         mock_get_db_hook.return_value.get_first.return_value = (False,)
         operator = BranchSQLOperator(
@@ -2698,7 +2697,10 @@ class TestCheckMetrics:
             follow_task_ids_if_false=["branch_false"],
         )
 
-        operator.execute({"ti": SimpleNamespace()})
+        # Patched on the operator, not the class: skip_all_except is a staticmethod on Airflow 2
+        # and a regular method on Airflow 3, and autospec on the class would break one of them.
+        with mock.patch.object(operator, "skip_all_except", autospec=True):
+            operator.execute({"ti": SimpleNamespace()})
 
         assert operator.check_results  # still filled for OpenLineage
         assert mock_stats.mock_calls == []
