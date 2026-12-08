@@ -23,6 +23,7 @@
 
 - [Skill-Eval Harness](#skill-eval-harness)
   - [Prerequisites](#prerequisites)
+  - [Agent runtimes](#agent-runtimes)
   - [Usage](#usage)
   - [Cleanup](#cleanup)
   - [Adding cases](#adding-cases)
@@ -37,23 +38,105 @@ Test whether changes to `AGENTS.md` break or improve agent decisions.
 The harness compares the `main` branch version against your working
 tree, running the same cases against both and reporting the diff.
 
-Each arm is a **git worktree** of the real repo — the agent sees
-actual source files (`pyproject.toml`, directory structure, etc.).
-The only difference between arms is which `AGENTS.md` is present.
+Each arm is a **shared clone** (`git clone --shared`) of the real repo in a
+temp directory — the agent sees actual source files (`pyproject.toml`,
+directory structure, etc.). The only difference between arms is which
+`AGENTS.md` is present. Unlike `git worktree add`, a shared clone writes
+nothing into the repo's own `.git`, so the eval also runs inside an agent
+sandbox where `.git` is read-only.
 
-The agent reads guidance through the `CLAUDE.md → AGENTS.md` symlink,
-so the harness verifies that symlink exists (in the working tree and
-on the base branch) before running and aborts if it is broken — a
-regular-file CLAUDE.md would make every arm read identical guidance.
+The agent reads `AGENTS.md` directly, as Claude Code does: the pinned
+Claude Agent SDK bundles a Claude Code CLI new enough (v2.1.277 or later)
+to load `AGENTS.md` without a `CLAUDE.md`. Keep that in mind when changing
+the SDK pin in `.pre-commit-config.yaml` — an older SDK would silently
+read no guidance in any arm.
 
 ## Prerequisites
 
-- **Authentication** (one of):
+- **Claude authentication** (one of):
   - Claude Code session (`claude /login`) — Pro/Max subscription
   - `ANTHROPIC_API_KEY` environment variable — API credits
+  - `SKILL_EVAL_CLAUDE_TOKEN_FILE` — path to a file holding a token from
+    `claude setup-token` (Pro/Max subscription). See
+    [Running from an agent sandbox](#running-from-an-agent-sandbox).
+- **Codex authentication** (when using the Codex runtime): a Codex CLI
+  session (`codex login`)
 
-That's it — prek provisions Node, promptfoo, and the Claude Agent SDK
-automatically.
+That's it — prek provisions Node, promptfoo, and the agent SDKs automatically.
+
+### Running from an agent sandbox
+
+Agent sandboxes usually block the macOS keychain and the `~/.claude`
+credentials that a `/login` session stores, so every case fails with
+"Not logged in".
+
+The recommended fix is not to give the sandbox a credential at all: run the
+eval yourself, outside the sandbox, with your normal login (in Claude Code,
+type `! prek run run-skill-eval --hook-stage manual --all-files`). A token
+file readable from the sandbox stays readable to everything that runs there
+— prompt-injected commands and untrusted code under test included — for as
+long as it exists.
+
+If agents must run the eval unattended, give the eval its own credential:
+
+```bash
+claude setup-token          # run outside the agent; prints a long-lived token
+# save it to a file only you can read, at a path your sandbox allows reading
+chmod 600 /path/to/skill-eval-token
+SKILL_EVAL_CLAUDE_TOKEN_FILE=/path/to/skill-eval-token \
+  prek run run-skill-eval --hook-stage manual --all-files
+```
+
+Pick the path to suit your sandbox: sandboxes often deny reads across the
+home directory (including `~/.config`), so the file must sit somewhere the
+sandbox's read allowlist covers. Keep it outside the repository so it
+cannot be committed by accident.
+
+The harness reads the file and passes the token only to the promptfoo
+process, so it is not exported to every command in the session — prefer
+this over exporting `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the
+agent's environment.
+
+This narrows the exposure but does not hide the token from the agent: the
+sandbox must allow reading the file, so anything the agent runs can read it
+too. Use a token made only for the eval, and revoke it if it may have
+leaked.
+
+## Agent runtimes
+
+Claude is the default runtime. The `run-skill-eval-codex` hook runs the same
+arms and cases through the official Codex SDK instead. The Codex provider uses
+a fresh thread for every prompt, read-only sandboxing, disabled network access,
+disabled session-history persistence, and the SDK's structured-output support.
+
+The two runtimes are separate hooks, not one hook with a flag, because the
+Codex env carries a ~300 MB Codex CLI binary. Keeping it separate means prek
+only builds that env for contributors who actually run the Codex arm. promptfoo
+bundles its own older `@openai/codex-sdk`, but that build ships a binary whose
+Developer ID certificate Apple has revoked — macOS kills it on exec and reports
+it as malware — so the Codex hook installs a notarized version explicitly.
+
+Codex caps the project docs it reads at `project_doc_max_bytes` and truncates
+past it, and the 32,768-byte default is smaller than `AGENTS.md`. The harness
+raises that cap so the whole file reaches the model — otherwise guidance
+appended at the end would be invisible to every arm and the eval would compare
+identical prefixes.
+
+When `SKILL_NAME` is set, both runtimes verify skill usage with promptfoo's
+`skill-used` assertion. The Codex SDK does not expose a first-class skill-use
+event, so promptfoo infers usage from successful reads of the skill's
+`SKILL.md` file.
+
+```bash
+# Default: Claude Agent SDK
+prek run run-skill-eval --hook-stage manual --all-files
+
+# Codex SDK, using its configured default model
+prek run run-skill-eval-codex --hook-stage manual --all-files
+
+# Codex SDK with an explicit model
+MODEL=gpt-5.4 prek run run-skill-eval-codex --hook-stage manual --all-files
+```
 
 ## Usage
 
@@ -122,11 +205,12 @@ Use `output.should_create` directly in assertions.
 
 ## How it works
 
-1. Creates git worktrees — one with `main`'s AGENTS.md, one with
+1. Creates shared clones — one with `main`'s AGENTS.md, one with
    your working tree version. Both are full repo checkouts.
 2. Generates a [promptfoo](https://github.com/promptfoo/promptfoo)
-   config with `anthropic:claude-agent-sdk` provider and
-   `output_format: json_schema` for structured output.
+   config for the selected runtime. Claude uses promptfoo's
+   `anthropic:claude-agent-sdk` provider; Codex uses its `openai:codex-sdk`
+   provider. Both request schema-constrained structured output.
 3. Runs each case against all arms in parallel.
 4. Reports pass/fail diff. Worktrees cleaned up on exit.
 

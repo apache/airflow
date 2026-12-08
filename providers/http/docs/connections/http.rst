@@ -47,14 +47,35 @@ Password (optional)
 Host (optional)
     Specify the entire url or the base of the url for the service.
 
+    If "Use DNS SRV Lookup" is enabled, specify the DNS SRV record name instead
+    (e.g. ``_http._tcp.example.com``) - Note the actual host and port are resolved from DNS at
+    request time and any value set in the Port field is ignored.
+
 Port (optional)
-    Specify a port number if applicable.
+    Specify a port number if applicable. Ignored when SRV lookup is enabled.
 
 Schema (optional)
     Specify the service type etc: http/https.
 
+Use DNS SRV Lookup (optional)
+    Treat the Host field as a DNS SRV record name and resolve the target host/port at request time.
+
+    Targets are tried in `RFC 2782 <https://www.rfc-editor.org/rfc/rfc2782>`__ order: lowest priority
+    first, weighted random within the same priority. If a connection to a target cannot be established,
+    the request fails over to the next target.
+
+    Resolving SRV records requires the ``srv`` extra: ``pip install apache-airflow-providers-http[srv]``.
+
 Extra (optional)
     Specify headers and default requests parameters in json format.
+    For ``HttpAsyncHook``, Extra headers are sent on the first request and on
+    redirects that stay on the same origin. They are not forwarded when a
+    redirect leaves that origin (hostname change, port change, or scheme change
+    other than default-port ``http`` → ``https``). Connection BasicAuth and
+    caller ``Authorization`` / ``Cookie`` follow aiohttp's origin rules. If you
+    need Extra headers sent to a redirected host, point the connection at the
+    final host or set ``allow_redirects=False`` and make the second request
+    explicitly.
     Following default requests parameters are taken into account:
 
     * ``stream``
@@ -63,6 +84,10 @@ Extra (optional)
     * ``verify`` or ``verify_ssl``
     * ``allow_redirects``
     * ``max_redirects``
+
+    "Use DNS SRV Lookup" above is stored as the ``srv_lookup`` key in this same Extra field, so it
+    can also be set directly in json here, e.g. when configuring the connection via an environment
+    variable.
 
 
 When specifying the connection in environment variable you should specify
@@ -75,3 +100,10 @@ For example:
 .. code-block:: bash
 
    export AIRFLOW_CONN_HTTP_DEFAULT='http://username:password@service.com:80/https?headers=header'
+
+To enable SRV lookup via an environment variable, set ``srv_lookup`` in the Extra query
+parameter:
+
+.. code-block:: bash
+
+   export AIRFLOW_CONN_HTTP_DEFAULT='http://_http._tcp.example.com/https?srv_lookup=true'

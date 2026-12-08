@@ -16,37 +16,91 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex, GridItem, Heading, HStack } from "@chakra-ui/react";
 import type { ReactNode } from "react";
+
+import { Box, Flex, Heading, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { TaskInstanceState } from "openapi/requests/types.gen";
-import { Stat } from "src/components/Stat";
+
+import { ErrorAlert } from "src/components/ErrorAlert";
 import { StateBadge } from "src/components/StateBadge";
 
-import { DagDeactivatedBanner } from "./DagDeactivatedBanner";
+export type HeaderCardType =
+  | "asset"
+  | "dag"
+  | "dagBundle"
+  | "dagRun"
+  | "task"
+  | "taskGroup"
+  | "taskInstance"
+  | "trigger";
 
 type Props = {
   readonly actions?: ReactNode;
+  /** Why this object could not be loaded, shown between its name and its stats. */
+  readonly error?: unknown;
+  /**
+   * Offer to dismiss the error. Only where the card has stats of its own: on a card that could not
+   * load, the error is all it says, and closing it leaves an empty card with no reason given.
+   */
+  readonly errorClosable?: boolean;
   readonly icon: ReactNode;
   readonly state?: TaskInstanceState | null;
-  readonly stats: Array<{ key?: string; label: string; value: ReactNode | string }>;
+  readonly stats: Array<{ key?: string; label: ReactNode | string; value: ReactNode | string }>;
+  /** Status for the object in view, rendered beside its name. */
+  readonly statusBadge?: ReactNode;
   readonly subTitle?: ReactNode | string;
+  /** Overridden by the loading variant, so a skeleton is not mistaken for a loaded card. */
+  readonly testId?: string;
   readonly title: ReactNode | string;
+  readonly type: HeaderCardType;
 };
 
-export const HeaderCard = ({ actions, icon, state, stats, subTitle, title }: Props) => {
+export const HeaderCard = ({
+  actions,
+  error,
+  errorClosable = false,
+  icon,
+  state,
+  stats,
+  statusBadge,
+  subTitle,
+  testId = "header-card",
+  title,
+  type,
+}: Props) => {
   const { t: translate } = useTranslation();
 
   return (
-    <Box data-testid="header-card" flexShrink={0} overflow="hidden">
-      <DagDeactivatedBanner />
-      <Box p={2}>
-        <Flex alignItems="center" flexWrap="wrap" justifyContent="space-between" mb={2}>
+    <Box bg="bg.muted" borderRadius="md" data-testid={testId} flexShrink={0} overflow="hidden" px={3}>
+      <div>
+        <Flex alignItems="center" flexWrap="wrap" justifyContent="space-between" my={2}>
           <Flex alignItems="center" flexWrap="wrap" gap={2}>
-            <Heading size="xl">{icon}</Heading>
-            <Heading size="lg">{title}</Heading>
-            <Heading size="lg">{subTitle}</Heading>
+            {icon === undefined ? null : (
+              <Box
+                alignItems="center"
+                bg="brand.muted"
+                borderRadius="full"
+                boxSize={10}
+                color="fg.muted"
+                display="flex"
+                fontSize="xl"
+                justifyContent="center"
+              >
+                {icon}
+              </Box>
+            )}
+            <div>
+              <Box color="fg.muted" fontSize="xs" fontWeight="normal" lineHeight="1">
+                {translate(`common:${type}_one`)}
+              </Box>
+              <Heading fontSize="md" fontWeight="medium" lineHeight="1" mt={1}>
+                {title}
+              </Heading>
+            </div>
+            {statusBadge}
+            {subTitle === undefined ? null : <Box fontSize="md">{subTitle}</Box>}
             {state === undefined ? undefined : (
               <StateBadge state={state}>{state ? translate(`common:states.${state}`) : undefined}</StateBadge>
             )}
@@ -54,14 +108,32 @@ export const HeaderCard = ({ actions, icon, state, stats, subTitle, title }: Pro
           <HStack gap={1}>{actions}</HStack>
         </Flex>
 
-        <HStack alignItems="flex-start" flexWrap="wrap" gap={5} justifyContent="space-between" my={2}>
-          {stats.map((stat) => (
-            <GridItem key={stat.key ?? stat.label}>
-              <Stat label={stat.label}>{stat.value}</Stat>
-            </GridItem>
+        {Boolean(error) ? (
+          <Box mb={3}>
+            <ErrorAlert closable={errorClosable} error={error} />
+          </Box>
+        ) : undefined}
+
+        <HStack alignItems="flex-start" flexWrap="wrap" gap={6} my={3}>
+          {stats.map((stat, index) => (
+            // A label is a string for every real stat; the loading variant passes a skeleton.
+            <Box data-testid="stat" key={stat.key ?? (typeof stat.label === "string" ? stat.label : index)}>
+              <Box
+                color="fg.muted"
+                fontSize="xs"
+                fontWeight="medium"
+                lineHeight="1"
+                textTransform="uppercase"
+              >
+                {stat.label}
+              </Box>
+              <Box fontSize="sm" mt={1}>
+                {stat.value}
+              </Box>
+            </Box>
           ))}
         </HStack>
-      </Box>
+      </div>
     </Box>
   );
 };

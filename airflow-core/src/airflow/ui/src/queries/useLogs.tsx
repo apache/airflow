@@ -16,26 +16,35 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { UseQueryOptions } from "@tanstack/react-query";
+import { type JSX, useRef } from "react";
+
+import { useQuery, useQueryClient, type UseQueryOptions } from "@tanstack/react-query";
 import Anser from "anser";
 import dayjs from "dayjs";
 import type { TFunction } from "i18next";
-import type { JSX } from "react";
 import { useTranslation } from "react-i18next";
 import innerText from "react-innertext";
 
-import { useTaskInstanceServiceGetLog } from "openapi/queries";
+import {
+  useDeadlinesServiceGetCallbackLogs,
+  useTaskInstanceServiceGetLog,
+  UseTriggerServiceGetTriggerLogsKeyFn,
+} from "openapi/queries";
+import { TriggerService } from "openapi/requests/services.gen";
 import type {
   StructuredLogMessage,
   TaskInstanceResponse,
+  TaskInstanceHistoryResponse,
   TaskInstancesLogResponse,
 } from "openapi/requests/types.gen";
+
 import {
   extractTIContext,
   renderStructuredLog,
   renderTIContextPreamble,
 } from "src/components/renderStructuredLog";
-import { isStatePending, useAutoRefresh } from "src/utils";
+
+import { getErrorStatus, isStatePending, useAutoRefresh } from "src/utils";
 import { getTaskInstanceLink } from "src/utils/links";
 import { parseStreamingLogContent } from "src/utils/logs";
 
@@ -44,11 +53,13 @@ export type ParsedLogEntry = {
   getPlainText?: () => string;
   group?: { id: number; level: number; parentId?: number; type: "header" | "line" };
   lineNumber?: number;
+  timestamp?: string;
 };
 
 type GetLogLineTextOptions = {
   logLevelFilters?: Array<string>;
   logMessage: string | StructuredLogMessage;
+  showLogLevel?: boolean;
   showSource?: boolean;
   showTimestamp?: boolean;
   sourceFilters?: Array<string>;
@@ -63,6 +74,7 @@ type GetLogLineTextOptions = {
 export const getLogLineText = ({
   logLevelFilters,
   logMessage,
+  showLogLevel,
   showSource,
   showTimestamp,
   sourceFilters,
@@ -75,6 +87,7 @@ export const getLogLineText = ({
       logLink: "",
       logMessage,
       renderingMode: "text",
+      showLogLevel,
       showSource,
       showTimestamp,
       sourceFilters,
@@ -85,29 +98,33 @@ export const getLogLineText = ({
 type Props = {
   accept?: "*/*" | "application/json" | "application/x-ndjson";
   dagId: string;
+  historical?: boolean;
   limit?: number;
   logLevelFilters?: Array<string>;
+  showLogLevel?: boolean;
   showSource?: boolean;
   showTimestamp?: boolean;
   sourceFilters?: Array<string>;
-  taskInstance?: TaskInstanceResponse;
+  taskInstance?: TaskInstanceHistoryResponse | TaskInstanceResponse;
   tryNumber?: number;
 };
 
 type ParseLogsProps = {
   data: TaskInstancesLogResponse["content"];
   logLevelFilters?: Array<string>;
+  showLogLevel?: boolean;
   showSource?: boolean;
   showTimestamp?: boolean;
   sourceFilters?: Array<string>;
-  taskInstance?: TaskInstanceResponse;
+  taskInstance?: TaskInstanceHistoryResponse | TaskInstanceResponse;
   translate: TFunction;
   tryNumber: number;
 };
 
-const parseLogs = ({
+export const parseLogs = ({
   data,
   logLevelFilters,
+  showLogLevel,
   showSource,
   showTimestamp,
   sourceFilters,
@@ -119,7 +136,15 @@ const parseLogs = ({
   let parsedLines;
   const sources: Array<string> = [];
 
-  const logLink = taskInstance ? `${getTaskInstanceLink(taskInstance)}?try_number=${tryNumber}` : "";
+  const logSearch = new URLSearchParams({ try_number: String(tryNumber) });
+
+  if (taskInstance?.region_id !== undefined) {
+    logSearch.set("region_id", taskInstance.region_id);
+    logSearch.set("region_index", String(taskInstance.region_index));
+  }
+  const logLink = taskInstance
+    ? `${getTaskInstanceLink({ dagId: taskInstance.dag_id, dagRunId: taskInstance.dag_run_id, mapIndex: taskInstance.map_index, taskId: taskInstance.task_id }, "logs")}?${logSearch}`
+    : "";
 
   try {
     let lineNumber = 0;
@@ -153,6 +178,7 @@ const parseLogs = ({
             logLink,
             logMessage: datum,
             renderingMode: "jsx",
+            showLogLevel,
             showSource,
             showTimestamp,
             sourceFilters,
@@ -174,7 +200,7 @@ const parseLogs = ({
   }
 
   const flatEntries: Array<ParsedLogEntry> = (() => {
-    type Group = { id: number; level: number; name: string };
+    type Group = { headerIndex: number; id: number; level: number; name: string };
     const groupStack: Array<Group> = [];
     const result: Array<ParsedLogEntry> = [];
     let nextGroupId = 0;
@@ -182,7 +208,15 @@ const parseLogs = ({
     parsedLines.forEach(({ element, lineNumber, logMessage }) => {
       const text = innerText(element);
       const getPlainText = () =>
-        getLogLineText({ logLevelFilters, logMessage, showSource, showTimestamp, sourceFilters, translate });
+        getLogLineText({
+          logLevelFilters,
+          logMessage,
+          showLogLevel,
+          showSource,
+          showTimestamp,
+          sourceFilters,
+          translate,
+        });
 
       if (text.includes("::group::")) {
         const groupName = text.split("::group::")[1] as string;
@@ -192,7 +226,7 @@ const parseLogs = ({
         const level = groupStack.length;
         const parentGroup = groupStack[groupStack.length - 1];
 
-        groupStack.push({ id, level, name: groupName });
+        groupStack.push({ headerIndex: result.length, id, level, name: groupName });
         result.push({
           element: groupName,
           group: { id, level, parentId: parentGroup?.id, type: "header" },
@@ -202,12 +236,18 @@ const parseLogs = ({
       }
 
       if (text.includes("::endgroup::")) {
-        groupStack.pop();
+        const closedGroup = groupStack.pop();
+
+        // Hide groups that closed with nothing in them.
+        if (closedGroup !== undefined && result.length === closedGroup.headerIndex + 1) {
+          result.pop();
+        }
 
         return;
       }
 
       const currentGroup = groupStack[groupStack.length - 1];
+      const timestamp = typeof logMessage === "string" ? undefined : logMessage.timestamp;
 
       if (groupStack.length > 0 && currentGroup) {
         result.push({
@@ -215,9 +255,10 @@ const parseLogs = ({
           getPlainText,
           group: { id: currentGroup.id, level: currentGroup.level, type: "line" },
           lineNumber,
+          timestamp,
         });
       } else {
-        result.push({ element, getPlainText, lineNumber });
+        result.push({ element, getPlainText, lineNumber, timestamp });
       }
     });
 
@@ -282,12 +323,25 @@ const truncateData = (data: TaskInstancesLogResponse | undefined, limit?: number
   };
 };
 
+// Build a 1:1 searchable text array from parsedLogs so search indices align
+// with the rendered output. Each entry maps to exactly one line.
+const getSearchableText = (parsedLogs: Array<ParsedLogEntry> | undefined): Array<string> =>
+  (parsedLogs ?? []).map((entry) => {
+    if (typeof entry.element === "string") {
+      return entry.element;
+    }
+
+    return entry.element ? innerText(entry.element) : "";
+  });
+
 export const useLogs = (
   {
     accept = "application/x-ndjson",
     dagId,
+    historical = false,
     limit,
     logLevelFilters,
+    showLogLevel,
     showSource,
     showTimestamp,
     sourceFilters,
@@ -296,7 +350,7 @@ export const useLogs = (
   }: Props,
   options?: Omit<UseQueryOptions<TaskInstancesLogResponse>, "queryFn" | "queryKey">,
 ) => {
-  const { t: translate } = useTranslation("common");
+  const { t: translate } = useTranslation();
   const refetchInterval = useAutoRefresh({ dagId });
 
   const { data, ...rest } = useTaskInstanceServiceGetLog(
@@ -305,6 +359,8 @@ export const useLogs = (
       dagId,
       dagRunId: taskInstance?.dag_run_id ?? "",
       mapIndex: taskInstance?.map_index ?? -1,
+      regionId: taskInstance?.region_id,
+      regionIndex: taskInstance?.region_index,
       taskId: taskInstance?.task_id ?? "",
       tryNumber,
     },
@@ -312,10 +368,10 @@ export const useLogs = (
     {
       enabled: Boolean(taskInstance),
       refetchInterval: (query) =>
-        isStatePending(taskInstance?.state) ||
-        dayjs(query.state.dataUpdatedAt).isBefore(taskInstance?.end_date)
-          ? refetchInterval
-          : false,
+        !historical &&
+        (isStatePending(taskInstance?.state) ||
+          dayjs(query.state.dataUpdatedAt).isBefore(taskInstance?.end_date)) &&
+        refetchInterval,
       ...options,
     },
   );
@@ -323,6 +379,7 @@ export const useLogs = (
   const parsedData = parseLogs({
     data: parseStreamingLogContent(truncateData(data, limit)),
     logLevelFilters,
+    showLogLevel,
     showSource,
     showTimestamp,
     sourceFilters,
@@ -331,15 +388,152 @@ export const useLogs = (
     tryNumber,
   });
 
-  // Build a 1:1 searchable text array from parsedLogs so search indices align
-  // with the rendered output. Each entry maps to exactly one line.
-  const searchableText: Array<string> = (parsedData.parsedLogs ?? []).map((entry) => {
-    if (typeof entry.element === "string") {
-      return entry.element;
-    }
+  const searchableText = getSearchableText(parsedData.parsedLogs);
 
-    return entry.element ? innerText(entry.element) : "";
+  return { parsedData: { ...parsedData, searchableText }, ...rest, fetchedData: data };
+};
+
+type CallbackLogsProps = { callbackId: string; dagRunId: string } & Omit<
+  Props,
+  "accept" | "limit" | "taskInstance" | "tryNumber"
+>;
+
+export const useCallbackLogs = ({ callbackId, dagId, dagRunId, ...displayOptions }: CallbackLogsProps) => {
+  const { t: translate } = useTranslation();
+
+  const { data, ...rest } = useDeadlinesServiceGetCallbackLogs({
+    accept: "application/x-ndjson",
+    callbackId,
+    dagId,
+    dagRunId,
   });
+
+  const parsedData = parseLogs({
+    data: parseStreamingLogContent(data),
+    ...displayOptions,
+    translate,
+    tryNumber: 1,
+  });
+  const searchableText = getSearchableText(parsedData.parsedLogs);
+
+  return { parsedData: { ...parsedData, searchableText }, ...rest, fetchedData: data };
+};
+
+type TriggerLogsProps = { triggerId: number } & Omit<
+  Props,
+  "accept" | "dagId" | "historical" | "limit" | "taskInstance" | "tryNumber"
+>;
+
+// Lines kept on the page as new ones are appended: the most one full read returns.
+const MAX_LINES = 10_000;
+// Ask a live triggerer for its new lines at most once a second.
+const MIN_INTERVAL_MS = 1000;
+// Without a token each refresh reads every source again: while the lines stay the same, refresh 10x less often, as
+// useAutoRefresh does when no run is pending.
+const UNCHANGED_FACTOR = 10;
+
+const getToken = ({ continuation_token: token }: TaskInstancesLogResponse) => token ?? undefined;
+
+// A full read ends with a line for each of its sources it could not read, as "Could not read ...": count them.
+const countNotices = (content: TaskInstancesLogResponse["content"]) => {
+  const [group, ...lines] = content as Array<string | StructuredLogMessage>;
+  const sources =
+    typeof group === "object" && Array.isArray(group.sources) ? (group.sources as Array<unknown>) : [];
+  let count = 0;
+
+  for (const line of lines.reverse()) {
+    if (typeof line === "string" || typeof line.timestamp === "string" || !sources.includes(line.event)) {
+      break;
+    }
+    count += 1;
+  }
+
+  return count;
+};
+
+export const useTriggerLogs = ({ triggerId, ...displayOptions }: TriggerLogsProps) => {
+  const { t: translate } = useTranslation();
+  const refetchInterval = useAutoRefresh({});
+  const queryClient = useQueryClient();
+  const tokens = useRef(new Map<number, string>());
+  const notices = useRef(0);
+  const lastChange = useRef<{ data: unknown; updateCount: number }>({ data: undefined, updateCount: 0 });
+  const queryKey = UseTriggerServiceGetTriggerLogsKeyFn({ triggerId });
+
+  const { data, ...rest } = useQuery({
+    queryFn: async () => {
+      const sent = tokens.current.get(triggerId);
+      const tokenRead =
+        sent === undefined
+          ? undefined
+          : await TriggerService.getTriggerLogs({ accept: "application/json", token: sent, triggerId }).catch(
+              (error: unknown) => {
+                // A token the API server no longer accepts, as after its secret key changed: read everything again.
+                if (getErrorStatus(error) === 400) {
+                  return undefined;
+                }
+                throw error;
+              },
+            );
+      const followed = tokenRead !== undefined && getToken(tokenRead) !== undefined;
+      // Without a token, or when the new lines can't be followed any more, as when the trigger moved to another
+      // triggerer, read them all.
+      const response =
+        tokenRead !== undefined && followed
+          ? tokenRead
+          : await TriggerService.getTriggerLogs({ accept: "application/json", triggerId });
+      const next = getToken(response);
+
+      if (next === undefined) {
+        tokens.current.delete(triggerId);
+      } else {
+        tokens.current.set(triggerId, next);
+      }
+      if (!followed) {
+        notices.current = countNotices(response.content);
+
+        return response;
+      }
+      const shown = queryClient.getQueryData<TaskInstancesLogResponse>(queryKey)?.content ?? [];
+      const end = Math.max(shown.length - notices.current, 0);
+      // New lines go before the notices, which stay at the end.
+      const content = [
+        ...shown.slice(0, end),
+        ...response.content,
+        ...shown.slice(end),
+      ] as Array<StructuredLogMessage>;
+
+      return { ...response, content: content.slice(-MAX_LINES) };
+    },
+    queryKey,
+    // A live trigger keeps logging; stop once it has finished (404) or may not be read (403), not on an error that
+    // passes, such as the API server restarting.
+    refetchInterval: ({ state }) => {
+      const status = state.status === "error" ? getErrorStatus(state.error) : undefined;
+
+      if (status === 403 || status === 404 || refetchInterval === false) {
+        return false;
+      }
+      if (state.data !== lastChange.current.data) {
+        lastChange.current = { data: state.data, updateCount: state.dataUpdateCount };
+      }
+      if (tokens.current.has(triggerId)) {
+        return Math.max(refetchInterval, MIN_INTERVAL_MS);
+      }
+
+      return state.dataUpdateCount > lastChange.current.updateCount
+        ? refetchInterval * UNCHANGED_FACTOR
+        : refetchInterval;
+    },
+  });
+
+  const parsedData = parseLogs({
+    data: parseStreamingLogContent(data),
+    ...displayOptions,
+    translate,
+    tryNumber: 1,
+  });
+  const searchableText = getSearchableText(parsedData.parsedLogs);
 
   return { parsedData: { ...parsedData, searchableText }, ...rest, fetchedData: data };
 };

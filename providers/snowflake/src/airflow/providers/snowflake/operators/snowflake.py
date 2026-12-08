@@ -21,38 +21,19 @@ import time
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import timedelta
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, SupportsAbs, cast
+from typing import TYPE_CHECKING, Any, ClassVar, SupportsAbs, cast
 
 import requests
 
-from airflow.providers.common.compat.sdk import conf
+from airflow.providers.common.compat.sdk import ResumableJobMixin, conf
 from airflow.providers.common.sql.operators.sql import (
     SQLCheckOperator,
     SQLExecuteQueryOperator,
     SQLIntervalCheckOperator,
     SQLValueCheckOperator,
 )
-from airflow.providers.snowflake.hooks.snowflake_sql_api import SnowflakeSqlApiHook
+from airflow.providers.snowflake.hooks.sql_api import SnowflakeSqlApiHook
 from airflow.providers.snowflake.triggers.snowflake_trigger import SnowflakeSqlApiTrigger
-
-try:
-    from airflow.sdk import ResumableJobMixin
-except ImportError:
-
-    class ResumableJobMixin:  # type: ignore[no-redef]
-        """Airflow <3.3 stub, task_state_store unavailable, always submits fresh."""
-
-        external_id_key: str = "snowflake_query_ids"
-
-        def __init__(self, *, durable: bool = True, **kwargs: Any) -> None:
-            super().__init__(**kwargs)
-            self.durable = durable
-
-        def execute_resumable(self, context):
-            external_id = self.submit_job(context)
-            self.poll_until_complete(external_id, context)
-            return self.get_job_result(external_id, context)
-
 
 if TYPE_CHECKING:
     from pydantic import JsonValue
@@ -105,6 +86,11 @@ class SnowflakeCheckOperator(SQLCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -172,6 +158,11 @@ class SnowflakeValueCheckOperator(SQLValueCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -254,6 +245,11 @@ class SnowflakeIntervalCheckOperator(SQLIntervalCheckOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -319,7 +315,10 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
     The operator supports the following authentication methods via the Snowflake connection:
 
     - **Key pair**: provide ``private_key_file`` or ``private_key_content`` in the connection extras.
-    - **OAuth**: provide ``refresh_token``, ``client_id``, and ``client_secret`` in the connection extras.
+    - **OAuth**: for the ``refresh_token`` or ``client_credentials`` grant, put the OAuth client ID and
+      client secret in the connection ``login`` and ``password``. To get the token from an Azure
+      connection instead, set ``azure_conn_id``. See
+      :ref:`the Snowflake connection docs <howto/connection:snowflake>`.
     - **Programmatic Access Token (PAT)**: set ``authenticator`` to ``programmatic_access_token`` in
       the connection extras and put the PAT value in the connection ``password`` field.
 
@@ -359,6 +358,11 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -380,6 +384,9 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
             To set the timeout to the maximum value (604800 seconds), set timeout to 0.
     :param deferrable: Run operator in the deferrable mode.
     :param snowflake_api_retry_args: An optional dictionary with arguments passed to ``tenacity.Retrying`` & ``tenacity.AsyncRetrying`` classes.
+    :param cancel_on_kill: If True (default), cancel the running Snowflake queries when the task is
+        killed. This applies both while the operator is running and, for a deferred task, while it
+        waits in the triggerer.
     :param durable: When ``True`` (the default), the submitted statement handles are persisted to
         task state before polling begins. A worker crash on retry reconnects to the existing
         statements instead of resubmitting the SQL. Set to ``False`` to always submit fresh on
@@ -413,8 +420,14 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         timeout: int | None = None,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         snowflake_api_retry_args: dict[str, Any] | None = None,
+        durable: bool | None = None,
+        cancel_on_kill: bool = True,
         **kwargs: Any,
     ) -> None:
+        # Named here (not left to **kwargs) so default_args reaches it on every
+        # supported Airflow version.
+        if durable is not None:
+            kwargs["durable"] = durable
         self.snowflake_conn_id = snowflake_conn_id
         self.poll_interval = poll_interval
         self.statement_count = statement_count
@@ -425,6 +438,7 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         self.execute_async = False
         self.snowflake_api_retry_args = snowflake_api_retry_args or {}
         self.deferrable = deferrable
+        self.cancel_on_kill = cancel_on_kill
         self.query_ids: list[str] = []
         if any([warehouse, database, role, schema, authenticator, session_parameters]):  # pragma: no cover
             hook_params = kwargs.pop("hook_params", {})  # pragma: no cover
@@ -463,6 +477,10 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         self.query_ids = self._hook.execute_query(
             self.sql, statement_count=self.statement_count, bindings=self.bindings, timeout=self.timeout
         )
+
+        if not self.query_ids:
+            raise RuntimeError("No Snowflake SQL API query IDs returned")
+
         self.log.info("List of query ids %s", self.query_ids)
 
         if self.do_xcom_push:
@@ -491,6 +509,7 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
                 snowflake_conn_id=self.snowflake_conn_id,
                 token_life_time=self.token_life_time,
                 token_renewal_delta=self.token_renewal_delta,
+                cancel_on_kill=self.cancel_on_kill,
             ),
             method_name="execute_complete",
         )
@@ -517,6 +536,10 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
                 queries_in_progress.remove(query_id)
             elif statement_status.get("status") == "running":
                 statement_running_status[query_id] = statement_status
+            else:
+                raise RuntimeError(
+                    f"Unexpected Snowflake SQL API status for query {query_id}: {statement_status.get('status')!r}"
+                )
         # Only wait before the next poll cycle if something is still running. Sleeping
         # unconditionally after every handle would delay returning even when this cycle
         # already resolved everything (e.g. all statements finished, or one failed).
@@ -534,6 +557,10 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
         self.query_ids = self._hook.execute_query(
             self.sql, statement_count=self.statement_count, bindings=self.bindings, timeout=self.timeout
         )
+
+        if not self.query_ids:
+            raise RuntimeError("No Snowflake SQL API query IDs returned")
+
         self.log.info("List of query ids %s", self.query_ids)
         return cast("JsonValue", self.query_ids)
 
@@ -549,8 +576,15 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
                 raise
         if "error" in statuses:
             return "error"
+
+        # An unknown status may still represent an active query.
+        # Fail rather than risk resubmitting the SQL on reconnect.
+        if any(status not in {"success", "running"} for status in statuses):
+            raise RuntimeError(f"Unexpected Snowflake SQL API query statuses: {statuses}")
         if "running" in statuses:
             return "running"
+        if not statuses:
+            raise RuntimeError("No Snowflake SQL API query statuses returned")
         return "success"
 
     def is_job_active(self, status: str) -> bool:
@@ -617,7 +651,68 @@ class SnowflakeSqlApiOperator(ResumableJobMixin, SQLExecuteQueryOperator):
 
     def on_kill(self) -> None:
         """Cancel the running query."""
+        if not self.cancel_on_kill:
+            return
         if self.query_ids:
             self.log.info("Cancelling the query ids %s", self.query_ids)
             self._hook.cancel_queries(self.query_ids)
             self.log.info("Query ids %s cancelled successfully", self.query_ids)
+
+
+class SnowflakeNotebookOperator(SnowflakeSqlApiOperator):
+    """
+    Execute a Snowflake Notebook via the Snowflake SQL API.
+
+    Builds an ``EXECUTE NOTEBOOK`` statement and delegates execution to
+    :class:`~airflow.providers.snowflake.operators.snowflake.SnowflakeSqlApiOperator`,
+    which handles query submission, polling, deferral, and cancellation.
+
+    .. seealso::
+        `Snowflake EXECUTE NOTEBOOK
+        <https://docs.snowflake.com/en/sql-reference/sql/execute-notebook>`_
+
+    :param notebook: Fully-qualified notebook name
+        (e.g. ``MY_DB.MY_SCHEMA.MY_NOTEBOOK``).
+    :param notebook_parameters: Optional list of string parameters to pass to
+        the notebook.  Values must be strings (the type hint declares
+        ``list[str]``).  Parameters are accessible in the notebook via
+        ``sys.argv``.
+    """
+
+    template_fields: Sequence[str] = tuple(
+        set(SnowflakeSqlApiOperator.template_fields) | {"notebook", "notebook_parameters"}
+    )
+    # The SQL is generated from `notebook`/`notebook_parameters`, never loaded from a
+    # file, so the inherited `.sql`/`.json` extensions would only cause harm: a notebook
+    # parameter that happens to end in one gets replaced by the contents of a file of
+    # that name.
+    template_ext: Sequence[str] = ()
+    # Same reason the parent's `parameters` renderer is dropped: it describes SQL bind
+    # parameters, not notebook arguments.
+    template_fields_renderers: ClassVar[dict] = {"sql": "sql"}
+
+    def __init__(
+        self,
+        *,
+        notebook: str,
+        notebook_parameters: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        self.notebook = notebook
+        self.notebook_parameters = notebook_parameters
+        super().__init__(sql=self._build_execute_notebook_query(), statement_count=1, **kwargs)
+
+    def execute(self, context: Context) -> None:
+        """Rebuild SQL from rendered template fields, then execute."""
+        self.sql = self._build_execute_notebook_query()
+        return super().execute(context)
+
+    def _build_execute_notebook_query(self) -> str:
+        """Build the ``EXECUTE NOTEBOOK`` SQL statement."""
+        params_clause = ""
+        if self.notebook_parameters:
+            # Escape backslashes first (Snowflake interprets `\` in string literals),
+            # then single quotes.
+            sanitized = [p.replace("\\", "\\\\").replace("'", "''") for p in self.notebook_parameters]
+            params_clause = ", ".join(f"'{p}'" for p in sanitized)
+        return f"EXECUTE NOTEBOOK {self.notebook}({params_clause})"

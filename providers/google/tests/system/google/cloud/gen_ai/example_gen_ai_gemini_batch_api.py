@@ -40,6 +40,7 @@ except ImportError:
 from pathlib import Path
 
 from airflow.models.dag import DAG
+from airflow.providers.google.cloud.operators.gcs import GCSCreateBucketOperator, GCSDeleteBucketOperator
 from airflow.providers.google.cloud.operators.gen_ai import (
     GenAIGeminiCancelBatchJobOperator,
     GenAIGeminiCreateBatchJobOperator,
@@ -55,10 +56,14 @@ from airflow.providers.google.cloud.operators.gen_ai import (
 from airflow.providers.google.common.utils.get_secret import get_secret
 from airflow.providers.standard.operators.bash import BashOperator
 
+from system.google.cloud.gen_ai import llm_models
+
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID", "default")
 PROJECT_ID = os.environ.get("SYSTEM_TESTS_GCP_PROJECT", "default")
 REGION = "us-central1"
 DAG_ID = "gen_ai_gemini_batch_api"
+TEXT_EMBEDDING_MODEL = llm_models.get_text_embedding_gemini_model()
+DEFAULT_MODEL = llm_models.get_default_gemini_model()
 
 GEMINI_API_KEY = "api_key"
 
@@ -97,6 +102,14 @@ BATCH_JOB_WITH_FILE_NAME = (
 EMBEDDINGS_BATCH_JOB_WITH_INLINED_REQUESTS_NAME = "{{ task_instance.xcom_pull(task_ids='create_embeddings_job_using_inlined_requests_task', key='job_name') }}"
 EMBEDDINGS_BATCH_JOB_WITH_FILE_NAME = (
     "{{ task_instance.xcom_pull(task_ids='create_embeddings_job_using_file_task', key='job_name') }}"
+)
+
+# Cloud Storage input and output require Gemini on Vertex AI (use_vertex_ai=True).
+VERTEX_AI_LOCATION = "global"
+VERTEX_AI_BUCKET_NAME = f"bucket_{DAG_ID}_{ENV_ID}".replace("_", "-")
+VERTEX_AI_GCS_SOURCE = "gs://cloud-samples-data/batch/prompt_for_batch_gemini_predict.jsonl"
+VERTEX_AI_BATCH_JOB_NAME = (
+    "{{ task_instance.xcom_pull(task_ids='create_batch_job_vertex_ai_task', key='job_name') }}"
 )
 
 
@@ -178,7 +191,7 @@ with DAG(
         task_id="create_batch_job_using_inlined_requests_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-3-pro-preview",
+        model=DEFAULT_MODEL,
         gemini_api_key=GEMINI_XCOM_API_KEY,
         create_batch_job_config={
             "display_name": "inlined-requests-batch-job",
@@ -194,7 +207,7 @@ with DAG(
         task_id="create_batch_job_using_inlined_requests_deferrable_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-3-pro-preview",
+        model=DEFAULT_MODEL,
         gemini_api_key=GEMINI_XCOM_API_KEY,
         create_batch_job_config={
             "display_name": "deferrable-inlined-requests-batch-job",
@@ -210,7 +223,7 @@ with DAG(
         task_id="create_batch_job_using_file_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-3-pro-preview",
+        model=DEFAULT_MODEL,
         gemini_api_key=GEMINI_XCOM_API_KEY,
         create_batch_job_config={
             "display_name": "file-upload-batch-job",
@@ -222,12 +235,52 @@ with DAG(
     )
     # [END how_to_cloud_gen_ai_batch_api_create_batch_job_with_file_task]
 
+    create_bucket_for_vertex_ai = GCSCreateBucketOperator(
+        task_id="create_bucket_for_vertex_ai_task",
+        bucket_name=VERTEX_AI_BUCKET_NAME,
+        project_id=PROJECT_ID,
+    )
+
+    # [START how_to_cloud_gen_ai_batch_api_create_batch_job_vertex_ai_task]
+    create_batch_job_vertex_ai = GenAIGeminiCreateBatchJobOperator(
+        task_id="create_batch_job_vertex_ai_task",
+        project_id=PROJECT_ID,
+        location=VERTEX_AI_LOCATION,
+        model=DEFAULT_MODEL,
+        use_vertex_ai=True,
+        input_source=VERTEX_AI_GCS_SOURCE,
+        create_batch_job_config={
+            "display_name": "vertex-ai-gcs-batch-job",
+            "dest": f"gs://{VERTEX_AI_BUCKET_NAME}/results/",
+        },
+        wait_until_complete=True,
+        retrieve_result=True,
+    )
+    # [END how_to_cloud_gen_ai_batch_api_create_batch_job_vertex_ai_task]
+
+    # [START how_to_cloud_gen_ai_batch_api_delete_batch_job_vertex_ai_task]
+    delete_batch_job_vertex_ai = GenAIGeminiDeleteBatchJobOperator(
+        task_id="delete_batch_job_vertex_ai_task",
+        project_id=PROJECT_ID,
+        location=VERTEX_AI_LOCATION,
+        use_vertex_ai=True,
+        job_name=VERTEX_AI_BATCH_JOB_NAME,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+    # [END how_to_cloud_gen_ai_batch_api_delete_batch_job_vertex_ai_task]
+
+    delete_bucket_for_vertex_ai = GCSDeleteBucketOperator(
+        task_id="delete_bucket_for_vertex_ai_task",
+        bucket_name=VERTEX_AI_BUCKET_NAME,
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
     # [START how_to_cloud_gen_ai_batch_api_create_embeddings_with_inlined_requests_task]
     create_embeddings_job_using_inlined_requests = GenAIGeminiCreateEmbeddingsBatchJobOperator(
         task_id="create_embeddings_job_using_inlined_requests_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-embedding-001",
+        model=TEXT_EMBEDDING_MODEL,
         wait_until_complete=False,
         gemini_api_key=GEMINI_XCOM_API_KEY,
         create_embeddings_config={
@@ -242,7 +295,7 @@ with DAG(
         task_id="create_embeddings_job_using_file_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-embedding-001",
+        model=TEXT_EMBEDDING_MODEL,
         wait_until_complete=False,
         gemini_api_key=GEMINI_XCOM_API_KEY,
         create_embeddings_config={
@@ -257,7 +310,7 @@ with DAG(
         task_id="create_embeddings_job_using_file_deferrable_task",
         project_id=PROJECT_ID,
         location=REGION,
-        model="gemini-embedding-001",
+        model=TEXT_EMBEDDING_MODEL,
         retrieve_result=True,
         deferrable=True,
         gemini_api_key=GEMINI_XCOM_API_KEY,
@@ -363,6 +416,12 @@ with DAG(
         >> delete_embeddings_batch_job_1
         >> delete_embeddings_batch_job_2
         >> [delete_file, delete_embeddings_file, delete_result_file]
+    )
+    (
+        create_bucket_for_vertex_ai
+        >> create_batch_job_vertex_ai
+        >> delete_batch_job_vertex_ai
+        >> delete_bucket_for_vertex_ai
     )
 
     from tests_common.test_utils.watcher import watcher

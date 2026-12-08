@@ -63,26 +63,16 @@ If release name contains chart name it will be used as a full name.
   # Hard Coded Airflow Envs
   - name: AIRFLOW_HOME
     value: {{ .Values.airflowHome }}
+  {{- if .Values.mountConfigAsDir }}
+  - name: AIRFLOW_CONFIG
+    value: {{ printf "%s/airflow.cfg" (include "airflow_config_dir" .) | quote }}
+  {{- end }}
   {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__CORE__FERNET_KEY }}
   - name: AIRFLOW__CORE__FERNET_KEY
     valueFrom:
       secretKeyRef:
         name: {{ template "fernet_key_secret" . }}
         key: fernet-key
-  {{- end }}
-  {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__DATABASE__SQL_ALCHEMY_CONN }}
-  - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
-    valueFrom:
-      secretKeyRef:
-        name: {{ template "airflow_metadata_secret" . }}
-        key: {{ template "airflow_metadata_secret_key" . }}
-  {{- end }}
-  {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW_CONN_AIRFLOW_DB }}
-  - name: AIRFLOW_CONN_AIRFLOW_DB
-    valueFrom:
-      secretKeyRef:
-        name: {{ template "airflow_metadata_secret" . }}
-        key: {{ template "airflow_metadata_secret_key" . }}
   {{- end }}
   {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__API__SECRET_KEY }}
   - name: AIRFLOW__API__SECRET_KEY
@@ -152,9 +142,75 @@ If release name contains chart name it will be used as a full name.
   {{- end }}
 {{- end }}
 
+{{/* Metadata database connection string, for components that talk to the metadata DB. */}}
+{{- define "metadata_db_sql_alchemy_environment" }}
+  {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__DATABASE__SQL_ALCHEMY_CONN }}
+  - name: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN
+    valueFrom:
+      secretKeyRef:
+        name: {{ template "airflow_metadata_secret" . }}
+        key: {{ template "airflow_metadata_secret_key" . }}
+  {{- end }}
+{{- end }}
+
+{{/*
+Metadata database credentials, including the `airflow_db` connection. The API server must not get
+that connection: it answers the Execution API's connection lookups, so tasks could read it from there.
+*/}}
+{{- define "metadata_db_environment" }}
+  {{- include "metadata_db_sql_alchemy_environment" . }}
+  {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW_CONN_AIRFLOW_DB }}
+  - name: AIRFLOW_CONN_AIRFLOW_DB
+    valueFrom:
+      secretKeyRef:
+        name: {{ template "airflow_metadata_secret" . }}
+        key: {{ template "airflow_metadata_secret_key" . }}
+  {{- end }}
+{{- end }}
+
+{{/*
+For containers without `sql_alchemy_conn`: Airflow falls back to an empty SQLite database there. CLI
+commands that check migrations exit on it, and creating the engine at import fails on engine args meant
+for the real database.
+*/}}
+{{- define "no_metadata_db_environment" }}
+  - name: AIRFLOW__DATABASE__CHECK_MIGRATIONS
+    value: "False"
+  {{- $databaseConfig := .Values.config.database | default dict }}
+  {{- if or $databaseConfig.sql_alchemy_engine_args $databaseConfig.sql_alchemy_engine_args_cmd $databaseConfig.sql_alchemy_engine_args_secret }}
+  - name: AIRFLOW__DATABASE__SQL_ALCHEMY_ENGINE_ARGS
+    value: "{}"
+  {{- end }}
+{{- end }}
+
+{{/*
+Before Airflow 3.4.0 `airflow kerberos` opens the metadata DB at startup, so the sidecar keeps the
+connection there. It does not run task code, and task containers cannot read its environment.
+*/}}
+{{- define "kerberos_sidecar_metadata_db_environment" }}
+  {{- if semverCompare "<3.4.0" .Values.airflowVersion }}
+    {{- include "metadata_db_sql_alchemy_environment" . }}
+  {{- else }}
+    {{- include "no_metadata_db_environment" . }}
+  {{- end }}
+{{- end }}
+
+{{/*
+Non-empty when Celery workers get a result backend other than the `sql_alchemy_conn` fallback. Without
+one, a worker with no `sql_alchemy_conn` writes results to a local SQLite file the scheduler never reads.
+A backend set in a way the chart cannot see counts as unset, which only leaves the connection in place.
+*/}}
+{{- define "celery_result_backend_configured" -}}
+  {{- $celeryConfig := .Values.config.celery | default dict }}
+  {{- $fromSecret := and .Values.enableBuiltInSecretEnvVars.AIRFLOW__CELERY__RESULT_BACKEND (or .Values.data.resultBackendSecretName .Values.data.resultBackendConnection) }}
+  {{- if or $fromSecret $celeryConfig.result_backend $celeryConfig.result_backend_cmd $celeryConfig.result_backend_secret -}}
+    true
+  {{- end }}
+{{- end }}
+
 {{/* KEDA scaler database connection for the worker and triggerer autoscalers */}}
 {{- define "keda_airflow_environment" }}
-  {{- if or (eq .Values.data.metadataConnection.protocol "mysql") (and .Values.pgbouncer.enabled (not .UsePgbouncer)) }}
+  {{- if and (not .AuthenticationRef) (or (eq .Values.data.metadataConnection.protocol "mysql") (and .Values.pgbouncer.enabled (not .UsePgbouncer))) }}
   - name: KEDA_DB_CONN
     valueFrom:
       secretKeyRef:
@@ -214,7 +270,10 @@ If release name contains chart name it will be used as a full name.
 - name: {{ .Values.dags.gitSync.containerName }}{{ if .is_init }}-init{{ end }}
   image: {{ template "git_sync_image" . }}
   imagePullPolicy: {{ .Values.images.gitSync.pullPolicy }}
-  securityContext: {{- include "localContainerSecurityContext" .Values.dags.gitSync | nindent 4 }}
+  {{- $gitSyncContainerSecurityContext := include "localContainerSecurityContext" (list .Values.dags.gitSync .Values) }}
+  {{- if $gitSyncContainerSecurityContext }}
+  securityContext: {{ $gitSyncContainerSecurityContext | nindent 4 }}
+  {{- end }}
   envFrom: {{- include "custom_git_sync_environment_from" . | default "\n  []" | indent 2 }}
   env:
     - name: GIT_SYNC_REV
@@ -681,7 +740,16 @@ server_tls_key_file = /etc/pgbouncer/server.key
   {{- printf "%s-config" (include "airflow.fullname" .) }}
 {{- end }}
 
+{{- define "airflow_config_dir" -}}
+  {{- printf "%s/config" .Values.airflowHome }}
+{{- end }}
+
 {{- define "airflow_config_mount" -}}
+{{- if .Values.mountConfigAsDir }}
+- name: config
+  mountPath: {{ include "airflow_config_dir" . | quote }}
+  readOnly: true
+{{- else }}
 - name: config
   mountPath: {{ template "airflow_config_path" . }}
   subPath: airflow.cfg
@@ -692,6 +760,7 @@ server_tls_key_file = /etc/pgbouncer/server.key
   subPath: airflow_local_settings.py
   readOnly: true
   {{- end }}
+{{- end }}
 {{- end }}
 
 {{/* Helper for service account name generation */}}
@@ -883,7 +952,7 @@ Priority of values are from left to right, meaning if first value is not empty, 
   {{- end }}
   {{- if $result }}
     {{- toYaml $result | print }}
-  {{- else }}
+  {{- else if not $.securityContexts.disableDefaults }}
 runAsUser: {{ $.uid }}
 fsGroup: {{ $.gid }}
   {{- end }}
@@ -898,15 +967,18 @@ If no value is passed for <node>.securityContexts.pod, defaults to UID in the lo
     +-----------------------------+      +------------+
 
 The template can be called like so:
-  include "localPodSecurityContext" (list . .Values.schedule)
+  include "localPodSecurityContext" (list .Values.redis .Values)
 
+Where `.Values` is the global variables scope and `.Values.redis` the local variables scope for the redis template.
 It is important to pass the local variables scope to this template as it is used to determine the local node value for uid.
 */}}
 {{- define "localPodSecurityContext" -}}
-  {{- if .securityContexts.pod -}}
-    {{ toYaml .securityContexts.pod | print }}
-  {{- else -}}
-runAsUser: {{ .uid }}
+  {{- $ := last . }}
+  {{- $node := first . }}
+  {{- if $node.securityContexts.pod -}}
+    {{ toYaml $node.securityContexts.pod | print }}
+  {{- else if not $.securityContexts.disableDefaults -}}
+runAsUser: {{ $node.uid }}
   {{- end -}}
 {{- end -}}
 
@@ -919,15 +991,18 @@ If no value is passed for <node>.securityContexts.container, defaults to UID in 
     +-----------------------------------+      +------------+
 
 The template can be called like so:
-  include "localContainerSecurityContext" .Values.statsd
+  include "localContainerSecurityContext" (list .Values.dags.gitSync .Values)
 
+Where `.Values` is the global variables scope and `.Values.dags.gitSync` the local variables scope.
 It is important to pass the local variables scope to this template as it is used to determine the local node value for uid.
 */}}
 {{- define "localContainerSecurityContext" -}}
-  {{- if .securityContexts.container -}}
-    {{ toYaml .securityContexts.container | print }}
-  {{- else -}}
-runAsUser: {{ .uid }}
+  {{- $ := last . }}
+  {{- $node := first . }}
+  {{- if $node.securityContexts.container -}}
+    {{ toYaml $node.securityContexts.container | print }}
+  {{- else if not $.securityContexts.disableDefaults -}}
+runAsUser: {{ $node.uid }}
   {{- end -}}
 {{- end -}}
 
@@ -943,19 +1018,22 @@ The template looks for `runAsUser` and `fsGroup` specifically, any other paramet
 Values are not accumulated meaning that if runAsUser is set to 10 in <node>.securityContexts.pod,
 any extra values set to securityContexts or uid+gid will be ignored.
 
-The template can be called like so:
-   include "airflowPodSecurityContextsIds" (list . .Values.webserver)
+If securityContexts.disableDefaults is true and no explicit runAsUser/fsGroup is set anywhere,
+this template renders an empty string, since there is no id to chown to.
 
-Where `.` is the global variables scope and `.Values.workers` the local variables scope for the workers template.
+The template can be called like so:
+   include "airflowPodSecurityContextsIds" (list .Values.webserver .)
+
+Where `.Values.workers` is the local variables scope for the workers template and `.` the global variables scope.
 */}}
 {{- define "airflowPodSecurityContextsIds" -}}
-  {{- $ := index . 0 -}}
-  {{- with index . 1 }}
+  {{- $ := last . -}}
+  {{- with first . }}
     {{- if .securityContexts.pod -}}
       {{ pluck "runAsUser" .securityContexts.pod | first | default $.Values.uid }}:{{ pluck "fsGroup" .securityContexts.pod | first | default $.Values.gid }}
     {{- else if $.Values.securityContexts.pod -}}
       {{ pluck "runAsUser" $.Values.securityContexts.pod | first | default $.Values.uid }}:{{ pluck "fsGroup" $.Values.securityContexts.pod | first | default $.Values.gid }}
-    {{- else -}}
+    {{- else if not $.Values.securityContexts.disableDefaults -}}
 {{ $.Values.uid }}:{{ $.Values.gid }}
     {{- end -}}
   {{- end -}}
@@ -988,7 +1066,7 @@ Priority of values are from left to right, meaning if first value is not empty, 
     {{- toYaml $result | print }}
   {{- else if and (hasKey $ "securityContexts") (hasKey $.securityContexts "containers") $.securityContexts.containers }}
     {{- toYaml $.securityContexts.containers | print }}
-  {{- else -}}
+  {{- else if not $.securityContexts.disableDefaults }}
 allowPrivilegeEscalation: false
 capabilities:
   drop:
@@ -1005,12 +1083,16 @@ If no value is passed for <node>.securityContexts.container, defaults to deny pr
     +-----------------------------------+      +------------------------------------------------------------+
 
 The template can be called like so:
-  include "externalContainerSecurityContext" .Values.statsd
+  include "externalContainerSecurityContext" (list .Values.statsd .Values)
+
+Where `.Values` is the global variables scope and `.Values.statsd` the local variables scope.
 */}}
 {{- define "externalContainerSecurityContext" -}}
-  {{- if .securityContexts.container -}}
-    {{ toYaml .securityContexts.container | print }}
-  {{- else -}}
+  {{- $ := last . }}
+  {{- $node := first . }}
+  {{- if $node.securityContexts.container -}}
+    {{ toYaml $node.securityContexts.container | print }}
+  {{- else if not $.securityContexts.disableDefaults -}}
 allowPrivilegeEscalation: false
 capabilities:
   drop:

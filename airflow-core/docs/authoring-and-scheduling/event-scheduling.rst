@@ -64,6 +64,19 @@ event-driven scheduling, then a new trigger must be created.
 This new trigger must inherit ``BaseEventTrigger`` and ensure it properly works with event-driven scheduling.
 It might inherit from the existing trigger as well if both triggers share some common code.
 
+Publishing partitioned asset events
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To publish an update for a specific asset partition, yield ``AssetTriggerEvent`` with a ``partition_key``::
+
+    from airflow.triggers.base import AssetTriggerEvent
+
+    yield AssetTriggerEvent({"changed": True}, partition_key="2026-10-16")
+
+Airflow uses this key for partition-aware scheduling.
+
+See :ref:`asset-partitions` for configuring downstream consumers.
+
 Sharing one poll across sibling triggers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -480,6 +493,34 @@ If subscribers repeatedly overflow, there are two ways to address this:
 
 Both reduce the mismatch between producer throughput and per-subscriber consume rate.
 
+.. _asset-watcher-logs:
+
+Watcher logs
+~~~~~~~~~~~~
+
+A deferred task's trigger logs to that task try's log, and a callback's trigger to the callback's log. An asset
+watcher has no such log, so its lines go to a file of its own on the triggerer that runs it,
+``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer job id>/trigger.log`` under
+``[logging] base_log_folder``. The file lasts as long as the trigger stays on that triggerer, across every
+restart of the watcher, and each line keeps the watcher's ``trigger_id``. With ``[logging] remote_logging``
+on, the remote log handler that uploads task and callback logs also uploads the file when the trigger leaves
+the triggerer (as its next rotated file, since it can come back) or the triggerer stops, and a triggerer that
+starts uploads the files left on its disk by triggerers that died.
+
+``[triggerer] watcher_log_max_bytes`` sets a target size for the file, with one rotated file in a ``rotated``
+directory next to it (with remote logging on, each rotated file is uploaded, as its own
+``rotated/trigger.<n>.log`` with a handler that stores files, such as S3, and tried once more if that fails;
+if both fail, the next rotation deletes it, so lines can be lost while the store is down),
+``[triggerer] watcher_log_max_open_files`` caps how many such files are open at once, and
+``[triggerer] watcher_log_to_stdout`` keeps the watcher's lines in the triggerer's output too, for platforms
+that collect it. A rotation waits for the previous rotated file's upload, so while the remote store is slow or
+unreachable the file can grow past ``watcher_log_max_bytes``. Without remote logging, or with a handler that
+keeps no copy of them (Elasticsearch, OpenSearch), only the most recently written of the files gone triggerers
+left is kept for each watcher, so a watcher normally uses at most four times ``watcher_log_max_bytes`` of one
+disk. None are kept for a trigger that no longer exists, also after its watcher left a running triggerer. A
+full or read-only log disk doesn't stop the triggerer: the lines a trigger's log file can't take go to the
+triggerer's output, with a warning at most once a minute per trigger.
+
 Avoid infinite scheduling
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -504,6 +545,39 @@ This leads to the Dag being triggered indefinitely every time the trigger mechan
 
 When creating custom triggers, be cautious about using conditions that remain permanently true once met.
 This can unintentionally result in infinite Dag executions and overwhelm your system.
+
+Consuming Airflow event telemetry from Kafka
+--------------------------------------------
+
+The Apache Kafka provider ships a ``KafkaEventProducerPlugin`` that publishes a message to a Kafka topic
+for every Dag run and task instance state-change event. See the
+:doc:`plugin documentation <apache-airflow-providers-apache-kafka:configurations-ref>` for how a
+**Deployment Manager** enables and configures it.
+
+The plugin is aimed at operators and platform teams who want to observe or react to what an Airflow
+deployment is doing without polling its metadata database. It emits **internal Airflow telemetry** —
+the schema and contents of the published messages are produced by Airflow itself. As a Dag author or
+generally an **Operations User** you cannot change what telemetry is published to the topic, you can
+only **consume** it.
+
+It is packaged as a plugin, rather than as an operator or hook you would use inside a Dag, precisely
+because it is deployment-level telemetry. It hooks into Airflow's listener API to emit events for
+every Dag run and task instance in the deployment, so a Deployment Manager enables and configures it
+once (see the plugin documentation above), and it is not something individual **Operations Users**
+turn on or customize per Dag.
+
+Because these events land on an ordinary Kafka topic, you can consume them with the same tools you would
+use for any other Kafka stream:
+
+* An ``AssetWatcher`` backed by the
+  :doc:`Kafka message-queue trigger <apache-airflow-providers-apache-kafka:message-queues/index>`, to
+  schedule a Dag when a matching event is published (see :doc:`asset-scheduling` for the ``AssetWatcher``
+  pattern).
+* The :doc:`AwaitMessageSensor <apache-airflow-providers-apache-kafka:sensors>`, to defer a task until a
+  matching event arrives on the topic.
+* The :doc:`ConsumeFromTopicOperator <apache-airflow-providers-apache-kafka:operators/index>` or the
+  :class:`~airflow.providers.apache.kafka.hooks.consume.KafkaConsumerHook`, to read events directly from
+  within a task.
 
 Use cases for event-driven Dags
 -------------------------------

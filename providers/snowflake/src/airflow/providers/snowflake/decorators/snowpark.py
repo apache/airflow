@@ -45,6 +45,11 @@ class _SnowparkDecoratedOperator(DecoratedOperator, SnowparkOperator):
         connection's extra JSON)
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -55,6 +60,8 @@ class _SnowparkDecoratedOperator(DecoratedOperator, SnowparkOperator):
     :param multiple_outputs: If set to True, the decorated function's return value will be unrolled to
         multiple XCom values. Dict will unroll to XCom values with its keys as XCom keys. Defaults to False.
     """
+
+    template_fields: Sequence[str] = (*DecoratedOperator.template_fields, "snowflake_conn_id")
 
     custom_operator_name = "@task.snowpark"
 

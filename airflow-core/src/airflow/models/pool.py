@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 
 from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, func, select
 from sqlalchemy.orm import Mapped, mapped_column
@@ -29,7 +29,7 @@ from airflow.exceptions import AirflowException, PoolNotFound
 from airflow.models.base import Base
 from airflow.ti_deps.dependencies_states import EXECUTION_STATES
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import with_row_locks
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
@@ -122,6 +122,10 @@ class Pool(Base):
         return Pool.get_pool(Pool.DEFAULT_POOL_NAME, session=session)
 
     @staticmethod
+    def get_default_team_pool_name(team_name: str) -> str:
+        return f"default_pool_{team_name}"
+
+    @staticmethod
     @provide_session
     def create_or_update_pool(
         name: str,
@@ -181,6 +185,7 @@ class Pool(Base):
     def slots_stats(
         *,
         lock_rows: bool = False,
+        pool_names: Sequence[str] | None = None,
         session: Session = NEW_SESSION,
     ) -> dict[str, PoolStats]:
         """
@@ -191,6 +196,7 @@ class Pool(Base):
         OperationalError.
 
         :param lock_rows: Should we attempt to obtain a row-level lock on all the Pool rows returns
+        :param pool_names: Pool names to include. If ``None``, include all pools.
         :param session: SQLAlchemy ORM Session
         """
         from airflow.models.taskinstance import TaskInstance  # Avoid circular import
@@ -198,14 +204,17 @@ class Pool(Base):
         pools: dict[str, PoolStats] = {}
         pool_includes_deferred: dict[str, bool] = {}
 
-        # The below type annotation is acceptable on SQLA2.1, but not on 2.0
-        query: Select[str, int, bool] = select(Pool.pool, Pool.slots, Pool.include_deferred)  # type: ignore[type-arg]
+        query = select(Pool.pool, Pool.slots, Pool.include_deferred)
+        if pool_names is not None:
+            query = query.where(Pool.pool.in_(pool_names))
 
         if lock_rows:
             query = with_row_locks(query, session=session, nowait=True)
 
         pool_rows = session.execute(query)
         for pool_name, total_slots_in, include_deferred in pool_rows:
+            if pool_name is None:
+                continue
             total_slots = float("inf") if total_slots_in == -1 else total_slots_in
             pools[pool_name] = PoolStats(
                 total=total_slots, running=0, queued=0, open=0, deferred=0, scheduled=0
@@ -216,11 +225,28 @@ class Pool(Base):
             TaskInstanceState.DEFERRED,
             TaskInstanceState.SCHEDULED,
         }
-        state_count_by_pool = session.execute(
-            select(TaskInstance.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
-            .filter(TaskInstance.state.in_(allowed_execution_states))
-            .group_by(TaskInstance.pool, TaskInstance.state)
-        )
+        # MySQL plans the pool-first join more efficiently for unfiltered statistics. On other
+        # databases it adds work to the scheduler critical section without reducing query count.
+        if pool_names is None and get_dialect_name(session) != "mysql":
+            state_count_query = (
+                select(TaskInstance.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
+                .filter(TaskInstance.state.in_(allowed_execution_states))
+                .group_by(TaskInstance.pool, TaskInstance.state)
+            )
+        else:
+            state_count_query = cast(
+                "Select[tuple[str, str | None, int]]",
+                select(Pool.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
+                .join(TaskInstance, TaskInstance.pool == Pool.pool)
+                .filter(TaskInstance.state.in_(allowed_execution_states))
+                .group_by(Pool.pool, TaskInstance.state),
+            )
+            if pool_names is not None:
+                state_count_query = state_count_query.filter(
+                    Pool.pool.in_(pool_names),
+                    TaskInstance.pool.in_(pool_names),
+                )
+        state_count_by_pool = session.execute(state_count_query)
 
         # calculate queued and running metrics
         for pool_name, state, decimal_count in state_count_by_pool:
@@ -363,7 +389,8 @@ class Pool(Base):
         return int(
             session.scalar(
                 select(func.sum(TaskInstance.pool_slots)).where(
-                    TaskInstance.pool == self.pool, TaskInstance.state == TaskInstanceState.DEFERRED
+                    TaskInstance.pool == self.pool,
+                    TaskInstance.state == TaskInstanceState.DEFERRED,
                 )
             )
             or 0
@@ -383,14 +410,8 @@ class Pool(Base):
 
     @staticmethod
     @provide_session
-    def get_team_name(pool_name: str, *, session: Session = NEW_SESSION) -> str | None:
-        stmt = select(Pool.team_name).where(Pool.pool == pool_name)
-        return session.scalar(stmt)
-
-    @staticmethod
-    @provide_session
     def get_name_to_team_name_mapping(
         pool_names: list[str], *, session: Session = NEW_SESSION
     ) -> dict[str, str | None]:
         stmt = select(Pool.pool, Pool.team_name).where(Pool.pool.in_(pool_names))
-        return {pool: team_name for pool, team_name in session.execute(stmt)}
+        return {pool: team_name for pool, team_name in session.execute(stmt) if pool is not None}

@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -35,17 +34,29 @@ Docker Desktop
 - **Disk space**: On macOS, increase your available disk space before starting to work with
   the environment. At least 20 GB of free disk space is recommended. You can also get by with a
   smaller space but make sure to clean up the Docker disk space periodically.
-  See also `Docker for Mac - Space <https://docs.docker.com/docker-for-mac/space>`_ for details
-  on increasing disk space available for Docker on Mac.
+  See the `Docker Desktop disk usage settings
+  <https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced>`_ for details on
+  increasing the disk usage limit on macOS.
 - **Docker problems**: Sometimes it is not obvious that space is an issue when you run into
   a problem with Docker. If you see a weird behaviour, try ``breeze cleanup`` command.
   Also see `pruning <https://docs.docker.com/config/pruning/>`_ instructions from Docker.
 - **Docker context**: Recent versions of Docker Desktop are by default configured to use ``desktop-linux``
-  docker context that uses docker socket created in user home directory. Older versions (and plain docker)
-  uses ``/var/run/docker.sock`` socket and ``default`` context. Breeze will attempt to detect if you have
-  ``desktop-linux`` context configured and will use it if it is available, but you can force the
-  context by adding ``--builder`` flag to the commands that build image or run the container and forward
-  the socket to inside the image.
+  docker context that uses a docker socket created in the user home directory. Older versions (and plain
+  Docker Engine) use ``/var/run/docker.sock`` and the ``default`` context. Lightweight engines such as
+  Colima create a ``colima`` context. Breeze tries to pick a suitable context automatically, but a leftover
+  ``desktop-linux`` context after quitting Docker Desktop can still win even when Colima is the running
+  engine.
+
+  To point Breeze at a specific Docker socket (for example Colima), set ``DOCKER_HOST`` or pass
+  ``--docker-host``::
+
+      export DOCKER_HOST=unix://$HOME/.colima/default/docker.sock
+      # or:
+      breeze --docker-host unix://$HOME/.colima/default/docker.sock shell
+
+  The ``--builder`` flag selects the Buildx builder / docker context name used for
+  ``docker buildx build``. Prefer ``--docker-host`` / ``DOCKER_HOST`` when you only need to choose
+  which engine socket to talk to.
 
 Here is an example configuration with more than 200GB disk space for Docker:
 
@@ -95,10 +106,7 @@ Docker in WSL 2
     `WSL 2 Installation Guide <https://docs.microsoft.com/en-us/windows/wsl/install-win10>`_ for details.
 
 - **Docker Desktop installation** :
-    Install Docker Desktop for Windows. For Windows Home follow the
-    `Docker Windows Home Installation Guide <https://docs.docker.com/docker-for-windows/install-windows-home>`_.
-    For Windows Pro, Enterprise, or Education follow the
-    `Docker Windows Installation Guide <https://docs.docker.com/docker-for-windows/install/>`_.
+    Follow the `Docker Desktop installation guide for Windows <https://docs.docker.com/desktop/setup/install/windows-install/>`_.
 
 - **Docker setting** :
     WSL integration needs to be enabled
@@ -207,9 +215,10 @@ Memory
 
 Minimum 4GB RAM for Docker Engine is required to run the full Breeze environment.
 
-On macOS, 2GB of RAM are available for your Docker containers by default, but more memory is recommended
-(4GB should be comfortable). For details see
-`Docker for Mac - Advanced tab <https://docs.docker.com/v17.12/docker-for-mac/#advanced-tab>`_.
+On macOS, Docker Desktop allocates 50% of the host's memory to its virtual machine by default.
+An allocation of 4 GB is a reasonable starting point for Breeze. If you need more memory,
+increase the memory limit in the
+`Docker Desktop resource settings <https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced>`_.
 
 On Windows WSL 2 expect the Linux Distro and Docker containers to use 7 - 8 GB of RAM.
 
@@ -218,9 +227,10 @@ Disk
 
 Minimum 40GB free disk space is required for your Docker Containers.
 
-On Mac OS This might deteriorate over time so you might need to increase it or run ``breeze cleanup``
-periodically. For details see
-`Docker for Mac - Advanced tab <https://docs.docker.com/v17.12/docker-for-mac/#advanced-tab>`_.
+On macOS, Docker images and containers can take up more disk space over time. Run
+``breeze cleanup`` periodically to reclaim space. If Docker Desktop reaches its disk usage
+limit and your Mac has enough free disk space, see the `Docker Desktop disk usage settings
+<https://docs.docker.com/desktop/settings-and-maintenance/settings/#advanced>`_ to increase the limit.
 
 On WSL2 you might want to increase your Virtual Hard Disk by following:
 `Expanding the size of your WSL 2 Virtual Hard Disk <https://docs.microsoft.com/en-us/windows/wsl/compare-versions#expanding-the-size-of-your-wsl-2-virtual-hard-disk>`_
@@ -249,7 +259,7 @@ If you run into disk space errors, consider pruning your Docker images with the 
 command. You may need to restart the Docker Engine before running this command.
 
 In case of disk space errors on macOS, increase the disk space available for Docker. See
-`Prerequisites <#prerequisites>`_ for details.
+`Disk <#disk>`_ for details.
 
 
 Installation
@@ -269,7 +279,8 @@ Set your working directory to the root of this cloned repository.
 
 The recommended way to make ``breeze`` available is to install a small **shim script** at
 ``~/.local/bin/breeze`` that runs breeze from the ``dev/breeze`` folder of the current git
-worktree via ``uvx``. This avoids a single global install and means each git worktree
+worktree via ``uv run --locked``, with every dependency pinned by the committed
+``dev/breeze/uv.lock``. This avoids a single global install and means each git worktree
 (including ephemeral worktrees used by coding agents) gets its own breeze, tied to that
 worktree's sources. Because the shim is a real file on ``PATH``, subprocesses (pre-commit
 hooks, CI scripts, dev tools) see it just like a ``uv tool``-installed binary. See
@@ -300,10 +311,10 @@ marks it executable. To do it manually, write this file to ``~/.local/bin/breeze
         exit 1
     fi
     exec env AIRFLOW_ROOT_PATH="${repo_root}" SKIP_BREEZE_SELF_UPGRADE_CHECK=1 \
-        uvx --from "${repo_root}/dev/breeze" --quiet breeze "$@"
+        uv run --project "${repo_root}/dev/breeze" --locked --quiet breeze "$@"
 
 Then ``breeze`` invoked from any Airflow checkout uses that checkout's source. The first call in
-a fresh worktree pays a one-time ``uvx`` resolve/install; subsequent calls hit the cache.
+a fresh worktree pays a one-time sync of ``dev/breeze/.venv``; subsequent calls reuse it.
 
 Alternative: legacy global install (``uv tool`` or ``pipx``)
 ------------------------------------------------------------
@@ -387,7 +398,7 @@ that Breeze works on
 
         .. code-block:: bash
 
-            UV_PYTHON=3.10 breeze ...
+            UV_PYTHON=3.11 breeze ...
 
       or set it permanently in your shell rc. ``uvx`` will rebuild its cached environment with
       that interpreter on the next call.
@@ -423,7 +434,7 @@ that Breeze works on
 
     .. note:: creating virtual env for ``apache-airflow-breeze`` with a specific python version
 
-        For the recommended uvx setup, ``UV_PYTHON=3.10.16 breeze ...`` selects the Python version
+        For the recommended uvx setup, ``UV_PYTHON=3.11.16 breeze ...`` selects the Python version
         for the cached environment.
 
         For a legacy global install, ``uv tool install`` or ``pipx install`` use the default system
@@ -432,13 +443,13 @@ that Breeze works on
 
         .. code-block:: bash
 
-            uv tool install  --python 3.10.16 ./dev/breeze --force
+            uv tool install  --python 3.11.16 ./dev/breeze --force
 
         or
 
         .. code-block:: bash
 
-            pipx install -e ./dev/breeze --python /Users/airflow/.pyenv/versions/3.10.16/bin/python --force
+            pipx install -e ./dev/breeze --python /Users/airflow/.pyenv/versions/3.11.16/bin/python --force
 
 
 Running Breeze for the first time
@@ -539,6 +550,18 @@ with the users about information/errors/warnings/successes via colour-coded mess
 it off by passing ``--no-colour`` to config in which case the messages to the user printed by Breeze
 will be printed using different schemes (italic/bold/underline) to indicate different kind of messages
 rather than colours.
+
+You can also switch off the separate Docker Compose project that Breeze uses for each git worktree with
+``--no-worktree-isolation`` (see `Stopping the environment <03_developer_tasks.rst#stopping-the-environment>`_).
+The setting applies to every worktree of the checkout.
+
+Breeze stops when it detects Podman instead of Docker. You can switch on experimental Podman support
+with ``--podman``. Breeze then skips the Docker version check, but still runs all its commands through
+the ``docker`` CLI, so Podman must provide it (for example with the ``podman-docker`` package), and
+Docker Compose v2 must be available. Not every Breeze command works with Podman yet - for example
+building the images may fail, because the Dockerfiles need BuildKit. See
+`#54894 <https://github.com/apache/airflow/issues/54894>`_ for progress.
+The setting applies to every worktree of the checkout.
 
 These are all available flags of ``setup config`` command:
 

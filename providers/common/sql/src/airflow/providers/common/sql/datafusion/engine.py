@@ -16,10 +16,15 @@
 # under the License.
 from __future__ import annotations
 
+import os
+import warnings
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
+from urllib.parse import parse_qsl, urlsplit
 
 from datafusion import SessionContext
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import BaseHook, Connection
 from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.exceptions import (
@@ -27,7 +32,10 @@ from airflow.providers.common.sql.datafusion.exceptions import (
     QueryExecutionException,
 )
 from airflow.providers.common.sql.datafusion.format_handlers import get_format_handler
-from airflow.providers.common.sql.datafusion.object_storage_provider import get_object_storage_provider
+from airflow.providers.common.sql.datafusion.object_storage_provider import (
+    EMBEDDED_PROVIDERS,
+    get_object_storage_provider,
+)
 from airflow.utils.log.logging_mixin import LoggingMixin
 
 
@@ -36,7 +44,6 @@ class DataFusionEngine(LoggingMixin):
 
     def __init__(self):
         super().__init__()
-        # TODO: session context has additional parameters via SessionConfig see what's possible we can use Possible via DataFusionHook ?
         self.df_ctx = SessionContext()
         self.registered_tables: dict[str, str] = {}
 
@@ -50,20 +57,29 @@ class DataFusionEngine(LoggingMixin):
         if not isinstance(datasource_config, DataSourceConfig):
             raise ValueError("datasource_config must be of type DataSourceConfig")
 
+        if not datasource_config.is_table_provider and datasource_config.storage_type is None:
+            raise ValueError(
+                f"DataSourceConfig for table {datasource_config.table_name!r} has no uri or format; "
+                "DataFusionEngine only registers object-store or catalog-managed sources."
+            )
+
         if not datasource_config.is_table_provider:
             if datasource_config.storage_type == StorageType.LOCAL:
                 connection_config = None
             else:
-                connection_config = self._get_connection_config(datasource_config.conn_id)
+                connection_config = self._get_connection_config(
+                    datasource_config.conn_id, datasource_config.storage_type
+                )
 
-            self._register_object_store(datasource_config, connection_config)
+            canonical_uri = self._register_object_store(datasource_config, connection_config)
+            datasource_config = replace(datasource_config, uri=canonical_uri)
 
         self._register_data_source_format(datasource_config)
 
     def _register_object_store(
         self, datasource_config: DataSourceConfig, connection_config: ConnectionConfig | None
-    ):
-        """Register object stores."""
+    ) -> str:
+        """Register the object store and return the canonical URI to register the table under."""
         if TYPE_CHECKING:
             assert datasource_config.storage_type is not None
 
@@ -72,9 +88,14 @@ class DataFusionEngine(LoggingMixin):
             object_store = storage_provider.create_object_store(
                 datasource_config.uri, connection_config=connection_config
             )
+            canonical_uri = storage_provider.normalize_uri(datasource_config.uri)
             schema = storage_provider.get_scheme()
-            self.session_context.register_object_store(schema=schema, store=object_store)
-            self.log.info("Registered object store for schema: %s", schema)
+            # abfs(s) folds account+container into one host token, so the container-name host
+            # DataFusion defaults to when host is omitted would miss the registered store.
+            host = urlsplit(canonical_uri).netloc
+            self.session_context.register_object_store(schema=schema, store=object_store, host=host)
+            self.log.info("Registered object store for schema: %s host: %s", schema, host)
+            return canonical_uri
         except Exception as e:
             raise ObjectStoreCreationException(
                 f"Error while creating object store for {datasource_config.storage_type}: {e}"
@@ -121,10 +142,12 @@ class DataFusionEngine(LoggingMixin):
         except Exception as e:
             raise QueryExecutionException(f"Error while executing query: {e}")
 
-    def _get_connection_config(self, conn_id: str) -> ConnectionConfig:
+    def _get_connection_config(self, conn_id: str, storage_type: StorageType | None) -> ConnectionConfig:
+        """Build a ConnectionConfig, resolving credentials only for storage types implemented here."""
+        if storage_type not in EMBEDDED_PROVIDERS:
+            return ConnectionConfig(conn_id=conn_id)
 
         airflow_conn = BaseHook.get_connection(conn_id)
-
         credentials, extra_config = self._get_credentials(airflow_conn)
 
         return ConnectionConfig(
@@ -134,40 +157,78 @@ class DataFusionEngine(LoggingMixin):
         )
 
     def _get_credentials(self, conn: Connection) -> tuple[dict[str, Any], dict[str, Any]]:
+        credentials: dict[str, Any] = {}
+        extra_config: dict[str, Any] = {}
 
-        credentials = {}
-        extra_config = {}
-
-        def _fetch_extra_configs(keys: list[str]) -> dict[str, Any]:
-            conf = {}
-            extra_dejson = conn.extra_dejson
-            for key in keys:
-                if key in extra_dejson:
-                    conf[key] = conn.extra_dejson[key]
-            return conf
+        def _get_wasb_extra_field(extra_dejson: dict[str, Any], field_name: str) -> Any:
+            # Older Airflow connection UIs wrote custom extra fields as
+            # extra__wasb__<field_name> instead of the bare key; WasbHook still reads that
+            # legacy spelling as a fallback, so this must too.
+            return extra_dejson.get(field_name, extra_dejson.get(f"extra__wasb__{field_name}"))
 
         match conn.conn_type:
-            case "aws":
-                try:
-                    from airflow.providers.amazon.aws.hooks.base_aws import AwsGenericHook
-                except ImportError:
-                    from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
-
-                    raise AirflowOptionalProviderFeatureException(
-                        "Failed to import AwsGenericHook. To use the S3 storage functionality, please install the "
-                        "apache-airflow-providers-amazon package."
+            case "wasb":
+                extra_dejson = conn.extra_dejson
+                for unsupported_field in (
+                    "connection_string",
+                    "managed_identity_client_id",
+                    "workload_identity_tenant_id",
+                ):
+                    if _get_wasb_extra_field(extra_dejson, unsupported_field):
+                        raise ValueError(
+                            f"Connection field {unsupported_field!r} is not supported for DataFusion "
+                            "Azure Blob Storage access; only tenant_id+login+password (service "
+                            "principal), sas_token, shared_access_key/account_key/password, or ambient "
+                            "credentials (AZURE_* environment variables, managed identity, workload "
+                            "identity, or az login) are used."
+                        )
+                credentials = {"account": self._resolve_wasb_account(conn.host, conn.login)}
+                credential_tier: str | None = None
+                if tenant_id := _get_wasb_extra_field(extra_dejson, "tenant_id"):
+                    if not conn.login or not conn.password:
+                        # Falling through here would silently switch identity (ambient auth, or
+                        # the client secret sent as a shared key) instead of failing clearly.
+                        missing = "login (client_id)" if not conn.login else "password (client_secret)"
+                        raise ValueError(
+                            f"Connection extra 'tenant_id' is set for DataFusion Azure Blob Storage "
+                            f"service-principal auth, but {missing} is not."
+                        )
+                    credentials.update(
+                        {"client_id": conn.login, "client_secret": conn.password, "tenant_id": tenant_id}
                     )
-                aws_hook: AwsGenericHook = AwsGenericHook(aws_conn_id=conn.conn_id, client_type="s3")
-                creds = aws_hook.get_credentials()
-                credentials.update(
-                    {
-                        "access_key_id": conn.login or creds.access_key,
-                        "secret_access_key": conn.password or creds.secret_key,
-                        "session_token": creds.token if creds.token else None,
-                    }
-                )
+                    if not conn.host:
+                        # login holds the client_id here, so it cannot name the storage account.
+                        credentials["account"] = None
+                    credential_tier = "client_secret"
+                elif shared_access_key := _get_wasb_extra_field(extra_dejson, "shared_access_key"):
+                    # Checked ahead of sas_token to match WasbHook.get_conn's precedence.
+                    credentials["access_key"] = shared_access_key
+                    credential_tier = "access_key"
+                elif sas_token := _get_wasb_extra_field(extra_dejson, "sas_token"):
+                    if sas_token.startswith("http"):
+                        raise ValueError(
+                            "A URL-form `sas_token` is not supported for DataFusion Azure Blob Storage "
+                            "access; provide the SAS token as a query string instead."
+                        )
+                    credentials["sas_query_pairs"] = parse_qsl(sas_token.lstrip("?"))
+                    credential_tier = "sas"
+                else:
+                    access_key = conn.password or _get_wasb_extra_field(extra_dejson, "account_key")
+                    if access_key:
+                        credentials["access_key"] = access_key
+                        credential_tier = "access_key"
+
+                if credential_tier is not None:
+                    conflicting_env_vars = self._find_conflicting_azure_env_vars(credential_tier)
+                    if conflicting_env_vars:
+                        raise ValueError(
+                            f"Worker environment variable(s) {', '.join(conflicting_env_vars)} would "
+                            "silently take precedence over this connection's explicit credential in "
+                            "DataFusion's Azure Blob Storage binding. Unset them on the worker, or "
+                            "remove the explicit credential from this connection to rely on the "
+                            "environment instead."
+                        )
                 credentials = self._remove_none_values(credentials)
-                extra_config = _fetch_extra_configs(["region", "endpoint"])
 
             case _:
                 raise ValueError(f"Unknown connection type {conn.conn_type}")
@@ -178,7 +239,147 @@ class DataFusionEngine(LoggingMixin):
         """Filter out None values from the dictionary."""
         return {k: v for k, v in params.items() if v is not None}
 
-    def get_schema(self, table_name: str):
-        """Get the schema of a table."""
-        schema = str(self.session_context.table(table_name).schema())
-        return schema
+    _AZURE_PUBLIC_SUFFIX = ".blob.core.windows.net"
+
+    # object_store's build() precedence, high to low: bearer token > access key > workload
+    # identity (client_id+tenant_id+federated_token_file) > client secret
+    # (client_id+client_secret+tenant_id) > SAS. Used by _find_conflicting_azure_env_vars.
+    _AZURE_ENV_BEARER_VARS = ("AZURE_STORAGE_TOKEN",)
+    _AZURE_ENV_ACCESS_KEY_VARS = (
+        "AZURE_STORAGE_ACCOUNT_KEY",
+        "AZURE_STORAGE_ACCESS_KEY",
+        "AZURE_STORAGE_MASTER_KEY",
+    )
+    _AZURE_ENV_CLIENT_ID_VARS = ("AZURE_STORAGE_CLIENT_ID", "AZURE_CLIENT_ID")
+    _AZURE_ENV_CLIENT_SECRET_VARS = ("AZURE_STORAGE_CLIENT_SECRET", "AZURE_CLIENT_SECRET")
+    _AZURE_ENV_TENANT_ID_VARS = (
+        "AZURE_STORAGE_TENANT_ID",
+        "AZURE_STORAGE_AUTHORITY_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_AUTHORITY_ID",
+    )
+    _AZURE_ENV_FEDERATED_TOKEN_FILE_VAR = "AZURE_FEDERATED_TOKEN_FILE"
+
+    @classmethod
+    def _find_conflicting_azure_env_vars(cls, credential_tier: str) -> list[str]:
+        """
+        Return worker env vars that would silently outrank the connection's own credential.
+
+        The binding always calls `from_env()` with no way to skip it, so this can only be
+        caught here, not avoided. The connection's fields overwrite the same fields from
+        `from_env()`, so only a tier above the connection's own, or an unoccupied tier
+        (workload identity or client secret, for SAS) with *all* its fields present, can
+        actually take over.
+        """
+
+        def env_set(*var_groups: tuple[str, ...]) -> list[str]:
+            return [var for group in var_groups for var in group if os.environ.get(var)]
+
+        conflicting = env_set(cls._AZURE_ENV_BEARER_VARS)
+        if credential_tier == "access_key":
+            return conflicting
+        conflicting += env_set(cls._AZURE_ENV_ACCESS_KEY_VARS)
+        if credential_tier == "client_secret":
+            # client_id and tenant_id are already the connection's own; only the federated
+            # token file is left for env to complete the workload-identity triple with.
+            if os.environ.get(cls._AZURE_ENV_FEDERATED_TOKEN_FILE_VAR):
+                conflicting.append(cls._AZURE_ENV_FEDERATED_TOKEN_FILE_VAR)
+            return conflicting
+        # SAS occupies none of these fields, so each whole triple must come from env.
+        if (
+            any(os.environ.get(var) for var in cls._AZURE_ENV_CLIENT_ID_VARS)
+            and any(os.environ.get(var) for var in cls._AZURE_ENV_TENANT_ID_VARS)
+            and os.environ.get(cls._AZURE_ENV_FEDERATED_TOKEN_FILE_VAR)
+        ):
+            conflicting += env_set(cls._AZURE_ENV_CLIENT_ID_VARS, cls._AZURE_ENV_TENANT_ID_VARS)
+            conflicting.append(cls._AZURE_ENV_FEDERATED_TOKEN_FILE_VAR)
+        if (
+            any(os.environ.get(var) for var in cls._AZURE_ENV_CLIENT_ID_VARS)
+            and any(os.environ.get(var) for var in cls._AZURE_ENV_CLIENT_SECRET_VARS)
+            and any(os.environ.get(var) for var in cls._AZURE_ENV_TENANT_ID_VARS)
+        ):
+            conflicting += env_set(
+                cls._AZURE_ENV_CLIENT_ID_VARS,
+                cls._AZURE_ENV_CLIENT_SECRET_VARS,
+                cls._AZURE_ENV_TENANT_ID_VARS,
+            )
+        return list(dict.fromkeys(conflicting))
+
+    @classmethod
+    def _resolve_wasb_account(cls, host: str | None, login: str | None) -> str | None:
+        """
+        Return the storage account name the way WasbHook resolves it.
+
+        From ``host`` (its netloc's first label) when set, falling back to ``login`` only when
+        ``host`` is empty -- login holds the service-principal client_id otherwise, not the
+        account name (the caller drops the login-derived account for service principals).
+        Returns ``None`` when neither is set, so the binding falls back to
+        ``AZURE_STORAGE_ACCOUNT_NAME`` rather than the literal string ``"None"``. Reimplemented
+        locally instead of importing
+        ``airflow.providers.microsoft.azure.utils.parse_blob_account_url``, to avoid pulling in
+        the microsoft-azure provider's Azure SDK dependency for one stdlib string operation.
+
+        Only the public ``*.blob.core.windows.net`` cloud is supported, unless
+        ``AZURE_STORAGE_ENDPOINT``/``AZURE_ENDPOINT`` is set for a real sovereign-cloud hostname
+        (DataFusion's binding otherwise has no endpoint override). A ``host:port`` netloc (the
+        Azurite emulator's shape) is never a real hostname, so it always raises instead --
+        checked before the dotless-host fallback below, which would otherwise mask it.
+        """
+        if not host and not login:
+            return None
+        netloc = urlsplit(host if host else f"https://{login}.blob.core.windows.net/").netloc
+        if not netloc:
+            # No scheme was given (e.g. a bare DNS name); urlsplit put it all in the path instead.
+            netloc = urlsplit(f"https://{host}").netloc
+        if host and ":" in netloc:
+            raise ValueError(
+                f"Connection host {host!r} looks like an emulator address (host:port), which "
+                "DataFusion's Azure Blob Storage binding cannot resolve an account name from -- "
+                "even with AZURE_STORAGE_ENDPOINT set. Put the account name in `login` with "
+                "`host` empty instead, alongside AZURE_STORAGE_ENDPOINT and AZURE_ALLOW_HTTP=true."
+            )
+        if "." not in netloc:
+            if not login:
+                raise ValueError(
+                    f"Connection host {host!r} is not a full URL or DNS name, and no `login` was "
+                    "given to resolve it as an Active Directory ID instead."
+                )
+            # Only an Active Directory ID was given, not a full URL or DNS name.
+            netloc = f"{login}.blob.core.windows.net"
+        if not netloc.endswith(cls._AZURE_PUBLIC_SUFFIX) and not (
+            os.environ.get("AZURE_STORAGE_ENDPOINT") or os.environ.get("AZURE_ENDPOINT")
+        ):
+            raise ValueError(
+                f"Connection host {host!r} does not resolve to the public {cls._AZURE_PUBLIC_SUFFIX} "
+                "cloud, which is the only one DataFusion's Azure Blob Storage binding can target (it "
+                "has no endpoint override). A sovereign cloud is supported once the "
+                "AZURE_STORAGE_ENDPOINT environment variable is set."
+            )
+        # Azure storage account names are capped at 24 characters.
+        return netloc.split(".", 1)[0][:24]
+
+    def get_table_schema(self, table_name: str) -> list[dict[str, str]]:
+        """
+        Return column names and types for a table from its Arrow schema.
+
+        :param table_name: Name of the table registered in the session context.
+        :return: List of dicts with ``name`` and ``type`` keys, the same shape as
+            ``DbApiHook.get_table_schema()``.
+        """
+        table = self.session_context.table(table_name)
+        return [{"name": f.name, "type": str(f.type)} for f in table.schema()]
+
+    def get_schema(self, table_name: str) -> str:
+        """
+        Return the Arrow schema of a table as a string.
+
+        Deprecated: use :meth:`get_table_schema`, which returns structured column metadata.
+
+        :param table_name: Name of the table registered in the session context.
+        """
+        warnings.warn(
+            "DataFusionEngine.get_schema() is deprecated. Use DataFusionEngine.get_table_schema() instead.",
+            AirflowProviderDeprecationWarning,
+            stacklevel=2,
+        )
+        return str(self.session_context.table(table_name).schema())

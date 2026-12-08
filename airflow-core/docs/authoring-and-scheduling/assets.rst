@@ -31,7 +31,7 @@ What is an "Asset"?
 
 An Airflow asset is a logical grouping of data. Upstream producer tasks can update assets, and asset updates contribute to scheduling downstream consumer Dags.
 
-`Uniform Resource Identifier (URI) <https://en.wikipedia.org/wiki/Uniform_Resource_Identifier>`_ define assets:
+`Uniform Resource Identifiers (URI) <https://en.wikipedia.org/wiki/Uniform_Resource_Identifier>`_ define assets:
 
 .. code-block:: python
 
@@ -56,7 +56,7 @@ Technically, the URI must conform to the valid character set in RFC 3986, which 
 
 The URI is also case sensitive, so ``s3://example/asset`` and ``s3://Example/asset`` are considered different. Note that the *host* part of the URI is also case sensitive, which differs from RFC 3986.
 
-For pre-defined schemes (e.g., ``file``, ``postgres``, and ``s3``), you must provide a meaning URI. If you can't provide one, use another scheme altogether that don't have the semantic restrictions. Airflow will never require a semantic for user-defined URI schemes  (with a prefix x-), so that can be a good alternative. If you have a URI that can only be obtained later (e.g., during task execution), consider using ``AssetAlias`` instead and update the URI later.
+For pre-defined schemes (e.g., ``file``, ``postgres``, and ``s3``), you must provide a meaningful URI. If you can't provide one, use another scheme altogether that doesn't have the semantic restrictions. Airflow will never require a semantic for user-defined URI schemes  (with a prefix x-), so that can be a good alternative. If you have a URI that can only be obtained later (e.g., during task execution), consider using ``AssetAlias`` instead and update the URI later.
 
 .. code-block:: python
 
@@ -65,7 +65,7 @@ For pre-defined schemes (e.g., ``file``, ``postgres``, and ``s3``), you must pro
 
 Do not use the ``airflow`` scheme, which is reserved for Airflow's internals.
 
-Airflow always prefers using lower cases in schemes, and case sensitivity is needed in the host part of the URI to correctly distinguish between resources.
+Airflow always prefers using lowercase in schemes, and case sensitivity is needed in the host part of the URI to correctly distinguish between resources.
 
 .. code-block:: python
 
@@ -103,9 +103,9 @@ If needed, you can include an additional dictionary in an asset using the ``extr
     )
 
 This allows you to provide custom metadata about the asset, such as ownership information or the purpose of the file. The ``extra`` field does **NOT** affect the identity of an asset.
-Thus, maintaining the uniqueness of the ``extra`` value is the user responsibility. It suggested to have only one single set of ``extra`` value per asset.
+Thus, maintaining the uniqueness of the ``extra`` value is the user's responsibility. It is suggested to have only one single set of ``extra`` value per asset.
 
-For example, in the following snippet, only one of the ``extra`` dictionaries will ultimately be stored, but it does guaranteed which one will be stored.
+For example, in the following snippet, only one of the ``extra`` dictionaries will ultimately be stored, but it is not guaranteed which one will be stored.
 
 .. code-block:: python
 
@@ -234,7 +234,7 @@ Fetching information from previously emitted asset events
 
 .. versionadded:: 2.10.0
 
-Events of an asset defined in a task's ``outlets``, as described in the previous section, can be read by a task that declares the same asset in its ``inlets``. A asset event entry contains ``extra`` (see previous section for details), ``timestamp`` indicating when the event was emitted from a task, and ``source_task_instance`` linking the event back to its source.
+Events of an asset defined in a task's ``outlets``, as described in the previous section, can be read by a task that declares the same asset in its ``inlets``. An asset event entry contains ``extra`` (see previous section for details), ``timestamp`` indicating when the event was emitted from a task, and ``source_task_instance`` linking the event back to its source.
 
 Inlet asset events can be read with the ``inlet_events`` accessor in the execution context. Continuing from the ``write_to_s3`` asset in the previous section:
 
@@ -269,7 +269,12 @@ You can also filter events by their ``extra`` key-value pairs:
         for event in events:
             print(event.extra)
 
-The ``.extra(key, value)`` method can be chained multiple times; all conditions are combined with AND logic. Other chaining methods include ``.after(timestamp)``, ``.before(timestamp)``, ``.ascending()``, and ``.limit(n)``.
+The ``.extra(key, value)`` method can be chained multiple times; all conditions
+are combined with AND logic. Other chaining methods include
+``.after(timestamp)``, ``.before(timestamp)``, ``.ascending()``, and
+``.limit(n)``. The timestamp passed to ``.after()`` and ``.before()`` can be an
+ISO 8601 string, or a :class:`~datetime.datetime` object. It must include
+timezone information in either case.
 
 The REST API also supports filtering asset events by extra key-value pairs using the ``extra`` query parameter (repeat for multiple conditions):
 
@@ -282,7 +287,7 @@ Each ``extra`` value uses ``key=value`` format. Multiple entries are combined wi
 Dependency between ``@asset``, ``@task``, and classic operators
 ---------------------------------------------------------------
 
-Since an ``@asset`` is simply a wrapper around a Dag with a task and an asset, it is quite easy to read and ``@asset`` in a ``@task`` or a classic operator. For example, the above ``post_process_s3_file`` can also be written as a task (inside a Dag, omitted here for brevity):
+Since an ``@asset`` is simply a wrapper around a Dag with a task and an asset, it is quite easy to read from an ``@asset`` in a ``@task`` or a classic operator. For example, the above ``post_process_s3_file`` can also be written as a task (inside a Dag, omitted here for brevity):
 
 .. code-block:: python
 
@@ -533,12 +538,14 @@ depend on whether the producer and consumer have a team association:
 When Multi-Team mode is disabled, ``access_control`` is ignored and all asset events are delivered to all
 consuming Dags, preserving backward compatibility.
 
+.. _asset-partitions:
+
 Asset partitions
 ----------------
 
 .. versionadded:: 3.2.0
 
-Asset events can include a ``partition_key`` to make it _partitioned__. This lets you model
+Asset events can include a ``partition_key`` to make it *partitioned*. This lets you model
 the same asset at partition granularity (for example, ``2026-03-10T09:00:00`` for an
 hourly partition).
 
@@ -691,7 +698,7 @@ the downstream Dag will not be triggered for that partition.
 
 The same applies when a mapper cannot transform a key. For example, if an
 upstream event has ``partition_key="random-text"`` and the downstream mapping
-uses ``DailyMapper`` (which expects a timestamp-like key), no downstream
+uses ``StartOfDayMapper`` (which expects a timestamp-like key), no downstream
 partition match can be produced, so the downstream Dag is not triggered for
 that key.
 
@@ -723,6 +730,60 @@ including ``partition_key`` in the request body):
         "partition_key": "us|2026-03-10T09:00:00"
       }'
 
+.. _monitor-pending-asset-partitions:
+
+Monitoring pending partitioned Dag runs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When required asset inputs are incomplete, Airflow tracks a pending partitioned Dag
+run before creating the Dag run itself. To warn when this wait exceeds your expectations,
+set :ref:`[scheduler] pending_partitioned_dag_run_timeout <config:scheduler__pending_partitioned_dag_run_timeout>`.
+The value is a JSON object mapping exact consumer Dag IDs to positive, finite numbers
+of seconds. Keys identify the consuming Dags, not asset names or URIs. The default,
+``{}``, disables monitoring. For example, in ``airflow.cfg``:
+
+.. code-block:: ini
+
+    [scheduler]
+    pending_partitioned_dag_run_timeout = {"clean_and_combine_player_stats": 7200}
+
+Use the same setting on every scheduler. For each configured, active partitioned Dag,
+the scheduler adds a warning when its oldest pending partitioned Dag run is strictly
+older than the configured threshold. It reports how many partitioned Dag runs are
+pending and when the oldest became pending. Several pending runs can share a partition key.
+
+The warning reports the length of the wait, not its cause. Check both the Dag's asset
+inputs and the scheduler's pending partition backlog: older pending runs from other
+Dags can occupy the scheduler's evaluation window and delay an otherwise ready partition.
+
+To view **Pending partitioned Dag runs** in the UI, open **Dags → the affected Dag → Overview**
+and click the warning icon before the breadcrumb. This works before any Dag run exists;
+the warning is not shown on Dag list rows or cards. It is also available through
+``GET /api/v2/dagWarnings`` with ``warning_type=asset partition pending`` in the
+:doc:`REST API </stable-rest-api-ref>`.
+
+Age is measured from when the pending partitioned Dag run was first recorded. Choose a
+threshold that allows for expected upstream delays and rollup windows. Paused, draining,
+and stale Dags are excluded. Time spent paused is still included in the age, so a resumed
+Dag can warn on its first check.
+
+Each scheduler checks up to 100 Dag IDs every 60 seconds, rotating through configured
+Dags and Dags with an existing warning. Updates are eventually consistent: with more
+than 100 Dags, a full pass takes multiple checks. The warning clears on the next check
+of that Dag when no pending partitioned Dag runs exceed the threshold, the Dag becomes ineligible,
+or its policy is removed.
+
+Invalid configuration errors identify the offending entry. Each scheduler also checks
+up to 100 previously unchecked configured Dag IDs per poll and logs IDs that do not
+match a registered Dag. Check for typos, or whether the Dag has been parsed yet.
+These diagnostics do not stop monitoring valid Dags. An ID is checked again after
+it is removed from the policy and re-added, or when the scheduler restarts.
+
+This advisory warning does not send notifications or recover inputs automatically.
+It only monitors existing pending partitioned Dag runs. When none exists, it cannot
+detect stale assets, missed expected runs, or progress already removed after a Dag
+definition change. Use separate freshness or expected-cadence monitoring for these cases.
+
 Rollup mappers
 ~~~~~~~~~~~~~~
 
@@ -742,16 +803,23 @@ The shipped windows are :class:`~airflow.sdk.HourWindow` (sixty minutes per hour
 :class:`~airflow.sdk.DayWindow` (twenty-four hours per day),
 :class:`~airflow.sdk.WeekWindow` (seven days per week),
 :class:`~airflow.sdk.MonthWindow`, :class:`~airflow.sdk.QuarterWindow`, and
-:class:`~airflow.sdk.YearWindow`. Pair each window with an upstream mapper that
-decodes to the same temporal grain — for example
-:class:`~airflow.sdk.StartOfHourMapper` with :class:`~airflow.sdk.DayWindow`.
+:class:`~airflow.sdk.YearWindow`. Pair each window with the upstream mapper of the
+same downstream period — :class:`~airflow.sdk.StartOfHourMapper` with
+:class:`~airflow.sdk.HourWindow`, :class:`~airflow.sdk.StartOfDayMapper` with
+:class:`~airflow.sdk.DayWindow`, :class:`~airflow.sdk.StartOfMonthMapper` with
+:class:`~airflow.sdk.MonthWindow`, and so on. The upstream mapper decides which
+downstream run each upstream event joins; the window lists the upstream keys that
+run needs.
 
 Each upstream asset event carries a fine-grained partition key such as
-``2026-03-10T09:00:00`` (second precision). :class:`~airflow.sdk.StartOfHourMapper`
-normalizes that key to the hour boundary ``2026-03-10T09``, which is the format
-it encodes each expected member in — the same
-strings the scheduler matches against the twenty-four required members of
-:class:`~airflow.sdk.DayWindow`.
+``2026-03-10T09:00:00`` (second precision). :class:`~airflow.sdk.StartOfDayMapper`
+normalizes that key to the day ``2026-03-10``, which becomes the downstream partition
+key, so every hourly event of that day joins the same pending Dag run.
+:class:`~airflow.sdk.DayWindow` expands the day into its twenty-four hourly members,
+and the mapper encodes each member back in its ``input_format``
+(``2026-03-10T00:00:00`` through ``2026-03-10T23:00:00``) — the same strings the
+upstream producer emits, which the scheduler matches against the events that have
+arrived.
 
 The following hourly-to-daily example produces a daily summary once all twenty-four
 upstream hourly partitions for a calendar day have arrived:
@@ -765,7 +833,7 @@ upstream hourly partitions for a calendar day have arrived:
         DayWindow,
         PartitionedAssetTimetable,
         RollupMapper,
-        StartOfHourMapper,
+        StartOfDayMapper,
         task,
     )
 
@@ -789,7 +857,7 @@ upstream hourly partitions for a calendar day have arrived:
         schedule=PartitionedAssetTimetable(
             assets=hourly_sales,
             default_partition_mapper=RollupMapper(
-                upstream_mapper=StartOfHourMapper(),
+                upstream_mapper=StartOfDayMapper(),
                 window=DayWindow(),
             ),
         ),
@@ -810,6 +878,12 @@ error is a type mismatch: an identity-decoding mapper's ``expected_decoded_type`
 ``str``, but temporal windows such as :class:`~airflow.sdk.DayWindow` require
 ``datetime``; ``RollupMapper`` detects the mismatch at construction time and
 raises before the Dag is scheduled.
+
+The check compares only decoded types, so it does not catch a temporal mapper of the
+wrong period. ``RollupMapper(upstream_mapper=StartOfHourMapper(), window=DayWindow())``
+parses without error, but each hourly event becomes its own pending run keyed by the
+hour (e.g. ``2026-03-10T09``), and with the default wait policy none of them ever
+collects twenty-four hours.
 
 ``DayWindow`` always enumerates twenty-four hourly steps. With an upstream mapper
 configured for a local timezone that observes daylight-saving time, the spring-forward
@@ -1136,10 +1210,18 @@ which period the window enumerates relative to its anchor.
         ),
     )
 
-Direction applies to rollup windows too — ``RollupMapper`` uses the same window
-classes, so ``DayWindow(direction=Window.Direction.BACKWARD)`` holds a downstream
-run until the twenty-four hours *preceding* midnight of the downstream key have
-all arrived.
+.. Update this note once RollupMapper routing honors window direction;
+   tracked at https://github.com/apache/airflow/issues/77669
+
+.. note::
+
+    Only :class:`~airflow.sdk.FanOutMapper` honors ``direction``. Use the default
+    ``Window.Direction.FORWARD`` with :class:`~airflow.sdk.RollupMapper`. A rollup
+    sends each upstream event to the downstream partition its ``upstream_mapper``
+    returns: the period that contains the key. A ``BACKWARD`` window expects
+    mostly keys from the period before, so those events are counted for the wrong
+    downstream Dag run. With the default ``WaitForAll()`` wait policy, that Dag run
+    never fires.
 
 Custom partition mappers, windows, and timetables in plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

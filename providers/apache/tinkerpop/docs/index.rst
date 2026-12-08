@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -78,7 +77,7 @@ Apache TinkerPop is a graph computing framework for both graph databases (OLTP) 
 systems (OLAP) and Gremlin is its graph traversal language.
 
 
-Release: 1.1.4
+Release: 1.3.0
 
 Provider package
 ----------------
@@ -103,7 +102,7 @@ PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.8.0``
-``gremlinpython``                           ``>=3.8.0``
+``gremlinpython``                           ``>=3.8.3``
 ==========================================  ==================
 
 Downloading official packages
@@ -112,5 +111,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-apache-tinkerpop 1.1.4 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4.tar.gz.sha512>`__)
-* `The apache-airflow-providers-apache-tinkerpop 1.1.4 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.1.4-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-apache-tinkerpop 1.3.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-apache-tinkerpop 1.3.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_apache_tinkerpop-1.3.0-py3-none-any.whl.sha512>`__)

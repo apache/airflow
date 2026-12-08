@@ -53,8 +53,8 @@ You can enable the source code to be stored in the database to make the Webserve
 This is not necessary if your files are embedded in the Docker image or you can otherwise provide
 them to the Webserver. The data is stored in the :class:`~airflow.models.dagcode.DagCode` model.
 
-The last element is rendering template fields. When serialization is enabled, templates are not rendered
-to requests, but a copy of the field contents is saved before the task is executed on worker.
+The last element is rendering template fields. When serialization is enabled, templates are not re-rendered
+on request, but a copy of the field contents is saved before the task is executed on worker.
 The data is stored in the :class:`~airflow.models.renderedtifields.RenderedTaskInstanceFields` model.
 To limit the excessive growth of the database, only the most recent entries are kept and older entries
 are purged.
@@ -77,10 +77,14 @@ Add the following settings in ``airflow.cfg``:
     num_dag_runs_to_retain_rendered_fields = 30
     compress_serialized_dags = False
 
-*   ``min_serialized_dag_update_interval``: This flag sets the minimum interval (in seconds) after which
-    the serialized Dags in the DB should be updated. This helps in reducing database write rate.
+*   ``min_serialized_dag_update_interval``: This flag sets the minimum interval (in seconds) between
+    updates of a serialized Dag within the same bundle version. This helps in reducing database write
+    rate. A new bundle version is always written.
 *   ``num_dag_runs_to_retain_rendered_fields``: Controls the number of recent dag runs for which
-    Rendered Task Instance Fields are retained. Records from older runs are deleted during task execution.
+    Rendered Task Instance Fields are retained. After each task execution, the task's records from the next
+    ``num_dag_runs_to_retain_rendered_fields`` older Dag runs are deleted. Records from older runs than that,
+    which remain for tasks that skip many Dag runs or after this value is lowered, are only removed by
+    ``airflow db clean``.
 *   ``compress_serialized_dags``: This option controls whether to compress the Serialized Dag to the Database.
     It is useful when there are very large Dags in your cluster. When ``True``, this will disable the Dag dependencies view.
 
@@ -187,7 +191,7 @@ The system automatically fills in any missing values by walking up the hierarchy
 MappedOperator Default Handling
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-MappedOperators (dynamic task mapping) also participate in the default value system:
+MappedOperators (task mapping) also participate in the default value system:
 
 .. code-block:: python
 

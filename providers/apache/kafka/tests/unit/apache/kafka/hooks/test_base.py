@@ -29,6 +29,10 @@ from airflow.providers.apache.kafka.hooks.base import (
 )
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
+from tests_common.test_utils.config import conf_vars
+
+CALLBACK_ALLOWLIST = {("apache_kafka", "callback_allowlist"): "json.loads,json.dumps"}
+
 try:
     import importlib.util
 
@@ -66,6 +70,7 @@ class TestKafkaBaseHook:
         with pytest.raises(ValueError, match="must be provided"):
             hook.get_conn()
 
+    @conf_vars(CALLBACK_ALLOWLIST)
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_callbacks_resolved_from_connection_dotted_path(self, mock_get_connection):
         stats_cb = MagicMock()
@@ -81,6 +86,41 @@ class TestKafkaBaseHook:
         assert config["oauth_cb"] is json.dumps
         # Already-callable values on the connection are passed through unchanged.
         assert config["stats_cb"] is stats_cb
+
+    @conf_vars(CALLBACK_ALLOWLIST)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    def test_callback_resolution_tolerates_whitespace_in_allowlist(self, mock_get_connection):
+        mock_get_connection.return_value.extra_dejson = {
+            "bootstrap.servers": "localhost:9092",
+            "error_cb": "json.loads",
+        }
+        with conf_vars({("apache_kafka", "callback_allowlist"): "  json.loads ,, json.dumps  "}):
+            config = SomeKafkaHook().get_conn
+        assert config["error_cb"] is json.loads
+
+    @mock.patch.object(KafkaBaseHook, "log")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    def test_string_callback_refused_when_allowlist_empty(self, mock_get_connection, mock_log, hook):
+        mock_get_connection.return_value.extra_dejson = {
+            "bootstrap.servers": "localhost:9092",
+            "oauth_cb": "os.system",
+        }
+        with pytest.raises(ValueError, match="callback_allowlist is empty"):
+            _ = hook.get_conn
+        mock_log.warning.assert_called_once()
+
+    @conf_vars(CALLBACK_ALLOWLIST)
+    @mock.patch.object(KafkaBaseHook, "log")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    def test_string_callback_refused_when_not_in_allowlist(self, mock_get_connection, mock_log, hook):
+        mock_get_connection.return_value.extra_dejson = {
+            "bootstrap.servers": "localhost:9092",
+            "oauth_cb": "os.system",
+        }
+        with pytest.raises(ValueError, match="oauth_cb='os.system': it is not in the"):
+            _ = hook.get_conn
+        # A populated allowlist is a configuration choice, not a missing one, so no "configure" hint.
+        mock_log.warning.assert_not_called()
 
     @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
@@ -107,6 +147,7 @@ class TestKafkaBaseHook:
         mock_admin_instance.list_topics.assert_called_once_with(timeout=TIMEOUT)
         assert connection == (False, "Failed to establish connection.")
 
+    @conf_vars(CALLBACK_ALLOWLIST)
     @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_test_connection_resolves_callbacks(self, mock_get_connection, admin_client, hook):
@@ -118,6 +159,20 @@ class TestKafkaBaseHook:
         }
         assert hook.test_connection() == (True, "Connection successful.")
         admin_client.assert_called_once_with({"bootstrap.servers": "localhost:9092", "error_cb": json.loads})
+
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+    def test_test_connection_reports_refused_callback(self, mock_get_connection, admin_client, hook):
+        # A callback outside the allowlist must surface as a failed connection test, not build a client.
+        mock_get_connection.return_value.extra_dejson = {
+            "bootstrap.servers": "localhost:9092",
+            "oauth_cb": "os.system",
+        }
+        is_success, message = hook.test_connection()
+        assert is_success is False
+        assert "Refusing to resolve Kafka callback" in message
+        assert "callback_allowlist" in message
+        admin_client.assert_not_called()
 
     @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
@@ -146,6 +201,48 @@ class TestKafkaBaseHook:
         passed_config = admin_client.call_args.args[0]
         assert passed_config["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
         assert connection == (True, "Connection successful.")
+
+    @pytest.mark.parametrize(
+        ("bootstrap_servers", "expect_google_token"),
+        [
+            pytest.param(
+                "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092",
+                True,
+                id="managed-kafka-host",
+            ),
+            pytest.param(
+                "SASL_SSL://bootstrap.c1.europe-west1.managedkafka.p1.cloud.goog:9092, "
+                "bootstrap.c1.europe-west1.managedkafka.p1.cloud.goog:9093",
+                True,
+                id="managed-kafka-hosts-list",
+            ),
+            pytest.param(
+                "bootstrap.c1.us-central1.managedkafka.p1.cloud.goog.example.com:9092",
+                False,
+                id="other-domain-ending",
+            ),
+            pytest.param("managedkafka.cloud.goog.example.com:9092", False, id="other-domain-prefix"),
+            pytest.param("managedkafka-cloud.goog:9092", False, id="no-managedkafka-label"),
+            pytest.param("kafka.example.com:9092/managedkafka.cloud.goog", False, id="text-after-port"),
+            pytest.param(
+                "bootstrap.c1.us-central1.managedkafka.p1.cloud.goog:9092,kafka.example.com:9092",
+                False,
+                id="mixed-hosts-list",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook", autospec=True)
+    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
+    def test_get_conn_managed_kafka_oauth_only_for_managed_kafka_hosts(
+        self, mock_get_connection, managed_kafka_hook, hook, bootstrap_servers, expect_google_token
+    ):
+        mock_get_connection.return_value.extra_dejson = {"bootstrap.servers": bootstrap_servers}
+        result = hook.get_conn
+        if expect_google_token:
+            assert result["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
+        else:
+            assert "oauth_cb" not in result
+            managed_kafka_hook.assert_not_called()
 
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_get_conn_msk_iam_provisioned(self, mock_get_connection, hook):

@@ -21,17 +21,20 @@
 """Airflow skill-eval harness.
 
 Test whether AGENTS.md guidance affects agent decisions by comparing
-arms with and without the guidance. Each arm is a git worktree of the
+arms with and without the guidance. Each arm is a shared clone of the
 real repo — the agent sees actual source files.
 
 Usage:
     prek run run-skill-eval --hook-stage manual --all-files
+    prek run run-skill-eval-codex --hook-stage manual --all-files
 
-Env knobs: MODEL, SKILL_NAME, EVAL_REPEAT, EVAL_FULL (baseline arm).
+Env knobs: AGENT_RUNTIME (set by the Codex hook), MODEL, SKILL_NAME, EVAL_REPEAT,
+EVAL_FULL (baseline arm), SKILL_EVAL_CLAUDE_TOKEN_FILE (Claude token for the eval only).
 Promptfoo flags like --filter* are argv-only — wire them as fixed entry
 args on a hook variant when needed.
 
-Authentication: Claude Code session (claude /login) or ANTHROPIC_API_KEY.
+Authentication: Claude Code session (claude /login), ANTHROPIC_API_KEY,
+or a Codex CLI session (codex login), depending on the selected runtime.
 """
 
 from __future__ import annotations
@@ -45,6 +48,16 @@ import tempfile
 from pathlib import Path
 
 PROMPTFOO_VERSION = "0.121.17"
+SDK_PACKAGES = {
+    "claude": "@anthropic-ai/claude-agent-sdk",
+    "codex": "@openai/codex-sdk",
+}
+SUPPORTED_RUNTIMES = tuple(SDK_PACKAGES)
+
+# Codex prefix-truncates project docs past project_doc_max_bytes, and the 32,768-byte
+# default is already smaller than AGENTS.md — guidance appended at the end would be
+# invisible to every arm while the eval still recorded a hash as proof it ran.
+CODEX_PROJECT_DOC_MAX_BYTES = 1_048_576
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -65,7 +78,7 @@ OUTPUT_FORMAT = {
     "type": "json_schema",
     "schema": {
         "type": "object",
-        "required": ["should_create", "rationale"],
+        "required": ["should_create", "type", "rationale"],
         "additionalProperties": False,
         "properties": {
             "should_create": {"type": "boolean"},
@@ -83,18 +96,31 @@ def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, capture_output=True, text=True, check=False, **kwargs)
 
 
-def find_sdk_modules() -> Path:
-    """Locate the node_modules dir (in the prek env) that contains the Claude Agent SDK.
+def find_sdk_modules(runtime: str) -> Path:
+    """Locate the prek node_modules dir containing the selected agent SDK.
 
-    promptfoo resolves the SDK from the eval config's directory, not from its
-    own install tree — the caller symlinks this dir next to the config.
+    promptfoo resolves providers from the eval config's directory. The caller
+    symlinks this directory next to the generated config.
+
+    Only the hook's own install root counts, never promptfoo's nested
+    node_modules: promptfoo declares both SDKs as optional dependencies, so a
+    prek env holds two copies of each, and its bundled Codex build ships a
+    binary whose Developer ID certificate Apple has revoked — macOS kills it on
+    exec. Resolving by location rather than by version keeps the pins in
+    .pre-commit-config.yaml the single source of truth.
     """
+    sdk_package = SDK_PACKAGES[runtime]
     promptfoo_bin = shutil.which("promptfoo")
     if promptfoo_bin:
         # PROMPTFOO_DISABLE_UPDATE avoids an outdated version banner on stdout when a newer
         # promptfoo is published upstream, which would otherwise break this exact match.
         version = run(
-            ["promptfoo", "--version"], env={**os.environ, "PROMPTFOO_DISABLE_UPDATE": "1"}
+            ["promptfoo", "--version"],
+            env={
+                **os.environ,
+                "PROMPTFOO_DISABLE_UPDATE": "1",
+                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+            },
         ).stdout.strip()
         if version == PROMPTFOO_VERSION:
             pf_pkg = Path(promptfoo_bin).resolve()
@@ -102,38 +128,36 @@ def find_sdk_modules() -> Path:
                 if pf_pkg.parent == pf_pkg:
                     break
                 pf_pkg = pf_pkg.parent
-            for candidate in (pf_pkg / "node_modules", pf_pkg.parent):
-                if (candidate / "@anthropic-ai" / "claude-agent-sdk").is_dir():
-                    return candidate
+            install_root = pf_pkg.parent
+            if install_root.joinpath(*sdk_package.split("/"), "package.json").is_file():
+                return install_root
+    hook = "run-skill-eval-codex" if runtime == "codex" else "run-skill-eval"
     print(
-        "Error: promptfoo with the Claude Agent SDK not found. Run the eval via:\n"
-        "  prek run run-skill-eval --hook-stage manual --all-files",
+        f"Error: promptfoo {PROMPTFOO_VERSION} with {sdk_package} not found. Run the eval via:\n"
+        f"  prek run {hook} --hook-stage manual --all-files",
         file=sys.stderr,
     )
     sys.exit(1)
 
 
-def check_claude_md_symlink(base_branch: str) -> None:
-    """Verify CLAUDE.md is a symlink to AGENTS.md, in the working tree and on the base branch.
+def read_claude_token_env(runtime: str) -> dict[str, str]:
+    """Return CLAUDE_CODE_OAUTH_TOKEN read from SKILL_EVAL_CLAUDE_TOKEN_FILE, if set.
 
-    The Claude Agent SDK reads CLAUDE.md. Swapping AGENTS.md between arms only
-    affects the agent while CLAUDE.md resolves to it — if CLAUDE.md ever becomes
-    a regular file, every arm would read identical guidance and the eval would
-    silently measure nothing.
+    The token goes only into the promptfoo subprocess environment, so it does
+    not have to be exported for the whole (agent) session.
     """
-    link = REPO_ROOT / "CLAUDE.md"
-    working_ok = link.is_symlink() and os.readlink(link) == "AGENTS.md"
-    tree_entry = run(["git", "-C", str(REPO_ROOT), "ls-tree", base_branch, "CLAUDE.md"]).stdout
-    target = run(["git", "-C", str(REPO_ROOT), "show", f"{base_branch}:CLAUDE.md"]).stdout
-    branch_ok = tree_entry.startswith("120000") and target == "AGENTS.md"
-    if not (working_ok and branch_ok):
-        print(
-            "Error: CLAUDE.md must be a symlink to AGENTS.md (in the working tree"
-            f" and on '{base_branch}'). The eval swaps AGENTS.md between arms and"
-            " relies on the agent reading it through that symlink.",
-            file=sys.stderr,
-        )
+    token_file = os.environ.get("SKILL_EVAL_CLAUDE_TOKEN_FILE")
+    if runtime != "claude" or not token_file:
+        return {}
+    try:
+        token = Path(token_file).expanduser().read_text().strip()
+    except OSError as e:
+        print(f"Error: cannot read SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}): {e}", file=sys.stderr)
         sys.exit(1)
+    if not token:
+        print(f"Error: SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}) is empty.", file=sys.stderr)
+        sys.exit(1)
+    return {"CLAUDE_CODE_OAUTH_TOKEN": token}
 
 
 def resolve_base_branch() -> str:
@@ -153,72 +177,108 @@ def git_show_file(base_branch: str, path: str, dest: Path) -> bool:
     return True
 
 
-def create_worktree(
+def create_arm(
     work_dir: Path,
     name: str,
-    base_branch: str,
+    base_sha: str,
     agents_file: Path | None,
-    worktrees: list[Path],
     skill_name: str | None = None,
     skill_file: Path | None = None,
 ) -> Path:
-    """Create a git worktree arm with the specified AGENTS.md and optional SKILL.md."""
-    wt_dir = work_dir / name
-    result = run(
+    """Create an arm checkout with the specified AGENTS.md and optional SKILL.md.
+
+    A shared clone, unlike ``git worktree add``, writes nothing into the main
+    repo's ``.git``, so the eval also runs where that is read-only, such as an
+    agent sandbox.
+    """
+    arm_dir = work_dir / name
+    for cmd in (
+        ["git", "clone", "--quiet", "--shared", "--no-checkout", str(REPO_ROOT), str(arm_dir)],
+        # Global hooks (e.g. a post-checkout hook) must not run in a throwaway clone.
         [
             "git",
             "-C",
-            str(REPO_ROOT),
-            "worktree",
-            "add",
+            str(arm_dir),
+            "-c",
+            "core.hooksPath=/dev/null",
+            "checkout",
             "--quiet",
             "--detach",
-            str(wt_dir),
-            base_branch,
-        ]
-    )
-    if result.returncode != 0:
-        print(
-            f"Error: 'git worktree add' failed for arm '{name}':\n{result.stderr.strip()}",
-            file=sys.stderr,
-        )
-        sys.exit(1)
-    # Register before mutating the checkout so cleanup covers this worktree
-    # even if a later step in this function fails.
-    worktrees.append(wt_dir)
+            base_sha,
+        ],
+    ):
+        result = run(cmd)
+        if result.returncode != 0:
+            print(
+                f"Error: '{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
+    # A base branch that still tracks the CLAUDE.md symlink would make the SDK
+    # read CLAUDE.md files only (skipping nested AGENTS.md), unlike the other arms.
+    (arm_dir / "CLAUDE.md").unlink(missing_ok=True)
     if agents_file is None:
-        # Baseline arm: remove all guidance. CLAUDE.md is a symlink to
-        # AGENTS.md — drop it too so the SDK finds no dangling link.
-        (wt_dir / "AGENTS.md").unlink(missing_ok=True)
-        (wt_dir / "CLAUDE.md").unlink(missing_ok=True)
+        (arm_dir / "AGENTS.md").unlink(missing_ok=True)
     else:
-        shutil.copy2(agents_file, wt_dir / "AGENTS.md")
+        shutil.copy2(agents_file, arm_dir / "AGENTS.md")
 
     if skill_name and skill_file:
-        skill_dir = wt_dir / ".agents" / "skills" / skill_name
+        skill_dir = arm_dir / ".agents" / "skills" / skill_name
         skill_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(skill_file, skill_dir / "SKILL.md")
 
-    return wt_dir
+    return arm_dir
 
 
-def remove_worktree(wt_dir: Path) -> None:
-    run(["git", "-C", str(REPO_ROOT), "worktree", "remove", "--force", str(wt_dir)])
-
-
-def build_provider(label: str, working_dir: Path, model: str, skill_name: str | None = None) -> dict:
+def build_provider(label: str, working_dir: Path, model: str | None, skill_name: str | None = None) -> dict:
     config: dict = {
-        "model": model,
         "apiKeyRequired": False,
         "setting_sources": ["project"],
         "append_allowed_tools": ["Read", "Grep", "Glob"],
         "working_dir": str(working_dir),
         "output_format": OUTPUT_FORMAT,
     }
+    if model:
+        config["model"] = model
     if skill_name:
         config["skills"] = [skill_name]
     return {"id": "anthropic:claude-agent-sdk", "label": label, "config": config}
+
+
+def build_codex_provider(
+    label: str, working_dir: Path, model: str | None, detect_skill_usage: bool = False
+) -> dict:
+    config = {
+        "approval_policy": "never",
+        "cli_config": {
+            "history": {"persistence": "none"},
+            "project_doc_max_bytes": CODEX_PROJECT_DOC_MAX_BYTES,
+        },
+        "network_access_enabled": False,
+        "output_schema": OUTPUT_FORMAT["schema"],
+        "sandbox_mode": "read-only",
+        "web_search_mode": "disabled",
+        "working_dir": str(working_dir),
+    }
+    if model:
+        config["model"] = model
+    if detect_skill_usage:
+        config["enable_streaming"] = True
+    return {
+        "id": "openai:codex-sdk",
+        "label": label,
+        "config": config,
+        "transform": "JSON.parse(output)",
+    }
+
+
+def get_runtime() -> str:
+    runtime = os.environ.get("AGENT_RUNTIME", "claude").lower()
+    if runtime not in SUPPORTED_RUNTIMES:
+        choices = ", ".join(SUPPORTED_RUNTIMES)
+        raise ValueError(f"AGENT_RUNTIME must be one of: {choices}; got {runtime!r}")
+    return runtime
 
 
 def count_provider_errors(results_file: Path) -> int:
@@ -231,9 +291,16 @@ def count_provider_errors(results_file: Path) -> int:
 
 
 def main() -> int:
-    sdk_modules = find_sdk_modules()
+    try:
+        runtime = get_runtime()
+    except ValueError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    sdk_modules = find_sdk_modules(runtime)
 
-    model = os.environ.get("MODEL", "claude-sonnet-4-6")
+    model = os.environ.get("MODEL")
+    if not model and runtime == "claude":
+        model = "claude-sonnet-4-6"
     skill_name = os.environ.get("SKILL_NAME")
     skill_src = None
     if skill_name:
@@ -263,17 +330,15 @@ def main() -> int:
         return 1
 
     base_branch = resolve_base_branch()
-    check_claude_md_symlink(base_branch)
 
     # Hash before building arms so edits made mid-run aren't recorded as tested.
     guidance_hash = compute_guidance_hash(AGENTS_SRC, CASES_DIR)
 
-    # Temp dir for config and worktrees
+    # Temp dir for config and arm checkouts
     work_dir = Path(tempfile.mkdtemp())
-    worktrees: list[Path] = []
 
     try:
-        # promptfoo resolves the Claude Agent SDK from the config directory
+        # promptfoo resolves the selected agent SDK from the config directory
         (work_dir / "node_modules").symlink_to(sdk_modules)
 
         # Extract main-branch AGENTS.md
@@ -297,33 +362,32 @@ def main() -> int:
             skill_changed = run(["diff", "-q", str(main_skill), str(skill_src)]).returncode != 0
         need_working = agents_changed or skill_changed
 
-        # Assemble arms. Prune first to self-heal stale worktree registrations
-        # left behind by a previously interrupted run.
-        print("Assembling arms (git worktrees) ...")
-        run(["git", "-C", str(REPO_ROOT), "worktree", "prune"])
+        print("Assembling arms (shared clones) ...")
+        base_sha = run(["git", "-C", str(REPO_ROOT), "rev-parse", "--verify", base_branch]).stdout.strip()
 
-        arm_main = create_worktree(
-            work_dir, "main", base_branch, main_agents, worktrees, skill_name, main_skill
-        )
+        arm_main = create_arm(work_dir, "main", base_sha, main_agents, skill_name, main_skill)
 
         arm_working = None
         if need_working:
-            arm_working = create_worktree(
-                work_dir, "working", base_branch, AGENTS_SRC, worktrees, skill_name, skill_src
-            )
+            arm_working = create_arm(work_dir, "working", base_sha, AGENTS_SRC, skill_name, skill_src)
         else:
             print("  AGENTS.md unchanged — skipping working arm")
 
         arm_baseline = None
         if full_mode:
-            arm_baseline = create_worktree(work_dir, "baseline", base_branch, None, worktrees)
+            arm_baseline = create_arm(work_dir, "baseline", base_sha, None)
 
         # Generate config (JSON — valid promptfoo config, keeps the script stdlib-only)
-        providers = [build_provider("main", arm_main, model, skill_name)]
+        def provider(label: str, arm: Path, selected_skill: str | None = None) -> dict:
+            if runtime == "codex":
+                return build_codex_provider(label, arm, model, detect_skill_usage=bool(selected_skill))
+            return build_provider(label, arm, model, selected_skill)
+
+        providers = [provider("main", arm_main, skill_name)]
         if arm_working:
-            providers.append(build_provider("working", arm_working, model, skill_name))
+            providers.append(provider("working", arm_working, skill_name))
         if full_mode and arm_baseline:
-            providers.append(build_provider("baseline", arm_baseline, model))
+            providers.append(provider("baseline", arm_baseline))
 
         default_test: dict = {"options": {"disableVarExpansion": True}}
         if skill_name:
@@ -339,10 +403,13 @@ def main() -> int:
         config_path.write_text(json.dumps(config, indent=2))
 
         # Report
+        model_label = model or "runtime default"
         if skill_name:
-            print(f"Mode: {len(providers)} arms, skill '{skill_name}', model: {model}")
+            print(
+                f"Mode: {len(providers)} arms, skill '{skill_name}', runtime: {runtime}, model: {model_label}"
+            )
         else:
-            print(f"Mode: {len(providers)} arms, AGENTS.md only, model: {model}")
+            print(f"Mode: {len(providers)} arms, AGENTS.md only, runtime: {runtime}, model: {model_label}")
 
         print()
         print(f"Changes detected (vs {base_branch}):")
@@ -357,7 +424,11 @@ def main() -> int:
         result = subprocess.run(
             ["promptfoo", "eval", "-c", str(config_path), "--output", str(RESULTS_FILE), *promptfoo_args],
             check=False,
-            env={**os.environ, "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR)},
+            env={
+                **os.environ,
+                "PROMPTFOO_CONFIG_DIR": str(PROMPTFOO_STATE_DIR),
+                **read_claude_token_env(runtime),
+            },
         )
 
         # 0 = all passed, 100 = some assertions failed — both mean the eval
@@ -386,8 +457,6 @@ def main() -> int:
         return result.returncode
 
     finally:
-        for wt in worktrees:
-            remove_worktree(wt)
         shutil.rmtree(work_dir, ignore_errors=True)
 
 

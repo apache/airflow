@@ -27,11 +27,10 @@ from airflow.api_fastapi.common.router import AirflowRouter
 from airflow.api_fastapi.common.types import Mimetype
 from airflow.api_fastapi.core_api.datamodels.dag_sources import DAGSourceResponse
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import GetUserDep, requires_access_dag
+from airflow.api_fastapi.core_api.security import REDACTED_FILE_CONTENT, GetUserDep, requires_access_dag
 from airflow.models import DagModel
 from airflow.models.dag_version import DagVersion
 
-REDACTED_SOURCE = "REDACTED - you do not have read permission on all Dags in the file"
 dag_sources_router = AirflowRouter(tags=["DagSource"], prefix="/dagSources")
 
 
@@ -63,7 +62,7 @@ def get_dag_source(
     version_number: int | None = None,
 ):
     """Get source code using file token."""
-    dag_version = DagVersion.get_version(dag_id, version_number, session=session)
+    dag_version = DagVersion.get_version(dag_id, version_number, load_dag_code=True, session=session)
     if not dag_version:
         raise HTTPException(
             status.HTTP_404_NOT_FOUND,
@@ -96,13 +95,14 @@ def get_dag_source(
         if file_dag_ids:
             readable_dag_ids = get_auth_manager().get_authorized_dag_ids(user=user)
             if not file_dag_ids.issubset(readable_dag_ids):
-                content = REDACTED_SOURCE
+                content = REDACTED_FILE_CONTENT
 
     dag_source_model = DAGSourceResponse(
         dag_id=dag_id,
         content=content,
         version_number=dag_version.version_number,
         dag_display_name=dag_version.dag_model.dag_display_name,
+        language=dag_version.dag_code.language,
     )
 
     if accept == Mimetype.TEXT:

@@ -17,8 +17,12 @@
 from __future__ import annotations
 
 import datetime
+import inspect
 import os
-from typing import TYPE_CHECKING
+import re
+import sys
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, NamedTuple
 from unittest import mock
 
 import pytest
@@ -26,14 +30,17 @@ import time_machine
 from fastapi import FastAPI
 from fastapi.routing import Mount
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
 
-from airflow.api_fastapi.app import create_app
+from airflow.api_fastapi.app import _AuthManagerState, create_app
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.models import Connection
 from airflow.providers.git.bundles.git import GitDagBundle
 from airflow.providers.standard.operators.empty import EmptyOperator
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_connections, parse_and_sync_to_db
 
@@ -133,11 +140,12 @@ def _authed_test_client(app: FastAPI, request):
             ),
         )
     with mock.patch("airflow.models.revoked_token.RevokedToken.is_revoked", return_value=False):
-        yield TestClient(
+        with TestClient(
             app,
             headers={"Authorization": f"Bearer {token}"},
             base_url=f"{BASE_URL}{get_api_path(request)}",
-        )
+        ) as test_client:
+            yield test_client
 
 
 @pytest.fixture
@@ -167,22 +175,132 @@ def fresh_test_client(request):
 
 @pytest.fixture
 def unauthenticated_test_client(request, _isolated_shared_app):
-    return TestClient(_isolated_shared_app, base_url=f"{BASE_URL}{get_api_path(request)}")
+    with TestClient(_isolated_shared_app, base_url=f"{BASE_URL}{get_api_path(request)}") as test_client:
+        yield test_client
 
 
 @pytest.fixture
-def unauthorized_test_client(request, _isolated_shared_app):
-    app = _isolated_shared_app
-    auth_manager: SimpleAuthManager = app.state.auth_manager
+def unauthorized_headers(_isolated_shared_app):
+    auth_manager: SimpleAuthManager = _isolated_shared_app.state.auth_manager
     token = auth_manager._get_token_signer().generate(
         auth_manager.serialize_user(SimpleAuthManagerUser(username="dummy", role=None))
     )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def unauthorized_test_client(request, _isolated_shared_app, unauthorized_headers):
     with mock.patch("airflow.models.revoked_token.RevokedToken.is_revoked", return_value=False):
-        yield TestClient(
-            app,
-            headers={"Authorization": f"Bearer {token}"},
+        with TestClient(
+            _isolated_shared_app,
+            headers=unauthorized_headers,
             base_url=f"{BASE_URL}{get_api_path(request)}",
-        )
+        ) as test_client:
+            yield test_client
+
+
+@pytest.fixture
+def deny_dag_edit_access():
+    """Let the test client's user do everything with a Dag but edit the Dag itself (``PUT``)."""
+    with mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            not (method == "PUT" and access_entity is None)
+        ),
+    ) as mock_is_authorized_dag:
+        yield mock_is_authorized_dag
+
+
+class EventLoopQuery(NamedTuple):
+    """A sync SQL statement run on the event loop, and the ``async def`` that issued it."""
+
+    statement: str
+    site: str
+
+
+class EventLoopAuthCall(NamedTuple):
+    """A sync auth manager check run on the event loop, as ``<async def site> -> <check>``."""
+
+    site: str
+
+
+@dataclass
+class AuthManagerCalls:
+    on_event_loop: list[EventLoopAuthCall] = field(default_factory=list)
+    total: int = 0
+
+
+AUTH_CHECK_PREFIXES = (
+    "is_authorized_",
+    "batch_is_authorized_",
+    "filter_authorized_",
+    "get_authorized_",
+    "authorize_",
+)
+
+
+def _get_coroutine_site() -> str:
+    """Return ``<path>:<line> <function>`` of the innermost ``async def`` on the call stack."""
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code.co_flags & (inspect.CO_COROUTINE | inspect.CO_ASYNC_GENERATOR):
+            path = re.sub(r"^.*(?:airflow-core/src|site-packages)/", "", frame.f_code.co_filename)
+            return f"{path}:{frame.f_lineno} {frame.f_code.co_name}"
+        frame = frame.f_back
+    return "?"
+
+
+@pytest.fixture
+def event_loop_queries():
+    """
+    Collect the sync SQL statements executed on the event loop thread.
+
+    FastAPI serializes responses on the event loop, so a statement collected here blocks the whole
+    API server while it waits for a database connection. ``AsyncSession`` statements are skipped:
+    they run on the loop thread too, but through the async driver, which yields instead of blocking.
+    """
+    queries: list[EventLoopQuery] = []
+
+    def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
+        if conn.dialect.is_async:
+            return
+        if not is_on_event_loop():
+            return
+        queries.append(EventLoopQuery(statement, _get_coroutine_site()))
+
+    event.listen(Engine, "before_cursor_execute", before_cursor_execute)
+    try:
+        yield queries
+    finally:
+        event.remove(Engine, "before_cursor_execute", before_cursor_execute)
+
+
+@pytest.fixture
+def event_loop_auth_calls(test_client, monkeypatch):
+    """
+    Collect the auth manager checks called, and which of them ran on the event loop thread.
+
+    Routes reach the checks through both ``app.state`` and ``get_auth_manager()``, and other tests can
+    replace that singleton, so it is pinned to the app's auth manager.
+    """
+    auth_manager = test_client.app.state.auth_manager
+    monkeypatch.setattr(_AuthManagerState, "instance", auth_manager)
+    calls = AuthManagerCalls()
+
+    def record(name, check):
+        def wrapper(*args, **kwargs):
+            calls.total += 1
+            if is_on_event_loop():
+                calls.on_event_loop.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
+            return check(*args, **kwargs)
+
+        return wrapper
+
+    for name in dir(auth_manager):
+        if name.startswith(AUTH_CHECK_PREFIXES):
+            monkeypatch.setattr(auth_manager, name, record(name, getattr(auth_manager, name)))
+    return calls
 
 
 @pytest.fixture
@@ -248,7 +366,7 @@ def make_dag_with_multiple_versions(dag_maker, configure_git_connection_for_dag_
                 EmptyOperator(task_id=f"task{task_number + 1}")
         dag_maker.create_dagrun(
             run_id=f"run{version_number}",
-            logical_date=datetime.datetime(2020, 1, version_number, tzinfo=datetime.timezone.utc),
+            logical_date=datetime.datetime(2020, 1, version_number, tzinfo=datetime.UTC),
             session=session,
         )
         session.commit()

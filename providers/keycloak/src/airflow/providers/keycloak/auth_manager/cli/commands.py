@@ -25,6 +25,7 @@ from keycloak import KeycloakAdmin, KeycloakError
 from keycloak.exceptions import KeycloakGetError, KeycloakPostError, raise_error_from_response
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
+from airflow.api_fastapi.auth.managers.models.resource_details import AccessView
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.cli.utils import dry_run_message_wrap, dry_run_preview
@@ -64,6 +65,10 @@ TEAM_MENU_ITEMS = {
     MenuItem.ASSETS,
     MenuItem.DOCS,
 }
+# Airflow 3.4.0 has the Dag bundles menu item but not its view, and shows the bundles to anyone who
+# can read a Dag in them, so there every team role keeps the menu entry.
+if hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(AccessView, "DAG_BUNDLES"):
+    TEAM_MENU_ITEMS.add(MenuItem.DAG_BUNDLES)
 TEAM_ADMIN_MENU_ITEMS = TEAM_MENU_ITEMS | {
     MenuItem.CONNECTIONS,
     MenuItem.POOLS,
@@ -125,6 +130,17 @@ def create_resources_command(args):
 @cli_utils.action_cli
 @providers_configuration_loaded
 @dry_run_message_wrap
+def create_roles_command(args):
+    """Create Keycloak auth manager roles in Keycloak."""
+    client = _get_client(args)
+    client_uuid = _get_client_uuid(args)
+
+    _create_roles(client, client_uuid, _dry_run=args.dry_run)
+
+
+@cli_utils.action_cli
+@providers_configuration_loaded
+@dry_run_message_wrap
 def create_permissions_command(args):
     """Create Keycloak auth manager permissions in Keycloak."""
     client = _get_client(args)
@@ -132,6 +148,12 @@ def create_permissions_command(args):
 
     teams = _parse_teams(args.teams)
     _ensure_multi_team_enabled(teams=teams, command_name="create-permissions")
+    missing_roles = _get_roles_to_create(client, client_uuid)
+    if missing_roles:
+        raise ValueError(
+            f"Roles {', '.join(missing_roles)} not found. "
+            "Run `airflow keycloak-auth-manager create-roles` first."
+        )
     if teams:
         # Role policies are only needed for team-scoped (group+role) authorization.
         for role_name in TEAM_ROLE_NAMES:
@@ -156,6 +178,7 @@ def create_all_command(args):
 
     _create_scopes(client, client_uuid, _dry_run=args.dry_run)
     _create_resources(client, client_uuid, teams=teams, _dry_run=args.dry_run)
+    _create_roles(client, client_uuid, _dry_run=args.dry_run)
     _create_group_membership_mapper(client, client_uuid, _dry_run=args.dry_run)
     if teams:
         # Role policies are only needed for team-scoped (group+role) authorization.
@@ -301,8 +324,43 @@ def _attach_default_role_permissions(
             policy_name=_role_policy_name(role_name),
             scope_names=_get_extended_resource_methods() + ["LIST"],
             resource_names=[],
+            decision_strategy="AFFIRMATIVE",
             _dry_run=_dry_run,
         )
+
+
+def _update_read_only_permission_resources(
+    client: KeycloakAdmin, client_uuid: str, *, _dry_run: bool = False
+) -> None:
+    if _dry_run:
+        print("Would update permission 'ReadOnly' with unscoped readable resources.")
+        return
+
+    permissions = client.get_client_authz_permissions(client_uuid)
+    match = next((perm for perm in permissions if perm.get("name") == "ReadOnly"), None)
+    if not match:
+        return
+
+    permission_id = match["id"]
+    scopes = client.get_client_authz_scopes(client_uuid)
+    resources = client.get_client_authz_resources(client_uuid)
+    scope_ids = [s["id"] for s in scopes if s["name"] in ["GET", "MENU", "LIST"]]
+    resource_names = TEAM_SCOPED_RESOURCE_NAMES | GLOBAL_SCOPED_RESOURCE_NAMES
+    resource_ids = [r["_id"] for r in resources if r["name"] in resource_names]
+    policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
+    payload = {
+        "id": permission_id,
+        "name": "ReadOnly",
+        "type": "scope",
+        "logic": "POSITIVE",
+        "decisionStrategy": "AFFIRMATIVE",
+        "scopes": scope_ids,
+        "resources": resource_ids,
+        "policies": policy_ids,
+    }
+    client.update_client_authz_scope_permission(
+        payload=payload, client_id=client_uuid, scope_id=permission_id
+    )
 
 
 def _preview_scopes(*args, **kwargs):
@@ -323,6 +381,37 @@ def _create_scopes(client: KeycloakAdmin, client_uuid: str, *, _dry_run: bool = 
         client.create_client_authz_scopes(client_id=client_uuid, payload=scope)
 
     print("Scopes created successfully.")
+
+
+def _get_roles_to_create(client: KeycloakAdmin, client_uuid: str) -> list[str]:
+    """Get the names of the roles to be created, skipping those that exist as realm or client roles."""
+    existing_roles = {role["name"] for role in client.get_realm_roles()}
+    existing_roles |= {role["name"] for role in client.get_client_roles(client_uuid)}
+    return [
+        role_name
+        for role_name in (*TEAM_ROLE_NAMES, SUPER_ADMIN_ROLE_NAME)
+        if role_name not in existing_roles
+    ]
+
+
+def _preview_roles(client: KeycloakAdmin, client_uuid: str):
+    """Preview roles that would be created."""
+    roles = _get_roles_to_create(client, client_uuid)
+    print("Roles to be created:")
+    for role_name in roles:
+        print(f"  - {role_name}")
+    print()
+
+
+@dry_run_preview(_preview_roles)
+def _create_roles(client: KeycloakAdmin, client_uuid: str, *, _dry_run: bool = False):
+    """Create Keycloak client roles."""
+    roles = _get_roles_to_create(client, client_uuid)
+
+    for role_name in roles:
+        client.create_client_role(client_role_id=client_uuid, payload={"name": role_name}, skip_exists=True)
+
+    print("Roles created successfully.")
 
 
 def _get_resources_to_create(
@@ -480,6 +569,7 @@ def _get_permissions_to_create(
                         "type": "resource-based",
                         "resources": [
                             f"{KeycloakResource.CONNECTION.value}:{team}",
+                            f"{KeycloakResource.DAG.value}:{team}",
                             f"{KeycloakResource.POOL.value}:{team}",
                             f"{KeycloakResource.VARIABLE.value}:{team}",
                         ],
@@ -511,6 +601,14 @@ def _get_permissions_to_create(
                 "type": "scope-based",
                 "scope_names": ["GET"],
                 "resources": [KeycloakResource.VIEW.value],
+            }
+        )
+        perm_configs.append(
+            {
+                "name": "AdminViewAccess",
+                "type": "scope-based",
+                "scope_names": ["GET"],
+                "resources": [KeycloakResource.ADMIN_VIEW.value],
             }
         )
         perm_configs.append(
@@ -621,8 +719,9 @@ def _create_scope_based_permission(
     except KeycloakError as e:
         if e.response_body:
             error = json.loads(e.response_body.decode("utf-8"))
-            if error.get("error_description") == "Conflicting policy":
-                print(f"Policy creation skipped. {error.get('error')}")
+            if "Conflicting policy" in error.get("error_description", ""):
+                return
+        raise
 
 
 def _create_resource_based_permission(
@@ -696,10 +795,14 @@ def _update_admin_permission_resources(
         r["_id"]
         for r in resources
         if any(r["name"].startswith(f"{resource}:") for resource in TEAM_SCOPED_RESOURCE_NAMES)
-        or r["name"] in GLOBAL_SCOPED_RESOURCE_NAMES
+        or r["name"] in TEAM_SCOPED_RESOURCE_NAMES | GLOBAL_SCOPED_RESOURCE_NAMES
     ]
 
-    policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
+    existing_policy_ids = _get_permission_policy_ids(client, client_uuid, permission_id)
+    super_admin_policy_id = _get_policy_id(client, client_uuid, _role_policy_name(SUPER_ADMIN_ROLE_NAME))
+    policy_ids = [policy_id for policy_id in existing_policy_ids if policy_id == super_admin_policy_id]
+    if super_admin_policy_id and super_admin_policy_id not in policy_ids:
+        policy_ids.append(super_admin_policy_id)
     payload = {
         "id": permission_id,
         "name": "Admin",
@@ -733,6 +836,7 @@ def create_team_command(args):
     _attach_team_permissions(client, client_uuid, team, _dry_run=args.dry_run)
     _attach_team_menu_permissions(client, client_uuid, team, _dry_run=args.dry_run)
     _attach_superadmin_permissions(client, client_uuid, team, _dry_run=args.dry_run)
+    _update_read_only_permission_resources(client, client_uuid, _dry_run=args.dry_run)
     _update_admin_permission_resources(client, client_uuid, _dry_run=args.dry_run)
 
 
@@ -792,6 +896,7 @@ def _attach_team_permissions(
         policy_name=_team_role_policy_name(team, "Viewer"),
         scope_names=["GET", "LIST"],
         resource_names=team_readable_resources,
+        decision_strategy="AFFIRMATIVE",
         _dry_run=_dry_run,
     )
     for role_name in ("User", "Op", "Admin"):
@@ -802,6 +907,7 @@ def _attach_team_permissions(
             policy_name=_team_role_policy_name(team, role_name),
             scope_names=["GET", "LIST"],
             resource_names=team_readable_resources,
+            decision_strategy="AFFIRMATIVE",
             _dry_run=_dry_run,
         )
     _attach_policy_to_scope_permission(
@@ -828,11 +934,15 @@ def _attach_team_permissions(
         policy_name=_team_role_policy_name(team, "Op"),
         resource_names=[
             f"{KeycloakResource.CONNECTION.value}:{team}",
+            f"{KeycloakResource.DAG.value}:{team}",
             f"{KeycloakResource.POOL.value}:{team}",
             f"{KeycloakResource.VARIABLE.value}:{team}",
         ],
         _dry_run=_dry_run,
     )
+    # ``View`` only covers the views every team role may read. Views over records that are not tied
+    # to a team (e.g. audit log rows not tied to a Dag) live on ``AdminView``, which team roles do not
+    # get -- see ``_attach_superadmin_permissions``.
     for role_name in TEAM_ROLE_NAMES:
         _attach_policy_to_scope_permission(
             client,
@@ -926,6 +1036,7 @@ def _attach_superadmin_permissions(
         policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
         scope_names=_get_extended_resource_methods() + ["LIST"],
         resource_names=team_scoped_resources,
+        decision_strategy="AFFIRMATIVE",
         _dry_run=_dry_run,
     )
     _attach_policy_to_scope_permission(
@@ -935,6 +1046,16 @@ def _attach_superadmin_permissions(
         policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
         scope_names=["GET"],
         resource_names=[KeycloakResource.VIEW.value],
+        decision_strategy="AFFIRMATIVE",
+        _dry_run=_dry_run,
+    )
+    _attach_policy_to_scope_permission(
+        client,
+        client_uuid,
+        permission_name="AdminViewAccess",
+        policy_name=_role_policy_name(SUPER_ADMIN_ROLE_NAME),
+        scope_names=["GET"],
+        resource_names=[KeycloakResource.ADMIN_VIEW.value],
         decision_strategy="AFFIRMATIVE",
         _dry_run=_dry_run,
     )
@@ -1060,6 +1181,10 @@ def _ensure_role_policy(
     if _get_policy_id(client, client_uuid, policy_name, policy_type="role"):
         return
 
+    if _dry_run:
+        print(f"Would create role policy '{policy_name}'.")
+        return
+
     role_id = _get_role_id(client, client_uuid, role_name)
     payload = {
         "name": policy_name,
@@ -1068,10 +1193,6 @@ def _ensure_role_policy(
         "decisionStrategy": "UNANIMOUS",
         "roles": [{"id": role_id}],
     }
-
-    if _dry_run:
-        print(f"Would create role policy '{policy_name}'.")
-        return
 
     try:
         client.create_client_authz_role_based_policy(client_id=client_uuid, payload=payload, skip_exists=True)
