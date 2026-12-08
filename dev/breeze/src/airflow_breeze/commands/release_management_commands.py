@@ -5551,10 +5551,17 @@ def mirror_base_images(python: str | None):
     # The digests the OS-dependencies images are built on in the same workflow run - read here rather
     # than from the moving tags later, which a mirror-only run may move while the images are building.
     os_deps_base_image_digests: dict[str, str] = {}
-    # Every Debian version is mirrored: the CI image and the default PROD image use the first one, the
-    # others are still available to build PROD images on.
+    # The default Debian release serves CI and PROD. Additional Debian variants are mirrored
+    # for supported Python versions once a base image for that variant is pinned.
     for python_version, debian_version in itertools.product(python_versions, ALLOWED_DEBIAN_VERSIONS):
         preview = python_version in preview_versions
+        if (
+            not preview
+            and debian_version != OS_DEPS_IMAGE_DEBIAN_VERSION
+            and get_hardened_python_image_tag(python_version, debian_version)
+            not in HARDENED_PYTHON_IMAGE_DIGESTS
+        ):
+            continue
         latest = get_latest_hardened_python_patchlevel(python_version, debian_version)
         if preview:
             if latest is None:

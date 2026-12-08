@@ -78,7 +78,7 @@ ANSWER = ""
 APACHE_AIRFLOW_GITHUB_REPOSITORY = "apache/airflow"
 
 # Checked before putting in build cache
-ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 DEFAULT_PYTHON_MAJOR_MINOR_VERSION = ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[0]
 DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = (
     "3.14"  # "highest complete" python version (where all providers are included)
@@ -587,7 +587,7 @@ PRODUCTION_IMAGE = False
 # 2. Once we stop cherry-picking to the last release branch that supports it (that branch then only
 #    gets fixes applied directly), remove it from this list. Release branches keep their own copy
 #    of this list, so their CI and image builds are not affected.
-ALL_PYTHON_MAJOR_MINOR_VERSIONS = ["3.11", "3.12", "3.13", "3.14"]
+ALL_PYTHON_MAJOR_MINOR_VERSIONS = ["3.11", "3.12", "3.13", "3.14", "3.15"]
 CURRENT_PYTHON_MAJOR_MINOR_VERSIONS = ALL_PYTHON_MAJOR_MINOR_VERSIONS
 # Mirrored as hardened base images before they join ALL_PYTHON_MAJOR_MINOR_VERSIONS, so the change that
 # adds one to Airflow can pin a mirrored image: the mirror only runs on main. Nothing builds on them yet,
@@ -984,6 +984,7 @@ ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION: dict[str, str] = {
     "3.12": "3.12.16",
     "3.13": "3.13.18",
     "3.14": "3.14.10",
+    "3.15": "3.15.3",
 }
 
 # Airflow images are based on Docker Hardened Images (https://dhi.io). The "-dev" variant carries
@@ -1021,6 +1022,9 @@ def get_hardened_python_base_image(python: str, debian_version: str = ALLOWED_DE
     tag = get_hardened_python_image_tag(python, debian_version)
     image = f"{HARDENED_PYTHON_IMAGE_MIRROR}:{tag}"
     digest = HARDENED_PYTHON_IMAGE_DIGESTS.get(tag)
+    if digest is None and debian_version != ALLOWED_DEBIAN_VERSIONS[0]:
+        if get_hardened_python_image_tag(python) in HARDENED_PYTHON_IMAGE_DIGESTS:
+            raise ValueError(f"No hardened Python {python} base image is pinned for Debian {debian_version}.")
     return f"{image}@{digest}" if digest else image
 
 
