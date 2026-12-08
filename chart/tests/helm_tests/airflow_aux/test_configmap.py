@@ -318,6 +318,7 @@ metadata:
                                 "subdir": "dags",
                                 "tracking_ref": "main",
                                 "refresh_interval": 60,
+                                "sparse_dirs": ["dags", "includes"],
                             },
                         },
                         {
@@ -328,6 +329,7 @@ metadata:
                                 "subdir": "dags",
                                 "tracking_ref": "develop",
                                 "refresh_interval": 120,
+                                "sparse_dirs": ["dags"],
                             },
                         },
                         {
@@ -372,6 +374,7 @@ metadata:
         assert bundle1["kwargs"]["subdir"] == "dags"
         assert bundle1["kwargs"]["tracking_ref"] == "main"
         assert bundle1["kwargs"]["refresh_interval"] == 60
+        assert bundle1["kwargs"]["sparse_dirs"] == ["dags", "includes"]
 
         # Verify bundle2
         bundle2 = next((b for b in bundles if b["name"] == "bundle2"), None)
@@ -381,6 +384,7 @@ metadata:
         assert bundle2["kwargs"]["subdir"] == "dags"
         assert bundle2["kwargs"]["tracking_ref"] == "develop"
         assert bundle2["kwargs"]["refresh_interval"] == 120
+        assert bundle2["kwargs"]["sparse_dirs"] == ["dags"]
 
         # Verify dags-folder
         dags_folder = next((b for b in bundles if b["name"] == "dags-folder"), None)
