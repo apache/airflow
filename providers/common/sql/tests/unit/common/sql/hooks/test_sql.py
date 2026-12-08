@@ -649,6 +649,29 @@ class TestDbApiHookCancelQuery:
         cursor.connection.cancel.assert_called_once_with()
         assert hook._running_cursor is None
 
+    def test_cancel_falls_back_to_connection_when_cursor_cancel_raises(self):
+        # vertica-python: Cursor.cancel() always raises NotSupportedError, Connection.cancel() works
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotImplementedError("Call Connection.cancel()")
+        hook = self._hook_with_cursor(cursor)
+        outcome = self._cancel_during(hook, cursor.execute)
+
+        with pytest.raises(RuntimeError, match="while the SQL statement was running"):
+            hook.run("select pg_sleep(600)")
+
+        assert outcome == [True]
+        cursor.connection.cancel.assert_called_once_with()
+
+    def test_cancel_raises_cursor_error_when_connection_cannot_cancel(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotImplementedError("Call Connection.cancel()")
+        cursor.connection = MagicMock(spec=["commit", "close"])
+        hook = self._hook_with_cursor(cursor)
+        hook._running_cursor = cursor
+
+        with pytest.raises(NotImplementedError, match="Call Connection.cancel"):
+            hook.cancel_query()
+
     def test_cancel_not_supported_by_driver(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "connection"])
         cursor.connection = MagicMock(spec=["commit", "close"])

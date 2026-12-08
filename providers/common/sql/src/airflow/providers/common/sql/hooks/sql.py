@@ -1034,9 +1034,9 @@ class DbApiHook(BaseHook):
         The request is dropped when ``run`` returns.
 
         The default implementation relies on the cancellation extensions offered by many DB-API drivers:
-        ``cursor.cancel()`` is used when the cursor provides it (e.g. ``trino``), otherwise
-        ``connection.cancel()`` is used when the cursor exposes its connection and the connection provides
-        it (e.g. ``psycopg`` or ``oracledb`` in its default thin mode). This only helps with drivers that
+        ``cursor.cancel()`` is used when the cursor provides it (e.g. ``trino``), otherwise, or when it
+        raises (e.g. ``vertica-python``), ``connection.cancel()`` is used when the cursor exposes its
+        connection and the connection provides it (e.g. ``psycopg`` or ``oracledb`` in its default thin mode). This only helps with drivers that
         return to Python to handle signals while a statement is running. Drivers that block in C until the statement completes (e.g.
         ``psycopg2``, ``sqlite3``, ``mysqlclient`` or ``mysql-connector-python``) never let the signal
         handlers run during the statement: ``on_kill`` is not called before the task process is killed,
@@ -1056,11 +1056,20 @@ class DbApiHook(BaseHook):
         cur = self._running_cursor
         if cur is None:
             return False
+        error: Exception | None = None
         for target in (cur, getattr(cur, "connection", None)):
             cancel = getattr(target, "cancel", None)
-            if callable(cancel):
+            if not callable(cancel):
+                continue
+            try:
                 cancel()
-                return True
+            except Exception as e:
+                # vertica-python's cursor keeps a cancel() that always raises and points to the connection's
+                error = error or e
+                continue
+            return True
+        if error is not None:
+            raise error
         return False
 
     def set_autocommit(self, conn, autocommit):
