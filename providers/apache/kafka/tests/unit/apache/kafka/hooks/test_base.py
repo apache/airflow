@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from importlib import import_module
 from unittest import mock
 from unittest.mock import MagicMock
 
@@ -25,13 +26,16 @@ import pytest
 from airflow.providers.apache.kafka.hooks.base import (
     MSK_BOOTSTRAP_SERVERS_REGEX,
     KafkaBaseHook,
+    _is_google_managed_kafka,
     _msk_iam_oauth_cb,
 )
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
 
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.markers import skip_if_not_installed
 
 CALLBACK_ALLOWLIST = {("apache_kafka", "callback_allowlist"): "json.loads,json.dumps"}
+GOOGLE_MANAGED_KAFKA_BOOTSTRAP = "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092"
 
 try:
     import importlib.util
@@ -183,29 +187,11 @@ class TestKafkaBaseHook:
         connection = hook.test_connection()
         assert connection == (False, "some error")
 
-    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient")
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
-    def test_test_connection_injects_managed_kafka_oauth(self, mock_get_connection, admin_client, hook):
-        # A managed Kafka cluster needs an oauth_cb token callback. test_connection must apply
-        # the same injection as get_conn, otherwise "Test Connection" fails in the UI even though
-        # the hook itself authenticates correctly.
-        managed_kafka = pytest.importorskip("airflow.providers.google.cloud.hooks.managed_kafka")
-        config = {
-            "bootstrap.servers": "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092"
-        }
-        mock_get_connection.return_value.extra_dejson = config
-        with mock.patch.object(managed_kafka, "ManagedKafkaHook", autospec=True) as managed_kafka_hook:
-            connection = hook.test_connection()
-        admin_client.assert_called_once()
-        passed_config = admin_client.call_args.args[0]
-        assert passed_config["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
-        assert connection == (True, "Connection successful.")
-
     @pytest.mark.parametrize(
-        ("bootstrap_servers", "expect_google_token"),
+        ("bootstrap_servers", "is_managed"),
         [
             pytest.param(
-                "bootstrap.my-cluster.us-central1.managedkafka.my-project.cloud.goog:9092",
+                GOOGLE_MANAGED_KAFKA_BOOTSTRAP,
                 True,
                 id="managed-kafka-host",
             ),
@@ -230,18 +216,8 @@ class TestKafkaBaseHook:
             ),
         ],
     )
-    @mock.patch("airflow.providers.google.cloud.hooks.managed_kafka.ManagedKafkaHook", autospec=True)
-    @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True)
-    def test_get_conn_managed_kafka_oauth_only_for_managed_kafka_hosts(
-        self, mock_get_connection, managed_kafka_hook, hook, bootstrap_servers, expect_google_token
-    ):
-        mock_get_connection.return_value.extra_dejson = {"bootstrap.servers": bootstrap_servers}
-        result = hook.get_conn
-        if expect_google_token:
-            assert result["oauth_cb"] is managed_kafka_hook.return_value.get_confluent_token
-        else:
-            assert "oauth_cb" not in result
-            managed_kafka_hook.assert_not_called()
+    def test_is_google_managed_kafka(self, bootstrap_servers, is_managed):
+        assert _is_google_managed_kafka(bootstrap_servers) is is_managed
 
     @mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
     def test_get_conn_msk_iam_provisioned(self, mock_get_connection, hook):
@@ -347,3 +323,28 @@ class TestKafkaBaseHook:
         else:
             assert match is not None
             assert match.group("region").lower() == expected_region
+
+
+@skip_if_not_installed("airflow.providers.google")
+class TestGoogleManagedKafkaIntegration:
+    @pytest.fixture
+    def managed_kafka_hook_class(self, monkeypatch):
+        monkeypatch.setenv("AIRFLOW_CONN_GOOGLE_CLOUD_DEFAULT", "google-cloud-platform://")
+        monkeypatch.setenv(
+            "AIRFLOW_CONN_KAFKA_DEFAULT",
+            json.dumps(
+                {"conn_type": "kafka", "extra": {"bootstrap.servers": GOOGLE_MANAGED_KAFKA_BOOTSTRAP}}
+            ),
+        )
+        return import_module("airflow.providers.google.cloud.hooks.managed_kafka").ManagedKafkaHook
+
+    def test_get_conn_injects_managed_kafka_oauth(self, hook, managed_kafka_hook_class):
+        callback = hook.get_conn["oauth_cb"]
+        assert callback.__func__ is managed_kafka_hook_class.get_confluent_token
+
+    @mock.patch("airflow.providers.apache.kafka.hooks.base.AdminClient", autospec=True)
+    def test_test_connection_injects_managed_kafka_oauth(self, admin_client, hook, managed_kafka_hook_class):
+        assert hook.test_connection() == (True, "Connection successful.")
+        admin_client.assert_called_once()
+        callback = admin_client.call_args.args[0]["oauth_cb"]
+        assert callback.__func__ is managed_kafka_hook_class.get_confluent_token
