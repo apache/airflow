@@ -3209,6 +3209,14 @@ class TestBulkClearDagRunsPartitionSelector:
                 },
                 id="start_after_end",
             ),
+            pytest.param(
+                lambda d: {
+                    "dry_run": True,
+                    "partition_date_start": "2026-01-01T00:00:00",
+                    "partition_date_end": "2026-01-03T00:00:00Z",
+                },
+                id="naive_start_aware_end",
+            ),
         ],
     )
     def test_invalid_selector_combination_returns_422(self, test_client, partition_dag, build_body):
@@ -3477,6 +3485,14 @@ class TestClearPartitions:
                     "dry_run": True,
                 },
                 id="start_after_end",
+            ),
+            pytest.param(
+                lambda d: {
+                    "partition_date_start": "2026-01-01T00:00:00",
+                    "partition_date_end": "2026-01-03T00:00:00Z",
+                    "dry_run": True,
+                },
+                id="naive_start_aware_end",
             ),
         ],
     )
