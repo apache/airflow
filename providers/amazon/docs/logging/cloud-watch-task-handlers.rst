@@ -43,5 +43,5 @@ start with the task's log name. Without the permission, Airflow reads the task's
 Reading a task's log makes a ``DescribeLogStreams`` call, which counts against the account's per-Region
 quota of ``DescribeLogStreams`` requests per second, shared with every other caller in the account. While the
 call is throttled, the log shows a notice and only the task's own stream. A running task that hasn't deferred
-is read without the call. Other tasks list their streams when their state or triggerer changes, and at most
-once a minute otherwise, rather than on every refresh.
+is read without the call. Other tasks list their streams when their state or triggerer changes, or when they
+are queued again, and at most once a minute otherwise, rather than on every refresh.
