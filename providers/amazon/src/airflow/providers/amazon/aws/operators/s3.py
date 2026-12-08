@@ -564,7 +564,8 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
     :param compression: Type of compression to use, currently only gzip is supported.
         It can be specified only when `data` is provided as string.
     :param extra_args: Extra arguments passed to the S3 upload, e.g. ``ContentType``,
-        ``CacheControl`` or ``Metadata``. (templated)
+        ``CacheControl`` or ``Metadata``. When set, ``encrypt`` and ``acl_policy`` take
+        precedence over ``ServerSideEncryption`` and ``ACL`` set here. (templated)
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
