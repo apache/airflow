@@ -68,7 +68,7 @@ from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_pa
 from airflow.utils.log.trigger_log import get_callback_log_relative_path
 from airflow.utils.log.trigger_log_reader import read_trigger_logs_with_cursor
 
-CALLBACK_LOG_TAIL_LINES = 200
+CALLBACK_LOG_TAIL_LINES = 10_000
 deadlines_router = AirflowRouter(prefix="/dags/{dag_id}", tags=["Deadlines"])
 
 
