@@ -119,30 +119,37 @@ class TestProduceToTopic:
         with pytest.raises(AirflowException, match="topic and producer_function must be provided"):
             operator.execute(context={})
 
-    @mock.patch(GET_PRODUCER_PATH)
-    def test_operator_raise_on_delivery_failure(self, mock_get_producer):
+    @pytest.mark.parametrize(
+        ("delivery_error", "raise_on_delivery_failure", "expected_exception"),
+        [
+            pytest.param(
+                KafkaError(KafkaError.MSG_SIZE_TOO_LARGE),
+                True,
+                KafkaMessageDeliveryError,
+                id="raise-on-failure-when-delivery-fails",
+            ),
+            pytest.param(
+                None,
+                True,
+                None,
+                id="no-raise-when-delivery-succeeds",
+            ),
+            pytest.param(
+                KafkaError(KafkaError.MSG_SIZE_TOO_LARGE),
+                False,
+                None,
+                id="ignore-failure-by-default",
+            ),
+        ],
+    )
+    @mock.patch(GET_PRODUCER_PATH, autospec=True)
+    def test_operator_delivery_failure_handling(
+        self, mock_get_producer, delivery_error, raise_on_delivery_failure, expected_exception
+    ):
         mock_producer = mock_get_producer.return_value
-        error = KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)
-        mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: on_delivery(error, None)
-
-        operator = ProduceToTopicOperator(
-            kafka_config_id="kafka_d",
-            topic="test_1",
-            producer_function=_simple_producer,
-            producer_function_args=(b"test", b"test"),
-            task_id="test",
-            synchronous=False,
-            raise_on_delivery_failure=True,
-        )
-
-        with pytest.raises(KafkaMessageDeliveryError, match="Failed to deliver 1 message"):
-            operator.execute(context={})
-
-    @mock.patch(GET_PRODUCER_PATH)
-    def test_operator_raise_on_delivery_failure_successful_delivery(self, mock_get_producer):
-        mock_producer = mock_get_producer.return_value
+        delivery_arg = None if delivery_error is not None else mock.MagicMock()
         mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: on_delivery(
-            None, mock.MagicMock()
+            delivery_error, delivery_arg
         )
 
         operator = ProduceToTopicOperator(
@@ -152,29 +159,16 @@ class TestProduceToTopic:
             producer_function_args=(b"test", b"test"),
             task_id="test",
             synchronous=False,
-            raise_on_delivery_failure=True,
+            raise_on_delivery_failure=raise_on_delivery_failure,
         )
 
-        operator.execute(context={})
+        if expected_exception is None:
+            operator.execute(context={})
+        else:
+            with pytest.raises(expected_exception, match="Failed to deliver 1 message"):
+                operator.execute(context={})
 
-    @mock.patch(GET_PRODUCER_PATH)
-    def test_operator_delivery_failure_ignored_by_default(self, mock_get_producer):
-        mock_producer = mock_get_producer.return_value
-        error = KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)
-        mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: on_delivery(error, None)
-
-        operator = ProduceToTopicOperator(
-            kafka_config_id="kafka_d",
-            topic="test_1",
-            producer_function=_simple_producer,
-            producer_function_args=(b"test", b"test"),
-            task_id="test",
-            synchronous=False,
-        )
-
-        operator.execute(context={})
-
-    @mock.patch(GET_PRODUCER_PATH)
+    @mock.patch(GET_PRODUCER_PATH, autospec=True)
     def test_operator_raise_on_delivery_failure_custom_callback(self, mock_get_producer):
         _custom_delivery_callback_calls.clear()
         mock_producer = mock_get_producer.return_value
