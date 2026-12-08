@@ -54,7 +54,7 @@ def test_scheduling_pass_iterates_finished_tis_independently_of_task_instance_co
     task instances the pass evaluates. ``UP_FOR_RESCHEDULE`` task instances are evaluated through the
     ``attrs.evolve`` copy that ``are_dependencies_met`` makes of the context.
     """
-    with dag_maker(dag_id="finished_tis_index", session=session, serialized=True):
+    with dag_maker(dag_id="finished_tis_lookup", session=session, serialized=True):
         EmptyOperator(task_id="upstream") >> [EmptyOperator(task_id=f"downstream_{k}") for k in range(20)]
     dr, tis = _create_run_with_tasks(dag_maker, session)
     upstream = tis.pop("upstream")
@@ -73,13 +73,13 @@ def test_scheduling_pass_iterates_finished_tis_independently_of_task_instance_co
     assert count_iterations(downstreams[:2]) == count_iterations(downstreams)
 
 
-def test_context_without_finished_tis_indexes_the_list_each_copy_fetches(dag_maker, session):
+def test_context_without_finished_tis_looks_up_the_list_each_copy_fetches(dag_maker, session):
     """
     A context created without ``finished_tis`` fetches the list on first use, and each
     ``UP_FOR_RESCHEDULE`` copy that ``are_dependencies_met`` makes fetches a list of its own. An
     upstream that finished between two evaluations must therefore count for the later one.
     """
-    with dag_maker(dag_id="finished_tis_index_lazy", session=session, serialized=True):
+    with dag_maker(dag_id="finished_tis_lookup_lazy", session=session, serialized=True):
         EmptyOperator(task_id="upstream_1") >> EmptyOperator(task_id="downstream_1")
         EmptyOperator(task_id="upstream_2") >> EmptyOperator(task_id="downstream_2")
     _, tis = _create_run_with_tasks(dag_maker, session)
@@ -95,4 +95,4 @@ def test_context_without_finished_tis_indexes_the_list_each_copy_fetches(dag_mak
     session.flush()
 
     assert tis["downstream_2"].are_dependencies_met(dep_context=dep_context, session=session)
-    assert "upstream_2" in dep_context.finished_tis_index.by_task_id
+    assert "upstream_2" in dep_context.finished_tis_lookup.by_task_id
