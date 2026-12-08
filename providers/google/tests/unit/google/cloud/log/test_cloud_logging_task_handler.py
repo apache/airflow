@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import logging
 import re
 import warnings
@@ -29,7 +30,9 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from google.cloud.logging import Resource
 from google.cloud.logging.handlers.transports import BackgroundThreadTransport
+from google.cloud.logging_v2.services.logging_service_v2 import LoggingServiceV2Client
 from google.cloud.logging_v2.types import ListLogEntriesRequest, ListLogEntriesResponse, LogEntry
+from google.logging.type import log_severity_pb2
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.taskinstance import TaskInstance
@@ -696,6 +699,210 @@ class TestCloudLoggingRemoteLogIO:
 
         assert result is event
         mock_transport_type.return_value.send.assert_not_called()
+
+
+WATCHER_LOG = "triggers/trigger_id=5/triggerer_job_id=3/trigger.log"
+
+
+def _stored_entry(line: dict | str, log_path: str = WATCHER_LOG, **fields) -> LogEntry:
+    """Return an entry as Cloud Logging stores it: a JSON payload holds each number as a float."""
+    payload = {"json_payload": line} if isinstance(line, dict) else {"text_payload": line}
+    return LogEntry(labels={"log_path": log_path}, **payload, **fields)
+
+
+def _canonical(line: str | dict) -> str:
+    """Return a JSON line as text that tells an integer from a float, whatever the order of its keys."""
+    return json.dumps(json.loads(line) if isinstance(line, str) else line, sort_keys=True)
+
+
+class _NotJson:
+    def __str__(self):
+        return "not json"
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="Asset watchers log to their own files from Airflow 3")
+class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
+    """An asset watcher has no task instance, so its lines are found by the file they were written to."""
+
+    @pytest.fixture(autouse=True)
+    def _setup(self, tmp_path):
+        self.transport = mock.create_autospec(BackgroundThreadTransport, instance=True)
+        self.client = mock.create_autospec(LoggingServiceV2Client, instance=True)
+        self.io = CloudLoggingRemoteLogIO(base_log_folder=str(tmp_path), gcp_log_name="airflow")
+        # Set before first use, these cached properties are never built.
+        self.io.transport = self.transport
+        self.io._logging_service_client = self.client
+        self.io.credentials_and_project = ("creds", "project_id")
+
+    def _send(self, event: dict, log_path: str = WATCHER_LOG):
+        with mock.patch(
+            "airflow.sdk.log.relative_path_from_logger", autospec=True, return_value=Path(log_path)
+        ):
+            assert self.io.processors[0](mock.sentinel.logger, "info", event) is event
+        return self.transport.send.call_args.args[1], self.transport.send.call_args.kwargs["labels"]
+
+    def _store(self, *pages: list[LogEntry]):
+        """Make Cloud Logging answer with these pages, newest entries first, as ``read`` asks for them."""
+        self.pages = iter(
+            ListLogEntriesResponse(entries=entries, next_page_token="more" if i < len(pages) - 1 else "")
+            for i, entries in enumerate(pages)
+        )
+        self.client.list_log_entries.return_value.pages = self.pages
+
+    def test_a_watchers_line_is_sent_whole(self):
+        event = {
+            "timestamp": "2026-12-08T10:00:00.000001Z",
+            "level": "info",
+            "event": "Polling the queue",
+            "logger": "airflow.triggers.queue",
+            "trigger_id": 5,
+            "watched_assets": {"orders": "s3://bucket/orders"},
+            "since": _NotJson(),
+        }
+
+        message, labels = self._send(event)
+
+        assert message == {**event, "since": "not json"}
+        assert labels == {"log_path": WATCHER_LOG}
+
+    @pytest.mark.parametrize(
+        ("event", "log_path"),
+        [
+            pytest.param(
+                {"event": "a task's line"}, "dag_id=d/run_id=r/task_id=t/attempt=1.log", id="task-log"
+            ),
+            pytest.param(
+                {"event": "a callback's line"}, "triggerer_callbacks/d/r/cb/callback.log", id="callback"
+            ),
+            pytest.param({"event": "a watcher's line", ("not", "a key"): 1}, WATCHER_LOG, id="not-json"),
+            pytest.param({"event": "a watcher's line", "ratio": float("nan")}, WATCHER_LOG, id="nan"),
+        ],
+    )
+    def test_other_lines_are_sent_as_their_message(self, event, log_path):
+        message, labels = self._send(event, log_path)
+
+        assert message == event["event"]
+        assert labels == {"log_path": log_path}
+
+    def test_a_watchers_line_is_read_back_as_written_to_its_file(self):
+        written = [
+            {
+                "timestamp": f"2026-12-08T10:00:0{i}.000001Z",
+                "level": "info",
+                "event": f"Poll {i}",
+                "logger": "airflow.triggers.queue",
+                "trigger_id": 5,
+                "watched_assets": {"orders": "s3://bucket/orders"},
+                "attempt": i,
+                "ratio": 0.5,
+                "error_detail": [{"frames": [{"lineno": 12}]}],
+            }
+            for i in range(2)
+        ]
+        payloads = [self._send(event)[0] for event in written]
+        self._store([_stored_entry(payload) for payload in reversed(payloads)])
+
+        sources, logs = self.io.read(WATCHER_LOG, None)
+
+        assert sources == [f"Reading remote log from Cloud Logging for {WATCHER_LOG}"]
+        # Whole numbers come back as integers, so core sees the same line it reads from the triggerer's disk.
+        assert [_canonical(line) for line in logs[0].splitlines()] == [_canonical(e) for e in written]
+        request = self.client.list_log_entries.call_args.kwargs["request"]
+        assert request.filter.splitlines() == [
+            'resource.type="global"',
+            'logName="projects/project_id/logs/airflow"',
+            f'labels.log_path="{WATCHER_LOG}"',
+        ]
+        assert request.order_by == "timestamp desc"
+        assert request.page_size == 1000
+
+    def test_a_line_sent_as_its_message_only_is_read_with_its_time_and_level(self):
+        self._store(
+            [
+                _stored_entry(
+                    "Polling the queue",
+                    timestamp=timezone.datetime(2026, 12, 8, 9, 59),
+                    severity=log_severity_pb2.WARNING,
+                )
+            ]
+        )
+
+        _, logs = self.io.read(WATCHER_LOG, None)
+
+        assert json.loads(logs[0]) == {
+            "timestamp": "2026-12-08T09:59:00Z",
+            "level": "warning",
+            "event": "Polling the queue",
+            "trigger_id": 5,
+        }
+
+    def test_a_watchers_directory_is_read_as_one_log_per_file(self):
+        jobless = "triggers/trigger_id=5/triggerer_job_id=0b6a51e4-6c8e-4a0d-9a43-4b4e8f3c2d11/trigger.log"
+        self._store(
+            [
+                _stored_entry({"event": "c", "trigger_id": 5}, jobless),
+                _stored_entry({"event": "b", "trigger_id": 5}),
+                _stored_entry({"event": "a", "trigger_id": 5}, jobless),
+            ]
+        )
+
+        sources, logs = self.io.read("triggers/trigger_id=5/", None)
+
+        assert sources == [
+            f"Reading remote log from Cloud Logging for {jobless}",
+            f"Reading remote log from Cloud Logging for {WATCHER_LOG}",
+        ]
+        assert [[json.loads(line)["event"] for line in log.splitlines()] for log in logs] == [
+            ["a", "c"],
+            ["b"],
+        ]
+        request = self.client.list_log_entries.call_args.kwargs["request"]
+        # The trailing slash keeps trigger 5's directory from matching trigger 50's.
+        assert request.filter.splitlines()[2:] == [r'labels.log_path=~"^triggers/trigger_id=5/"']
+
+    def test_read_stops_at_the_newest_tail_lines(self):
+        self._store(
+            [_stored_entry({"event": "4", "trigger_id": 5}), _stored_entry({"event": "3", "trigger_id": 5})],
+            [_stored_entry({"event": "2", "trigger_id": 5}), _stored_entry({"event": "1", "trigger_id": 5})],
+            [_stored_entry({"event": "0", "trigger_id": 5})],
+        )
+
+        _, logs = self.io.read(WATCHER_LOG, None, tail_lines=3)
+
+        assert [json.loads(line)["event"] for line in logs[0].splitlines()] == ["2", "3", "4"]
+        assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 3
+        # The page after the one holding the third line is not asked for.
+        assert next(self.pages).entries[0].json_payload["event"] == "0"
+
+    def test_read_without_tail_lines_reads_one_page(self):
+        newest = [_stored_entry({"event": str(i), "trigger_id": 5}) for i in range(1000, 0, -1)]
+        self._store(newest, [_stored_entry({"event": "0", "trigger_id": 5})])
+
+        _, logs = self.io.read(WATCHER_LOG, None)
+
+        events = [json.loads(line)["event"] for line in logs[0].splitlines()]
+        assert events == [str(i) for i in range(1, 1001)]
+        assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 1000
+        assert next(self.pages).entries[0].json_payload["event"] == "0"
+
+    def test_a_watcher_without_stored_lines_reads_nothing(self):
+        self._store([])
+
+        assert self.io.read(WATCHER_LOG, None) == ([], [])
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            "executor_callbacks/dag/run/cb",
+            "dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.3.log",
+            "triggers/trigger_id=5",
+            "triggers/trigger_id=five/",
+            'triggers/trigger_id=5/triggerer_job_id=3"/trigger.log',
+        ],
+    )
+    def test_read_without_a_task_instance_finds_nothing_but_a_watchers_lines(self, relative_path):
+        assert self.io.read(relative_path, None) == ([], None)
+        self.client.list_log_entries.assert_not_called()
 
 
 @pytest.mark.usefixtures("clean_cloud_logging_handlers")
