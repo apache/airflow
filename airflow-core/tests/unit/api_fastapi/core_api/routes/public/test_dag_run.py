@@ -1795,10 +1795,15 @@ class TestPatchDagRun:
         _check_dag_run_note(session, run_id, note_data)
         _check_last_log(session, dag_id=dag_id, event="patch_dag_run", logical_date=None)
 
+    @pytest.mark.parametrize(
+        "initial_state",
+        [DagRunState.FAILED, DagRunState.RUNNING],
+        ids=["failed", "running"],
+    )
     @pytest.mark.parametrize("missed", [False, True], ids=["pending", "missed"])
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_patch_dag_run_to_queued_removes_pending_execution_started_deadline(
-        self, test_client, session, missed
+        self, test_client, session, missed, initial_state
     ):
         dag_run = session.scalar(
             select(DagRun).where(
@@ -1808,7 +1813,7 @@ class TestPatchDagRun:
         )
         assert dag_run is not None
 
-        dag_run.state = DagRunState.FAILED
+        dag_run.state = initial_state
         dag_run.start_date = timezone.utcnow() - timedelta(minutes=10)
 
         serialized_dag_id = session.scalar(
@@ -1865,10 +1870,15 @@ class TestPatchDagRun:
             assert remaining_deadline_id is None
             assert remaining_callback_id is None
 
+    @pytest.mark.parametrize(
+        "initial_state",
+        [DagRunState.FAILED, DagRunState.RUNNING],
+        ids=["failed", "running"],
+    )
     @pytest.mark.need_serialized_dag
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_patch_dag_run_to_queued_recreates_execution_started_deadline_on_restart(
-        self, test_client, testing_dag_bundle, session
+        self, test_client, testing_dag_bundle, session, initial_state
     ):
         from tests_common.test_utils.dag import sync_dag_to_db
 
@@ -1914,7 +1924,7 @@ class TestPatchDagRun:
         alert_id = original_deadline.deadline_alert_id
         run_id = dag_run.run_id
 
-        dag_run.state = DagRunState.FAILED
+        dag_run.state = initial_state
         dag_model = session.get(DagModel, dag_id)
         dag_model.is_paused = False
         session.commit()

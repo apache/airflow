@@ -645,7 +645,7 @@ def clear_task_instances(
                         dr.requeue(session=session)
                     else:
                         if dag_run_state == DagRunState.RUNNING:
-                            Deadline._remove_met_dagrun_start_date_deadlines(
+                            Deadline.remove_pending_execution_started_deadlines(
                                 dr.id,
                                 session=session,
                             )

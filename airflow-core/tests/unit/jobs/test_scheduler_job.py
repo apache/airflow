@@ -9490,7 +9490,7 @@ class TestSchedulerJob:
             )
 
     @pytest.mark.need_serialized_dag
-    def test_start_queued_dagruns_creates_start_date_deadline(self, testing_dag_bundle, session, mocker):
+    def test_start_queued_dagruns_creates_execution_start_deadline(self, testing_dag_bundle, session, mocker):
         queued_at = DEFAULT_DATE
         started_at = queued_at + timedelta(minutes=10)
         interval = timedelta(minutes=30)

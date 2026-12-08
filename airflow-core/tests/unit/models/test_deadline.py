@@ -759,7 +759,7 @@ class TestCalculatedDeadlineReferences:
             ),
         ],
     )
-    def test_start_date_reference_without_start_date(self, reference, session):
+    def test_start_date_reference_without_execution_started(self, reference, session):
         dagrun = SimpleNamespace(dag_id=DAG_ID, start_date=None)
 
         assert (

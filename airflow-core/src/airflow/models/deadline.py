@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, false, func, or_, select, text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, false, func, select, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from airflow._shared.observability.metrics import stats
@@ -270,7 +270,7 @@ class Deadline(Base):
         return deleted_count
 
     @classmethod
-    def _remove_met_dagrun_start_date_deadlines(cls, dagrun_id: int, *, session: Session) -> None:
+    def remove_pending_execution_started_deadlines(cls, dagrun_id: int, *, session: Session) -> None:
         """Remove pending execution-start deadlines for a DagRun."""
         from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 
@@ -280,15 +280,8 @@ class Deadline(Base):
             .where(
                 cls.dagrun_id == dagrun_id,
                 cls.missed == false(),
-                or_(
-                    DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
-                    == DAGRUN_EXECUTION_STARTED_TIMING,
-                    and_(
-                        DeadlineAlertModel.reference[ReferenceModels.REFERENCE_TYPE_FIELD].as_string()
-                        == ReferenceModels.DagRunExecutionStartedDeadline.__name__,
-                        DeadlineAlertModel.reference["__class_path"].as_string().is_(None),
-                    ),
-                ),
+                DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+                == DAGRUN_EXECUTION_STARTED_TIMING,
             )
         )
         stmt = with_row_locks(
@@ -500,7 +493,9 @@ class ReferenceModels:
             return dagrun.queued_at
 
     class DagRunExecutionStartedDeadline(BaseDeadlineReference):
-        """A deadline reference based on when the DagRun enters the running state."""
+        """A deadline reference based on when the DagRun enters the running state."""  #
+
+        evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
 
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.start_date

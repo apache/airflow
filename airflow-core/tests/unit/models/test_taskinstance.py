@@ -5284,7 +5284,7 @@ def test_clear_task_instances_recalculates_dagrun_queued_deadlines(dag_maker, se
         pytest.param(DagRunState.FAILED, True, False, id="failed-missed"),
     ],
 )
-def test_clear_task_instances_removes_stale_start_date_deadlines(
+def test_clear_task_instances_removes_stale_execution_start_deadlines(
     dag_maker,
     session,
     run_state,
@@ -5314,7 +5314,7 @@ def test_clear_task_instances_removes_stale_start_date_deadlines(
     )
     assert serialized_dag_id is not None
 
-    reference = DeadlineReference.DAGRUN_EXECUTION_STARTED.serialize_reference()
+    reference = encode_deadline_reference(DeadlineReference.DAGRUN_EXECUTION_STARTED)
     if reference_kind == "custom_execution_started":
         reference = {
             "reference_type": "CustomExecutionStartedDeadline",

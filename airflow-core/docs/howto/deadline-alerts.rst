@@ -509,6 +509,11 @@ Place the reference classes and the plugin that registers them in your plugins f
         name = "my_deadline_reference_plugin"
         deadline_references = [MyCustomDecoratedReference, MyQueuedReference]
 
+To evaluate a custom reference when a Dag run enters the running state, decorate
+it with ``@deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)``.
+The reference can use ``dagrun.start_date`` to calculate its timestamp and must
+also be listed in the plugin's ``deadline_references``.
+
 
 **Using a Custom Reference in a Dag**
 

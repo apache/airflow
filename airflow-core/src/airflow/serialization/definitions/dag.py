@@ -876,8 +876,8 @@ class SerializedDAG:
                         )
             except Exception as exc:
                 if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
-                    # Preserve failures that indicate the scheduler's HA locking
-                    # was violated.
+                    # A rejected commit means the scheduler's HA locking is already broken. Recording
+                    # that as a skipped alert would hide it, so let it escape instead.
                     raise
 
                 log.exception(
