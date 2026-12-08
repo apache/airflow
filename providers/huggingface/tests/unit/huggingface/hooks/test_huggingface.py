@@ -34,6 +34,7 @@ except ImportError:
     get_async_session = None  # type: ignore[assignment]
 
 from airflow.exceptions import AirflowNotFoundException, AirflowOptionalProviderFeatureException
+from airflow.providers.common.compat.sdk import BaseHook
 from airflow.providers.huggingface.hooks.huggingface import HuggingFaceHook
 
 requires_async_session = pytest.mark.skipif(
@@ -113,7 +114,9 @@ async def test_async_metadata_calls_require_hub_with_async_session(invoke, mocke
 )
 @pytest.mark.asyncio
 async def test_async_metadata_rejects_invalid_repo_id(invoke, mocker):
-    session = mocker.patch("airflow.providers.huggingface.hooks.huggingface._create_async_session")
+    session = mocker.patch(
+        "airflow.providers.huggingface.hooks.huggingface._create_async_session", autospec=True
+    )
 
     with pytest.raises(HFValidationError):
         await invoke(HuggingFaceHook(None))
@@ -159,6 +162,7 @@ async def test_aget_dataset_info_empty_named_connection_sends_no_authorization_h
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -189,12 +193,16 @@ def test_no_connection_defers_to_huggingface_hub_fallback(monkeypatch):
 
 def test_default_missing_connection_allows_sdk_fallback(monkeypatch):
     monkeypatch.delenv("AIRFLOW_CONN_HUGGINGFACE_DEFAULT", raising=False)
-    with patch.object(HuggingFaceHook, "get_connection", side_effect=AirflowNotFoundException("missing")):
+    with patch.object(
+        BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
+    ):
         assert HuggingFaceHook().get_token() is None
 
 
 def test_explicit_invalid_connection_fails(monkeypatch):
-    with patch.object(HuggingFaceHook, "get_connection", side_effect=AirflowNotFoundException("missing")):
+    with patch.object(
+        BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
+    ):
         with pytest.raises(AirflowNotFoundException):
             HuggingFaceHook("explicit_bad_id").get_token()
 
@@ -274,7 +282,9 @@ async def test_aget_token_falls_back_to_ambient_for_default_connection(monkeypat
 
 @pytest.mark.asyncio
 async def test_aget_token_raises_for_explicit_missing_connection():
-    with patch.object(HuggingFaceHook, "get_connection", side_effect=AirflowNotFoundException("missing")):
+    with patch.object(
+        BaseHook, "get_connection", autospec=True, side_effect=AirflowNotFoundException("missing")
+    ):
         hook = HuggingFaceHook("explicit_bad_id")
         with pytest.raises(AirflowNotFoundException):
             await hook._aget_token()
@@ -303,7 +313,7 @@ async def test_afind_commit_by_marker_does_not_reuse_historical_commit(connectio
             ]
         )
 
-    mocker.patch.object(HuggingFaceHook, "_aget", side_effect=fake_get)
+    mocker.patch.object(HuggingFaceHook, "_aget", autospec=True, side_effect=fake_get)
 
     hook = HuggingFaceHook(None)
     assert await hook.afind_commit_by_marker("org/data", marker) is None
@@ -319,7 +329,7 @@ async def test_afind_commit_by_marker_rejects_part_commits(connection_env, mocke
             json=lambda: [_commit_payload("a" * 40, f"Publish [{marker}] (part 00001-of-00002)")]
         )
 
-    mocker.patch.object(HuggingFaceHook, "_aget", side_effect=fake_get)
+    mocker.patch.object(HuggingFaceHook, "_aget", autospec=True, side_effect=fake_get)
 
     hook = HuggingFaceHook(None)
     assert await hook.afind_commit_by_marker("org/data", marker) is None
@@ -331,7 +341,7 @@ async def test_afind_commit_by_marker_empty_commits_returns_none(connection_env,
     async def fake_get(client, url, *, headers, **kwargs):
         return SimpleNamespace(json=list)
 
-    mocker.patch.object(HuggingFaceHook, "_aget", side_effect=fake_get)
+    mocker.patch.object(HuggingFaceHook, "_aget", autospec=True, side_effect=fake_get)
 
     hook = HuggingFaceHook(None)
     assert await hook.afind_commit_by_marker("org/data", "marker") is None
@@ -356,6 +366,7 @@ async def test_aget_dataset_info_sends_http_request(revision, expected_path, con
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -394,6 +405,7 @@ async def test_afind_commit_by_marker_sends_http_requests(connection_env, mocker
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -424,6 +436,7 @@ async def test_afind_commit_by_marker_returns_none_when_pull_request_refs_are_un
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -452,6 +465,7 @@ async def test_afind_commit_by_marker_requests_each_ref_once(mocker):
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -484,6 +498,7 @@ async def test_afind_commit_by_marker_maps_hub_errors_from_http(status, headers,
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
@@ -501,6 +516,7 @@ async def test_aget_dataset_info_surfaces_hub_http_errors(mocker):
 
     mocker.patch(
         "airflow.providers.huggingface.hooks.huggingface.get_async_session",
+        autospec=True,
         side_effect=_mock_async_session(handler),
     )
 
