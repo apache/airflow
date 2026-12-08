@@ -537,9 +537,11 @@ the key validates by accident.
 Its `arg_binding` definition widens too: `kind` allows `sequence`, `param` and `kwargs` besides `xcom` and `literal`, it declares `default` and `group_arg`, and `name` is required for every kind but `kwargs`.
 
 Each change ships behind an Execution API version with a mirrored supervisor wire-schema version.
-An older client gets no `arg_bindings` for a mapped stub, which keeps ignoring its arguments as before, and no `needs_mapped_length`.
-An unmapped stub whose bindings need the new version, such as a reduce's `sequence`, cannot be sent to an older client, so `ti_run` fails the task instance through its normal failure handling, honoring its retries, and answers 422 with the reason `arg_bindings_need_newer_client`.
+An older client gets no `needs_mapped_length`.
+A stub whose bindings need the new version cannot be sent to an older client: every mapped stub with `_arg_bindings`, since its parameters are `param` or `kwargs` entries, and an unmapped stub with a reduce's `sequence`.
+For such a stub, `ti_run` fails the task instance through its normal failure handling, honoring its retries, and answers 422 with the reason `arg_bindings_need_newer_client`.
 A retry can then run on an upgraded worker, and the instance does not wait in queued until `[scheduler] task_queued_timeout`.
+Only a mapped stub with no `_arg_bindings` still runs on an older client, and it keeps ignoring its arguments as before.
 
 ## Write path
 
