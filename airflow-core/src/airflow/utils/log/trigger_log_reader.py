@@ -173,10 +173,17 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 validate_log_path_component(component)
         except ValueError:
             return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
-        return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
-        )
+        return read_callback_trigger_logs(path, owner=owner, live_late=stale, tail_lines=tail_lines)
     return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
+
+
+def read_callback_trigger_logs(
+    path: str, *, owner: tuple[int, str | None] | None, tail_lines: int, live_late: bool = False
+) -> list[StructuredLogMessage]:
+    """Merge a callback's stored logs with the live file at its validated log path."""
+    return _read_tail(
+        stored=path, local=[path], live=path, owner=owner, live_late=live_late, tail_lines=tail_lines
+    )
 
 
 def read_trigger_logs_with_cursor(
