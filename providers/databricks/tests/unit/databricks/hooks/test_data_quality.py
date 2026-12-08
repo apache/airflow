@@ -38,6 +38,13 @@ class TestDatabricksDataQualityHook:
             hook, ("GET", "2.1/unity-catalog/tables/catalog.schema.table%20%2Fname")
         )
 
+    @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
+    def test_get_refresh_state(self, api):
+        hook = DatabricksDataQualityHook()
+        api.return_value = {"refresh_id": "42", "state": "MONITOR_REFRESH_STATE_RUNNING"}
+        assert hook.get_refresh_state("table/id", 42) == "MONITOR_REFRESH_STATE_RUNNING"
+        api.assert_called_once_with(hook, ("GET", "data-quality/v1/monitors/table/table%2Fid/refreshes/42"))
+
     @pytest.mark.parametrize("table_id", [None, "", 5])
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
     def test_reject_missing_table_id(self, mock_api, table_id):
@@ -51,12 +58,12 @@ class TestDatabricksDataQualityHook:
             DatabricksDataQualityHook().get_table_id("")
         mock_api.assert_not_called()
 
-    @pytest.mark.parametrize("refresh_id", [0, REFRESH_ID])
+    @pytest.mark.parametrize("refresh_id", [0, REFRESH_ID, "42"])
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
     def test_create_refresh(self, mock_api, refresh_id):
         mock_api.return_value = {"refresh_id": refresh_id}
         hook = DatabricksDataQualityHook()
-        assert hook.create_refresh("table/id") == refresh_id
+        assert hook.create_refresh("table/id") == int(refresh_id)
         mock_api.assert_called_once_with(
             hook, ("POST", "data-quality/v1/monitors/table/table%2Fid/refreshes"), {}
         )
@@ -67,7 +74,7 @@ class TestDatabricksDataQualityHook:
             DatabricksDataQualityHook().create_refresh("")
         mock_api.assert_not_called()
 
-    @pytest.mark.parametrize("refresh_id", [None, "42", True, -1])
+    @pytest.mark.parametrize("refresh_id", [None, "42.7", " 42", True, -1, 3.5, 2**63])
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
     def test_reject_invalid_refresh_id(self, mock_api, refresh_id):
         mock_api.return_value = {"refresh_id": refresh_id}
@@ -93,7 +100,7 @@ class TestDatabricksDataQualityHook:
         mock_get.side_effect = [
             {"refresh_id": REFRESH_ID, "state": state},
             {
-                "refresh_id": REFRESH_ID,
+                "refresh_id": str(REFRESH_ID),
                 "object_id": TABLE_ID,
                 "object_type": "table",
                 "state": "MONITOR_REFRESH_STATE_SUCCESS",

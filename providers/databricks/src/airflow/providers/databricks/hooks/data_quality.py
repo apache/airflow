@@ -24,12 +24,47 @@ from time import monotonic
 from typing import Any
 from urllib.parse import quote
 
-from airflow.providers.databricks.exceptions import DatabricksDataQualityError, DatabricksDataQualityTimeout
+from tenacity import stop_after_attempt
+
+from airflow.providers.databricks.exceptions import (
+    DatabricksDataQualityError,
+    DatabricksDataQualityRefreshFailed,
+    DatabricksDataQualityTimeout,
+)
 from airflow.providers.databricks.hooks.databricks_base import BaseDatabricksHook
 
 _REFRESH_ENDPOINT = "data-quality/v1/monitors/table"
 _PENDING_STATES = frozenset({"MONITOR_REFRESH_STATE_PENDING", "MONITOR_REFRESH_STATE_RUNNING"})
 _FAILURE_STATES = frozenset({"MONITOR_REFRESH_STATE_FAILED", "MONITOR_REFRESH_STATE_CANCELED"})
+
+
+def _read_retry_args(retry_args: dict[Any, Any] | None, retry_limit: int) -> dict[Any, Any] | None:
+    if retry_args and "stop" not in retry_args:
+        return {**retry_args, "stop": stop_after_attempt(retry_limit)}
+    return retry_args
+
+
+def _refresh_id(value: Any) -> int | None:
+    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
+        value = int(value)
+    if type(value) is int and 0 <= value < 2**63:
+        return value
+    return None
+
+
+def _refresh_state(refresh: dict[str, Any], table_id: str, refresh_id: int) -> str:
+    if (
+        _refresh_id(refresh.get("refresh_id")) != refresh_id
+        or refresh.get("object_id", table_id) != table_id
+        or refresh.get("object_type", "table") != "table"
+    ):
+        raise DatabricksDataQualityError("Databricks returned a different refresh identity.")
+    state = refresh.get("state")
+    if not isinstance(state, str) or state not in _PENDING_STATES | _FAILURE_STATES | {
+        "MONITOR_REFRESH_STATE_SUCCESS"
+    }:
+        raise DatabricksDataQualityError(f"Data quality refresh {refresh_id} returned an unrecognized state.")
+    return state
 
 
 class DatabricksDataQualityHook(BaseDatabricksHook):
@@ -58,10 +93,23 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
         if not table_id:
             raise ValueError("table_id must be provided.")
         refresh = self._do_api_call(("POST", f"{_REFRESH_ENDPOINT}/{quote(table_id, safe='')}/refreshes"), {})
-        refresh_id = refresh.get("refresh_id")
-        if type(refresh_id) is not int or refresh_id < 0:
+        refresh_id = _refresh_id(refresh.get("refresh_id"))
+        if refresh_id is None:
             raise DatabricksDataQualityError("Databricks returned a refresh without a valid refresh_id.")
         return refresh_id
+
+    def get_refresh_state(self, table_id: str, refresh_id: int) -> str:
+        """Read and validate the status of a previously submitted refresh."""
+        refresh = self._do_api_call(
+            ("GET", f"{_REFRESH_ENDPOINT}/{quote(table_id, safe='')}/refreshes/{refresh_id}")
+        )
+        return _refresh_state(refresh, table_id, refresh_id)
+
+    def cancel_refresh(self, table_id: str, refresh_id: int) -> None:
+        """Request cancellation of the identified refresh."""
+        self._do_api_call(
+            ("POST", f"{_REFRESH_ENDPOINT}/{quote(table_id, safe='')}/refreshes/{refresh_id}/cancel"), {}
+        )
 
     async def a_get_refresh(self, table_id: str, refresh_id: int) -> dict[str, Any]:
         """
@@ -104,26 +152,11 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
                     refresh = await self.a_get_refresh(table_id, refresh_id)
                     if monotonic() >= deadline:
                         raise DatabricksDataQualityTimeout(timeout_message)
-                    if (
-                        type(refresh.get("refresh_id")) is not int
-                        or refresh["refresh_id"] != refresh_id
-                        or refresh.get("object_id", table_id) != table_id
-                        or refresh.get("object_type", "table") != "table"
-                    ):
-                        raise DatabricksDataQualityError("Databricks returned a different refresh identity.")
-                    state = refresh.get("state")
-                    if not isinstance(state, str):
-                        state = None
+                    state = _refresh_state(refresh, table_id, refresh_id)
                     if state == "MONITOR_REFRESH_STATE_SUCCESS":
                         return
                     if state in _FAILURE_STATES:
-                        raise DatabricksDataQualityError(
-                            f"Data quality refresh {refresh_id} entered {state}."
-                        )
-                    if state not in _PENDING_STATES:
-                        raise DatabricksDataQualityError(
-                            f"Data quality refresh {refresh_id} returned an unrecognized state."
-                        )
+                        raise DatabricksDataQualityRefreshFailed(refresh_id, state)
                     self.log.info("Data quality refresh %s is %s; waiting.", refresh_id, state)
                     await asyncio.sleep(min(polling_period_seconds, max(0, deadline - monotonic())))
         except TimeoutError as err:

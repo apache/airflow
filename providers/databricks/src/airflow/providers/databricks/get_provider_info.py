@@ -39,6 +39,7 @@ def get_provider_info():
                     "/docs/apache-airflow-providers-databricks/operators/agent.rst",
                     "/docs/apache-airflow-providers-databricks/operators/genie.rst",
                     "/docs/apache-airflow-providers-databricks/operators/genie_operator.rst",
+                    "/docs/apache-airflow-providers-databricks/operators/data_quality.rst",
                 ],
                 "logo": "/docs/integration-logos/Databricks.png",
                 "tags": ["service"],
@@ -144,6 +145,7 @@ def get_provider_info():
                     "airflow.providers.databricks.triggers.databricks",
                     "airflow.providers.databricks.triggers.agent",
                     "airflow.providers.databricks.triggers.genie",
+                    "airflow.providers.databricks.triggers.data_quality",
                 ],
             }
         ],

@@ -20,61 +20,112 @@ from unittest import mock
 
 import aiohttp
 import pytest
-from tenacity import stop_after_attempt
 
-from airflow.providers.databricks.exceptions import DatabricksApiError
+from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
+from airflow.providers.databricks.exceptions import (
+    DatabricksApiError,
+    DatabricksDataQualityError,
+    DatabricksDataQualityTimeout,
+)
 from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook
 from airflow.providers.databricks.operators.data_quality import DatabricksDataQualityRefreshOperator
 
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+
 
 class TestDatabricksDataQualityRefreshOperator:
-    @pytest.mark.parametrize("wait_for_completion", [True, False])
-    @mock.patch(
-        "airflow.providers.databricks.operators.data_quality.DatabricksDataQualityHook", autospec=True
-    )
-    def test_execute(self, mock_hook_class, wait_for_completion):
-        hook = mock_hook_class.return_value
-        hook.get_table_id.return_value = "table-id"
-        hook.create_refresh.return_value = 42
-        retry_args = {"stop": stop_after_attempt(2)}
-        task = DatabricksDataQualityRefreshOperator(
-            task_id="refresh",
-            table_name="catalog.schema.table",
-            databricks_conn_id="custom_databricks",
-            wait_for_completion=wait_for_completion,
-            polling_period_seconds=7,
-            timeout=120,
-            databricks_retry_limit=2,
-            databricks_retry_delay=3,
-            databricks_retry_args=retry_args,
-        )
-        assert task.execute({}) == 42
-        mock_hook_class.assert_called_with(
-            databricks_conn_id="custom_databricks",
-            retry_limit=2,
-            retry_delay=3,
-            retry_args=retry_args,
-            caller="DatabricksDataQualityRefreshOperator",
-        )
-        hook.get_table_id.assert_called_once_with("catalog.schema.table")
-        hook.create_refresh.assert_called_once_with("table-id")
-        if wait_for_completion:
-            hook.a_wait_for_refresh.assert_awaited_once_with(
-                "table-id", 42, timeout=120, polling_period_seconds=7
-            )
-        else:
-            hook.a_wait_for_refresh.assert_not_called()
-
     @mock.patch.object(DatabricksDataQualityHook, "a_wait_for_refresh", autospec=True)
     @mock.patch.object(DatabricksDataQualityHook, "create_refresh", autospec=True, return_value=0)
     @mock.patch.object(DatabricksDataQualityHook, "get_table_id", autospec=True, return_value="table-id")
-    def test_default_wait_and_single_http_attempt(self, mock_table, mock_create, mock_wait):
+    def test_default_wait(self, table, create, wait):
         task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
         assert task.execute({}) == 0
-        assert mock_create.call_args.args[0].retry_limit == 1
-        mock_wait.assert_awaited_once_with(
-            mock_table.call_args.args[0], "table-id", 0, timeout=3600, polling_period_seconds=30
+        wait.assert_awaited_once_with(
+            table.call_args.args[0],
+            table_id="table-id",
+            refresh_id=0,
+            timeout=3600,
+            polling_period_seconds=30,
         )
+
+    @mock.patch.object(DatabricksDataQualityHook, "a_wait_for_refresh", autospec=True)
+    @mock.patch.object(DatabricksDataQualityHook, "create_refresh", autospec=True, return_value=42)
+    @mock.patch.object(DatabricksDataQualityHook, "get_table_id", autospec=True, return_value="table-id")
+    def test_submit_only(self, table, create, wait):
+        task = DatabricksDataQualityRefreshOperator(
+            task_id="refresh", table_name="catalog.schema.table", wait_for_termination=False, deferrable=True
+        )
+        assert task.execute({}) == 42
+        create.assert_called_once()
+        wait.assert_not_awaited()
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="Requires task state store")
+    @pytest.mark.parametrize("state", ["MONITOR_REFRESH_STATE_RUNNING", "MONITOR_REFRESH_STATE_SUCCESS"])
+    @mock.patch.object(DatabricksDataQualityHook, "get_refresh_state", autospec=True)
+    @mock.patch.object(DatabricksDataQualityHook, "a_wait_for_refresh", autospec=True)
+    @mock.patch.object(DatabricksDataQualityHook, "create_refresh", autospec=True, return_value=42)
+    @mock.patch.object(DatabricksDataQualityHook, "get_table_id", autospec=True, return_value="table-id")
+    def test_retry_reuses_persisted_refresh(self, table, create, wait, get_state, state):
+        saved = {}
+        store = mock.Mock(spec=["get", "set"])
+        store.get.side_effect = saved.get
+        store.set.side_effect = saved.__setitem__
+        context = {"task_state_store": store}
+        args = {"task_id": "refresh", "table_name": "catalog.schema.table"}
+        wait.side_effect = [DatabricksDataQualityTimeout("interrupted wait"), None]
+        with pytest.raises(DatabricksDataQualityTimeout):
+            DatabricksDataQualityRefreshOperator(**args).execute(context)
+        get_state.return_value = state
+        assert DatabricksDataQualityRefreshOperator(**args).execute(context) == 42
+        create.assert_called_once()
+        assert get_state.call_args.kwargs == {"table_id": "table-id", "refresh_id": 42}
+
+    @mock.patch.object(DatabricksDataQualityHook, "create_refresh", autospec=True, return_value=42)
+    @mock.patch.object(DatabricksDataQualityHook, "get_table_id", autospec=True, return_value="table-id")
+    def test_defer_and_resume(self, table, create):
+        task = DatabricksDataQualityRefreshOperator(
+            task_id="refresh", table_name="catalog.schema.table", deferrable=True
+        )
+        with pytest.raises(TaskDeferred) as deferred:
+            task.execute({})
+        trigger = deferred.value.trigger
+        path, args = trigger.serialize()
+        assert path == f"{type(trigger).__module__}.{type(trigger).__name__}"
+        assert type(trigger)(**args).serialize() == (path, args)
+        assert deferred.value.timeout.total_seconds() > args["timeout"]
+        ref = {"table_id": "table-id", "refresh_id": 42}
+        assert deferred.value.kwargs == {"ref": ref}
+        assert task.execute_complete({}, {"ref": ref, "status": "success"}, **deferred.value.kwargs) == 42
+
+    @pytest.mark.parametrize(
+        ("event", "error"),
+        [
+            (None, DatabricksDataQualityError),
+            (
+                {
+                    "ref": {"table_id": "table-id", "refresh_id": 42},
+                    "status": "MONITOR_REFRESH_STATE_CANCELED",
+                },
+                DatabricksDataQualityError,
+            ),
+            (
+                {"ref": {"table_id": "other", "refresh_id": 42}, "status": "success"},
+                DatabricksDataQualityError,
+            ),
+            (
+                {"ref": {"table_id": "table-id", "refresh_id": 42}, "status": "error"},
+                DatabricksDataQualityError,
+            ),
+            (
+                {"ref": {"table_id": "table-id", "refresh_id": 42}, "status": "timeout"},
+                DatabricksDataQualityTimeout,
+            ),
+        ],
+    )
+    def test_invalid_or_failed_event(self, event, error):
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+        with pytest.raises(error):
+            task.execute_complete({}, event, ref={"table_id": "table-id", "refresh_id": 42})
 
     @mock.patch("aiohttp.ClientSession.get", autospec=True)
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
@@ -109,12 +160,37 @@ class TestDatabricksDataQualityRefreshOperator:
         task = DatabricksDataQualityRefreshOperator(
             task_id="refresh",
             table_name="catalog.schema.table",
-            wait_for_completion=False,
+            wait_for_termination=False,
+            databricks_retry_limit=5,
             databricks_retry_args={"reraise": True},
         )
-        with pytest.raises(DatabricksApiError, match="503"):
+        with pytest.raises(AirflowException, match="503"):
             task.execute({})
         assert submit.call_count == 1
+
+    @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
+    @mock.patch.object(DatabricksDataQualityHook, "a_wait_for_refresh", autospec=True)
+    def test_kill_cancels_only_during_worker_wait(self, wait, api):
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+        wait.side_effect = lambda *args, **kwargs: task.on_kill()
+        task.on_kill()
+        task.poll_until_complete({"table_id": "table/id", "refresh_id": 42}, {})
+        task.on_kill()
+        api.assert_called_once_with(
+            task._write_hook, ("POST", "data-quality/v1/monitors/table/table%2Fid/refreshes/42/cancel"), {}
+        )
+
+    @mock.patch.object(DatabricksDataQualityHook, "get_refresh_state", autospec=True)
+    def test_missing_refresh_allows_resubmission(self, read):
+        task = DatabricksDataQualityRefreshOperator(task_id="refresh", table_name="catalog.schema.table")
+        read.side_effect = DatabricksApiError("missing", http_status_code=404)
+        ref = {"table_id": "table-id", "refresh_id": 42}
+        status = task.get_job_status(ref, {})
+        assert not task.is_job_active(status)
+        assert not task.is_job_succeeded(status)
+        read.side_effect = DatabricksApiError("forbidden", http_status_code=403)
+        with pytest.raises(DatabricksApiError, match="forbidden"):
+            task.get_job_status(ref, {})
 
     def test_templating(self):
         task = DatabricksDataQualityRefreshOperator(

@@ -40,17 +40,27 @@ The example assigns that name to ``TABLE_NAME``.
     :start-after: [START howto_operator_databricks_data_quality_refresh]
     :end-before: [END howto_operator_databricks_data_quality_refresh]
 
-By default, the task waits in the worker for the submitted refresh to succeed. Failed, canceled,
+The task waits for the submitted refresh to succeed. Set ``deferrable=True`` to release the worker
+while waiting. The default comes from ``[operators] default_deferrable``. Failed, canceled,
 and unrecognized states fail the task. A successful refresh means the monitor computed the metrics.
 A downstream task can evaluate those metrics against your quality thresholds. ``polling_period_seconds`` defaults to 30 seconds.
 ``timeout`` defaults to 3600 seconds and bounds the wait after submission, including status requests,
-retries and sleeps. A timeout does not cancel the remote refresh.
+retries and sleeps. In deferred mode the scheduler allows another 60 seconds for event delivery. A timeout does not cancel the remote refresh.
 
-Set ``wait_for_completion=False`` to return after submission. Both modes return the submitted
+Set ``wait_for_termination=False`` to return after submission. Both modes return the submitted
 ``refresh_id`` through XCom. The refresh processes data already available in the table; it does
 not force pending inference logs to arrive.
 
-By default, table and refresh status reads allow three HTTP attempts, and refresh submission allows one.
-Setting ``databricks_retry_limit`` above one, supplying a custom
-stop policy in ``databricks_retry_args``, retrying a task, or clearing it can submit another refresh after an
-ambiguous submission failure. The example sets ``retries=0`` to override Dag-level retry defaults.
+Table and status reads allow three HTTP attempts by default. Configure read attempts and backoff with
+``databricks_retry_limit`` and ``databricks_retry_delay``. Deferred polling also accepts Airflow-serializable
+``databricks_retry_args``. Refresh submission uses one HTTP attempt.
+
+On Airflow 3.3 and later, durable execution saves the table and refresh IDs before waiting.
+A retry reconnects to an active refresh and returns the saved ID if the refresh already succeeded.
+A failed, canceled or missing refresh can be submitted again. An unrecognized state fails the try. On older Airflow, with ``durable=False``, or
+after a clear that discards task state, a new try can submit another refresh. If the worker loses
+the submission response or stops before saving the IDs, even a durable retry can submit again.
+The example sets ``retries=0`` to avoid automatic task retries in that case.
+
+If Airflow calls the worker's ``on_kill`` hook while it is polling, it requests cancellation of that
+refresh. Clearing a deferred task or reaching the wait timeout can leave the remote refresh running.
