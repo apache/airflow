@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from datetime import datetime
 from functools import cache
@@ -27,9 +28,16 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, urlencode, urljoin
 from uuid import UUID
 
-from aiohttp import ClientConnectionError, ClientResponseError, ServerTimeoutError, request
+from aiohttp import (
+    ClientConnectionError,
+    ClientResponseError,
+    ClientSSLError,
+    ClientTimeout,
+    ServerFingerprintMismatch,
+    request,
+)
 from retryhttp import retry, wait_retry_after
-from tenacity import before_sleep_log, wait_random_exponential
+from tenacity import before_sleep_log, retry_if_exception, wait_random_exponential
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator
 from airflow.providers.common.compat.sdk import conf
@@ -76,6 +84,15 @@ API_RETRY_WAIT_MAX = float(
 _default_wait = wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX)
 
 
+def is_recoverable_error(error: BaseException) -> bool:
+    """Determine whether an Edge API operation can recover after a communication outage."""
+    if isinstance(error, (ClientSSLError, ServerFingerprintMismatch)):
+        return False
+    if isinstance(error, ClientResponseError):
+        return error.status == HTTPStatus.TOO_MANY_REQUESTS or 500 <= error.status < 600
+    return isinstance(error, (ClientConnectionError, TimeoutError))
+
+
 @cache
 def jwt_generator() -> JWTGenerator:
     return JWTGenerator(
@@ -88,13 +105,15 @@ def jwt_generator() -> JWTGenerator:
 @retry(
     reraise=True,
     max_attempt_number=API_RETRIES,
+    retry=retry_if_exception(is_recoverable_error),
+    server_error_codes=tuple(range(500, 600)),
     wait_server_errors=_default_wait,
     wait_network_errors=_default_wait,
     wait_timeouts=_default_wait,
     wait_rate_limited=wait_retry_after(fallback=_default_wait),  # No infinite timeout on HTTP 429
     before_sleep=before_sleep_log(logger, logging.WARNING),
     network_errors=ClientConnectionError,
-    timeouts=ServerTimeoutError,
+    timeouts=TimeoutError,
 )
 async def _make_generic_request(
     method: str, rest_path: str, data: str | None = None, params: dict[str, str] | None = None
@@ -110,7 +129,12 @@ async def _make_generic_request(
     api_endpoint = urljoin(api_url, rest_path)
     if params:
         api_endpoint = f"{api_endpoint}?{urlencode(params)}"
-    async with request(method, url=api_endpoint, data=data, headers=headers) as response:
+    timeout_seconds = conf.getfloat("edge", "api_request_timeout", fallback=5.0)
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("[edge] api_request_timeout must be greater than zero")
+    async with request(
+        method, url=api_endpoint, data=data, headers=headers, timeout=ClientTimeout(total=timeout_seconds)
+    ) as response:
         response.raise_for_status()
         if response.status == HTTPStatus.NO_CONTENT:
             return None
