@@ -50,14 +50,14 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    store throw.
 3. **`DagDef.deadline(DeadlineAlert...)` adds deadline alerts.** Built-in references come
    from `org.apache.airflow.sdk.deadline.Deadlines`, and a custom reference is
-   `Python.deadlineReferenceRef`. An alert's SDK callback is a `DeadlineCallback`, a serializable
-   `Callback`, so the SDK reads the method that a method reference names from its `SerializedLambda`,
-   such as `com.example.Reports.escalate` for `Reports::escalate` (core ADR-0020 decision 10). It
-   rejects a lambda, or a method reference bound to an object, at registration. An `@Airflow.Deadline`
-   method is named by its class and method. The alert's name is optional.
+   `Python.deadlineReferenceRef`. `Callback` extends `Serializable`, so for an alert's SDK callback
+   the SDK reads the method that a method reference names from its `SerializedLambda`, such as
+   `com.example.Reports.escalate` for `Reports::escalate` (core ADR-0020 decision 10). It rejects a
+   lambda, or a method reference bound to an object, at registration. An `@Airflow.Deadline` method
+   is named by its class and method. The alert's name is optional.
 4. **`Python` adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.**
    `PythonCallback` and `PythonAsyncCallback` are final classes, not functional interfaces, so a
-   lambda or method reference resolves to the `Callback` or `DeadlineCallback` overload only. `PythonAsyncCallback` is
+   lambda or method reference resolves to the `Callback` overload only. `PythonAsyncCallback` is
    accepted only by `DeadlineAlert`, so the compiler rejects it elsewhere. The `executor` argument
    of `callbackRef` is rejected at registration outside a deadline alert.
 5. **The annotation surface has one annotation per callback.** `@Airflow.OnSuccessCallback` and
@@ -77,39 +77,48 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 ```java
 // org.apache.airflow.sdk
 @FunctionalInterface
-interface Callback {
+interface Callback extends java.io.Serializable {
   void call(CallbackContext context, Client client) throws Exception;
 }
-@FunctionalInterface
-interface DeadlineCallback extends Callback, java.io.Serializable {}
+enum CallbackSource { TASK, DAG, DEADLINE }
 final class CallbackContext {
-  public final CallbackSource source;    // TASK, DAG, DEADLINE
+  public final CallbackSource source;
   public final TaskInstance ti;          // task callbacks, otherwise null; ADR-0018's ti with a nested dagRun
   public final DagRun dagRun;            // Dag and deadline callbacks, otherwise null
-  public final String error;             // failure and retry callbacks
-  public final String reason;            // Dag callbacks
-  public final DeadlineInfo deadline;    // deadline callbacks: id, deadlineTime (OffsetDateTime)
+  public final String error;             // failure and retry callbacks, otherwise null
+  public final String reason;            // Dag callbacks, otherwise null
+  public final DeadlineInfo deadline;    // deadline callbacks, otherwise null
 }
-final class PythonCallback { /* built by Python.callbackRef */ }
-final class PythonAsyncCallback { /* built by Python.asyncCallbackRef */ }
+final class DeadlineInfo {
+  public final String id;
+  public final OffsetDateTime deadlineTime;
+}
+final class PythonCallback {}            // no public members, built by Python.callbackRef
+final class PythonAsyncCallback {}       // no public members, built by Python.asyncCallbackRef
+final class DeadlineReference {}         // no public members, built by Deadlines or Python.deadlineReferenceRef
 
-// DagDef
+// New DagDef methods
 DagDef onSuccessCallback(Callback... callbacks);
 DagDef onSuccessCallback(PythonCallback... callbacks);
 DagDef onFailureCallback(Callback... callbacks);
 DagDef onFailureCallback(PythonCallback... callbacks);
 DagDef deadline(DeadlineAlert... alerts);
 
-// TaskRef: the same two overloads for each of
+// New TaskRef methods
 TaskRef<T> onExecuteCallback(Callback... callbacks);
+TaskRef<T> onExecuteCallback(PythonCallback... callbacks);
 TaskRef<T> onSuccessCallback(Callback... callbacks);
+TaskRef<T> onSuccessCallback(PythonCallback... callbacks);
 TaskRef<T> onFailureCallback(Callback... callbacks);
+TaskRef<T> onFailureCallback(PythonCallback... callbacks);
 TaskRef<T> onRetryCallback(Callback... callbacks);
+TaskRef<T> onRetryCallback(PythonCallback... callbacks);
 TaskRef<T> onSkippedCallback(Callback... callbacks);
+TaskRef<T> onSkippedCallback(PythonCallback... callbacks);
 
 final class DeadlineAlert {
-  DeadlineAlert(DeadlineReference reference, Duration interval, DeadlineCallback callback);
-  DeadlineAlert(String name, DeadlineReference reference, Duration interval, DeadlineCallback callback);
+  DeadlineAlert(DeadlineReference reference, Duration interval, Callback callback);   // a static method reference
+  DeadlineAlert(String name, DeadlineReference reference, Duration interval, Callback callback);
   DeadlineAlert(DeadlineReference reference, Duration interval, PythonCallback callback);
   DeadlineAlert(String name, DeadlineReference reference, Duration interval, PythonCallback callback);
   DeadlineAlert(DeadlineReference reference, Duration interval, PythonAsyncCallback callback);
@@ -126,7 +135,7 @@ static DeadlineReference averageRuntime(int maxRuns, int minRuns);
 
 // org.apache.airflow.sdk.python.Python
 static PythonCallback callbackRef(String path, Map<String, Object> kwargs);
-static PythonCallback callbackRef(String path, Map<String, Object> kwargs, String executor);
+static PythonCallback callbackRef(String path, Map<String, Object> kwargs, String executor);   // deadline alerts only
 static PythonAsyncCallback asyncCallbackRef(String path, Map<String, Object> kwargs);
 static PythonAsyncCallback asyncCallbackRef(String path, Map<String, Object> kwargs, String queue);
 static DeadlineReference deadlineReferenceRef(String path, Map<String, Object> kwargs);
@@ -137,13 +146,13 @@ static DeadlineReference deadlineReferenceRef(String path, Map<String, Object> k
 @interface OnExecuteCallback { String task(); }
 @interface OnRetryCallback { String task(); }
 @interface OnSkippedCallback { String task(); }
+enum DeadlineRef { DAG_RUN_LOGICAL_DATE, DAG_RUN_QUEUED_AT, FIXED_DATETIME, AVERAGE_RUNTIME }
 @interface Deadline {
-  String name() default "";            // optional
-  DeadlineRef reference();                 // enum Airflow.DeadlineRef: DAG_RUN_LOGICAL_DATE, DAG_RUN_QUEUED_AT,
-                                           //   FIXED_DATETIME, AVERAGE_RUNTIME
-  String interval();                       // ISO 8601 duration, such as "PT1H"
-  String at() default "";                  // FIXED_DATETIME only, with an offset
-  int maxRuns() default 0;                 // AVERAGE_RUNTIME only; 0 takes Python's default
+  String name() default "";              // optional
+  DeadlineRef reference();
+  String interval();                     // ISO 8601 duration, such as "PT1H"
+  String at() default "";                // FIXED_DATETIME only, with an offset
+  int maxRuns() default 0;               // AVERAGE_RUNTIME only; 0 takes Python's default
   int minRuns() default 0;
 }
 ```
@@ -192,6 +201,7 @@ public class Reports {
             new DeadlineAlert("batch",
                 Python.deadlineReferenceRef("my_plugin.deadlines.UpstreamBatchLanded", Map.of("batch", "eu")),
                 Duration.ofMinutes(30), Reports::escalate));
+    // A lambda is fine outside a deadline alert.
     dag.task("load", Load.class)
         .onExecuteCallback((context, client) -> System.out.println("starting try " + context.ti.tryNumber))
         .onFailureCallback(Reports::pageTask)
