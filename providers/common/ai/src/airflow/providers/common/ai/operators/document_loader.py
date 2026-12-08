@@ -22,9 +22,10 @@ import io
 import json
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
 )
@@ -146,6 +147,24 @@ class _DocxBudget:
         return "".join(parts)
 
 
+# The most page ranges a log line or error lists; a fully scanned 500-page PDF is one range.
+_MAX_PAGE_RANGES_SHOWN = 5
+
+
+def _format_page_numbers(pages: list[int]) -> str:
+    """Format ascending page numbers as ranges, for example ``pages 1-3, 7``, listing the first few."""
+    ranges: list[tuple[int, int]] = []
+    for page in pages:
+        if ranges and page == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], page)
+        else:
+            ranges.append((page, page))
+    shown = [str(a) if a == b else f"{a}-{b}" for a, b in ranges[:_MAX_PAGE_RANGES_SHOWN]]
+    if len(ranges) > _MAX_PAGE_RANGES_SHOWN:
+        shown.append("...")
+    return f"{'page' if len(pages) == 1 else 'pages'} {', '.join(shown)}"
+
+
 class DocumentLoaderOperator(BaseOperator):
     """
     Parse files into ``list[dict(text, metadata)]`` for downstream embedding.
@@ -200,8 +219,8 @@ class DocumentLoaderOperator(BaseOperator):
         ignores files whose name starts with a dot.
     :param metadata_fields: Extra key-value pairs merged into every
         document's ``metadata`` dict. Auto-extracted fields such as
-        ``file_name``, ``file_path``, ``row_index``, ``item_index``, and
-        ``page_number`` take precedence over keys with the same name.
+        ``file_name``, ``file_path``, ``row_index``, ``item_index``,
+        ``page_number``, and ``has_text`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
         ``.txt``/``.md``/``.csv``/``.json``/``.jsonl`` and for the bytes path.
         Defaults to ``"utf-8"``.
@@ -217,7 +236,8 @@ class DocumentLoaderOperator(BaseOperator):
     :param on_empty_page: What to do with a PDF page that has no text layer, such as a
         scanned page. ``"skip"`` (default) leaves it out; ``"keep"`` returns it with empty
         ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
-        ``"fail"`` fails the task. A warning lists such pages unless the task fails.
+        ``"fail"`` fails the task without retrying. With ``"skip"`` and ``"keep"``, a
+        warning lists such pages. PDF pages with text have ``has_text: True``.
     """
 
     template_fields: Sequence[str] = (
@@ -252,7 +272,7 @@ class DocumentLoaderOperator(BaseOperator):
         encoding: str = "utf-8",
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
-        on_empty_page: str = "skip",
+        on_empty_page: Literal["skip", "keep", "fail"] = "skip",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -561,15 +581,19 @@ class DocumentLoaderOperator(BaseOperator):
         for page_num, page in enumerate(reader.pages, start=1):
             text = page.extract_text() or ""
             if text.strip():
-                documents.append({"text": text, "metadata": {"page_number": page_num}})
+                documents.append({"text": text, "metadata": {"page_number": page_num, "has_text": True}})
                 continue
             empty_pages.append(page_num)
             if self.on_empty_page == "keep":
                 documents.append({"text": "", "metadata": {"page_number": page_num, "has_text": False}})
         if empty_pages:
-            message = f"{source_hint}: pages {empty_pages} have no text layer, for example scanned pages"
+            message = (
+                f"{source_hint}: no text layer on {len(empty_pages)} of {len(reader.pages)} pages "
+                f"({_format_page_numbers(empty_pages)}), for example scanned pages"
+            )
             if self.on_empty_page == "fail":
-                raise ValueError(f"{message}. Set on_empty_page='keep' to pass them on for OCR.")
+                # A scanned page won't grow a text layer on retry, so skip retries.
+                raise AirflowFailException(f"{message}. Set on_empty_page='keep' to pass them on for OCR.")
             self.log.warning(
                 "%s; %s.", message, "kept with has_text=False" if self.on_empty_page == "keep" else "skipped"
             )
