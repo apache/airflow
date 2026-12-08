@@ -564,7 +564,7 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
     :param compression: Type of compression to use, currently only gzip is supported.
         It can be specified only when `data` is provided as string.
     :param extra_args: Extra arguments passed to the S3 upload, e.g. ``ContentType``,
-        ``CacheControl`` or ``Metadata``.
+        ``CacheControl`` or ``Metadata``. (templated)
     :param aws_conn_id: The Airflow connection used for AWS credentials.
         If this is ``None`` or empty then the default boto3 behaviour is used. If
         running Airflow in a distributed manner and aws_conn_id is None or
@@ -578,7 +578,7 @@ class S3CreateObjectOperator(AwsBaseOperator[S3Hook]):
 
     """
 
-    template_fields: Sequence[str] = aws_template_fields("s3_bucket", "s3_key", "data")
+    template_fields: Sequence[str] = aws_template_fields("s3_bucket", "s3_key", "data", "extra_args")
     aws_hook_class = S3Hook
 
     def __init__(
