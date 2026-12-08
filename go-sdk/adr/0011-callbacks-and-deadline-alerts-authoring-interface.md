@@ -55,11 +55,11 @@ This ADR records the Go spelling of it. Listeners have no Go API.
    by its `runtime.FuncForPC` name, such as `example.com/reports.Escalate` (core ADR-0020
    decision 10). The SDK rejects a closure or a method value, whose names end in `.funcN` or `-fm`,
    at registration. `Name` is optional.
-4. **`airflow.Callback` and `airflow.DeadlineCallback` are separate interfaces.** A sync callback
-   implements both; `python.AsyncCallbackRef` implements only `DeadlineCallback`, so the compiler
-   rejects it outside a deadline alert. Each interface has one exported method, since a type in
-   another package cannot implement an unexported one. The `Executor` option of `python.CallbackRef`
-   is rejected at registration outside a deadline alert.
+4. **One `airflow.Callback` interface covers every callback.** A `CallbackFunc`, `python.CallbackRef`
+   and `python.AsyncCallbackRef` all implement it. It has one exported method, since a type in
+   another package cannot implement an unexported one. The SDK rejects at registration a
+   `python.AsyncCallbackRef`, or the `Executor` option of `python.CallbackRef`, outside a deadline
+   alert.
 5. **`TaskSpec` drops `EmailOnFailure` and `EmailOnRetry`.** Core ADR-0020 adds no task email, so
    the fields would never take effect. A failure or retry email is
    `python.CallbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
@@ -68,36 +68,53 @@ This ADR records the Go spelling of it. Listeners have no Go API.
 
 ```go
 // package airflow
-type Callback interface{ CallbackJSON() map[string]any }          // nil for a CallbackFunc
-type DeadlineCallback interface{ DeadlineCallbackJSON() map[string]any }
-type CallbackFunc func(ctx CallbackContext) error                 // implements both
+type Callback interface{ CallbackJSON() map[string]any }   // a CallbackFunc returns nil
+type CallbackFunc func(ctx CallbackContext) error          // implements Callback
 
-type CallbackContext struct{ context.Context /* unexported */ }
+type CallbackSource string
+
+const (
+    SourceTask     CallbackSource = "task"
+    SourceDag      CallbackSource = "dag"
+    SourceDeadline CallbackSource = "deadline"
+)
+
+type DeadlineInfo struct {
+    ID           string
+    DeadlineTime time.Time
+}
+
+type CallbackContext struct{ context.Context /* unexported fields */ }
 func (c CallbackContext) Client() sdk.Client
 func (c CallbackContext) Logger() *slog.Logger
-func (c CallbackContext) Source() CallbackSource                  // SourceTask, SourceDag, SourceDeadline
-func (c CallbackContext) TaskInstance() (TaskInstance, bool)      // task callbacks; ADR-0018's ti, DagRun *DagRun
-func (c CallbackContext) DagRun() (DagRun, bool)                  // Dag and deadline callbacks
-func (c CallbackContext) ErrorMessage() string                    // failure and retry callbacks
-func (c CallbackContext) Reason() string                          // Dag callbacks
-func (c CallbackContext) MissedDeadline() (DeadlineInfo, bool)    // DeadlineInfo{ID string; DeadlineTime time.Time}
+func (c CallbackContext) Source() CallbackSource
+func (c CallbackContext) TaskInstance() (TaskInstance, bool)     // task callbacks: ADR-0018's ti, whose DagRun can be nil
+func (c CallbackContext) DagRun() (DagRun, bool)                 // Dag and deadline callbacks
+func (c CallbackContext) ErrorMessage() string                   // failure and retry callbacks
+func (c CallbackContext) Reason() string                         // Dag callbacks
+func (c CallbackContext) MissedDeadline() (DeadlineInfo, bool)   // deadline callbacks
 
+// New DagSpec and TaskSpec fields. The other fields stay as they are.
 type DagSpec struct {
-    OnSuccessCallback, OnFailureCallback []Callback
-    Deadline                             []DeadlineAlert
-    /* ... */
+    OnSuccessCallback []Callback
+    OnFailureCallback []Callback
+    Deadline          []DeadlineAlert
 }
 type TaskSpec struct {
-    OnExecuteCallback, OnSuccessCallback, OnFailureCallback []Callback
-    OnRetryCallback, OnSkippedCallback                      []Callback
-    /* ... */
+    OnExecuteCallback []Callback
+    OnSuccessCallback []Callback
+    OnFailureCallback []Callback
+    OnRetryCallback   []Callback
+    OnSkippedCallback []Callback
+    // EmailOnFailure and EmailOnRetry are removed.
 }
+
 type DeadlineReference interface{ DeadlineReferenceJSON() map[string]any }
 type DeadlineAlert struct {
-    Name      string                // optional
+    Name      string              // optional
     Reference DeadlineReference
     Interval  time.Duration
-    Callback  DeadlineCallback
+    Callback  Callback            // a named CallbackFunc, python.CallbackRef or python.AsyncCallbackRef
 }
 
 // package deadline
@@ -108,11 +125,10 @@ func FixedDatetime(at time.Time) airflow.DeadlineReference
 func AverageRuntime(opts ...AverageRuntimeOptions) airflow.DeadlineReference
 
 // package python
-type CallbackOptions struct{ Executor string }              // deadline alerts only
+type CallbackOptions struct{ Executor string }        // deadline alerts only
 type AsyncCallbackOptions struct{ Queue string }
-type SyncCallback interface{ airflow.Callback; airflow.DeadlineCallback }
-func CallbackRef(path string, kwargs map[string]any, opts ...CallbackOptions) SyncCallback
-func AsyncCallbackRef(path string, kwargs map[string]any, opts ...AsyncCallbackOptions) airflow.DeadlineCallback
+func CallbackRef(path string, kwargs map[string]any, opts ...CallbackOptions) airflow.Callback
+func AsyncCallbackRef(path string, kwargs map[string]any, opts ...AsyncCallbackOptions) airflow.Callback   // deadline alerts only
 func DeadlineReferenceRef(path string, kwargs map[string]any) airflow.DeadlineReference
 ```
 
@@ -177,6 +193,7 @@ func newDag() *airflow.DagRef {
                 map[string]any{"batch": "eu"}), Interval: 30 * time.Minute, Callback: airflow.CallbackFunc(escalate)},
         },
     })
+    // An anonymous function is fine outside a deadline alert.
     dag.Task(load, airflow.TaskSpec{
         OnExecuteCallback: []airflow.Callback{airflow.CallbackFunc(func(ctx airflow.CallbackContext) error {
             ctx.Logger().Info("starting")
