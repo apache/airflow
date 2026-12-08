@@ -3401,6 +3401,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert [e["event"] for e in cap_structlog].count("Trigger recovered") == 1
 
 
+@pytest.mark.execution_timeout(30)
 def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
     """A batch of finished triggers must not block _handle_request behind slow uploads.
 
@@ -3718,8 +3719,8 @@ def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_s
 
     With ``hold_lock`` the pending-uploads lock is already held when kill()
     runs, as it can be when kill() runs in a signal handler that interrupted
-    the main thread: logging the dropped uploads is best-effort and must
-    never hang a forced exit.
+    the main thread: the lock is reentrant, so kill() takes its snapshot on
+    that same thread instead of hanging the forced exit.
     """
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
