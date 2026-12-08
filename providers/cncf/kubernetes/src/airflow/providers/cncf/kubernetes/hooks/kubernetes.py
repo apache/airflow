@@ -980,7 +980,7 @@ class AsyncKubernetesHook(KubernetesHook):
             if self._is_exec_auth is None:
                 self._is_exec_auth = self._uses_exec_auth(self.config_dict, context=cluster_context)
 
-            self._keep_exec_loader(loader)
+            self._cache_client_or_exec_loader(loader)
 
             return
         if kubeconfig_path is not None:
@@ -997,7 +997,7 @@ class AsyncKubernetesHook(KubernetesHook):
                     kubeconfig_path, cluster_context
                 )
 
-            self._keep_exec_loader(loader)
+            self._cache_client_or_exec_loader(loader)
 
             return
         if kubeconfig is not None:
@@ -1033,7 +1033,7 @@ class AsyncKubernetesHook(KubernetesHook):
                         else True
                     )
 
-                self._keep_exec_loader(loader)
+                self._cache_client_or_exec_loader(loader)
 
             return
         self.log.debug(LOADING_KUBE_CONFIG_FILE_RESOURCE.format("default configuration file"))
@@ -1046,17 +1046,10 @@ class AsyncKubernetesHook(KubernetesHook):
         if self._is_exec_auth is None:
             self._is_exec_auth = await self._default_kubeconfig_uses_exec_auth(cluster_context)
 
-        self._keep_exec_loader(loader)
+        self._cache_client_or_exec_loader(loader)
 
-    def _keep_exec_loader(self, loader: async_config.kube_config.KubeConfigLoader | None) -> None:
-        """
-        Cache the client for non-exec auth; keep the kubeconfig loader for exec-based auth.
-
-        Each ``load_kube_config*`` call builds a new loader, and a new loader has no exec token,
-        so reloading the kubeconfig ran the exec plugin (e.g. ``aws eks get-token``) on every
-        access. The kept loader reuses the token until shortly before its ``expirationTimestamp``
-        and runs the plugin again only then.
-        """
+    def _cache_client_or_exec_loader(self, loader: async_config.kube_config.KubeConfigLoader | None) -> None:
+        """Cache the client for non-exec auth; for exec auth keep the loader so its token is reused until near expiry."""
         if not self._is_exec_auth:
             self._client_cacheable = True
         elif loader is not None:
