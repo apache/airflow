@@ -234,7 +234,7 @@ Extra                 Dependencies
 ``google``            ``pydantic-ai-slim[google]>=2.69.0``, ``google-genai>=2.30.0``
 ``openai``            ``pydantic-ai-slim[openai]>=2.69.0``, ``openai>=3.31.0``
 ``typesafe``          ``typesafe-sdk>=0.6.0``
-``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``
+``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``, ``beartype>=0.23.0; python_version == '3.15'``
 ``modal``             ``apache-airflow-providers-modal``, ``modal>=1.5.2``
 ``opensandbox``       ``opensandbox>=1.1.0``
 ``boat``              ``boat-sdk>=1.9.3``
@@ -249,7 +249,7 @@ Extra                 Dependencies
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
 ``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.0.0``
 ``common.sql``        ``apache-airflow-providers-common-sql>=3.2.0``
-``langchain``         ``langchain>=1.0.0``
+``langchain``         ``langchain>=1.0.0``, ``zstandard>=0.26.0; python_version == '3.15'``
 ``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``

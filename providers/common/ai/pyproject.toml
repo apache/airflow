@@ -56,6 +56,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
+    "Programming Language :: Python :: 3.15",
     "Topic :: System :: Monitoring",
 ]
 requires-python = ">=3.11"
@@ -106,7 +107,11 @@ dependencies = [
 # The adapter itself ships inside pydantic-ai-slim from 2.45.0 (pydantic/pydantic-ai#8450);
 # this extra only adds the pre-1.0 typesafe-sdk it talks to, which is why it is opt-in.
 "typesafe" = ["typesafe-sdk>=0.6.0"]
-"mcp" = ["pydantic-ai-slim[mcp]>=2.46.0"]
+"mcp" = [
+    "pydantic-ai-slim[mcp]>=2.46.0",
+    # FastMCP pulls in beartype, which imported typing.no_type_check_decorator before 0.23.0.
+    "beartype>=0.23.0; python_version == '3.15'",
+]
 # Modal-hosted sandboxes for SandboxToolset, the backend to use where the worker host
 # cannot run microVMs -- Kubernetes, most notably. Needs no host-level installation,
 # only Modal credentials, which the Modal provider's `modal` connection supplies.
@@ -190,6 +195,7 @@ dependencies = [
 ]
 "langchain" = [
     "langchain>=1.0.0",
+    "zstandard>=0.26.0; python_version == '3.15'",
 ]
 # llama-index-llms-openai 0.8.4 and llama-index-embeddings-openai 0.7.0 are the first releases
 # that accept openai 3, which the openai extra needs. llama-index-llms-openai 0.8.4 requires
@@ -238,9 +244,11 @@ dev = [
     # Additional devel dependencies (do not remove this line and add extra development dependencies)
     "sqlglot>=30.0.0",
     "pydantic-ai-slim[mcp]>=2.46.0",
+    "beartype>=0.23.0; python_version == '3.15'",
     "pydantic-ai-skills>=1.2.0,<2",
     "apache-airflow-providers-common-sql[datafusion]",
     "langchain>=1.0.0",
+    "zstandard>=0.26.0; python_version == '3.15'",
     "llama-index-core>=0.14.5",
     "llama-index-embeddings-openai>=0.7.0",
     "llama-index-llms-openai>=0.8.4",

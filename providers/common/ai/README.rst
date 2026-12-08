@@ -45,7 +45,7 @@ You can install this package on top of an existing Airflow installation (see ``R
 for the minimum Airflow version supported) via
 ``pip install apache-airflow-providers-common-ai``
 
-The package supports the following python versions: 3.11,3.12,3.13,3.14
+The package supports the following python versions: 3.11,3.12,3.13,3.14,3.15
 
 Requirements
 ------------
@@ -79,6 +79,7 @@ Dependent package                                                               
 ============================================================================================================  ==============
 `apache-airflow-providers-common-sql <https://airflow.apache.org/docs/apache-airflow-providers-common-sql>`_  ``common.sql``
 `apache-airflow-providers-git <https://airflow.apache.org/docs/apache-airflow-providers-git>`_                ``git``
+`apache-airflow-providers-http <https://airflow.apache.org/docs/apache-airflow-providers-http>`_              ``http``
 `apache-airflow-providers-modal <https://airflow.apache.org/docs/apache-airflow-providers-modal>`_            ``modal``
 ============================================================================================================  ==============
 
@@ -93,7 +94,7 @@ Extra                 Dependencies
 ``google``            ``pydantic-ai-slim[google]>=2.69.0``, ``google-genai>=2.30.0``
 ``openai``            ``pydantic-ai-slim[openai]>=2.69.0``, ``openai>=3.31.0``
 ``typesafe``          ``typesafe-sdk>=0.6.0``
-``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``
+``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``, ``beartype>=0.23.0; python_version == '3.15'``
 ``modal``             ``apache-airflow-providers-modal``, ``modal>=1.5.2``
 ``opensandbox``       ``opensandbox>=1.1.0``
 ``boat``              ``boat-sdk>=1.9.3``
@@ -102,17 +103,18 @@ Extra                 Dependencies
 ``memory``            ``pydantic-ai-harness>=0.69.0``
 ``memory-git``        ``apache-airflow-providers-git>=1.0.1``, ``GitPython>=3.1.44``, ``psutil>=5.8.0``, ``pydantic-ai-harness>=0.69.0``
 ``shields``           ``pydantic-ai-shields>=0.3.4``
-``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-skills>=1.2.0,<2``
+``skills``            ``apache-airflow-providers-git>=0.4.0``, ``pydantic-ai-harness[skills]>=0.69.0``, ``pydantic-ai-skills>=1.2.0,<2``
 ``islo``              ``islo>=0.3.19``
 ``avro``              ``fastavro>=1.10.0; python_version < "3.14"``, ``fastavro>=1.12.1; python_version >= "3.14"``
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
 ``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.0.0``
 ``common.sql``        ``apache-airflow-providers-common-sql>=3.2.0``
-``langchain``         ``langchain>=1.0.0``
+``langchain``         ``langchain>=1.0.0``, ``zstandard>=0.26.0; python_version == '3.15'``
 ``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
+``http``              ``apache-airflow-providers-http>=5.2.0``
 ``claude-agent-sdk``  ``claude-agent-sdk>=0.2.160``
 ``openai-codex``      ``openai-codex>=0.163.0``, ``mcp>=2.2.0``, ``uvicorn>=0.31.1``
 ====================  =======================================================================================================================================
