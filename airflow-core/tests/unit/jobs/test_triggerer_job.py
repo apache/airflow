@@ -767,8 +767,6 @@ def test_start_without_job_generates_uuid_id(mocker):
 
 
 def test_run_once_drains_all_waiting_runner_logs(jobless_supervisor, mocker):
-    from airflow.sdk.execution_time.supervisor import make_buffered_socket_reader
-
     for method in (
         "load_triggers",
         "handle_events",
@@ -793,7 +791,7 @@ def test_run_once_drains_all_waiting_runner_logs(jobless_supervisor, mocker):
     selector.register(
         log_parent,
         selectors.EVENT_READ,
-        make_buffered_socket_reader(collect(), on_close=selector.unregister),
+        supervisor.make_buffered_socket_reader(collect(), on_close=selector.unregister),
     )
     try:
         # More than the 4 KiB one service call reads, but small enough to fit the 8 KiB macOS buffer.

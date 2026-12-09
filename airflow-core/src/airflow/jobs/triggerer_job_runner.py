@@ -760,8 +760,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     recovered_triggers: set[int] = attrs.field(factory=set, init=False)
     # TriggerKind value of each trigger assigned here, for the trigger_kind metric tag
     trigger_kinds: dict[int, str] = attrs.field(factory=dict, init=False)
-    # An output socket handler error caught while a response was being sent, kept so the response
-    # could be completed first. ``_service_subprocess`` raises it.
+    # Raised by _service_subprocess after the in-flight response is fully sent.
     _output_handler_error: Exception | None = attrs.field(init=False, default=None)
 
     def is_alive(self) -> bool:
@@ -1081,7 +1080,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        # Each call reads at most 4 KiB of logs. Keep draining so the runner can write to its log socket.
         deadline = time.monotonic() + 1
         while (remaining := deadline - time.monotonic()) > 0:
             self._service_subprocess(remaining)
