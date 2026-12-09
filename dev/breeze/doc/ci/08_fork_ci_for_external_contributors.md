@@ -1552,9 +1552,10 @@ shared by gate protection and the CI-defining files check, and writes only what 
   runs failing before they could write their message, and saving what Slack accepted to the
   cache. A targeted run saves the record with its new items added, and records whether its own
   failure was reported in a marker of its own (`FAILURE_MARKER`).
-- `run-name` tells the kinds of runs apart in the list of runs: `Scheduled run`, `Targeted run for
-  pull requests <numbers>`, `Dispatch job for a push from <fork>`, and `Skipped: not a push to a
-  pull request from a fork` for a `Tests (AMD)` run that the dispatch job does not run for.
+- `run-name` tells the kinds of runs apart in the list of runs, so that the timing of each kind can
+  be read on its own: `Scheduled run`, `Full run started by hand`, `Targeted run for pull requests
+  <numbers>`, `Dispatch job for a push from <fork>`, and `Skipped: not a push to a pull request
+  from a fork` for a `Tests (AMD)` run that the dispatch job does not run for.
 - Every `gh` call times out after 120 seconds, and a rate limit or a GitHub server error
   (HTTP 5xx, such as a GraphQL search ending in 504) is retried with backoff up to four
   attempts, without waiting after the last one. Creating a comment is not retried after a
@@ -1569,8 +1570,8 @@ no mutations. That makes it safe to merge before the AIP vote.
 
 The monitor workflow runs in three ways:
 
-- A **scheduled run**, from the cron or started by hand without `pull-requests`, reconciles every
-  gated pull request.
+- A **scheduled run**, from the cron, reconciles every gated pull request. A **full run** started by
+  hand without `pull-requests` does the same, and counts as a scheduled run in this section.
 - The **dispatch job** runs for each `Tests (AMD)` run of a push from a fork and starts a targeted
   run for the pull requests the gate leaves to fork CI. It writes nothing else.
 - A **targeted run**, with the `pull-requests` input, reconciles only those pull requests.

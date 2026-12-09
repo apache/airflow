@@ -27,9 +27,10 @@
 name: "Fork CI monitor"
 # The `workflow_run` part repeats the condition of the dispatch job.
 run-name: >-
-  ${{ github.event_name != 'workflow_run'
+  ${{ github.event_name == 'schedule' && 'Scheduled run'
+  || github.event_name == 'workflow_dispatch'
   && (inputs.pull-requests && format('Targeted run for pull requests {0}', inputs.pull-requests)
-  || 'Scheduled run')
+  || 'Full run started by hand')
   || github.repository == 'apache/airflow' && github.event.workflow_run.event == 'pull_request'
   && github.event.workflow_run.head_repository.full_name != ''
   && github.event.workflow_run.head_repository.full_name != github.repository

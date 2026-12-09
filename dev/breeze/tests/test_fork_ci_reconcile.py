@@ -6938,7 +6938,11 @@ SKIPPED_RUN_NAME = "Skipped: not a push to a pull request from a fork"
     [
         pytest.param("schedule", ["reconcile"], "fork-ci-monitor", "Scheduled run", id="schedule"),
         pytest.param(
-            "started-by-hand", ["reconcile"], "fork-ci-monitor", "Scheduled run", id="started-by-hand"
+            "started-by-hand",
+            ["reconcile"],
+            "fork-ci-monitor",
+            "Full run started by hand",
+            id="started-by-hand",
         ),
         pytest.param(
             "targeted",
