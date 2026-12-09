@@ -63,6 +63,15 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
     CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
 )
+# Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
+# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
+# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# both a check run and a status of one required name to pass, so the pending status blocks the merge.
+CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
+CI_PASSED_STALE_DOCS_URL = (
+    "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
+    "#when-ci-passed-asks-to-rebase"
+)
 # Replaces that failure when the head commit no longer needs project CI and its fork run is not green.
 CI_PASSED_WAITING_FORK_CI_DESCRIPTION = "Waiting for fork CI to pass for this commit"
 # Also required by the merge rulesets, so GitHub lists it as expected and waiting on every pull
@@ -547,6 +556,15 @@ def ci_passed_description(base: BaseCheck, *, base_ref: str) -> str:
 
 def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
+
+
+def stale_ci_passed_description(reason: str) -> str:
+    return f"{CI_PASSED_STALE_PREFIX}{reason}"
+
+
+def is_stale_ci_passed_description(description: str | None) -> bool:
+    """Whether a `CI passed` status description is the monitor's request to rebase a project CI result."""
+    return bool(description) and description.startswith(CI_PASSED_STALE_PREFIX)  # type: ignore[union-attr]
 
 
 def is_fork_ci_passed_description(description: str | None) -> bool:

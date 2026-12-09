@@ -314,6 +314,30 @@ on ``main``, and CI tests your branch merged with ``main`` as it was when the ru
 On a pull request that uses fork CI, the monitor's comment lists the failed jobs of your fork run,
 and ``CI passed`` says what the pull request waits for.
 
+When CI passed asks to rebase
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A green CI run tested your change merged with ``main`` as it was when the run started, and
+re-running it tests the same merge. If ``main`` has moved on a lot since then, that result may no
+longer hold: a new static check or a changed CI job on ``main`` can fail your change once it
+merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore turns to
+pending with "Author's turn: rebase onto main and push" when its latest green run started before
+``main`` reached a commit that is:
+
+* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
+  behind, or
+* the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
+  that added a static check open pull requests may fail. The status names that pull request.
+
+Maintainers add ``must rebase`` to a pull request, before or after it merges, when green CI runs
+of an older ``main`` should no longer count once it is in. What counts is when it merged, not when
+it was labelled: a run started after the merge already includes it. Use it sparingly: it holds
+every open pull request to ``main`` whose CI predates the merge until its author rebases, and each
+rebase runs CI again. Removing the label lifts the requests it caused.
+
+Rebase onto ``upstream/main`` and push. ``CI passed`` comes from the new run; re-running the old
+run does not help, as it tests the same old merge.
+
 Step 3: Connect with People
 ---------------------------
 

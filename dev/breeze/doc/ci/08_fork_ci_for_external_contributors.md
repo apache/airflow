@@ -1360,6 +1360,56 @@ A merged run leaves the same gap as project CI: a `pull_request` run is not repe
 branch moves, so the merged result at merge time is not the one it tested either. The 200-commit
 limit bounds that gap, which project CI does not.
 
+### Up-to-date project CI results
+
+Project CI has the same gap without a bound: a green `pull_request` run keeps counting however far
+`main` moves after it, and a re-run tests the same merge. A pull request approved long after its
+last run can merge on a result that `main` has invalidated, for example by adding a static check
+the pull request fails. After the other passes, the reconciler checks every open pull request that
+is not a draft and has no `fork ci required` (`report_ci_up_to_date`), approved or not, so that the
+status is there before an approval lets auto-merge go ahead.
+
+Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
+
+- when the commit `MAX_BEHIND_COMMITS - 1` behind the tip of `main` landed
+  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=200`);
+- when the rebase floor merged: the newest pull request merged to `main` with the
+  `must rebase` label (`LABEL_MUST_REBASE`), found by a search for
+  `is:pr is:merged base:main label:"must rebase"`. A maintainer adds the label to a change that
+  makes older green runs wrong to merge on, such as a new static check; most changes to the CI
+  workflows or the hook configuration do not, and do not move the floor. Labelling needs triage
+  rights, so a contributor cannot move it.
+
+A `pull_request` run tests the merge with the tip of `main` at its start, so a run started before
+the cutoff did not test the commit that set it. The commit behind is dated by its committer
+date, the merge time for a pull request merged on GitHub, and the floor by its `mergedAt`. The result of a pull request is its latest project
+CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or skipped report
+that job under another name and do not count, and neither does a run still in progress. For a
+pull request to `main` whose result is green and started before the cutoff, `CI passed` gets a
+commit status `pending` with "Author's turn: rebase onto main and push - <why>", linking the
+contribution workflow's "When CI passed asks to rebase". The description names the kind of reason,
+not a count, so it does not change as `main` moves. GitHub requires both the check run and the
+commit status of a required name to pass, so the status blocks the merge without a new required
+check. The status turns to the project CI success when no open pull request to `main` has the
+head commit any more; a push gets a new head commit, which the status does not follow.
+
+A commit status belongs to the commit, so pull requests sharing a head commit get one decision
+(`decide_up_to_date_status`): a rebase request while one of them targets `main` with a stale
+result. The result is judged by the earliest green run of the head commit, not the latest: runs of
+a pull request to another branch on the same head commit, open or since closed, cannot be told
+apart from those of the one to `main`, as a fork run does not list its pull requests. This asks for
+a rebase rather than letting a stale result through, and a new run on the same head commit, for
+example after a reopen, does not lift the request: the push it asks for does. A head commit whose checks could
+not be read is left alone for all of its pull requests.
+
+The search lists the head commit's checks and status. When the last commit it lists is not the
+head (see `find_project_ci_run_url`), they are read from REST instead. The pass over
+`use project ci` leaves a rebase request to this one. Writes are limited to
+`MAX_UP_TO_DATE_PER_RUN` per run, and an error on one pull request is listed for Slack without
+stopping the others. A draft that is made ready and approved within one monitor interval can still
+merge before the check. Gated pull requests are not covered: their `CI passed` comes from the fork
+run, checked once when it turns green ("Tested base").
+
 ### Unknown failures and attention items go to Slack
 
 The reconciler is defensive per pull request: an exception while processing one pull request
@@ -1416,7 +1466,8 @@ green, plus one mutation per actual state change. Job statuses add a jobs call a
 per pull request with a fork run in progress or a completed run not yet reported, and up to two
 status mutations per job, at most the run's share of `JOB_STATUSES_PER_HOUR`; see "Write budget".
 Pull requests that pass 1 labelled and the search does not list yet add one GraphQL call per 25.
-Well inside the `GITHUB_TOKEN` limits at a 5-minute cadence. The reconciler logs its call counts so
+The up-to-date check adds one REST call and one GraphQL call per 100 labelled pull requests for
+the cutoff, one GraphQL call per 50 open pull requests, and three REST calls per pull request whose head commit the search does not list. Well inside the `GITHUB_TOKEN` limits at a 5-minute cadence. The reconciler logs its call counts so
 the budget stays observable.
 
 Two cases list the changed files more often. A pull request whose fork state cannot be read gets
