@@ -717,6 +717,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         finally:
             self._sidecar_client.close()
 
+    def _cleanup_open_sockets(self):
+        # This closes the selector, which the Python sidecar shares and needs in order to stop.
+        self._sidecar_client.close()
+        super()._cleanup_open_sockets()
+
     def kill(
         self,
         signal_to_send: signal.Signals = signal.SIGINT,

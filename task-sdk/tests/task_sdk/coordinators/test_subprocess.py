@@ -2235,6 +2235,34 @@ class TestPopenActivitySubprocessXComBackend:
 
         client.close.assert_called_once_with()
 
+    @patch.object(
+        ActivitySubprocess,
+        "_monitor_subprocess",
+        autospec=True,
+        side_effect=lambda self: self._cleanup_open_sockets(),
+    )
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_stops_the_sidecar_before_the_stuck_task_sockets_are_closed(self, _, mock_monitor, make_proc):
+        """Closing the task's stuck sockets also closes the selector, which the sidecar needs to stop."""
+        proc = make_proc(_RefXCom, _FakeApi())
+        client = proc._sidecar_client = SidecarClient(
+            id=proc.id, api_client=proc.client, logger=proc.process_log, selector=proc.selector
+        )
+        answer: list[Any] = []
+        client.call(PurgeXCom(key="summary", row="ref://task_1/None/summary"), answer.append)
+        sidecar = client._sidecar
+        assert sidecar is not None
+        deadline = time.monotonic() + 10
+        while not answer and time.monotonic() < deadline:
+            sidecar._service_subprocess(max_wait_time=0.1)
+        assert answer, "the Python sidecar did not answer the call"
+
+        proc._monitor_subprocess()
+
+        assert sidecar._exit_code == 0
+
 
 class TestResolveArtifactBundle:
     """Execute-time resolution of the Dag bundle holding the artifacts."""

@@ -305,6 +305,18 @@ class TestCallTimeout:
 
         assert outcome == SidecarCallFailed(error="AirflowTaskTimeout: upload timed out")
 
+    def test_a_timeout_raised_by_the_job_of_a_call_with_a_timeout_is_its_error(self):
+        """The call's own timeout has not run out, so the job's timeout is reported as the job's error."""
+
+        def time_out(call: _TimedCall) -> _EchoReply:
+            raise AirflowTaskTimeout("upload timed out")
+
+        with structlog.testing.capture_logs() as logs:
+            outcome = answer_call(time_out, _TimedCall(seconds=5))
+
+        assert outcome == SidecarCallFailed(error="AirflowTaskTimeout: upload timed out")
+        assert [entry["event"] for entry in logs] == ["Python sidecar call failed"]
+
     def test_a_timeout_waits_for_the_response_to_a_request_that_the_call_sent(self):
         """A response left on the socket would be read as the next call."""
         sidecar_end, supervisor_end = socket.socketpair()

@@ -385,11 +385,15 @@ class _SidecarComms(CommsDecoder[_ToSidecar, _FromSidecar]):
                 signal.raise_signal(signal.SIGALRM)
 
 
+class _CallTimedOut(AirflowTaskTimeout):
+    """A call ran past its ``timeout``, unlike an ``AirflowTaskTimeout`` that its job raises."""
+
+
 class _CallTimeout(TimeoutPosix):
     """The ``timeout`` of a call, which ``answer_call`` logs as the call's, not as the task's."""
 
     def handle_timeout(self, signum, frame):
-        raise AirflowTaskTimeout(self.error_message)
+        raise _CallTimedOut(self.error_message)
 
 
 def run_sidecar() -> None:
@@ -418,8 +422,8 @@ def answer_call(handle: SidecarCallHandler, call: SidecarCall[Any]) -> SidecarCa
                 reply = handle(call)
         return SidecarCallDone(reply=call.get_reply_adapter().dump_python(reply, mode="json"))
     except (AirflowTaskTimeout, Exception) as e:
-        # AirflowTaskTimeout is the call's timeout only if it has one; otherwise its job raised it.
-        if isinstance(e, AirflowTaskTimeout) and limit is not None:
+        # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
+        if isinstance(e, _CallTimedOut):
             log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
             return SidecarCallFailed(
                 error=f"{type(call).__name__} did not finish within its timeout of {limit}s"
