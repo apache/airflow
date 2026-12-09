@@ -102,22 +102,14 @@ Tested versions
      - 2.9.1
      - Pins OpenTelemetry at 1.42.1 or lower, below the version in Airflow's constraints
        file. Airflow itself accepts 1.42.1.
-   * - LlamaIndex
-     - ``llama-index-core`` 0.14.25, ``llama-index-llms-openai`` 0.8.3
-     - ``llama-index-llms-openai`` caps ``openai`` below 3, so the ``[llamaindex]`` extra
-       cannot share an environment with the ``[openai]`` extra or with a constraints file
-       that pins ``openai`` 3. See :doc:`../hooks/llamaindex`.
 
 These are the versions the adapter tests have been run against. Strands and ADK cap
-packages below the versions in Airflow's dependency lock, and LlamaIndex caps ``openai``
-below the version in it, so CI runs their tests in a job of their own, one framework at a
-time.
+packages below the versions in Airflow's dependency lock, so CI runs their tests in a job
+of their own, one framework at a time.
 
 Outside canary runs, the job holds every package already in the CI image at its
 installed version with ``--override``, so Strands' and ADK's own dependency caps are
-overridden. LlamaIndex is the exception for ``openai``: the job lets its cap bring
-``openai`` down to 2.x, because a run on openai 3 would test a pairing no user gets. It
-installs the newest framework release that is older than the repository's
+overridden. It installs the newest framework release that is older than the repository's
 ``exclude-newer`` window, so it does not show that the versions in the table above work in
 the environment a user gets. Canary runs, which include
 scheduled and manual runs on ``main`` and pull requests labeled ``canary``, install each
