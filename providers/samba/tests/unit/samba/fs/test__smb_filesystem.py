@@ -80,22 +80,6 @@ def assert_sends_session(call: mock._Call, fs: _IsolatedSMBFileSystem) -> None:
     assert call.kwargs["connection_cache"] is fs._connection_cache
 
 
-PATH_CALLS = [
-    pytest.param("ls", ("/share/dir", False), "listdir", id="ls"),
-    pytest.param("info", ("/share/a.csv",), "stat", id="info"),
-    pytest.param("created", ("/share/a.csv",), "stat", id="created"),
-    pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
-    pytest.param("mkdir", ("/share/new",), "mkdir", id="mkdir"),
-    pytest.param("makedirs", ("/share/new",), "mkdir", id="makedirs"),
-    pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
-    pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
-    pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
-    pytest.param("_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"),
-    pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
-    pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "replace", id="mv"),
-]
-
-
 class TestIsolatedSMBFileSystem:
     @mock.patch.object(smbclient, "register_session", autospec=True)
     def test_does_not_connect_on_construction(self, mock_register_session):
@@ -103,7 +87,25 @@ class TestIsolatedSMBFileSystem:
 
         mock_register_session.assert_not_called()
 
-    @pytest.mark.parametrize(("method", "args", "smbclient_function"), PATH_CALLS)
+    @pytest.mark.parametrize(
+        ("method", "args", "smbclient_function"),
+        [
+            pytest.param("ls", ("/share/dir", False), "listdir", id="ls"),
+            pytest.param("info", ("/share/a.csv",), "stat", id="info"),
+            pytest.param("created", ("/share/a.csv",), "stat", id="created"),
+            pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
+            pytest.param("mkdir", ("/share/new",), "mkdir", id="mkdir"),
+            pytest.param("makedirs", ("/share/new",), "mkdir", id="makedirs"),
+            pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
+            pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
+            pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
+            pytest.param(
+                "_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"
+            ),
+            pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
+            pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "replace", id="mv"),
+        ],
+    )
     def test_sends_its_session_with_every_call(self, mock_smbclient, method, args, smbclient_function):
         fs = make_fs()
 
@@ -113,32 +115,41 @@ class TestIsolatedSMBFileSystem:
 
     # The temporary file of a write without autocommit gets a uuid4 name, so it is fixed for comparing.
     @mock.patch.object(uuid, "uuid4", autospec=True, return_value=uuid.UUID(int=0))
-    @pytest.mark.parametrize(("method", "args", "smbclient_function"), PATH_CALLS)
-    def test_backslash_paths_act_like_slash_paths(
-        self, mock_uuid4, mock_smbclient, method, args, smbclient_function
-    ):
-        def run(call_args):
+    @pytest.mark.parametrize(
+        ("method", "args"),
+        [
+            pytest.param("mkdir", ("/share/new/sub",), id="mkdir"),
+            pytest.param("makedirs", ("/share/new/sub",), id="makedirs"),
+            pytest.param("rmdir", ("/share/old",), id="rmdir"),
+            pytest.param("_rm", ("/share/a.csv",), id="rm"),
+            pytest.param("_open", ("/share/dir/a.csv", "wb", -1, False), id="open-without-autocommit"),
+            pytest.param("cp_file", ("/share/a.csv", "/share/dir/b.csv"), id="cp_file-into-a-folder"),
+            pytest.param("mv", ("/share/a.csv", "/share/dir/b.csv"), id="mv-into-a-folder"),
+        ],
+    )
+    def test_backslash_paths_make_the_same_smb_calls(self, mock_uuid4, mock_smbclient, method, args):
+        def record_calls(call_args):
             for function in mock_smbclient.values():
                 function.reset_mock()
-            mock_smbclient["listdir"].return_value = ["a.csv"]
-            result = getattr(make_fs(), method)(*call_args)
-            if isinstance(result, dict):
-                result = result["name"]
-            elif isinstance(result, _SMBFileOpener):
-                result = type(result)
-            calls = [
+            getattr(make_fs(), method)(*call_args)
+            return [
                 (name, call.args)
                 for name, function in mock_smbclient.items()
                 for call in function.call_args_list
             ]
-            return result, calls
 
         with_backslashes = tuple(
             "/" + arg[1:].replace("/", "\\") if isinstance(arg, str) and arg.startswith("/") else arg
             for arg in args
         )
 
-        assert run(with_backslashes) == run(args)
+        assert record_calls(with_backslashes) == record_calls(args)
+
+    def test_listing_names_keep_the_given_base(self, mock_smbclient):
+        # universal_pathlib cuts the base it passed off each name, so the names must start with it.
+        mock_smbclient["listdir"].return_value = ["a.csv"]
+
+        assert make_fs().ls("/share\\g", detail=False) == ["/share\\g/a.csv"]
 
     @pytest.mark.parametrize(
         ("finish", "smbclient_function"),
@@ -212,7 +223,8 @@ class TestIsolatedSMBFileSystem:
 
         mock_smbclient["mkdir"].assert_not_called()
 
-    def test_glob_matches_folders(self, mock_smbclient):
+    @pytest.fixture
+    def folder_with_a_file_and_a_folder(self, mock_smbclient):
         mock_smbclient["listdir"].side_effect = lambda path, **kwargs: (
             ["a.csv", "sub"] if path.rstrip("\\") == r"\\testhost\share\g" else []
         )
@@ -220,7 +232,16 @@ class TestIsolatedSMBFileSystem:
             stat.S_IFREG if path.endswith(".csv") else stat.S_IFDIR
         )
 
-        assert make_fs().glob("/share/g/*") == ["/share/g/a.csv", "/share/g/sub"]
+    @pytest.mark.usefixtures("folder_with_a_file_and_a_folder")
+    @pytest.mark.parametrize(
+        ("pattern", "expected"),
+        [
+            pytest.param("/share/g/*", ["/share/g/a.csv", "/share/g/sub"], id="files-and-folders"),
+            pytest.param("/share/g/*/", ["/share/g/sub"], id="folders-only"),
+        ],
+    )
+    def test_glob_matches_folders(self, pattern, expected):
+        assert make_fs().glob(pattern) == expected
 
     def test_makedirs_creates_missing_parents(self, mock_smbclient):
         mock_smbclient["mkdir"].side_effect = [
