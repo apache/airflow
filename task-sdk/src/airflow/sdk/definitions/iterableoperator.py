@@ -138,6 +138,9 @@ class IndexedTaskOutcome:
     task: IndexedTaskInstance | UnreadIndex
     result: Any = None
     exception: BaseException | None = None
+    #: Whether the indexed task succeeded with no return value to push, which its position in the
+    #: result reads as ``None`` (see ``XComIterable.returned_none``).
+    returned_none: bool = False
 
     def fail_fast(self) -> AirflowFailException | None:
         """
@@ -1154,6 +1157,9 @@ class IndexedTaskOutcomes:
         #: indexed task skipped.
         self.skipped: list[int] = []
         self._first_skip: AirflowSkipException | None = None
+        #: The indices that succeeded with no return value to push, which the result reads as None
+        #: without a fetch: a value missing at any other position was lost.
+        self.returned_none: list[int] = []
         self._failed_runners: list[IndexedTaskRunner] = []
 
     def __enter__(self) -> IndexedTaskOutcomes:
@@ -1198,6 +1204,8 @@ class IndexedTaskOutcomes:
             return
         self.total += 1
         if exception is None:
+            if outcome.returned_none:
+                self.returned_none.append(task.index)
             return
         if isinstance(exception, AirflowSkipException):
             self.skipped.append(task.index)
@@ -1886,7 +1894,7 @@ class IndexedTaskLifecycle:
                 # The attempt that recorded it ended before its success callback ran.
                 self._runner.adopt_context(self._run.context)
                 await self._report_success(indexed_task_state)
-            return IndexedTaskOutcome(task)
+            return IndexedTaskOutcome(task, returned_none=indexed_task_state.result is None)
         if indexed_task_state.status == TaskInstanceState.SKIPPED:
             for key, value in (indexed_task_state.xcoms or {}).items():
                 await task.axcom_push(key=key, value=value)
@@ -1923,7 +1931,7 @@ class IndexedTaskLifecycle:
         if indexed_task_state.result is not None:
             await self._push_result(indexed_task_state.result)
         await self._report_success(indexed_task_state)
-        return IndexedTaskOutcome(self.task, result)
+        return IndexedTaskOutcome(self.task, result, returned_none=indexed_task_state.result is None)
 
     async def _report_success(self, indexed_task_state: IndexedTaskState) -> None:
         """
@@ -2012,13 +2020,15 @@ class IndexedTaskLifecycle:
             raise
         except BaseException as e:
             return await self._record_failure(e)
-        return await self._report_success_of_pushed(result)
+        return await self._report_success_of_pushed(result, pushed=indexed_task_state.result is not None)
 
     @keeps_failure_to_its_indexed_task
-    async def _report_success_of_pushed(self, result: Any | None) -> IndexedTaskOutcome:
+    async def _report_success_of_pushed(self, result: Any | None, *, pushed: bool) -> IndexedTaskOutcome:
         await self._report(self._runner.report_success, self.task.task.on_success_callback)
         self._runner.merge_outlet_events_into(self._run.context["outlet_events"])
-        return IndexedTaskOutcome(self.task, result)
+        # Decided after the callback, which may push return_value itself.
+        returned_none = not pushed and self.task.pushed_return_value is None
+        return IndexedTaskOutcome(self.task, result, returned_none=returned_none)
 
     @keeps_failure_to_its_indexed_task
     async def _record_skip(self, skipped: AirflowSkipException) -> IndexedTaskOutcome:
@@ -2241,9 +2251,11 @@ class IterationRun:
                     assert isinstance(ti, RuntimeTaskInstance)
                 _push_xcom_if_needed(nothing, ti, self.log)
             raise
-        return self._build_result(skipped), skipped
+        return self._build_result(skipped, returned_none=self.outcomes.returned_none), skipped
 
-    def _build_result(self, skipped: list[int], *, length: int | None = None) -> XComIterable | None:
+    def _build_result(
+        self, skipped: list[int], *, length: int | None = None, returned_none: Sequence[int] = ()
+    ) -> XComIterable | None:
         """
         Return the task's result, which reads the items left once ``skipped`` are taken out, or None.
 
@@ -2264,6 +2276,7 @@ class IterationRun:
             skipped=skipped,
             region_id=own.region_id,
             region_index=own.region_index,
+            returned_none=returned_none,
         )
 
     async def _indices(self) -> AsyncIterator[int]:

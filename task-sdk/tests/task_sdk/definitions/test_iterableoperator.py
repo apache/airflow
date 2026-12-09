@@ -2095,10 +2095,32 @@ class TestIterableOperator:
                 store = context["task_state_store"]
 
                 assert result.skipped == [2]
+                assert result.returned_none == [1]
                 assert len(result) == 3
                 assert list(result) == [1, None, 4]
                 assert store.checkpoint(1)["status"] == "success"
                 assert "result" not in store.checkpoint(1)
+
+    def test_a_replayed_iteration_that_returned_none_still_reads_as_none(self):
+        """Its checkpoint holds no result, so the retry that replays it lists it as returning ``None``."""
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}])
+            iterable_op = create_iterable_operator(dag, expand_input, task_id="replay_none")
+
+            with mock_context(task=iterable_op) as context:
+                context["ti"].try_number = 2
+                store = context["task_state_store"]
+                store.seed_checkpoint(
+                    0,
+                    IndexedTaskState(
+                        status=TaskInstanceState.SUCCESS, fingerprint=fingerprint_of({"arg1": 1})
+                    ).serialize(),
+                )
+
+                result = iterable_op.execute(context=context)
+
+                assert result.returned_none == [0]
+                assert list(result) == [None, (2, None, None)]
 
     @pytest.mark.parametrize("in_a_loop", [False, True])
     def test_the_result_names_the_loop_pass_it_was_pushed_in(self, in_a_loop):
@@ -5826,6 +5848,42 @@ class TestResultACheckpointCannotHold:
         assert raised is refusal
         assert fired == [(callback, "a")]
         assert context["task_state_store"].checkpoint(0)["status"] == "up_for_retry"
+
+
+class ReturnsNothingButItsCallbackPushesTheResult(BaseOperator):
+    """Returns ``None``, and its success callback pushes ``return_value`` itself."""
+
+    def __init__(self, arg1=None, **kwargs):
+        kwargs["on_success_callback"] = self._on_success
+        super().__init__(**kwargs)
+        self.arg1 = arg1
+
+    @staticmethod
+    def _on_success(context):
+        context["ti"].xcom_push(key="return_value", value="pushed by the callback")
+
+    def execute(self, context):
+        # A value serde refuses gives the indexed task no checkpoint.
+        context["ti"].xcom_push(key="extra", value=self.arg1)
+
+
+@pytest.mark.parametrize(
+    "extra", [pytest.param("plain", id="checkpointed"), pytest.param(NotForSerde(), id="no-checkpoint")]
+)
+def test_a_result_pushed_by_the_success_callback_is_read_and_not_taken_for_none(extra):
+    """The callback runs after the indexed task returned, so whether it returned ``None`` is decided after it."""
+    with DAG("test_dag") as dag:
+        iterable_op = create_iterable_operator(
+            dag,
+            ListOfDictsExpandInput([{"arg1": extra}]),
+            task_id="callback_pushes_the_result",
+            operator_class=ReturnsNothingButItsCallbackPushesTheResult,
+        )
+        with mock_context(task=iterable_op) as context:
+            result = iterable_op.execute(context=context)
+
+            assert result.returned_none == []
+            assert list(result) == ["pushed by the callback"]
 
 
 class TestCallbacksFollowTheTasksFate:

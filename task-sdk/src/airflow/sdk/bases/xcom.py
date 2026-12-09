@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import bisect
 import collections
 import contextvars
 import hashlib
@@ -30,6 +31,7 @@ import attrs
 import structlog
 
 from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
+from airflow.sdk.exceptions import XComNotFound
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetXCom,
@@ -833,8 +835,11 @@ class XComIterable(Sequence):
     value. Iterations that were skipped pushed nothing and are left out, as the XComs of skipped
     mapped task instances are: ``length`` counts every input item, ``skipped`` lists the indices
     that were skipped, and positions in the sequence run over the others only. An iteration that
-    returned ``None`` pushed nothing either but keeps its position: reading it gives ``None``,
-    where ``.expand()`` would not count such a mapped task instance at all.
+    returned ``None`` pushed nothing either but keeps its position: ``returned_none`` lists those
+    indices, and reading one gives ``None`` without a fetch, where ``.expand()`` would not count
+    such a mapped task instance at all. Any other position whose value is not found raises
+    :class:`~airflow.sdk.exceptions.XComNotFound`: its iteration succeeded and pushed a value, so a
+    missing one was lost, and reading it as ``None`` would hand the reader wrong data.
 
     Every element is a remote fetch, so random access costs one XCom read per element, and so do
     iterating and slicing: N elements are N requests. Reading several in one request needs an
@@ -857,6 +862,7 @@ class XComIterable(Sequence):
         "map_index",
         "length",
         "skipped",
+        "returned_none",
         "region_id",
         "region_index",
     )
@@ -871,6 +877,7 @@ class XComIterable(Sequence):
         skipped: Sequence[int] = (),
         region_id: UUID | str | None = None,
         region_index: int | None = None,
+        returned_none: Sequence[int] = (),
     ):
         self.task_id = task_id
         self.dag_id = dag_id
@@ -878,6 +885,7 @@ class XComIterable(Sequence):
         self.map_index = map_index
         self.length = length or 0
         self.skipped: list[int] = sorted(skipped)
+        self.returned_none: list[int] = sorted(returned_none)
         # A serialized iterable carries the region id as a string.
         self.region_id = UUID(str(region_id)) if region_id is not None else None
         self.region_index = region_index
@@ -936,7 +944,13 @@ class XComIterable(Sequence):
             start, stop, step = key.indices(len(self))
             return [self[i] for i in range(start, stop, step)]
 
-        return XCom.get_one(**self._item_query(key))
+        index = self._index_of(key)
+        if self.returned_none and self._returned_none(index):
+            return None
+        query = self._item_query(index)
+        if (value := XCom.get_one(**query)) is None:
+            raise self._not_found(query)
+        return value
 
     async def aget(self, index: int) -> Any:
         """
@@ -948,20 +962,40 @@ class XComIterable(Sequence):
         """
         from airflow.sdk.execution_time.xcom import XCom
 
-        return await XCom.aget_one(**self._item_query(index))
+        input_index = self._index_of(index)
+        if self.returned_none and self._returned_none(input_index):
+            return None
+        query = self._item_query(input_index)
+        if (value := await XCom.aget_one(**query)) is None:
+            raise self._not_found(query)
+        return value
+
+    def _returned_none(self, index: int) -> bool:
+        """Whether the iteration of input ``index`` returned ``None``, and so pushed nothing."""
+        position = bisect.bisect_left(self.returned_none, index)
+        return position < len(self.returned_none) and self.returned_none[position] == index
+
+    def _not_found(self, query: dict[str, Any]) -> XComNotFound:
+        """
+        Return the error for an item read with ``query`` that came back ``None``.
+
+        Its iteration pushed a value, as it did not return ``None``; reading ``None`` back means the
+        XCom is gone, not that the item is ``None``.
+        """
+        return XComNotFound(dag_id=self.dag_id, task_id=self.task_id, key=query["key"])
 
     def __aiter__(self) -> AsyncIterator[Any]:
         return _AsyncXComIterator(self)
 
-    def _item_query(self, position: int) -> dict[str, Any]:
+    def _item_query(self, index: int) -> dict[str, Any]:
         """
-        Build the arguments of the XCom read for the item at ``position``.
+        Build the arguments of the XCom read for the item of input ``index``.
 
         The producer's region and pass are passed only when set, so a read outside a loop calls the
         XCom backend's ``get_one``/``aget_one`` with the same arguments as before.
         """
         query: dict[str, Any] = {
-            "key": f"{BaseXCom.XCOM_RETURN_KEY}_{self._index_of(position)}",
+            "key": f"{BaseXCom.XCOM_RETURN_KEY}_{index}",
             "dag_id": self.dag_id,
             "task_id": self.task_id,
             "run_id": self.run_id,
@@ -981,6 +1015,7 @@ class XComIterable(Sequence):
             "map_index": self.map_index,
             "length": self.length,
             "skipped": self.skipped,
+            "returned_none": self.returned_none,
         }
         if self.region_id is not None:
             data["region_id"] = str(self.region_id)

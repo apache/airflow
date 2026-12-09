@@ -36,6 +36,7 @@ from airflow.sdk.bases.xcom import (
     is_legacy_xcom_backend,
     is_stored_through_backend,
 )
+from airflow.sdk.exceptions import XComNotFound
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetXCom,
@@ -348,6 +349,7 @@ class TestXComIterable:
             "map_index": 1,
             "length": 3,
             "skipped": [],
+            "returned_none": [],
         }
 
     def test_an_iterable_in_a_loop_keeps_the_pass_it_was_pushed_in_through_serialization(self):
@@ -367,6 +369,7 @@ class TestXComIterable:
             "map_index",
             "length",
             "skipped",
+            "returned_none",
         }
 
     @pytest.mark.parametrize("in_a_loop", [False, True])
@@ -593,6 +596,64 @@ class TestXComIterable:
         iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=2, skipped=[0, 1])
         assert len(iterable) == 0
         assert list(iterable) == []
+
+    def make_iterable_with_a_none(self) -> XComIterable:
+        """Four input items: 1 was skipped, 2 returned None; only 0 and 3 pushed a value."""
+        return XComIterable(
+            task_id="task", dag_id="dag", run_id="run", length=4, skipped=[1], returned_none=[2]
+        )
+
+    @patch.object(XCom, "get_one", autospec=True)
+    def test_an_iteration_that_returned_none_reads_none_without_a_fetch(self, mock_get_one):
+        """It keeps its position, as the item is None, and nothing was pushed to read."""
+        mock_get_one.side_effect = self._values_by_index({0: "zero", 3: "three"})
+        iterable = self.make_iterable_with_a_none()
+
+        assert len(iterable) == 3
+        assert list(iterable) == ["zero", None, "three"]
+        assert iterable[-2] is None
+        assert sorted({call.kwargs["key"] for call in mock_get_one.call_args_list}) == [
+            f"{BaseXCom.XCOM_RETURN_KEY}_0",
+            f"{BaseXCom.XCOM_RETURN_KEY}_3",
+        ]
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_one", autospec=True)
+    async def test_an_iteration_that_returned_none_reads_none_without_a_fetch_asynchronously(
+        self, mock_aget_one
+    ):
+        mock_aget_one.side_effect = self._values_by_index({0: "zero", 3: "three"})
+        iterable = self.make_iterable_with_a_none()
+
+        assert [item async for item in iterable] == ["zero", None, "three"]
+        assert [call.kwargs["key"] for call in mock_aget_one.await_args_list] == [
+            f"{BaseXCom.XCOM_RETURN_KEY}_0",
+            f"{BaseXCom.XCOM_RETURN_KEY}_3",
+        ]
+
+    @patch.object(XCom, "get_one", autospec=True, return_value=None)
+    def test_a_missing_value_of_an_iteration_that_pushed_one_raises(self, mock_get_one):
+        """Its iteration pushed a value: reading it as None would hand the reader wrong data."""
+        iterable = self.make_iterable_with_a_none()
+
+        with pytest.raises(XComNotFound, match=f"{BaseXCom.XCOM_RETURN_KEY}_3"):
+            iterable[2]
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_one", autospec=True, return_value=None)
+    async def test_a_missing_value_of_an_iteration_that_pushed_one_raises_asynchronously(self, mock_aget_one):
+        iterable = self.make_iterable_with_a_none()
+
+        with pytest.raises(XComNotFound, match=f"{BaseXCom.XCOM_RETURN_KEY}_0"):
+            await iterable.aget(0)
+
+    def test_returned_none_indices_round_trip(self):
+        iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=4, returned_none=[3, 0])
+
+        restored = XComIterable.deserialize(iterable.serialize(), version=1)
+
+        assert restored.returned_none == [0, 3]
+        assert len(restored) == 4
 
 
 class LegacyXCom(BaseXCom):
