@@ -26,10 +26,11 @@ import { FiSave } from "react-icons/fi";
 
 import { Accordion } from "src/system-components";
 
+import { SensitiveExtraJson } from "src/pages/Connections/SensitiveExtraJson";
+
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { FlexibleForm } from "src/components/FlexibleForm";
 import { SensitiveFieldsProvider } from "src/components/FlexibleForm/SensitiveFieldsContext";
-import { JsonEditor } from "src/components/JsonEditor";
 import { TeamSelector } from "src/components/TeamSelector.tsx";
 
 import { useConfig } from "src/queries/useConfig.tsx";
@@ -238,7 +239,7 @@ const ConnectionForm = ({
                     name="extra"
                     render={({ field }) => (
                       <Field.Root invalid={Boolean(errors.conf)}>
-                        <JsonEditor
+                        <SensitiveExtraJson
                           onBlur={() => {
                             field.onChange(validateAndPrettifyJson(field.value));
                             field.onBlur();

@@ -42,7 +42,11 @@
       "helperTextForDuplicatedRedactedFields": "Redacted fields ('***') are not copied. Fill them in for the new connection.",
       "helperTextForRedactedFields": "Redacted fields ('***') will remain unchanged if not modified.",
       "selectConnectionType": "Select Connection Type",
-      "standardFields": "Standard Fields"
+      "standardFields": "Standard Fields",
+      "sensitiveJsonHidden": "Values for {{fields}} are hidden in this view. Reveal them to read or edit the JSON.",
+      "sensitiveJsonRevealed": "Values are shown in plain text while the JSON is revealed.",
+      "revealValues": "Reveal",
+      "hideValues": "Hide"
     },
     "nothingFound": {
       "description": "Connections defined via environment variables or secrets managers are not listed here.",
