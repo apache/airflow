@@ -104,7 +104,6 @@ from airflow.sdk.execution_time.context import (
     TaskStateStoreAccessor,
     TriggeringAssetEventsAccessor,
     VariableAccessor,
-    _AssetRefResolutionMixin,
     _async_delete_variable,
     _async_get_connection,
     _async_get_variable,
@@ -696,12 +695,6 @@ class TestOutletEventAccessorPartitionKeys:
 
 
 class TestTriggeringAssetEventsAccessor:
-    @pytest.fixture(autouse=True)
-    def clear_cache(self):
-        _AssetRefResolutionMixin._asset_ref_cache = {}
-        yield
-        _AssetRefResolutionMixin._asset_ref_cache = {}
-
     @pytest.fixture
     def event_data(self):
         return [
@@ -794,7 +787,7 @@ class TestTriggeringAssetEventsAccessor:
         assert mock_supervisor_comms.send.mock_calls == [
             mock.call(GetAssetByName(name=name, type="GetAssetByName"))
         ]
-        assert _AssetRefResolutionMixin._asset_ref_cache
+        assert accessor._asset_ref_cache
 
     @pytest.mark.parametrize(
         ("uri", "resolved_asset", "result_indexes"),
@@ -816,7 +809,22 @@ class TestTriggeringAssetEventsAccessor:
         expected = [AssetEventDagRunReferenceResult.model_validate(event_data[i]) for i in result_indexes]
         assert accessor[Asset.ref(uri=uri)] == expected
         assert mock_supervisor_comms.send.mock_calls == [mock.call(GetAssetByUri(uri=uri))]
-        assert _AssetRefResolutionMixin._asset_ref_cache
+        assert accessor._asset_ref_cache
+
+    def test_asset_ref_cache_is_scoped_to_accessor(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.side_effect = [
+            AssetResult(name="1", uri="old-uri", group="whatever"),
+            AssetResult(name="1", uri="new-uri", group="whatever"),
+        ]
+        accessor = TriggeringAssetEventsAccessor({AssetUniqueKey(name="1", uri="old-uri"): []})
+
+        assert accessor[Asset.ref(name="1")] == []
+        assert accessor._asset_ref_cache[Asset.ref(name="1")][0].uri == "old-uri"
+        next_task_accessor = TriggeringAssetEventsAccessor({AssetUniqueKey(name="1", uri="new-uri"): []})
+
+        assert next_task_accessor[Asset.ref(name="1")] == []
+        assert next_task_accessor._asset_ref_cache[Asset.ref(name="1")][0].uri == "new-uri"
+        assert mock_supervisor_comms.send.call_count == 2
 
     def test_partition_key_exposed(self):
         """A consumed asset event's partition key is reachable via triggering_asset_events."""
@@ -871,6 +879,23 @@ TEST_INLETS = [TEST_ASSET, TEST_ASSET_ALIAS] + TEST_ASSET_REFS
 
 
 class TestOutletEventAccessors:
+    def test_asset_ref_cache_is_scoped_to_collection_and_shared_with_children(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.side_effect = [
+            AssetResult(name="sales", uri="old-uri", group="whatever"),
+            AssetResult(name="sales", uri="new-uri", group="whatever"),
+        ]
+
+        current_task_accessors = OutletEventAccessors()
+        current_task_accessors[Asset.ref(name="sales")]
+        alias_accessor = current_task_accessors[AssetAlias("sales_alias")]
+        alias_accessor.add(Asset.ref(name="sales"))
+        assert mock_supervisor_comms.send.call_count == 1
+
+        next_task_accessors = OutletEventAccessors()
+        next_task_accessor = next_task_accessors[Asset.ref(name="sales")]
+        assert next_task_accessor.key.uri == "new-uri"
+        assert mock_supervisor_comms.send.call_count == 2
+
     @pytest.mark.parametrize(
         ("access_key", "internal_key"),
         (

@@ -1349,7 +1349,7 @@ class MacrosAccessor:
 
 
 class _AssetRefResolutionMixin:
-    _asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]] = {}
+    _asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]]
 
     def _resolve_asset_ref(self, ref: AssetRef) -> tuple[AssetUniqueKey, dict[str, JsonValue]]:
         with contextlib.suppress(KeyError):
@@ -1400,6 +1400,9 @@ class OutletEventAccessor(_AssetRefResolutionMixin):
     extra: dict[str, JsonValue] = attrs.Factory(dict)
     asset_alias_events: list[AssetAliasEvent] = attrs.field(factory=list)
     partition_keys: set[str] = attrs.field(factory=set)
+    _asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False
+    )
 
     # Maximum length mirrors the StringID column width used in the metadata database
     # (airflow.models.base.ID_LEN = 250).
@@ -1488,6 +1491,7 @@ class OutletEventAccessors(
 
     def __init__(self) -> None:
         self._dict: dict[BaseAssetUniqueKey, OutletEventAccessor] = {}
+        self._asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]] = {}
 
     def __str__(self) -> str:
         return f"OutletEventAccessors(_dict={self._dict})"
@@ -1513,6 +1517,7 @@ class OutletEventAccessors(
 
         if hashable_key not in self._dict:
             self._dict[hashable_key] = OutletEventAccessor(extra={}, key=hashable_key)
+            self._dict[hashable_key]._asset_ref_cache = self._asset_ref_cache
         return self._dict[hashable_key]
 
 
@@ -1730,6 +1735,9 @@ class TriggeringAssetEventsAccessor(
     """Lazy mapping of triggering asset events."""
 
     _events: Mapping[BaseAssetUniqueKey, Sequence[AssetEventDagRunReferenceResult]]
+    _asset_ref_cache: dict[AssetRef, tuple[AssetUniqueKey, dict[str, JsonValue]]] = attrs.field(
+        factory=dict, init=False, repr=False, eq=False
+    )
 
     @classmethod
     def build(cls, events: Iterable[AssetEventDagRunReferenceResult]) -> TriggeringAssetEventsAccessor:
