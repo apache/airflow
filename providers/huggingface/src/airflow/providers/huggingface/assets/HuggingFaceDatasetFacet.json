@@ -11,7 +11,7 @@
           "properties": {
             "repository_id": {"type": ["string", "null"]},
             "source_repository_id": {"type": ["string", "null"]},
-            "revision": {"type": ["string", "null"]},
+            "source_revision": {"type": ["string", "null"]},
             "commit_sha": {"type": ["string", "null"]},
             "commit_url": {"type": ["string", "null"]},
             "fingerprint": {"type": ["string", "null"]},
