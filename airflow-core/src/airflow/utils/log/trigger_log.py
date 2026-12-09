@@ -20,11 +20,12 @@
 from __future__ import annotations
 
 import posixpath
+import re
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 if TYPE_CHECKING:
     from pathlib import Path
-    from uuid import UUID
 
     from airflow.models.callback import Callback
 
@@ -34,6 +35,9 @@ TRIGGER_LOG_ROOT = "triggers"
 TRIGGER_ID_KEY = "trigger_id"
 TRIGGERER_JOB_ID_KEY = "triggerer_job_id"
 TRIGGER_LOG_FILE_NAME = "trigger.log"
+CALLBACK_LOG_ROOT = "triggerer_callbacks"
+CALLBACK_LOG_FILE_NAME = "callback.log"
+_TASK_TRIGGER_LOG_RE = re.compile(r"^.+\.trigger\.(\d+)\.log$")
 
 # Older lines moved aside by the local size cap. Their own directory, because remote handlers with
 # ``delete_local_logs`` delete the uploaded file's parent directory.
@@ -54,6 +58,21 @@ def parse_trigger_log_dir_id(key: str, dir_name: str) -> int | None:
     """Return the id in a ``<key>=<id>`` directory name, or None if it isn't one with a numeric id."""
     value = dir_name.removeprefix(f"{key}=")
     return int(value) if value != dir_name and value.isdigit() else None
+
+
+def parse_task_trigger_log_job_id(file_name: str) -> int | None:
+    """Return the triggerer job id in ``<try log>.trigger.<job id>.log``, or None if it does not match."""
+    if match := _TASK_TRIGGER_LOG_RE.fullmatch(file_name):
+        return int(match.group(1))
+    return None
+
+
+def parse_callback_log_id(callback_dir: Path) -> UUID | None:
+    """Return the callback UUID from a callback log directory name, or None if invalid."""
+    try:
+        return UUID(callback_dir.name)
+    except ValueError:
+        return None
 
 
 def get_trigger_log_relative_path(trigger_id: int, producer_id: int | UUID) -> str:
@@ -104,7 +123,7 @@ def get_callback_log_relative_path(dag_id: str, run_id: str, callback_id: UUID |
     One directory per callback: with ``delete_local_logs``, remote handlers delete the log file's parent
     directory after upload, which must not hold other callbacks' logs.
     """
-    return f"triggerer_callbacks/{dag_id}/{run_id}/{callback_id}/callback.log"
+    return f"{CALLBACK_LOG_ROOT}/{dag_id}/{run_id}/{callback_id}/{CALLBACK_LOG_FILE_NAME}"
 
 
 def get_callback_trigger_log_relative_path(callback: Callback) -> str:
