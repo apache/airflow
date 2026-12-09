@@ -26,8 +26,9 @@ import structlog
 from airflow.sdk import BaseOperator, TaskInstanceState, task_group
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions.dag import DAG
-from airflow.sdk.definitions.xcom_arg import PlainXComArg
+from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg, PlainXComArg, serialize_xcom_arg
 from airflow.sdk.exceptions import AirflowSkipException
 from airflow.sdk.execution_time.comms import (
     GetXCom,
@@ -536,3 +537,42 @@ class TestPlainXComArgResolveLoopTask:
 
         assert resolved == "value"
         assert isinstance(mock_supervisor_comms.send.call_args.args[0], GetXCom)
+
+
+class TestLiteralKeysXComArg:
+    @staticmethod
+    def _make():
+        with DAG("test"):
+            source = BaseOperator(task_id="source")
+        return LiteralKeysXComArg(source, litkeys={"a"}), PlainXComArg(source)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param({"a": "{{ ds }}", "b": 1}, {"a": LiteralValue("{{ ds }}"), "b": 1}, id="mapping"),
+            pytest.param("not a row", "not a row", id="string"),
+            pytest.param(3, 3, id="scalar"),
+        ],
+    )
+    def test_resolve_one(self, value, expected):
+        arg, _ = self._make()
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=value):
+            assert arg.resolve({}) == expected
+
+    def test_resolve_sequence_lazily(self):
+        arg, _ = self._make()
+        rows = [{"a": "x"}, ("not", "a", "row")]
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=rows):
+            resolved = arg.resolve({})
+        assert len(resolved) == 2
+        assert resolved[0] == {"a": LiteralValue("x")}
+        assert resolved[1] == ("not", "a", "row")
+
+    def test_repr(self):
+        arg, plain = self._make()
+        assert repr(arg) == f"{repr(plain)[:-1]}, litkeys=['a'])"
+
+    def test_serializes_as_plain_reference(self):
+        arg, plain = self._make()
+        assert serialize_xcom_arg(arg) == serialize_xcom_arg(plain)
+        assert list(arg.iter_references()) == list(plain.iter_references())

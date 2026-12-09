@@ -60,7 +60,7 @@ from common_prek_utils import console, fetch_target_branch_ref, get_changed_file
 
 SCHEMA_DIR = Path("task-sdk/src/airflow/sdk/importers/yaml_importer")
 SNAPSHOT_PATH = SCHEMA_DIR.joinpath("schema.json")
-MODELS_PATH = SCHEMA_DIR.joinpath("models.py")
+MODELS_DIR = SCHEMA_DIR.joinpath("models")
 VERSIONS_DIR = SCHEMA_DIR.joinpath("versions")
 VERSIONS_INIT_PATH = VERSIONS_DIR.joinpath("__init__.py")
 RELEASE_NOTES_PATH = Path("RELEASE_NOTES.rst")
@@ -111,7 +111,7 @@ def latest_release(release_notes: str) -> Release | None:
 def main() -> int:
     changed_files = get_changed_files(sys.argv[1:])
     changed_paths = [Path(f) for f in changed_files]
-    schema_source_files = [f for f in changed_paths if f in (MODELS_PATH, SNAPSHOT_PATH)]
+    schema_source_files = [f for f in changed_paths if f == SNAPSHOT_PATH or f.is_relative_to(MODELS_DIR)]
     version_files = [f for f in changed_paths if f.is_relative_to(VERSIONS_DIR)]
 
     if not schema_source_files:
