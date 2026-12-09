@@ -433,6 +433,17 @@ def test_expand_kwargs_render_template_fields_validating_operator(
     assert ti.task.arg2 == "a"
 
 
+def test_unmap_carries_template_settings():
+    with DAG("test_dag"):
+        mapped = MockOperator.partial(task_id="a").expand(arg1=["x"])
+    mapped.template_fields = ("arg1",)
+    mapped.template_ext = (".sql",)
+
+    unmapped = mapped.unmap({"arg1": "x"})
+    assert unmapped.template_fields == ("arg1",)
+    assert unmapped.template_ext == (".sql",)
+
+
 class _StrOperator(BaseOperator):
     """An operator that checks its templated arguments when constructed."""
 
