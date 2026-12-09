@@ -1143,7 +1143,6 @@ def _fail_lang_sdk_task(what: StartupDetails, coordinator_classpath: str, log: L
     except Exception:
         log.exception("Failed to report terminal task state to supervisor", state=TaskInstanceState.FAILED)
         sys.exit(1)
-    # The supervisor keeps the reported state only when the process exits with 0.
     sys.exit(0)
 
 
