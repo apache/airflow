@@ -2605,6 +2605,12 @@ def test_report_project_ci_runs_started_skips_gated_pull_requests_and_keeps_to_t
         _project_node(5, suites=[_suite(5)]),
     )
 
+    client.rest_get.side_effect = lambda path, **kwargs: (
+        []
+        if "/status?per_page=100" in path
+        else {"workflow_runs": [_run_json(int(path.split("head_sha=sha")[1].split("&")[0]))]}
+    )
+    client.get_run_jobs.return_value = [_job("Build info", "success")]
     reported = report_project_ci_runs_started(client, repo=REPO, skip={2}, budget=2)
 
     assert reported == [1, 4]
@@ -6562,7 +6568,7 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
         assert not any(call.kwargs.get("defer_active") is True for call in find_latest.call_args_list)
 
 
-def test_project_ci_run_url_excludes_gate_only_run():
+def test_project_ci_run_url_returns_gate_only_candidate():
     node = _project_node(1, suites=[_suite(7)])
     node["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"][0]["checkRuns"] = {
         "nodes": [
@@ -6579,7 +6585,7 @@ def test_project_ci_run_url_excludes_gate_only_run():
         ]
     }
 
-    assert find_project_ci_run_url(node) is None
+    assert find_project_ci_run_url(node) == "https://github.com/apache/airflow/actions/runs/7"
 
 
 @pytest.mark.parametrize("project_ci_started", [False, True])

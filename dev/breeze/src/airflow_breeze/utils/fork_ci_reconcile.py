@@ -1342,9 +1342,6 @@ query($q: String!, $cursor: String) {
         checkSuites(first: 30, filterBy: {appId: %(app_id)d}) { nodes {
           createdAt conclusion
           workflowRun { url event workflow { resourcePath } }
-          checkRuns(first: 100) {
-            nodes { name conclusion status }
-          }
         } }
       } } }
     } }
@@ -1379,29 +1376,7 @@ def find_project_ci_run_url(node: dict[str, Any]) -> str | None:
     if latest.get("conclusion") == "ACTION_REQUIRED":
         return None
 
-    workflow = latest["workflowRun"]
-    workflow_file = _workflow_file((workflow.get("workflow") or {}).get("resourcePath"))
-
-    if workflow_file == CI_WORKFLOW_FILE:
-        checks = (latest.get("checkRuns") or {}).get("nodes")
-
-        if checks is None:
-            return None
-
-        project_jobs = [
-            check
-            for check in checks
-            if check.get("name") not in GATED_RUN_JOB_NAMES
-            and check.get("name") != GATE_JOB_NAME
-            and check.get("conclusion") not in ("SKIPPED", "ACTION_REQUIRED")
-            and check.get("status") in ("IN_PROGRESS", "COMPLETED")
-            and check.get("conclusion") not in ("CANCELLED", "STALE")
-        ]
-
-        if not project_jobs:
-            return None
-
-    return workflow["url"]
+    return latest["workflowRun"]["url"]
 
 
 def is_head_listed(node: dict[str, Any]) -> bool:
@@ -1469,6 +1444,10 @@ def report_project_ci_runs_started(
         )
         if run_url is None:
             continue
+        if is_head_listed(node):
+            run_url = read_project_ci_run_url(client, repo, node["headRefOid"])
+            if run_url is None:
+                continue
         client.set_status(
             node["number"],
             node["headRefOid"],
@@ -3504,6 +3483,7 @@ def run_reconcile(
             )
             if draft_change is not None:
                 draft_changes.append(draft_change)
+            refused_run = release_run if plan.rerun_refused else None
             if plan.rerun_refused:
                 release_run = None
             # The fork's result is in the `Fork CI / Tests (AMD)` status; the gated run's skipped
@@ -3512,7 +3492,7 @@ def run_reconcile(
             if plan.state != ForkState.GATE_BYPASSED:
                 gated_runs = bypass_finder.find_gated_runs(pr)
                 if plan.state == ForkState.RELEASED and release_run is None:
-                    original = bypass_finder.find_latest_gated_run(pr)
+                    original = refused_run or bypass_finder.find_latest_gated_run(pr)
                     if original is not None and all(run.id != original.id for run in gated_runs):
                         gated_runs.append(original)
                 # Keep the newest original gated run of this head until release. Historical
