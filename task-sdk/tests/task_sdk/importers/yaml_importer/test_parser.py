@@ -875,6 +875,16 @@ def test_unmapped_task_is_not_mapped():
             "- {id: t, $expand: [{}]}", r"\$expand goes under 'with:' or 'run:'", id="task-level-key"
         ),
         pytest.param(
+            "- {id: t, run: {p: {$: expand}}, with: {$expand: [{p: 1}]}}",
+            r"a 'run:' task takes \$expand under 'run:', not 'with:'",
+            id="kwargs-in-with-of-run-task",
+        ),
+        pytest.param(
+            "- {id: t, run: {p: {$: expand}, $expand: [{p: 2}]}, with: {$expand: [{p: 3}]}}",
+            r"a 'run:' task takes \$expand under 'run:', not 'with:'",
+            id="kwargs-in-both-maps",
+        ),
+        pytest.param(
             "- {id: t, uses: X, map_index_template: x}", r"'map_index_template' is not supported", id="label"
         ),
         pytest.param(

@@ -50,7 +50,7 @@ from pydantic.json_schema import SkipJsonSchema
 from airflow.sdk.bases.xcom import BaseXCom
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable, Iterator
+    from collections.abc import Callable, Iterable, Iterator, Mapping
     from typing import Never, Self, TypeAlias
 
     from pydantic import GetJsonSchemaHandler, ModelWrapValidatorHandler
@@ -869,17 +869,25 @@ ConcatRef.model_rebuild()
 ExpandRef.model_rebuild()
 
 
+def _get_arguments_key(task: Mapping[str, Any]) -> str:
+    """Which of ``with:`` and ``run:`` holds *task*'s arguments: ``run:`` on a ``run:`` task."""
+    return "run" if task.get("run") is not None else "with"
+
+
 def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
     """Move the ``$expand`` key out of ``with:`` or ``run:``, and reject any other ``$`` key there."""
     if EXPAND_KEY in data:
         raise ValueError("$expand goes under 'with:' or 'run:', not at task level")
     data = dict(data)
+    arguments_key = _get_arguments_key(data)
     for name in ("with", "run"):
         if not isinstance(args := data.get(name), dict):
             continue
         if misplaced := sorted(k for k in args if _is_reserved_key(k) and k != EXPAND_KEY):
             raise ValueError(f"unexpected key {misplaced[0]!r} in {name!r}; only $expand may start with '$'")
         if EXPAND_KEY in args:
+            if name != arguments_key:
+                raise ValueError("a 'run:' task takes $expand under 'run:', not 'with:'")
             if args[EXPAND_KEY] is None:
                 raise ValueError(f"$expand in {name!r} needs a source to expand over")
             args = dict(args)
@@ -939,9 +947,14 @@ class Task(BaseModel):
             data = _extract_expand_kwargs(data)
         return data
 
+    @property
+    def arguments(self) -> dict[str, OperatorArgumentValue] | dict[str, HandlerArgumentValue]:
+        """The task's arguments: ``run:`` on a ``run:`` task, else ``with:``."""
+        return self.run if self.run is not None else self.with_
+
     @model_validator(mode="after")
     def _check_mapping(self):
-        args = self.run if self.run is not None else self.with_
+        args = self.arguments
         if self.run is not None:
             placeholders = [k for k, v in self.run.items() if isinstance(v, ExpandPlaceholder)]
             if placeholders and self.expand_kwargs is None:
