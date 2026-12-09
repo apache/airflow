@@ -344,3 +344,6 @@ dev/registry/providers.json
 # absolute paths written by sandbox-add-project-root.sh; per
 # https://github.com/apache/magpie/issues/197).
 /.claude/settings.local.json
+
+# Base checkout of the performance harness (airflow-core/tests/integration/performance)
+/dev/.perf-base/
