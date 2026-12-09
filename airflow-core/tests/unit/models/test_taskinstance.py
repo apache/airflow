@@ -4902,6 +4902,85 @@ class TestMappedTaskInstanceReceiveValue:
         assert values["return_value_0"] == 1
         assert values["return_value_1"] == 2
 
+    def _run_iterated_attempt(self, dag_maker, dag_run, session, *, fails: bool) -> TaskInstance:
+        """Run the one schedulable task instance of ``dag_run``; ``fails`` when it raises."""
+        dag_run.refresh_from_db(session=session)
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        if fails:
+            # run_ti re-raises the task's error once its outcome is recorded.
+            with pytest.raises(ValueError, match="flaky"):
+                dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        else:
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        session.flush()
+        return dag_run.get_task_instance("produce", session=session)
+
+    def test_iterate_clear_keeping_the_task_state_resumes_a_failed_attempt_and_reruns_a_complete_one(
+        self, dag_maker, session
+    ):
+        """
+        A clear with ``keep_task_state`` after a failed attempt replays the checkpoints: only the indexed
+        task that failed runs again. After an attempt whose indexed tasks all finished, the completion
+        marker makes the next clear run every indexed task again, as their results were handed on.
+        """
+        runs = []
+        failing = {2}
+
+        with dag_maker(dag_id="iterate_clear_keep_task_state", session=session, serialized=True):
+            # One indexed task at a time, so the runs are recorded in the order of the items.
+            @task(retries=0, task_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if x in failing:
+                    raise ValueError("flaky")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=True)
+        assert ti.state == TaskInstanceState.FAILED
+
+        failing.clear()
+        clear_task_instances([ti], session, dag_run_state=False, keep_task_state=True)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+        assert ti.state == TaskInstanceState.SUCCESS
+        # The indexed tasks that succeeded on the first attempt are replayed from their checkpoints.
+        assert runs == [(1, 1), (2, 1), (3, 1), (2, 2)]
+
+        runs.clear()
+        clear_task_instances([ti], session, dag_run_state=False, keep_task_state=True)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert runs == [(1, 3), (2, 3), (3, 3)]
+
+    def test_iterate_clear_without_keeping_the_task_state_reruns_every_indexed_task(self, dag_maker, session):
+        """A clear discards the checkpoints by default: after a failed attempt every indexed task runs again."""
+        runs = []
+        failing = {2}
+
+        with dag_maker(dag_id="iterate_clear_discards_task_state", session=session, serialized=True):
+
+            @task(retries=0, task_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if x in failing:
+                    raise ValueError("flaky")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=True)
+        assert ti.state == TaskInstanceState.FAILED
+
+        failing.clear()
+        clear_task_instances([ti], session, dag_run_state=False)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert runs == [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2)]
+
     def test_iterate_concurrent_sync_indexed_tasks_share_the_in_process_supervisor(self, dag_maker, session):
         """
         Under the in-process supervisor (dag.test(), dag_maker) sync indexed tasks make SDK calls from worker
