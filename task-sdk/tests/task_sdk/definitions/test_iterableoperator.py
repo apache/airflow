@@ -86,10 +86,11 @@ from airflow.sdk.definitions.iterableoperator import (
     IterationRun,
     IterationState,
     KillGrace,
+    _resolve_alike,
     _retryable,
     keeps_failure_to_its_indexed_task,
 )
-from airflow.sdk.definitions.param import process_params
+from airflow.sdk.definitions.param import Param, ParamsDict, process_params
 from airflow.sdk.definitions.retry_policy import (
     ExceptionRetryPolicy,
     RetryAction,
@@ -1590,6 +1591,31 @@ class TestIterableOperator:
 
         assert seen == [1, 1, 1]
         assert iterable_op.params["p"] == 1
+
+    def test_params_holding_the_same_values_resolve_alike_without_being_resolved(self):
+        params = ParamsDict({"p": Param(1, type="integer"), "q": "two"})
+        copied = copy.deepcopy(params)
+
+        with mock.patch.object(Param, "resolve", autospec=True, side_effect=AssertionError("resolved")):
+            assert _resolve_alike(copied, params)
+
+    @pytest.mark.parametrize(
+        ("params", "other", "alike"),
+        [
+            pytest.param({"p": 1}, {"p": 2}, False, id="another-value"),
+            pytest.param({"p": 1}, {"p": 1, "q": 2}, False, id="another-key"),
+            pytest.param({"p": 1}, {"q": 1}, False, id="same-count-other-key"),
+            # Neither validates, so both resolve to None, as ParamsDict.__eq__ says.
+            pytest.param(
+                {"p": Param("a", type="integer")}, {"p": Param("b", type="integer")}, True, id="both-invalid"
+            ),
+        ],
+    )
+    def test_params_otherwise_resolve_alike_as_their_equality_says(self, params, other, alike):
+        params, other = ParamsDict(params), ParamsDict(other)
+
+        assert _resolve_alike(params, other) is alike
+        assert alike is (params == other)
 
     def test_execute_resolves_and_reads_the_expand_input_on_the_running_loop(self):
         """

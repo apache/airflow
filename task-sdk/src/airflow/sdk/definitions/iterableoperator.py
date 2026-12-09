@@ -48,7 +48,7 @@ from airflow.sdk.bases.xcom import XComIterable, build_own_coordinate
 from airflow.sdk.definitions._internal.fingerprint import InputFingerprint
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.templater import Templater
-from airflow.sdk.definitions.param import process_params
+from airflow.sdk.definitions.param import ParamsDict, process_params
 from airflow.sdk.definitions.retry_policy import RetryAction, RetryDecision
 from airflow.sdk.definitions.xcom_arg import XComArg
 from airflow.sdk.exceptions import (
@@ -1437,6 +1437,27 @@ class IndexedTaskOutcomes:
         return chosen
 
 
+def _resolve_alike(params: ParamsDict | dict, other: ParamsDict | dict) -> bool:
+    """
+    Whether ``params`` resolve to the values ``other`` do, as ``params == other`` says.
+
+    ``ParamsDict.__eq__`` resolves every ``Param`` of both, validating each against its JSON schema,
+    which an indexed task would pay for on every index. When each ``Param`` holds the same value
+    under the same schema they resolve alike without that; only otherwise is the comparison made.
+    A plain dict, which an operator's ``params`` may be typed as, holds no ``Param`` to look at.
+    """
+    if not isinstance(params, ParamsDict) or not isinstance(other, ParamsDict):
+        return params == other
+    if len(params) == len(other) and all(
+        key in other
+        and (param := params.get_param(key)).value == (other_param := other.get_param(key)).value
+        and param.schema == other_param.schema
+        for key in params
+    ):
+        return True
+    return params == other
+
+
 def _rendered_in_place(value: Any, *, renders_other_objects: bool) -> bool:
     """
     Whether rendering may change ``value`` itself.
@@ -1626,7 +1647,7 @@ class IndexedTaskUnmapper:
             index=index,
             operator=unmapped_task,
         )
-        if unmapped_task.params != self._params:
+        if not _resolve_alike(unmapped_task.params, self._params):
             # Processed as a mapped task instance's are; the parent's processed params, which
             # clone_context copies into every indexed context, stand for any other index.
             indexed_ti.own_params = process_params(
