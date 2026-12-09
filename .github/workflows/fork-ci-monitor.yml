@@ -239,11 +239,8 @@ jobs:
           # Fail the step on a rejected post, so it is not recorded as reported.
           errors: true
           payload-file-path: "slack-message.json"
-      # A targeted run leaves the record to the scheduled runs, which see every pull request.
       - name: "Record what this run reported"
-        if: >-
-          steps.reconcile.outcome == 'success' && steps.post.outcome != 'failure' && !inputs.dry-run
-          && !inputs.pull-requests
+        if: steps.reconcile.outcome == 'success' && steps.post.outcome != 'failure' && !inputs.dry-run
         run: |
           mkdir -p "${RUNNER_TEMP}/fork-ci-monitor"
           cp reported.json "${RUNNER_TEMP}/fork-ci-monitor/reported.json"

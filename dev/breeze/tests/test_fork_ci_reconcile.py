@@ -3889,16 +3889,18 @@ def test_targeted_run_labels_a_new_pull_request_and_explains_the_setup(client, t
     assert _mutated_pull_requests(client) == {1}
 
 
-def test_targeted_run_leaves_job_statuses_and_the_record_to_the_scheduled_runs(client, tmp_path):
+SCHEDULED_RUN_RECORD = {
+    "unknown": [[9, "x"]],
+    "attention": [],
+    "notes": [],
+    "rate_limited_runs": 2,
+    "job_status_failure_runs": {"9": 3},
+}
+
+
+def test_targeted_run_leaves_job_statuses_and_the_run_counts_to_the_scheduled_runs(client, tmp_path):
     reported_file = tmp_path / "reported.json"
-    record = {
-        "unknown": [[9, "x"]],
-        "attention": [],
-        "notes": [],
-        "rate_limited_runs": 2,
-        "job_status_failure_runs": {"9": 3},
-    }
-    reported_file.write_text(json.dumps(record))
+    reported_file.write_text(json.dumps(SCHEDULED_RUN_RECORD))
     failed_long_ago = _fork_suite("COMPLETED", "FAILURE", updated_at="2026-11-10T10:00:00Z")
 
     _reconcile_targeted(
@@ -3915,7 +3917,24 @@ def test_targeted_run_leaves_job_statuses_and_the_record_to_the_scheduled_runs(c
     paths = [call.args[0] for call in client.rest_get.call_args_list]
     assert not [path for path in paths if "/status?" in path or "fork-ci-monitor.yml/runs" in path]
     assert _slack_text(tmp_path) == ""
-    assert json.loads(reported_file.read_text()) == record
+    assert json.loads(reported_file.read_text()) == SCHEDULED_RUN_RECORD
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
+def test_targeted_run_adds_the_items_it_posts_to_the_record(mock_sleep, client, tmp_path):
+    reported_file = tmp_path / "reported.json"
+    reported_file.write_text(json.dumps(SCHEDULED_RUN_RECORD))
+
+    def reconcile():
+        (tmp_path / "s.json").unlink(missing_ok=True)
+        _reconcile_targeted(client, tmp_path, _pr_node(1), fork_reads=([], None), reported_file=reported_file)
+        return _slack_text(tmp_path)
+
+    assert "fork someone/my-airflow is not readable" in reconcile()
+    assert reconcile() == ""
+    record = json.loads(reported_file.read_text())
+    assert [number for number, _ in record.pop("unknown")] == [9, 1]
+    assert record == {key: value for key, value in SCHEDULED_RUN_RECORD.items() if key != "unknown"}
 
 
 def test_targeted_run_leaves_pull_requests_it_cannot_read_to_the_scheduled_runs(client, tmp_path):
@@ -7260,12 +7279,17 @@ def test_draft_state_job_posts_failures_the_record_does_not_hold(tmp_path, pull_
         ),
         pytest.param(
             "targeted",
-            {"Clear the reported failure", "Record the reported failure", "Save what was reported"},
+            {
+                "Record what this run reported",
+                "Clear the reported failure",
+                "Record the reported failure",
+                "Save what was reported",
+            },
             id="targeted",
         ),
     ],
 )
-def test_targeted_runs_leave_the_monitor_records_but_their_failure_to_the_scheduled_runs(event, writers):
+def test_targeted_runs_leave_the_record_of_failed_draft_changes_to_the_scheduled_runs(event, writers):
     jobs = yaml.safe_load(MONITOR_WORKFLOW.read_text())["jobs"]
     outcomes = {
         step["id"]: {"outcome": "success"} for job in jobs.values() for step in job["steps"] if "id" in step

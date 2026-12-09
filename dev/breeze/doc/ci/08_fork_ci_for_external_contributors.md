@@ -1442,11 +1442,11 @@ only once Slack accepted the message, so a failed post is retried by the next ru
 goes away and comes back is posted again; a lost cache entry re-posts everything once. The
 message for a run that failed before writing its message is posted for the first of consecutive
 failed runs only. A dry run saves nothing, so it never suppresses the next message. A targeted run
-sees only its pull requests, so it leaves out the items the record holds but saves no record of
-items: an item it posts can be posted once more by the next scheduled run. Targeted runs mark a
-reported failure apart from scheduled runs, so the first of consecutive failed targeted runs is
-posted, until a targeted run succeeds, however many pushes start one, and a failing targeted run
-does not hide a failing scheduled run.
+sees only its pull requests, so it adds the items it posts to the record and keeps the rest of the
+record, the counts of consecutive runs included, until the next scheduled run replaces it. Targeted
+runs mark a reported failure apart from scheduled runs, so the first of consecutive failed targeted
+runs is posted, until a targeted run succeeds, however many pushes start one, and a failing targeted
+run does not hide a failing scheduled run.
 
 Attention items are expected outcomes that a maintainer should still see: a pull request
 closed for gate tampering, and a pull request carrying both override labels. They are listed
@@ -1550,8 +1550,8 @@ shared by gate protection and the CI-defining files check, and writes only what 
   then the Slack post step guarded by `has-alerts` and skipped on a dry run, whose alerts
   describe changes it did not make, a second Slack step that reports the first of consecutive
   runs failing before they could write their message, and saving what Slack accepted to the
-  cache. A targeted run records only whether its own failure was reported, in a marker of its
-  own (`FAILURE_MARKER`).
+  cache. A targeted run saves the record with its new items added, and records whether its own
+  failure was reported in a marker of its own (`FAILURE_MARKER`).
 - `run-name` tells the kinds of runs apart in the list of runs: `Scheduled run`, `Targeted run for
   pull requests <numbers>`, `Dispatch job for a push from <fork>`, and `Skipped: not a push to a
   pull request from a fork` for a `Tests (AMD)` run that the dispatch job does not run for.
@@ -1642,9 +1642,9 @@ What a targeted run cannot judge it leaves to the scheduled runs:
   targeted run leaves it as it is and writes the rest.
 - **Job statuses.** It gets no budget, so only scheduled runs spend it and only they are boundaries
   of it (see "Write budget").
-- **The records** of reported items and of a scheduled run's reported failure (see "Unknown
-  failures and attention items go to Slack"), and of failed draft changes (see "Monitor
-  workflow"). A targeted run marks only its own reported failure.
+- **The records** of a scheduled run's reported failure (see "Unknown failures and attention
+  items go to Slack") and of failed draft changes (see "Monitor workflow"). A targeted run marks
+  only its own reported failure, and adds the items it posts to the record of reported items.
 - **Everything about other pull requests**: discovery of the rest, `CI run started` of pull
   requests whose CI runs in `apache/airflow`, the pass over those carrying `use project ci`, and
   the check that their project CI results tested a recent `main` (see "Up-to-date project CI
@@ -1885,12 +1885,13 @@ as a failed check rather than a crash.
   named twice once, labels a new one and posts its setup comment, does nothing for one the gate
   leaves to project CI, waits for a fork run, leaves one whose fork run is not listed after the
   wait or is green, reports a fork that
-  becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status and
-  leaves the record of reported items as it is. GraphQL and REST are mocked with `autospec`; no
-  network. The monitor workflow's own steps run with bash against a fake `gh`: the dispatch job
+  becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status, and
+  adds the items it posts to the record of reported items and keeps the rest of it. GraphQL and
+  REST are mocked with `autospec`; no network. The monitor workflow's own steps run with bash against a fake `gh`: the dispatch job
   decides with the base branch's gate files and the outputs the gate script writes, and does not
   dispatch while a scheduled run has not started; the draft-state job of a targeted run posts only
-  the failures the record does not hold; and no step that records or saves runs in a targeted run.
+  the failures the record does not hold; and a targeted run leaves the record of failed draft
+  changes to the scheduled runs.
 - `dev/breeze/tests/test_selective_checks.py`: fork mode cases (changed files from compare,
   300-file fallback, committer build forced false, full-matrix not forced).
 - `dev/breeze/tests/test_ci_audit.py`: each check with mocked `gh` and `git remote -v`

@@ -3407,6 +3407,7 @@ def drop_reported(
     attention: list[tuple[int, str]],
     notes: list[str],
     record: bool = True,
+    targeted: bool = False,
     rate_limited_runs: int = 0,
     job_status_failure_runs: dict[int, int] | None = None,
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str]]:
@@ -3416,6 +3417,8 @@ def drop_reported(
     Only the previous run's items are kept, so an item that went away and comes back is posted
     again. A missing or unreadable file reports everything.
 
+    :param targeted: the run saw only some pull requests, so its new items are added to the record,
+        which keeps everything else, the counts included, until the next scheduled run replaces it.
     :param rate_limited_runs: the consecutive runs GitHub rate-limited, recorded for the next run.
     :param job_status_failure_runs: per pull request, the consecutive runs whose job statuses failed,
         recorded for the next run.
@@ -3436,7 +3439,13 @@ def drop_reported(
     if not isinstance(previous, dict):
         previous = {}
     if record:
-        reported_file.write_text(json.dumps(current, indent=2))
+        recorded = current
+        if targeted:
+            recorded = dict(previous)
+            for key in ("unknown", "attention", "notes"):
+                seen = previous.get(key) or []
+                recorded[key] = [*seen, *(stored for stored in current[key] if stored not in seen)]
+        reported_file.write_text(json.dumps(recorded, indent=2))
 
     def drop(key: str, items: list[Any]) -> list[Any]:
         seen = previous.get(key) or []
@@ -3733,8 +3742,9 @@ def run_reconcile(
     :param workflows_dir: ``.github/workflows`` of a checkout of the default branch, whose
         triggers decide which recorded runs were legitimate.
     :param reported_file: the items of the previous run, replaced by this run's. Items in it are
-        left out of the Slack message, so an item that persists is posted once. A dry run, and a
-        targeted run, which sees only some pull requests, read it but leave it unchanged.
+        left out of the Slack message, so an item that persists is posted once. A dry run reads it
+        but leaves it unchanged, and a targeted run, which sees only some pull requests, adds its new
+        items to it.
     :param draft_changes_file: where the draft state changes for the draft-state job are written,
         as a JSON list; always written, empty when there are none.
     :param pull_requests: makes this a targeted run, which reconciles only these, see
@@ -3916,7 +3926,8 @@ def run_reconcile(
             unknown=unknown,
             attention=attention,
             notes=notes,
-            record=not client.dry_run and not targeted,
+            record=not client.dry_run,
+            targeted=targeted,
             rate_limited_runs=rate_limited_runs,
             job_status_failure_runs=job_status_failure_runs,
         )
