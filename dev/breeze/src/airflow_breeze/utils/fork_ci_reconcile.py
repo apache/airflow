@@ -1997,6 +1997,30 @@ def fetch_open_pull_requests(
     return nodes
 
 
+HEAD_COMMIT_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number headRefOid } }
+  }
+}
+"""
+
+
+def find_pull_requests_with_head(client: GitHubClient, repo: str, head_sha: str) -> list[int]:
+    """
+    The open pull requests whose head commit is this one, whatever their head branch.
+
+    A search for the commit lists the pull requests that contain it, those from forks included, which
+    GitHub's listings of a commit's pull requests leave out.
+    """
+    return [
+        node["number"]
+        for node in _search(client, HEAD_COMMIT_QUERY, f"repo:{repo} is:pr is:open {head_sha}")
+        if node["headRefOid"] == head_sha
+    ]
+
+
 def _is_not_found(error: GitHubError) -> bool:
     return "404" in str(error) or "Not Found" in str(error)
 
@@ -2335,8 +2359,8 @@ def observe_for_targeted_run(
 
     A targeted run can read the fork before the fork lists its run of the push, which would look like
     a fork waiting for a push, so it waits for the run. It leaves a green run alone: whether the run
-    may count for `CI passed` depends on the other gated pull requests with the same head commit,
-    which only a scheduled run lists.
+    may count for `CI passed` depends on whether a pull request with `use project ci` has the same
+    head commit, which only a scheduled run lists.
     """
     if observe_fork_state(fork, pr.marker)[0] == ForkState.AWAITING_PUSH:
         waited = wait_for_fork_run(client, pr)
@@ -3521,6 +3545,13 @@ def log_rate_limits(client: GitHubClient) -> None:
     console_print(f"[info]Rate limits left: {left}; rate-limited calls this run: {client.rate_limited}[/]")
 
 
+class TargetedPullRequests(NamedTuple):
+    prs: list[PullRequestSnapshot]
+    # The other gated pull requests with the head commit of one of them. A targeted run does not
+    # reconcile them, but they decide whether that head commit is shared across bases.
+    sharing: list[PullRequestSnapshot]
+
+
 def read_targeted_pull_requests(
     client: GitHubClient,
     configs: BaseGateConfigs,
@@ -3528,13 +3559,23 @@ def read_targeted_pull_requests(
     *,
     repo: str,
     unknown: list[tuple[int, str]],
-) -> list[PullRequestSnapshot]:
-    """The gated pull requests among these, for a targeted run; those newly gated are labelled."""
+) -> TargetedPullRequests:
+    """
+    The gated pull requests among these, for a targeted run, and the other gated pull requests with
+    the same head commits, from any head branch; those newly gated are labelled.
+    """
     try:
         nodes = fetch_open_pull_requests(client, numbers, repo=repo)
+        others = [
+            number
+            for head_sha in dict.fromkeys(node["headRefOid"] for node in nodes)
+            for number in find_pull_requests_with_head(client, repo, head_sha)
+            if number not in numbers
+        ]
+        nodes.extend(fetch_open_pull_requests(client, others, repo=repo))
     except GitHubError as e:
         console_print(f"[warning]Pull requests {list(numbers)} are left for the scheduled runs: {e}[/]")
-        return []
+        return TargetedPullRequests(prs=[], sharing=[])
     prs = [parse_pull_request(node) for node in nodes]
     labelled = discover(
         client,
@@ -3543,7 +3584,11 @@ def read_targeted_pull_requests(
         repo=repo,
         unknown=unknown,
     ).labelled
-    return [pr for pr in prs if LABEL_FORK_CI_REQUIRED in pr.labels or pr.number in labelled]
+    gated = [pr for pr in prs if LABEL_FORK_CI_REQUIRED in pr.labels or pr.number in labelled]
+    return TargetedPullRequests(
+        prs=[pr for pr in gated if pr.number in numbers],
+        sharing=[pr for pr in gated if pr.number not in numbers],
+    )
 
 
 @dataclass
@@ -3704,8 +3749,9 @@ def run_reconcile(
     targeted = bool(pull_requests)
     scheduled: ScheduledWork | None = None
     project_ci_heads: set[str] | None = None
+    sharing: list[PullRequestSnapshot] = []
     if targeted:
-        prs = read_targeted_pull_requests(client, configs, pull_requests, repo=repo, unknown=unknown)
+        prs, sharing = read_targeted_pull_requests(client, configs, pull_requests, repo=repo, unknown=unknown)
         job_status_budget = 0
     else:
         scheduled = ScheduledWork.label_and_report(
@@ -3739,7 +3785,7 @@ def run_reconcile(
     )
     previous_job_status_failure_runs = read_job_status_failure_runs(reported_file)
     job_status_failure_runs: dict[int, int] = {}
-    shared_heads = find_heads_shared_across_bases(prs)
+    shared_heads = find_heads_shared_across_bases([*prs, *sharing])
     gate_change_finder = GateChangeFinder(client, repo=repo)
     for listed in prs:
         try:

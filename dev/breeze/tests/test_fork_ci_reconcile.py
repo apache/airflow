@@ -3558,19 +3558,25 @@ def _reconcile_targeted(
     workflow_state="active",
     reported_file=None,
     jobs=(),
+    sharing=(),
+    search_error=None,
 ):
     """
-    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE`.
+    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE` and ``sharing``.
 
     :param pull_requests: the numbers the run is for; those of ``nodes`` by default.
+    :param sharing: other pull requests, which the search for a head commit lists too.
+    :param search_error: raised by every search instead.
     :param fork_reads: the fork's check suites of the head commit at each read; None for an unreadable fork.
     """
     reads = iter(fork_reads)
-    by_number = {node["number"]: node for node in nodes}
+    by_number = {node["number"]: node for node in (*nodes, *sharing)}
 
     def graphql(query, variables=None, allow_partial=False):
         if "search(" in query:
-            return _search_result(PROJECT_CI_NODE)
+            if search_error is not None:
+                raise search_error
+            return _search_result(PROJECT_CI_NODE, *sharing)
         if "pullRequest(number:" in query:
             numbers = re.findall(r"(pr\d+): pullRequest\(number: (\d+)\)", query)
             return {"repository": {alias: {**by_number[int(n)], "state": "OPEN"} for alias, n in numbers}}
@@ -3657,7 +3663,7 @@ def test_targeted_run_touches_only_its_pull_requests(mock_sleep, client, tmp_pat
     assert (1, "sha1", "success", RUN_URL, CI_RUN_STARTED_DESCRIPTION) in [
         call.args for call in client.set_status.call_args_list
     ]
-    assert _searches(client) == []
+    assert [call.args[1]["q"] for call in _searches(client)] == [f"repo:{REPO} is:pr is:open sha1"]
     mock_sleep.assert_not_called()
 
 
@@ -3666,6 +3672,58 @@ def test_targeted_run_reconciles_a_pull_request_named_twice_once(client, tmp_pat
 
     contexts = [call.kwargs.get("context", STATUS_CONTEXT) for call in client.set_status.call_args_list]
     assert contexts == [STATUS_CONTEXT, CI_RUN_STARTED_CONTEXT]
+
+
+def _head_statuses_after(client, node):
+    """The head commit's statuses after the run: its `CI passed`, overwritten by what the run wrote."""
+    status = node["commits"]["nodes"][0]["commit"]["status"] or {}
+    ci_passed = status.get("ciPassed")
+    statuses = {
+        CI_PASSED_CONTEXT: (ci_passed["state"].lower(), ci_passed["description"]) if ci_passed else None
+    }
+    for call in client.set_status.call_args_list:
+        statuses[call.kwargs.get("context", STATUS_CONTEXT)] = (call.args[2], call.args[4])
+    return statuses
+
+
+@pytest.mark.parametrize(
+    "ci_passed",
+    [
+        pytest.param(None, id="first-seen"),
+        pytest.param(
+            {"state": "FAILURE", "description": CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION},
+            id="already-failed-for-the-other-pull-request",
+        ),
+    ],
+)
+def test_targeted_run_counts_a_gated_pull_request_of_another_branch_with_the_same_head(
+    client, tmp_path, ci_passed
+):
+    node = _pr_node(
+        1,
+        isDraft=False,
+        commits={
+            "nodes": [{"commit": {"oid": "sha1", "status": {"ciPassed": ci_passed} if ci_passed else None}}]
+        },
+    )
+    backport = _pr_node(2, baseRefName="v3-1-test", headRefName="backport", headRefOid="sha1")
+
+    _reconcile_targeted(client, tmp_path, node, sharing=[backport])
+
+    statuses = _head_statuses_after(client, node)
+    assert statuses[STATUS_CONTEXT] == ("pending", "Maintainers' turn: review and add `use project ci`")
+    assert statuses[CI_PASSED_CONTEXT] == ("failure", CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION)
+    client.add_labels.assert_called_once_with(1, ["needs project ci"])
+    assert _mutated_pull_requests(client) == {1}
+
+
+def test_targeted_run_leaves_its_pull_requests_when_the_head_commit_search_fails(client, tmp_path):
+    draft_changes = _reconcile_targeted(
+        client, tmp_path, _pr_node(1), search_error=GitHubError("gh api failed: HTTP 502")
+    )
+
+    assert draft_changes == []
+    assert _mutated_pull_requests(client) == set()
 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)

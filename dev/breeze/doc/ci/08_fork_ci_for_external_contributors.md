@@ -1232,9 +1232,8 @@ run.
   pull requests of the same head branch (the listing that finds fork pull requests), and skips the
   post when one now carries the label or the head commit is new. A duplicate pull request from
   another branch at the same commit is not found this way. A targeted run writes nothing for a pull
-  request whose fork run is green, since it reads neither that list nor the other gated pull
-  requests whose head commit may be the same (see "Trusting a green fork run"); the next scheduled
-  run decides it.
+  request whose fork run is green, since it does not read that list; the next scheduled run decides
+  it.
 - The protection is eventual, not atomic. Nothing reacts to the label when it is added
   (`pull_request_target` is not used, see "Goals and non-goals"), so a fork `success` posted
   before the label stays until the next monitor run that completes: normally within one cadence
@@ -1499,11 +1498,12 @@ A pull request push from a fork adds, in the dispatch job, one REST call listing
 of the head branch, and for each a GraphQL call reading its base branch's gate files and a REST
 call reading its labels, plus one reading the `Tests (AMD)` run for a pilot's older pull request;
 when one is gated, one REST call listing the monitor's scheduled runs and a dispatch. The targeted
-run then reads its pull requests by number (one GraphQL call), their fork state (one, plus one per
-re-read while it waits for the fork run), the workflow state of a fork without a run, the recent
-`pull_request` runs for the tampering check (a few paginated REST calls), one changed-files
-listing and one pull request read per new head commit, shared by gate protection and the
-CI-defining files check, and writes only what changed.
+run then reads its pull requests by number (one GraphQL call), searches for the other open pull
+requests with each of their head commits (one GraphQL call, and one more to read any it lists),
+reads their fork state (one, plus one per re-read while it waits for the fork run), the workflow
+state of a fork without a run, the recent `pull_request` runs for the tampering check (a few
+paginated REST calls), one changed-files listing and one pull request read per new head commit,
+shared by gate protection and the CI-defining files check, and writes only what changed.
 
 ## Monitor workflow
 
@@ -1604,7 +1604,19 @@ gate configuration of its base branch, and classification, the tampering and gat
 `apply_plan`, the deletion of gated runs, the draft-state job and the Slack post are the same. A
 new contributor whose fork has `ci-amd.yml` disabled or missing gets the setup comment from this
 run. A pull request it cannot read, or names twice, is handled as in a scheduled run: left for the
-next run, and reconciled once. What a targeted run cannot judge it leaves to the scheduled runs:
+next run, and reconciled once.
+
+The dispatch job lists only the pull requests of one head branch, while another gated pull request
+to a different base with the same head commit makes both `needs_project_ci` whatever the fork
+shows (see "Trusting a green fork run"). The targeted run therefore searches for the open pull
+requests whose head is each of its head commits, from any branch: GitHub's listings of a commit's
+pull requests leave out pull requests from forks, and a search for the commit lists them. It reads
+those it finds and labels a newly gated one, but reconciles only its own; the scheduled runs
+reconcile the others. When the search fails, it leaves its pull requests to the scheduled runs. A
+pull request whose head moved to the commit moments before can be missing from the search, whose
+index can lag; the next scheduled run then decides both.
+
+What a targeted run cannot judge it leaves to the scheduled runs:
 
 - **A fork run not listed yet.** A targeted run could read the fork before the fork lists its run of
   the same push, which would look like `awaiting_push`: draft the pull request and, after
@@ -1619,10 +1631,9 @@ next run, and reconciled once. What a targeted run cannot judge it leaves to the
   each), and the dispatch job's own steps. The wait therefore covers only a
   fork that lists its run late, which these numbers do not measure, and a fork that never runs the
   push, for which it holds the concurrency group for nothing.
-- **A green fork run.** Whether it may count for `CI passed`, `ready for maintainer review` and the
-  undraft depends on the other gated pull requests with the same head commit, which only a
-  scheduled run lists (see "Trusting a green fork run"), so a targeted run writes nothing for that
-  pull request.
+- **A green fork run.** Whether it may count for `CI passed` depends on whether a pull request
+  carrying `use project ci` has the same head commit, which only a scheduled run lists (see "The
+  `CI passed` check"), so a targeted run writes nothing for that pull request.
 - **Job statuses.** It gets no budget, so only scheduled runs spend it and only they are boundaries
   of it (see "Write budget").
 - **The records** of reported items and of a scheduled run's reported failure (see "Unknown
@@ -1861,7 +1872,10 @@ as a failed check rather than a crash.
   uncheckable 300-file change set is reported, `label_fork_ci` pull requests are exempt and
   `pilot` pull requests are checked. Discovery labels a pilot participant's
   new pull request with `enabled = false` and leaves their older ones alone. A targeted run touches
-  only its pull requests and searches nothing, reconciles one named twice once, labels a new one
+  only its pull requests and searches only for the other pull requests with their head commits,
+  makes neither the pass over pull requests with `use project ci` nor the up-to-date check, counts a
+  gated pull request of another branch to another base with the same head commit and leaves its
+  pull requests when that search fails, reconciles one named twice once, labels a new one
   and posts its setup comment, does nothing for one the gate leaves to project CI, waits for a fork
   run, leaves one whose fork run is not listed after the wait or is green, reports a fork that
   becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status and
