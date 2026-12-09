@@ -2791,19 +2791,26 @@ def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_s
         runner.run()
 
 
-def test_executable_runner_accepts_conflicting_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
-    task = BashOperator(
-        outlets=[Asset(name="a", uri="s3://bucket/a"), AssetAlias("declared-alias")],
-        task_id="asset-outlet-task",
-        bash_command="echo 0",
-    )
+@pytest.mark.parametrize(
+    ("outlets", "asset"),
+    (
+        pytest.param([AssetAlias("declared-alias")], Asset("runtime"), id="undeclared"),
+        pytest.param(
+            [Asset(name="a", uri="s3://bucket/a"), AssetAlias("declared-alias")],
+            Asset(name="a", uri="s3://bucket/other"),
+            id="conflicting",
+        ),
+    ),
+)
+def test_executable_runner_accepts_asset_through_alias(
+    create_runtime_ti, mock_supervisor_comms, outlets, asset
+):
+    task = BashOperator(outlets=outlets, task_id="asset-outlet-task", bash_command="echo 0")
     ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
     outlet_events = ti.get_template_context()["outlet_events"]
 
     def produce():
-        yield Metadata(
-            Asset(name="a", uri="s3://bucket/other"), extra={"k": "v"}, alias=AssetAlias("declared-alias")
-        )
+        yield Metadata(asset, extra={"k": "v"}, alias=AssetAlias("declared-alias"))
 
     create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
 
@@ -2811,30 +2818,7 @@ def test_executable_runner_accepts_conflicting_asset_through_alias(create_runtim
     assert outlet_events[AssetAlias("declared-alias")].asset_alias_events == [
         AssetAliasEvent(
             source_alias_name="declared-alias",
-            dest_asset_key=AssetUniqueKey(name="a", uri="s3://bucket/other"),
-            dest_asset_extra={},
-            extra={"k": "v"},
-        )
-    ]
-
-
-def test_executable_runner_accepts_undeclared_asset_through_alias(create_runtime_ti, mock_supervisor_comms):
-    task = BashOperator(
-        outlets=[AssetAlias("declared-alias")], task_id="asset-outlet-task", bash_command="echo 0"
-    )
-    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
-    outlet_events = ti.get_template_context()["outlet_events"]
-
-    def produce():
-        yield Metadata(Asset("runtime"), extra={"k": "v"}, alias=AssetAlias("declared-alias"))
-
-    create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
-
-    assert list(outlet_events) == [AssetAlias("declared-alias")]
-    assert outlet_events[AssetAlias("declared-alias")].asset_alias_events == [
-        AssetAliasEvent(
-            source_alias_name="declared-alias",
-            dest_asset_key=AssetUniqueKey.from_asset(Asset("runtime")),
+            dest_asset_key=AssetUniqueKey.from_asset(asset),
             dest_asset_extra={},
             extra={"k": "v"},
         )

@@ -865,6 +865,12 @@ TEST_INLETS = [TEST_ASSET, TEST_ASSET_ALIAS] + TEST_ASSET_REFS
 
 
 class TestOutletEventAccessors:
+    @pytest.fixture(autouse=True)
+    def clear_cache(self):
+        _AssetRefResolutionMixin._asset_ref_cache = {}
+        yield
+        _AssetRefResolutionMixin._asset_ref_cache = {}
+
     @pytest.mark.parametrize(
         ("access_key", "internal_key"),
         (
@@ -953,6 +959,7 @@ class TestOutletEventAccessors:
         outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [outlet])
         outlet_event_accessors[access_key].extra["k"] = "v"
         assert list(outlet_event_accessors) == [access_key]
+        mock_supervisor_comms.send.assert_called_once()
 
     @pytest.mark.parametrize(
         ("outlet", "access_key", "shared"),
@@ -980,6 +987,7 @@ class TestOutletEventAccessors:
         outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [outlet])
         with pytest.raises(ConflictingOutletError) as exc_info:
             outlet_event_accessors[access_key]
+        mock_supervisor_comms.send.assert_called_once()
         assert str(exc_info.value) == (
             f"{AssetUniqueKey.from_asset(access_key)} is not an outlet of this task but has the same "
             f"{shared} as outlet Asset(name='mismatch_ref', uri='s3://bucket/mismatch_ref')."
@@ -1065,37 +1073,29 @@ class TestOutletEventAccessors:
         )
 
     @pytest.mark.parametrize(
-        "access_key",
+        "lookup",
         (
-            pytest.param(Asset.ref(name="undeclared_ref_name"), id="name-ref"),
-            pytest.param(Asset.ref(uri="s3://bucket/undeclared_ref_uri"), id="uri-ref"),
+            pytest.param(lambda accessors: accessors[Asset.ref(name="undeclared_ref")], id="name-ref"),
+            pytest.param(
+                lambda accessors: accessors[Asset.ref(uri="s3://bucket/undeclared_ref")], id="uri-ref"
+            ),
+            pytest.param(lambda accessors: accessors.for_asset(name="undeclared_ref"), id="for-asset-name"),
+            pytest.param(
+                lambda accessors: accessors.for_asset(uri="s3://bucket/undeclared_ref"), id="for-asset-uri"
+            ),
         ),
     )
-    def test__get_item__undeclared_asset_ref_raises(self, access_key, mock_supervisor_comms):
+    def test_undeclared_asset_ref_raises(self, lookup, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = AssetResult(
-            name="undeclared_ref_name", uri="s3://bucket/undeclared_ref_uri", group="asset"
+            name="undeclared_ref", uri="s3://bucket/undeclared_ref", group="asset"
         )
         outlet_event_accessors = OutletEventAccessors(
             get_outlets=lambda: [Asset(name="other", uri="s3://bucket/other")]
         )
         with pytest.raises(UndeclaredOutletError, match="is not an outlet of this task"):
-            outlet_event_accessors[access_key]
+            lookup(outlet_event_accessors)
         assert len(outlet_event_accessors) == 0
-
-    @pytest.mark.parametrize(
-        "for_asset_kwargs",
-        (
-            pytest.param({"name": "undeclared_for_asset_name"}, id="name"),
-            pytest.param({"uri": "s3://bucket/undeclared_for_asset_uri"}, id="uri"),
-        ),
-    )
-    def test_for_asset_undeclared_ref_raises(self, for_asset_kwargs, mock_supervisor_comms):
-        mock_supervisor_comms.send.return_value = AssetResult(
-            name="undeclared_for_asset_name", uri="s3://bucket/undeclared_for_asset_uri", group="asset"
-        )
-        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [])
-        with pytest.raises(UndeclaredOutletError, match="is not an outlet of this task"):
-            outlet_event_accessors.for_asset(**for_asset_kwargs)
+        mock_supervisor_comms.send.assert_called_once()
 
     def test__get_item__outlet_added_at_runtime(self):
         outlets: list[Asset] = []
