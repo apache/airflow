@@ -18,8 +18,6 @@
  */
 import { useContext } from "react";
 
-import { TriggerObjectField } from "src/components/TriggerDag/TriggerObjectField";
-
 import { TriggerObjectInput } from "src/context/TriggerObjectInput";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
@@ -38,6 +36,7 @@ import { FieldNumber } from "./FieldNumber";
 import { FieldObject } from "./FieldObject";
 import { FieldPassword } from "./FieldPassword";
 import { FieldString } from "./FieldString";
+import { TriggerObjectField } from "./TriggerObjectField";
 
 const inferType = (param: ParamSpec) => {
   if (Boolean(param.schema.type)) {

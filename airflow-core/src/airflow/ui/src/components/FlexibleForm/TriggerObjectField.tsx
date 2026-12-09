@@ -16,19 +16,22 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { NativeSelect, Text, Textarea } from "@chakra-ui/react";
+import { Text, Textarea } from "@chakra-ui/react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocalStorage } from "usehooks-ts";
 import { parseDocument, stringify } from "yaml";
 
-import type { FlexibleFormElementProps } from "src/components/FlexibleForm";
+import { ButtonGroupToggle } from "src/system-components";
+
 import { JsonEditor } from "src/components/JsonEditor";
 
 import { triggerObjectFormatKey } from "src/constants/localStorage";
 import type { TriggerObjectInputState } from "src/context/TriggerObjectInput";
 import type { ParamValue } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
+
+import type { FlexibleFormElementProps } from ".";
 
 const parseYamlObject = (text: string, translate: TFunction<"components">): ParamValue => {
   const document = parseDocument(text, { stringKeys: true });
@@ -61,7 +64,7 @@ export const TriggerObjectField = ({
   onUpdate,
 }: { readonly input: TriggerObjectInputState } & FlexibleFormElementProps) => {
   const { t: translate } = useTranslation("components");
-  const [preferredFormat, setFormat] = useLocalStorage<"json" | "yaml">(
+  const [preferredFormat, setFormat, removeFormat] = useLocalStorage<"json" | "yaml">(
     triggerObjectFormatKey(input.dagId, name),
     "json",
   );
@@ -103,26 +106,31 @@ export const TriggerObjectField = ({
 
   return (
     <>
-      <NativeSelect.Root disabled={disabled} size="xs" width="fit-content">
-        <NativeSelect.Field
-          aria-label={translate("flexibleForm.objectInputFormat", { name: param.schema.title ?? name })}
-          onChange={(event) => {
-            const nextFormat = event.target.value === "yaml" ? "yaml" : "json";
-
+      <ButtonGroupToggle<"json" | "yaml">
+        aria-label={translate("flexibleForm.objectInputFormat", { name: param.schema.title ?? name })}
+        as="fieldset"
+        onChange={(nextFormat) => {
+          if (nextFormat === "json") {
+            removeFormat();
+          } else {
             setFormat(nextFormat);
-            if (currentDraft?.error === undefined) {
-              input.setDraft(name);
-            } else {
-              handleChange(currentDraft.text, nextFormat);
-            }
-          }}
-          value={format}
-        >
-          <option value="json">JSON</option>
-          <option value="yaml">YAML</option>
-        </NativeSelect.Field>
-        <NativeSelect.Indicator />
-      </NativeSelect.Root>
+          }
+          if (nextFormat === format) {
+            return;
+          }
+          if (currentDraft?.error === undefined) {
+            input.setDraft(name);
+          } else {
+            handleChange(currentDraft.text, nextFormat);
+          }
+        }}
+        options={[
+          { disabled, label: "JSON", value: "json" },
+          { disabled, label: "YAML", value: "yaml" },
+        ]}
+        size="xs"
+        value={format}
+      />
       {format === "yaml" ? (
         <Textarea
           aria-describedby={currentDraft?.error === undefined ? undefined : `element_${name}_parse_error`}

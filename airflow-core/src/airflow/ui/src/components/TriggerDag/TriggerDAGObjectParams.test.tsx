@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { FlexibleForm } from "src/components/FlexibleForm";
 
+import { triggerObjectFormatKey } from "src/constants/localStorage";
 import { paramPlaceholder } from "src/queries/useParamStore";
 import { Wrapper } from "src/utils/Wrapper";
 
@@ -102,10 +103,10 @@ describe("Trigger Dag parameters", () => {
       />,
       { wrapper: Wrapper },
     );
-    const format = await screen.findByRole("combobox", { name: "flexibleForm.objectInputFormat" });
+    const format = await screen.findByRole("group", { name: "flexibleForm.objectInputFormat" });
 
-    expect(format).toHaveValue("json");
-    fireEvent.change(format, { target: { value: "yaml" } });
+    expect(within(format).getByRole("button", { name: "JSON", pressed: true })).toBeInTheDocument();
+    fireEvent.click(within(format).getByRole("button", { name: "YAML" }));
 
     const editor = screen.getByRole("textbox", { name: "settings" });
     const submit = screen.getByTestId("trigger-dag-submit");
@@ -130,7 +131,7 @@ describe("Trigger Dag parameters", () => {
     expect(submit).toBeDisabled();
     fireEvent.change(editor, { target: { value: "a:\n  b: c" } });
     expect(submit).toBeEnabled();
-    fireEvent.change(format, { target: { value: "json" } });
+    fireEvent.click(within(format).getByRole("button", { name: "JSON" }));
     expect(
       screen.getByDisplayValue('{\n  "a": {\n    "b": "c"\n  }\n}', { normalizer: (text) => text }),
     ).toBeInTheDocument();
@@ -163,9 +164,7 @@ describe("Trigger Dag parameters", () => {
       />,
       { wrapper: Wrapper },
     );
-    fireEvent.change(await screen.findByRole("combobox", { name: "flexibleForm.objectInputFormat" }), {
-      target: { value: "yaml" },
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "YAML" }));
     fireEvent.change(screen.getByRole("textbox", { name: "settings" }), { target: { value: text } });
     fireEvent.click(screen.getByTestId("trigger-dag-submit"));
     await waitFor(() => expect(onSubmitTrigger).toHaveBeenCalledOnce());
@@ -185,9 +184,7 @@ describe("Trigger Dag parameters", () => {
     useDagParamsMock.mockReturnValue(params);
     const trigger = openForm("shared_form");
 
-    fireEvent.change(await screen.findByRole("combobox", { name: "flexibleForm.objectInputFormat" }), {
-      target: { value: "yaml" },
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "YAML" }));
     trigger.unmount();
     render(
       <FlexibleForm
@@ -200,7 +197,7 @@ describe("Trigger Dag parameters", () => {
     );
     const editor = await screen.findByRole("textbox", { name: "Configuration JSON" });
 
-    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "flexibleForm.objectInputFormat" })).not.toBeInTheDocument();
     fireEvent.change(editor, { target: { value: '{"enabled":false}' } });
     expect(editor).toHaveValue(JSON.stringify({ enabled: false }, undefined, 2));
   });
@@ -209,27 +206,55 @@ describe("Trigger Dag parameters", () => {
     const field = { description: null, schema: { type: "object" }, value: { enabled: true } };
 
     useDagParamsMock.mockReturnValue({ paramsDict: { first: field, second: { ...field } } });
-    const formats = () => screen.findAllByRole("combobox", { name: "flexibleForm.objectInputFormat" });
+    const formats = () => screen.findAllByRole("group", { name: "flexibleForm.objectInputFormat" });
     const firstForm = openForm("first_dag");
     const [first, second] = await formats();
 
     if (!first || !second) {
       throw new Error("Expected both object editors");
     }
-    fireEvent.change(first, { target: { value: "yaml" } });
+    fireEvent.click(within(first).getByRole("button", { name: "YAML" }));
     fireEvent.change(screen.getByRole("textbox", { name: "first" }), { target: { value: "bad: [" } });
-    expect(second).toHaveValue("json");
+    expect(within(second).getByRole("button", { name: "JSON", pressed: true })).toBeInTheDocument();
     firstForm.unmount();
 
     const reopened = openForm("first_dag");
 
-    expect((await formats())[0]).toHaveValue("yaml");
+    expect(await screen.findAllByRole("button", { name: "YAML", pressed: true })).toHaveLength(1);
     expect(screen.getByRole("textbox", { name: "first" })).toHaveValue("enabled: true\n");
     expect(screen.getByTestId("trigger-dag-submit")).toBeEnabled();
     reopened.unmount();
 
     openForm("another_dag");
-    expect((await formats())[0]).toHaveValue("json");
+    expect(await screen.findAllByRole("button", { name: "JSON", pressed: true })).toHaveLength(2);
+  });
+
+  it("removes only the current field's preference when switching back to JSON", async () => {
+    const field = { description: null, schema: { type: "object" }, value: {} };
+
+    useDagParamsMock.mockReturnValue({ paramsDict: { first: field, second: { ...field } } });
+    const form = openForm("preferences");
+    const groups = await screen.findAllByRole("group", { name: "flexibleForm.objectInputFormat" });
+    const firstKey = triggerObjectFormatKey("preferences", "first");
+    const secondKey = triggerObjectFormatKey("preferences", "second");
+
+    expect(localStorage.getItem(firstKey)).toBeNull();
+    for (const group of groups) {
+      fireEvent.click(within(group).getByRole("button", { name: "YAML" }));
+    }
+    expect(localStorage.getItem(firstKey)).toBe(JSON.stringify("yaml"));
+    const [firstGroup] = groups;
+
+    if (!firstGroup) {
+      throw new Error("Missing first object parameter");
+    }
+    fireEvent.click(within(firstGroup).getByRole("button", { name: "JSON" }));
+    expect(localStorage.getItem(firstKey)).toBeNull();
+    expect(localStorage.getItem(secondKey)).toBe(JSON.stringify("yaml"));
+    form.unmount();
+    openForm("preferences");
+    expect(await screen.findByRole("button", { name: "JSON", pressed: true })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "YAML", pressed: true })).toBeInTheDocument();
   });
 
   it("discards an invalid draft when the configuration JSON replaces its parameter", async () => {
@@ -237,9 +262,7 @@ describe("Trigger Dag parameters", () => {
       paramsDict: { settings: { description: null, schema: { type: "object" }, value: {} } },
     });
     openForm("replace_from_json");
-    fireEvent.change(await screen.findByRole("combobox", { name: "flexibleForm.objectInputFormat" }), {
-      target: { value: "yaml" },
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "YAML" }));
     const editor = screen.getByRole("textbox", { name: "settings" });
     const submit = screen.getByTestId("trigger-dag-submit");
 
@@ -271,9 +294,9 @@ describe("Trigger Dag parameters", () => {
       />,
       { wrapper: Wrapper },
     );
-    const formats = await screen.findAllByRole("combobox", { name: "flexibleForm.objectInputFormat" });
+    const formats = await screen.findAllByRole("group", { name: "flexibleForm.objectInputFormat" });
 
-    formats.forEach((select) => fireEvent.change(select, { target: { value: "yaml" } }));
+    formats.forEach((group) => fireEvent.click(within(group).getByRole("button", { name: "YAML" })));
     const first = screen.getByRole("textbox", { name: "first" });
     const second = screen.getByRole("textbox", { name: "second" });
     const submit = screen.getByTestId("trigger-dag-submit");
