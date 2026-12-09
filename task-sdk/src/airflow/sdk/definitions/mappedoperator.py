@@ -74,16 +74,13 @@ if TYPE_CHECKING:
 
 ValidationSource = Literal["expand"] | Literal["iterate"] | Literal["partial"]
 
-# Raised wherever ``task_concurrency`` is given to something that is not iterated: a plain task,
+# Raised wherever ``iteration_concurrency`` is given to something that is not iterated: a plain task,
 # ``.expand()`` or ``.expand_kwargs()``. It only has a meaning for ``.iterate()`` and
 # ``.iterate_kwargs()``, as the number of indexed tasks that run at once, and nothing else reads it,
-# so it is refused rather than accepted as a dead value. Airflow 2 had an option of the same name
-# for what is now ``max_active_tis_per_dag``, so a Dag carried over with it is told what to use
-# rather than failing on an argument that looks unknown.
-TASK_CONCURRENCY_REJECTED = (
-    "task_concurrency is only accepted by .iterate() and .iterate_kwargs(), where it sets how many "
-    "iterations run at once. It is not the Airflow 2 option of that name, which is now "
-    "max_active_tis_per_dag."
+# so it is refused rather than accepted as a dead value.
+ITERATION_CONCURRENCY_REJECTED = (
+    "iteration_concurrency is only accepted by .iterate() and .iterate_kwargs(), where it sets how many "
+    "iterations run at once."
 )
 
 
@@ -93,7 +90,7 @@ def validate_mapping_kwargs(op: type[BaseOperator], func: ValidationSource, valu
     if func == "partial":
         # Accepted by partial() for .iterate() to read, and rejected by .expand(), although it is not
         # a BaseOperator parameter: see BaseOperator.__init__ for why it must not be one.
-        unknown_args.pop("task_concurrency", None)
+        unknown_args.pop("iteration_concurrency", None)
     for klass in op.mro():
         init = klass.__init__  # type: ignore[misc]
         try:
@@ -212,16 +209,16 @@ class OperatorPartial:
             warnings.warn(f"Task {task_id} was never mapped!", category=UserWarning, stacklevel=1)
 
     def expand(self, **mapped_kwargs: OperatorExpandArgument) -> MappedOperator:
-        if self.kwargs.get("task_concurrency") is not None:
-            raise TypeError(TASK_CONCURRENCY_REJECTED)
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_arguments("expand", mapped_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
         return self._expand(DictOfListsExpandInput(mapped_kwargs), strict=False)
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> MappedOperator:
-        if self.kwargs.get("task_concurrency") is not None:
-            raise TypeError(TASK_CONCURRENCY_REJECTED)
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_kwargs_argument(kwargs)
         return self._expand(ListOfDictsExpandInput(kwargs), strict=strict)
 
@@ -886,9 +883,9 @@ class MappedOperator(AbstractOperator):
         is_setup = kwargs.pop("is_setup", False)
         is_teardown = kwargs.pop("is_teardown", False)
         on_failure_fail_dagrun = kwargs.pop("on_failure_fail_dagrun", False)
-        # task_concurrency is iterable-task metadata (the indexed task worker count), not an operator
+        # iteration_concurrency is iterable-task metadata (the indexed task worker count), not an operator
         # init argument.
-        kwargs.pop("task_concurrency", None)
+        kwargs.pop("iteration_concurrency", None)
         kwargs["task_id"] = self.task_id
         op = self.operator_class(**kwargs, _airflow_from_mapped=True)
         op.is_setup = is_setup

@@ -2170,7 +2170,7 @@ def test_execution_timeout_caps_iterated_task_with_sync_indexed_tasks(
     expand_input = ListOfDictsExpandInput([{}, {}])
     with DAG("dag_iterate_execution_timeout") as dag:
         mapped = SleepyOperator.partial(
-            task_id="sleepy", dag=dag, task_concurrency=1, execution_timeout=timedelta(milliseconds=200)
+            task_id="sleepy", dag=dag, iteration_concurrency=1, execution_timeout=timedelta(milliseconds=200)
         )._expand(expand_input, strict=True, register_with_dag=False)
         op = IterableOperator(operator=mapped, expand_input=expand_input, dag=dag)
     assert op.execution_timeout == timedelta(milliseconds=200)
@@ -2201,7 +2201,7 @@ def test_iterated_task_with_a_map_index_template_succeeds_unnamed(
 
     with DAG("dag_iterate_map_index_template") as dag:
 
-        @task_decorator(map_index_template=map_index_template, task_concurrency=1)
+        @task_decorator(map_index_template=map_index_template, iteration_concurrency=1)
         def work(x):
             get_current_context()["item_name"] = f"item-{x}"
             return x

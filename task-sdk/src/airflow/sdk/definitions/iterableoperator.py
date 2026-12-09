@@ -706,10 +706,10 @@ class Checkpoints:
     ``keep_task_state`` is set, and then finds neither marker nor checkpoints, so every iteration
     runs again.
 
-    The outcomes are written a round of ``task_concurrency`` at a time (see :class:`CheckpointBatches`),
+    The outcomes are written a round of ``iteration_concurrency`` at a time (see :class:`CheckpointBatches`),
     each round as one ``_iterable_batch_<n>`` key in the ``task_state_store`` table, or behind a
     reference with a ``[workers] state_store_backend``: a run makes about ``input length /
-    task_concurrency`` writes, and a retry about as many reads, instead of one per index, plus one
+    iteration_concurrency`` writes, and a retry about as many reads, instead of one per index, plus one
     more per batch whose values it replays (see :class:`EarlierCheckpoints`). The marker
     is written after the last batch. A last batch that cannot be written is logged and the marker still
     written: the attempt's indexed tasks did finish, and on a retry those without a checkpoint run
@@ -2417,10 +2417,10 @@ class IterableOperator(BaseOperator):
     The IterableOperator executes the mapped operator instances using a
     concurrent executor with a configurable number of workers. By default
     the worker count is taken from the mapped operator's ``partial_kwargs``
-    (``task_concurrency``) if present, otherwise falls back to
+    (``iteration_concurrency``) if present, otherwise falls back to
     ``os.cpu_count()`` and finally to ``1``. ``os.cpu_count()`` counts the CPUs of
     the machine: a worker in a container with a CPU limit still sees every CPU of
-    its node, so set ``task_concurrency`` there.
+    its node, so set ``iteration_concurrency`` there.
 
     **Crash recovery:** When the worker crashes mid-iteration and the task is run again (a retry,
     or a manual clear that keeps the task state), already-succeeded indexed tasks are skipped and
@@ -2538,9 +2538,9 @@ class IterableOperator(BaseOperator):
         **Pools count the task instance, not its iterations.**
 
         The scheduler reserves ``pool_slots`` once for the iterated task, while up to
-        ``task_concurrency`` iterations run inside it. A pool sized to cap the load on a shared
+        ``iteration_concurrency`` iterations run inside it. A pool sized to cap the load on a shared
         resource (database connections, the rate limit of an API) therefore sees one reservation
-        for that many concurrent uses. Choose ``task_concurrency`` with the pool in mind; reserving
+        for that many concurrent uses. Choose ``iteration_concurrency`` with the pool in mind; reserving
         slots per iteration needs support in the scheduler, which does not exist yet.
 
     .. note::
@@ -2704,19 +2704,21 @@ class IterableOperator(BaseOperator):
         self._operator = operator
         self.expand_input = expand_input
         self.partial_kwargs = dict(operator.partial_kwargs) if operator.partial_kwargs else {}
-        task_concurrency = self.partial_kwargs.pop("task_concurrency", None)
-        if task_concurrency is not None:
+        iteration_concurrency = self.partial_kwargs.pop("iteration_concurrency", None)
+        if iteration_concurrency is not None:
             # Checked here for every way of writing an iterated task: a float would only fail at
             # run time, and True is an int.
-            if not isinstance(task_concurrency, int) or isinstance(task_concurrency, bool):
+            if not isinstance(iteration_concurrency, int) or isinstance(iteration_concurrency, bool):
                 raise TypeError(
-                    f"Expected 'task_concurrency' to be {int}, "
-                    f"got {type(task_concurrency).__name__}: {task_concurrency!r}"
+                    f"Expected 'iteration_concurrency' to be {int}, "
+                    f"got {type(iteration_concurrency).__name__}: {iteration_concurrency!r}"
                 )
-            if task_concurrency < 1:
-                raise ValueError(f"task_concurrency must be at least 1, got {task_concurrency}")
+            if iteration_concurrency < 1:
+                raise ValueError(f"iteration_concurrency must be at least 1, got {iteration_concurrency}")
         # pool_slots is reserved once for the task instance, not per iteration: see the class docstring.
-        self.max_workers = task_concurrency if task_concurrency is not None else (os.cpu_count() or 1)
+        self.max_workers = (
+            iteration_concurrency if iteration_concurrency is not None else (os.cpu_count() or 1)
+        )
         # unmap() would normally apply these three flags to each generated indexed operator, and
         # __attrs_post_init__ would apply them (plus the upstream-relationship wiring below) to the
         # MappedOperator itself; since IterableOperator skips __attrs_post_init__ entirely (it isn't a

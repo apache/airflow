@@ -562,7 +562,7 @@ def create_mapped_operator(
     task_id: str = "my_task",
     retries: int = DEFAULT_RETRIES,
     do_xcom_push: bool = True,
-    task_concurrency: int | None = None,
+    iteration_concurrency: int | None = None,
     execution_timeout: timedelta | None = None,
     operator_class: type[BaseOperator] = MockOperator,
 ) -> MappedOperator:
@@ -579,7 +579,7 @@ def create_mapped_operator(
         task_id=task_id,
         dag=dag,
         retries=retries,
-        task_concurrency=task_concurrency,
+        iteration_concurrency=iteration_concurrency,
         do_xcom_push=do_xcom_push,
         execution_timeout=execution_timeout,
     )._expand(
@@ -593,7 +593,7 @@ def create_iterable_operator(
     dag: DAG,
     expand_input: ExpandInput,
     task_id: str = "my_task",
-    task_concurrency: int | None = None,
+    iteration_concurrency: int | None = None,
     retries: int = DEFAULT_RETRIES,
     do_xcom_push: bool = True,
     operator_class: type[BaseOperator] = MockOperator,
@@ -605,7 +605,7 @@ def create_iterable_operator(
         task_id=task_id,
         retries=retries,
         do_xcom_push=do_xcom_push,
-        task_concurrency=task_concurrency,
+        iteration_concurrency=iteration_concurrency,
         operator_class=operator_class,
     )
     return IterableOperator(
@@ -831,51 +831,53 @@ class TestIterableOperator:
 
             assert iterable_op.task_id == task_id
 
-    def test_with_task_concurrency(self):
-        """Test that IterableOperator respects task_concurrency parameter."""
+    def test_with_iteration_concurrency(self):
+        """Test that IterableOperator respects iteration_concurrency parameter."""
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"a": 1}])
-            iterable_op = create_iterable_operator(dag, expand_input, task_concurrency=4)
+            iterable_op = create_iterable_operator(dag, expand_input, iteration_concurrency=4)
 
             assert iterable_op.max_workers == 4
 
-    def test_direct_instantiation_rejects_task_concurrency(self):
+    def test_direct_instantiation_rejects_iteration_concurrency(self):
         """A directly instantiated operator can never reach IterableOperator,
-        so task_concurrency must be rejected instead of silently accepted as a dead value."""
-        with pytest.raises(TypeError, match="which is now max_active_tis_per_dag"):
-            MockOperator(task_id="my_task", task_concurrency=4)
+        so iteration_concurrency must be rejected instead of silently accepted as a dead value."""
+        with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+            MockOperator(task_id="my_task", iteration_concurrency=4)
 
-    def test_expand_rejects_task_concurrency(self):
+    def test_expand_rejects_iteration_concurrency(self):
         """.expand() produces a plain MappedOperator, never an IterableOperator, so
-        task_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
+        iteration_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
         with DAG("test_dag"):
-            with pytest.raises(TypeError, match="which is now max_active_tis_per_dag"):
-                MockOperator.partial(task_id="my_task", task_concurrency=4).expand(arg1=[1, 2, 3])
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="my_task", iteration_concurrency=4).expand(arg1=[1, 2, 3])
 
-    def test_expand_kwargs_rejects_task_concurrency(self):
+    def test_expand_kwargs_rejects_iteration_concurrency(self):
         """.expand_kwargs() produces a plain MappedOperator, never an IterableOperator, so
-        task_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
+        iteration_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
         with DAG("test_dag"):
-            with pytest.raises(TypeError, match="which is now max_active_tis_per_dag"):
-                MockOperator.partial(task_id="my_task", task_concurrency=4).expand_kwargs(
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="my_task", iteration_concurrency=4).expand_kwargs(
                     [{"arg1": 1}, {"arg1": 2}]
                 )
 
-    def test_iterate_accepts_task_concurrency(self):
-        """.iterate() is the one public entry point where task_concurrency is meaningful: it
-        produces an IterableOperator, which reads task_concurrency out of partial_kwargs as
+    def test_iterate_accepts_iteration_concurrency(self):
+        """.iterate() is the one public entry point where iteration_concurrency is meaningful: it
+        produces an IterableOperator, which reads iteration_concurrency out of partial_kwargs as
         max_workers rather than forwarding it to BaseOperator.__init__."""
         with DAG("test_dag"):
-            iterable_op = MockOperator.partial(task_id="my_task", task_concurrency=4).iterate(arg1=[1, 2, 3])
+            iterable_op = MockOperator.partial(task_id="my_task", iteration_concurrency=4).iterate(
+                arg1=[1, 2, 3]
+            )
 
             assert isinstance(iterable_op, IterableOperator)
             assert iterable_op.max_workers == 4
 
-    def test_iterate_kwargs_accepts_task_concurrency(self):
+    def test_iterate_kwargs_accepts_iteration_concurrency(self):
         """.iterate_kwargs() is the list-of-dicts counterpart to .iterate() and must accept
-        task_concurrency the same way."""
+        iteration_concurrency the same way."""
         with DAG("test_dag"):
-            iterable_op = MockOperator.partial(task_id="my_task", task_concurrency=4).iterate_kwargs(
+            iterable_op = MockOperator.partial(task_id="my_task", iteration_concurrency=4).iterate_kwargs(
                 [{"arg1": 1}, {"arg1": 2}]
             )
 
@@ -883,25 +885,27 @@ class TestIterableOperator:
             assert iterable_op.max_workers == 4
 
     @pytest.mark.parametrize("invalid_value", [0, -1, -10])
-    def test_task_concurrency_validation_rejects_non_positive_values(self, invalid_value):
-        """Test that IterableOperator raises ValueError for task_concurrency < 1."""
+    def test_iteration_concurrency_validation_rejects_non_positive_values(self, invalid_value):
+        """Test that IterableOperator raises ValueError for iteration_concurrency < 1."""
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"a": 1}])
-            with pytest.raises(ValueError, match=f"task_concurrency must be at least 1, got {invalid_value}"):
-                create_iterable_operator(dag, expand_input, task_concurrency=invalid_value)
+            with pytest.raises(
+                ValueError, match=f"iteration_concurrency must be at least 1, got {invalid_value}"
+            ):
+                create_iterable_operator(dag, expand_input, iteration_concurrency=invalid_value)
 
     def test_partial_kwargs_not_mutated(self):
         """Test that creating IterableOperator does not mutate the original MappedOperator's partial_kwargs."""
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"a": 1}])
-            mapped_op = create_mapped_operator(dag, expand_input, task_concurrency=4)
+            mapped_op = create_mapped_operator(dag, expand_input, iteration_concurrency=4)
             original_partial_kwargs = mapped_op.partial_kwargs.copy()
 
             IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
             # Verify that mapped_op.partial_kwargs was not mutated
             assert mapped_op.partial_kwargs == original_partial_kwargs
-            assert "task_concurrency" in mapped_op.partial_kwargs
+            assert "iteration_concurrency" in mapped_op.partial_kwargs
 
     def test_expand_input_stored(self):
         """Test that IterableOperator stores expand_input correctly."""
@@ -1113,7 +1117,7 @@ class TestIterableOperator:
                 expand_input,
                 task_id="exec_crashed_rerun",
                 operator_class=MockAttemptOperator,
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
 
             with mock_context(task=iterable_op) as context:
@@ -1227,7 +1231,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}]),
                 task_id="checkpoint_read_fails",
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
 
             with mock_context(task=iterable_op) as context:
@@ -1347,7 +1351,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}]),
                 task_id="replay_fails",
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
 
             with mock_context(task=iterable_op) as context:
@@ -1458,7 +1462,7 @@ class TestIterableOperator:
 
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}])
-            mapped_op = PushThenPull.partial(task_id="push_pull", dag=dag, task_concurrency=1)._expand(
+            mapped_op = PushThenPull.partial(task_id="push_pull", dag=dag, iteration_concurrency=1)._expand(
                 expand_input, strict=True, register_with_dag=False
             )
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
@@ -1582,7 +1586,7 @@ class TestIterableOperator:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"value": 1}, {"value": 2}, {"value": 3}])
             mapped_op = MockChangingParamOperator.partial(
-                task_id="changing_params", dag=dag, params={"p": 1}, task_concurrency=1
+                task_id="changing_params", dag=dag, params={"p": 1}, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -1704,7 +1708,7 @@ class TestIterableOperator:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput(make_xcom_arg(["a", "b", "c"]).map(fail_on_b))
             iterable_op = create_iterable_operator(
-                dag, expand_input, task_id="map_fails_one", task_concurrency=1
+                dag, expand_input, task_id="map_fails_one", iteration_concurrency=1
             )
 
             with mock_context(task=iterable_op) as context:
@@ -1723,7 +1727,7 @@ class TestIterableOperator:
                 [{"arg1": "a"}, {"arg1": "{{ no_such_name }}"}, {"arg1": "c"}]
             )
             iterable_op = create_iterable_operator(
-                dag, expand_input, task_id="render_fails_one", task_concurrency=1
+                dag, expand_input, task_id="render_fails_one", iteration_concurrency=1
             )
 
             with mock_context(task=iterable_op) as context:
@@ -1861,12 +1865,12 @@ class TestIterableOperator:
                     (2, 20, "y"),
                 ]
 
-    def test_execute_with_task_concurrency_setting(self):
-        """Test executing IterableOperator with task_concurrency parameter."""
+    def test_execute_with_iteration_concurrency_setting(self):
+        """Test executing IterableOperator with iteration_concurrency parameter."""
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}, {"arg1": 3}])
             iterable_op = create_iterable_operator(
-                dag, expand_input, task_id="exec_concurrency", task_concurrency=2
+                dag, expand_input, task_id="exec_concurrency", iteration_concurrency=2
             )
 
             with mock_context(task=iterable_op) as context:
@@ -2360,7 +2364,7 @@ class TestIterableOperator:
                     [{"arg1": 1, "raise_exception": AirflowTaskTimeout("gave up waiting")}, {"arg1": 2}]
                 ),
                 task_id="own_timeout",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=GivingUpOperator,
             )
 
@@ -2418,7 +2422,7 @@ class TestIterableOperator:
                 ListOfDictsExpandInput([{"arg1": "defer"}, {"arg1": "sleeper"}]),
                 task_id="cancelled_sibling",
                 retries=3,
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=MockCallbackAsyncOperator,
             )
 
@@ -2487,7 +2491,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b"}]),
                 task_id="checkpoint_fails",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=MockCallbackOperator,
             )
 
@@ -2607,7 +2611,7 @@ class TestIterableOperator:
                     [{"raise_exception": AirflowSkipException("not this one")}, {"arg1": 1}]
                 ),
                 task_id="skip_checkpoint_fails",
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
 
             with mock_context(task=iterable_op) as context:
@@ -2674,7 +2678,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"raise_exception": ValueError("item failed")}, {"arg1": 1}]),
                 task_id="retry_checkpoint_fails",
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
 
             with mock_context(task=iterable_op) as context:
@@ -2704,7 +2708,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b", "fail": True}]),
                 task_id="extra_xcoms",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=MockPushingOperator,
             )
 
@@ -2746,7 +2750,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b", "fail": True}]),
                 task_id="pushes_its_return_value",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=MockReturnValuePushingOperator,
                 do_xcom_push=do_xcom_push,
             )
@@ -2830,7 +2834,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b", "fail": True}]),
                 task_id="async_extra_xcoms",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=AsyncPushingOperator,
             )
 
@@ -3338,7 +3342,7 @@ class TestIterableOperator:
                 dag,
                 expand_input,
                 task_id="blocked_read",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=FailsOnceTheNextReadBlocks,
             )
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
@@ -3475,7 +3479,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": 0}, {"arg1": 1}, {"arg1": 2}]),
                 task_id="stuck",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=Stuck,
             )
 
@@ -3536,7 +3540,7 @@ class TestIterableOperator:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "defer"}, {"arg1": "running"}]),
                 task_id="stuck_kill_after_failure",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=StuckKillAfterFailure,
             )
 
@@ -3931,7 +3935,7 @@ class TestItemThreads:
 
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{}, {}])
-            mapped_op = Op.partial(task_id="threads", dag=dag, task_concurrency=2)._expand(
+            mapped_op = Op.partial(task_id="threads", dag=dag, iteration_concurrency=2)._expand(
                 expand_input, strict=True, register_with_dag=False
             )
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
@@ -3972,7 +3976,7 @@ class TestItemThreads:
                 ListOfDictsExpandInput([{"arg1": "defer"}, {"arg1": "sleeper"}]),
                 task_id="cancelled_sync_sibling",
                 retries=3,
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=MockCallbackSyncOperator,
             )
             with (
@@ -4649,7 +4653,7 @@ class TestAKillSticks:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "kill"}, {"arg1": 1}, {"arg1": 2}, {"arg1": 3}]),
                 task_id="killed",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=MockKillingOperator,
             )
             KILL_TARGET[:] = [iterable_op]
@@ -4676,7 +4680,7 @@ class TestAKillSticks:
                 dag,
                 ListOfDictsExpandInput([{"arg1": 0}, {"arg1": 1}, {"arg1": 2}]),
                 task_id="killed",
-                task_concurrency=3,
+                iteration_concurrency=3,
                 operator_class=MockEchoAsyncOperator,
             )
             with mock_context(task=iterable_op) as context:
@@ -4830,7 +4834,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 dag,
                 expand_input,
                 task_id="timed_out",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 execution_timeout=timedelta(milliseconds=300),
                 operator_class=operator_class,
             )
@@ -4877,7 +4881,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 dag,
                 expand_input,
                 task_id="swallowed_timeout",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 execution_timeout=timedelta(seconds=60),
                 operator_class=RaisesTheAlarmInALoopCallback,
             )
@@ -4935,7 +4939,11 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"arg1": index} for index in range(3)])
             mapped_op = create_mapped_operator(
-                dag, expand_input, task_id="lost_stop", task_concurrency=3, operator_class=SlowUnlessFirst
+                dag,
+                expand_input,
+                task_id="lost_stop",
+                iteration_concurrency=3,
+                operator_class=SlowUnlessFirst,
             )
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -4963,7 +4971,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 dag,
                 expand_input,
                 task_id="timed_items",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 execution_timeout=timedelta(seconds=30),
             )
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
@@ -5007,7 +5015,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 dag,
                 ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}]),
                 task_id="timed_out_sync_hook",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 operator_class=SyncHookOnKill,
             )
             with mock_context(task=iterable_op) as context:
@@ -5032,7 +5040,7 @@ class TestFailureHandedToTheRunner:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput(items)
             mapped_op = MockOperator.partial(
-                task_id="failing", dag=dag, retries=2, retry_policy=retry_policy, task_concurrency=1
+                task_id="failing", dag=dag, retries=2, retry_policy=retry_policy, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -5208,7 +5216,7 @@ class TestFingerprintCoversPartialInputsFromUpstream:
                 arg2 = arg2_first
             expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2, "fail_on_first_attempt": True}])
             mapped_op = MockOperator.partial(
-                task_id="partial_input", dag=dag, arg2=arg2, task_concurrency=1
+                task_id="partial_input", dag=dag, arg2=arg2, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -5376,7 +5384,7 @@ class TestOutletsAddedWhileAnIndexedTaskRuns:
                 dag,
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b", "fail": True}]),
                 task_id="outlets_while_running",
-                task_concurrency=1,
+                iteration_concurrency=1,
                 operator_class=AddsAnOutletWhileItRuns,
             )
             added = [Asset(name="a", uri="s3://bucket/a"), AssetAlias(name="alias-a")]
@@ -5445,7 +5453,7 @@ def test_the_xcoms_of_an_indexed_task_that_skipped_are_replayed_on_a_retry():
             dag,
             ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b", "fail": True}]),
             task_id="skip_with_xcoms",
-            task_concurrency=1,
+            iteration_concurrency=1,
             operator_class=PushesThenSkips,
         )
         with mock_context(task=iterable_op) as context:
@@ -5744,7 +5752,7 @@ class TestWhatASuccessCallbackAddsSurvivesARetry:
                 ListOfDictsExpandInput([{"arg1": "a"}, {"arg1": "b"}]),
                 task_id="callback_not_for_serde",
                 operator_class=CallbackPushesNotForSerde,
-                task_concurrency=1,
+                iteration_concurrency=1,
             )
             with mock_context(task=iterable_op) as context:
                 for attempt in (1, 2):
@@ -5894,7 +5902,7 @@ class TestCallbacksFollowTheTasksFate:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput(items)
             mapped_op = MockCallbackOperator.partial(
-                task_id="callbacks", dag=dag, retries=2, retry_policy=retry_policy, task_concurrency=1
+                task_id="callbacks", dag=dag, retries=2, retry_policy=retry_policy, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -5981,7 +5989,7 @@ class TestCallbacksFollowTheTasksFate:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"error": first}, {"error": second}])
             mapped_op = RecordsException.partial(
-                task_id="records_exception", dag=dag, retries=2, task_concurrency=1
+                task_id="records_exception", dag=dag, retries=2, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -6021,7 +6029,7 @@ class TestCallbacksFollowTheTasksFate:
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput([{"x": 1}, {"x": 2}])
             mapped_op = RecordsContext.partial(
-                task_id="records_context", dag=dag, retries=2, task_concurrency=1
+                task_id="records_context", dag=dag, retries=2, iteration_concurrency=1
             )._expand(expand_input, strict=True, register_with_dag=False)
             iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
 
@@ -6522,7 +6530,7 @@ class TestEarlierCheckpoints:
 
 
 class TestCheckpointBatches:
-    """The indexed tasks' outcomes are written a round of ``task_concurrency`` at a time, one key per round."""
+    """The indexed tasks' outcomes are written a round of ``iteration_concurrency`` at a time, one key per round."""
 
     @staticmethod
     def _batches(store, round_size: int) -> CheckpointBatches:
@@ -7045,7 +7053,7 @@ class TestCheckpointBatches:
                 dag,
                 ListOfDictsExpandInput([{"arg1": index} for index in range(5)]),
                 task_id="rounds",
-                task_concurrency=2,
+                iteration_concurrency=2,
                 retries=1,
             )
 

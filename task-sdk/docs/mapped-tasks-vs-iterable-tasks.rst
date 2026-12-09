@@ -178,9 +178,9 @@ Instance processes all Pokémon concurrently using the sync
 
 
 The scheduler only manages a single task. With a sync operator, iterations run in
-a pool of up to ``task_concurrency`` threads, so blocking I/O such as these HTTP
+a pool of up to ``iteration_concurrency`` threads, so blocking I/O such as these HTTP
 requests overlaps up to that many at a time. Async operators scale further: a
-coroutine waiting on I/O costs far less than a thread, so ``task_concurrency`` can
+coroutine waiting on I/O costs far less than a thread, so ``iteration_concurrency`` can
 be set much higher. CPU-bound Python code speeds up with neither, since the
 iterations share one process and its GIL.
 
@@ -213,7 +213,7 @@ To **multiplex** many I/O-bound operations on one event loop, use an async task 
 
         @task(
             retries=3,
-            task_concurrency=2,
+            iteration_concurrency=2,
             show_return_value_in_logs=False,
         )
         async def get_pokemon(url: str):
@@ -313,11 +313,11 @@ concurrent approach is dramatically faster — see the
 .. note::
 
     Pools count the task instance, not its iterations. The scheduler reserves ``pool_slots`` once,
-    while up to ``task_concurrency`` iterations run inside it; without ``task_concurrency`` that
+    while up to ``iteration_concurrency`` iterations run inside it; without ``iteration_concurrency`` that
     is ``os.cpu_count()``, which counts every CPU of the node even in a container with a CPU
     limit. A pool sized to cap the load on a shared resource (database connections, the rate
     limit of an API) therefore sees one reservation for that many concurrent uses, so choose
-    ``task_concurrency`` with the pool in mind.
+    ``iteration_concurrency`` with the pool in mind.
 
 .. note::
 
@@ -353,7 +353,7 @@ when the Dag file is parsed. As with ``expand()``, the line only *declares* a ta
    ``get_pokemon``. It never needs the number of items. The executor receives an ordinary task
    instance and knows nothing about the iteration.
 3. **Run time.** On the worker, that task instance resolves the reference into the items and
-   calls ``get_pokemon`` once per item, up to ``task_concurrency`` at a time.
+   calls ``get_pokemon`` once per item, up to ``iteration_concurrency`` at a time.
 
 Which arguments go where
 ^^^^^^^^^^^^^^^^^^^^^^^^
@@ -369,7 +369,7 @@ by changing one word:
      - Value seen by each iteration
    * - ``.partial(...)``
      - Arguments that stay the same. On an operator class also the task settings, such as
-       ``task_concurrency`` or ``retries``; a ``@task`` takes those in the decorator or in
+       ``iteration_concurrency`` or ``retries``; a ``@task`` takes those in the decorator or in
        ``.override(...)``, as it does for ``expand()``
      - The whole value, unchanged
    * - ``.iterate(...)``
@@ -421,8 +421,8 @@ IT is designed to address limitations of task mapping in specific scenarios:
   A custom XCom backend is not the whole story for IT, though: each indexed task's result
   is also written to its checkpoint in the task state store, so that a retry can
   replay it instead of running the indexed task again. The checkpoints are written a round of
-  ``task_concurrency`` indexed tasks at a time, one store entry per round, so an entry holds up to
-  ``task_concurrency`` results. By default they land in the ``task_state_store`` table of the
+  ``iteration_concurrency`` indexed tasks at a time, one store entry per round, so an entry holds up to
+  ``iteration_concurrency`` results. By default they land in the ``task_state_store`` table of the
   metadata database and stay there for the store's retention (``[state_store]
   default_retention_days``, 30 days unless configured). Expired entries are only removed when
   ``airflow state-store clean`` runs, so schedule it; with ``default_retention_days = 0`` they never
@@ -533,8 +533,8 @@ Retries and clears
 ------------------
 
 Each indexed task records a checkpoint when it finishes, and the checkpoints are written to the
-task state store a round of ``task_concurrency`` at a time, as one entry per round, plus one for
-what is left when the attempt ends. A run over ``n`` items makes about ``n / task_concurrency``
+task state store a round of ``iteration_concurrency`` at a time, as one entry per round, plus one for
+what is left when the attempt ends. A run over ``n`` items makes about ``n / iteration_concurrency``
 writes instead of ``n``, and a retry reads them back once, when it starts: indexed tasks that
 succeeded or skipped keep that outcome, and only the others run again. The retry keeps only the
 outcomes from that read, not the results: a round's results are read again when its indexed tasks
@@ -606,7 +606,7 @@ Comparison
        iteration for its round trip
    * - Pools
      - Each task instance reserves its ``pool_slots``
-     - ``pool_slots`` reserved once, while up to ``task_concurrency`` iterations run
+     - ``pool_slots`` reserved once, while up to ``iteration_concurrency`` iterations run
    * - Retry behavior
      - Per item
      - Whole task retries, but checkpointed indexed tasks are skipped

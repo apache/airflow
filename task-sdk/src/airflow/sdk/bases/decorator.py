@@ -63,7 +63,7 @@ from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import Asset
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.mappedoperator import (
-    TASK_CONCURRENCY_REJECTED,
+    ITERATION_CONCURRENCY_REJECTED,
     MappedOperator,
     ensure_xcomarg_return_value,
     prevent_duplicates,
@@ -615,16 +615,16 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
         super()._validate_arg_names(func, kwargs)
 
     def expand(self, **map_kwargs: OperatorExpandArgument) -> XComArg:
-        if self.kwargs.get("task_concurrency") is not None:
-            raise TypeError(TASK_CONCURRENCY_REJECTED)
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_arguments("expand", "mapping", map_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
         return XComArg(operator=self._expand(DictOfListsExpandInput(map_kwargs), strict=False))
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> XComArg:
-        if self.kwargs.get("task_concurrency") is not None:
-            raise TypeError(TASK_CONCURRENCY_REJECTED)
+        if self.kwargs.get("iteration_concurrency") is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_kwargs_argument("expand_kwargs", "mapping", kwargs)
         return XComArg(operator=self._expand(ListOfDictsExpandInput(kwargs), strict=strict))
 

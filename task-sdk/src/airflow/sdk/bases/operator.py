@@ -64,7 +64,7 @@ from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContex
 from airflow.sdk.definitions._internal.types import NOTSET, validate_instance_args
 from airflow.sdk.definitions.edges import EdgeModifier
 from airflow.sdk.definitions.mappedoperator import (
-    TASK_CONCURRENCY_REJECTED,
+    ITERATION_CONCURRENCY_REJECTED,
     OperatorPartial,
     validate_mapping_kwargs,
 )
@@ -329,7 +329,7 @@ if TYPE_CHECKING:
         map_index_template: str | None = ...,
         max_active_tis_per_dag: int | None = ...,
         max_active_tis_per_dagrun: int | None = ...,
-        task_concurrency: int | None = ...,
+        iteration_concurrency: int | None = ...,
         on_execute_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
         on_failure_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
         on_success_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = ...,
@@ -402,6 +402,8 @@ else:
         )
 
         # Post-process arguments. Should be kept in sync with _TaskDecorator.expand().
+        if "task_concurrency" in kwargs:  # Reject deprecated option.
+            raise TypeError("unexpected argument: task_concurrency")
         if start_date := partial_kwargs.get("start_date", None):
             partial_kwargs["start_date"] = timezone.convert_to_utc(start_date)
         if end_date := partial_kwargs.get("end_date", None):
@@ -848,13 +850,11 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         key in the returned dictionary result. If False and do_xcom_push is True, pushes a single XCom.
     :param task_group: The TaskGroup to which the task should belong. This is typically provided when not
         using a TaskGroup as a context manager.
-    :param task_concurrency: How many iterations run at once when the operator is iterated with
+    :param iteration_concurrency: How many iterations run at once when the operator is iterated with
         ``.iterate()`` or ``.iterate_kwargs()``; rejected everywhere else. Defaults to
         ``os.cpu_count()``, the CPUs of the machine whatever CPU limit the worker's container has.
-        Not the Airflow 2 option of the same name, which limited concurrent task instances and is
-        now ``max_active_tis_per_dag``. Only read when passed to the task itself (``.partial()`` or
-        ``@task``); ``default_args`` do not set it, as they did not before, so a Dag that still
-        carries the Airflow 2 option there is unaffected.
+        Only read when passed to the task itself (``.partial()`` or ``@task``); ``default_args`` do
+        not set it, as every task of the Dag that is not iterated would then reject it.
     :param doc: Add documentation or notes to your Task objects that is visible in
         Task Instance details View in the Webserver
     :param doc_md: Add documentation (in Markdown format) or notes to your Task objects
@@ -1134,11 +1134,11 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
 
         super().__init__()
         self.task_group = task_group
-        # See TASK_CONCURRENCY_REJECTED. It is deliberately not a parameter of this method:
+        # See ITERATION_CONCURRENCY_REJECTED. It is deliberately not a parameter of this method:
         # apply_defaults copies every parameter found in default_args into the call, which would
-        # reject it for every task of a Dag carrying the Airflow 2 option in its default_args.
-        if kwargs.pop("task_concurrency", None) is not None:
-            raise TypeError(TASK_CONCURRENCY_REJECTED)
+        # reject it for every task that is not iterated in a Dag that sets it in its default_args.
+        if kwargs.pop("iteration_concurrency", None) is not None:
+            raise TypeError(ITERATION_CONCURRENCY_REJECTED)
 
         kwargs.pop("_airflow_mapped_validation_only", None)
         if kwargs:

@@ -4738,7 +4738,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id=f"iterate_retry_policy_{with_policy}", session=session, serialized=True):
             # One indexed task at a time, so the items fail in the order given.
-            @task(retries=2, retry_policy=policy if with_policy else None, task_concurrency=1)
+            @task(retries=2, retry_policy=policy if with_policy else None, iteration_concurrency=1)
             def produce(x):
                 if x == 2:
                     raise PermissionError("not allowed")
@@ -4768,7 +4768,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id=f"iterate_reschedule_{len(items)}", session=session, serialized=True):
 
-            @task(retries=2, retry_policy=policy, task_concurrency=1)
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
             def produce(x):
                 raise ValueError(f"no capacity for {x}")
 
@@ -4803,7 +4803,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id="iterate_reschedule_resumes", session=session, serialized=True):
 
-            @task(retries=2, retry_policy=policy, task_concurrency=1)
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
             def produce(x, ti=None):
                 runs.append((x, ti.try_number))
                 if runs.count((2, 1)) == 1:
@@ -4851,7 +4851,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id="iterate_two_reschedules", session=session, serialized=True):
             # One indexed task at a time, so the runs are recorded in the order of the items.
-            @task(retries=2, retry_policy=policy, task_concurrency=1)
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
             def produce(x, ti=None):
                 runs.append((x, ti.try_number))
                 if attempt["number"] < succeeds_on[x]:
@@ -4913,7 +4913,7 @@ class TestMappedTaskInstanceReceiveValue:
         with dag_maker(dag_id="iterate_extra_xcoms", session=session, serialized=True):
             # One indexed task at a time: several sync indexed tasks pushing concurrently under dag_maker's
             # in-process supervisor race on it, which is a separate problem.
-            @task(retries=1, retry_delay=datetime.timedelta(0), task_concurrency=1)
+            @task(retries=1, retry_delay=datetime.timedelta(0), iteration_concurrency=1)
             def produce(x, ti=None):
                 runs.append((x, ti.try_number))
                 ti.xcom_push(key="foo", value=f"foo-of-{x}")
@@ -4980,7 +4980,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id="iterate_clear_keep_task_state", session=session, serialized=True):
             # One indexed task at a time, so the runs are recorded in the order of the items.
-            @task(retries=0, task_concurrency=1)
+            @task(retries=0, iteration_concurrency=1)
             def produce(x, ti=None):
                 runs.append((x, ti.try_number))
                 if x in failing:
@@ -5013,7 +5013,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id="iterate_clear_discards_task_state", session=session, serialized=True):
 
-            @task(retries=0, task_concurrency=1)
+            @task(retries=0, iteration_concurrency=1)
             def produce(x, ti=None):
                 runs.append((x, ti.try_number))
                 if x in failing:
@@ -5040,7 +5040,7 @@ class TestMappedTaskInstanceReceiveValue:
         """
         with dag_maker(dag_id="iterate_in_process_comms", session=session, serialized=True):
 
-            @task(task_concurrency=4)
+            @task(iteration_concurrency=4)
             def produce(x, ti=None):
                 for n in range(5):
                     ti.xcom_push(key=f"k{n}", value=x)
@@ -5092,7 +5092,7 @@ class TestMappedTaskInstanceReceiveValue:
 
         with dag_maker(dag_id="iterate_in_process_variables", session=session, serialized=True):
 
-            @task(task_concurrency=2)
+            @task(iteration_concurrency=2)
             def read(x, ti=None):
                 if x == 0:
                     ti.xcom_push(key="hold", value=x)

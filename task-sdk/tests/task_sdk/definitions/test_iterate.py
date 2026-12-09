@@ -241,20 +241,20 @@ class TakesAValue(BaseOperator):
         self.value = value
 
 
-@pytest.mark.parametrize("task_concurrency", ["4", 2.5, True], ids=["str", "float", "bool"])
-def test_a_task_concurrency_that_is_no_integer_is_refused_when_the_dag_is_parsed(task_concurrency):
+@pytest.mark.parametrize("iteration_concurrency", ["4", 2.5, True], ids=["str", "float", "bool"])
+def test_a_iteration_concurrency_that_is_no_integer_is_refused_when_the_dag_is_parsed(iteration_concurrency):
     """On a classic operator too: a float would only fail once the task runs."""
-    partial = TakesAValue.partial(task_id="t", task_concurrency=task_concurrency)
+    partial = TakesAValue.partial(task_id="t", iteration_concurrency=iteration_concurrency)
 
     with DAG("test_dag"):
-        with pytest.raises(TypeError, match="Expected 'task_concurrency' to be <class 'int'>"):
+        with pytest.raises(TypeError, match="Expected 'iteration_concurrency' to be <class 'int'>"):
             partial.iterate(value=[1, 2])
 
 
-def test_a_task_concurrency_of_none_is_accepted_by_expand():
+def test_a_iteration_concurrency_of_none_is_accepted_by_expand():
     """None is "not set", as for a plain task: only a value is refused outside ``.iterate()``."""
     with DAG("test_dag"):
-        mapped = TakesAValue.partial(task_id="t", task_concurrency=None).expand(value=[1, 2])
+        mapped = TakesAValue.partial(task_id="t", iteration_concurrency=None).expand(value=[1, 2])
 
     assert mapped.task_id == "t"
 
