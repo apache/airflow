@@ -154,6 +154,9 @@ def test_both_name_and_uri():
         pytest.param("foo/bar", "foo/bar", id="scheme-less-slash"),
         pytest.param("s3://bucket/key/path", "s3://bucket/key/path", id="normal"),
         pytest.param("file:///123/456/", "file:///123/456", id="trailing-slash"),
+        pytest.param("file:///data/x?b=2&a=1", "file:///data/x?a=1&b=2", id="query-sorted"),
+        pytest.param("file:///data/x?latest", "file:///data/x?latest=", id="query-bare-key"),
+        pytest.param("file:///data/x?v=&a=1", "file:///data/x?a=1&v=", id="query-blank-value"),
     ],
 )
 def test_uri_with_scheme(uri: str, normalized: str) -> None:
