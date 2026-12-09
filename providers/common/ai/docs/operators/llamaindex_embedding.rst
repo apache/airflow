@@ -82,14 +82,9 @@ Resuming after a failure
 
 With ``durable=True``, the operator embeds in batches of ``durable_batch_size`` and
 keeps each finished batch, so a retry embeds only what an earlier attempt did not
-finish:
-
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_hook.py
-    :language: python
-    :start-after: [START howto_hook_llamaindex_embed_durable]
-    :end-before: [END howto_hook_llamaindex_embed_durable]
-
-A retry says in the task log how many batches it reused:
+finish. The example under `Basic usage`_ turns it on with ``durable=True``,
+``durable_batch_size=100`` and ``retries=3``. A retry says in the task log how many
+batches it reused:
 
 .. code-block:: text
 
