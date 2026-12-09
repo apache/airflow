@@ -162,6 +162,19 @@ def start_scheduler(capture_output: bool = False):
     return scheduler_process, apiserver_process
 
 
+def build_testing_bundle_config(dag_folder) -> str:
+    """The ``[dag_processor] dag_bundle_config_list`` value for the "testing" bundle at ``dag_folder``."""
+    return json.dumps(
+        [
+            {
+                "name": "testing",
+                "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                "kwargs": {"path": f"{dag_folder}", "refresh_interval": 1},
+            }
+        ]
+    )
+
+
 def serialize_and_get_dags(dag_folder) -> dict[str, SerializedDAG]:
     log.info("Serializing Dags from directory %s", dag_folder)
     # Load DAGs from the dag directory.
@@ -203,15 +216,7 @@ def serialize_and_get_dags(dag_folder) -> dict[str, SerializedDAG]:
 
         session.commit()
 
-    TESTING_BUNDLE_CONFIG = [
-        {
-            "name": "testing",
-            "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
-            "kwargs": {"path": f"{dag_folder}", "refresh_interval": 1},
-        }
-    ]
-
-    os.environ["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = json.dumps(TESTING_BUNDLE_CONFIG)
+    os.environ["AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"] = build_testing_bundle_config(dag_folder)
     # The manager caches the bundle config per process, and the pytest plugin already loaded it with
     # the default list; without this the sync below deactivates the "testing" bundle just added, and
     # the scheduler marks its Dags stale a minute later.
@@ -393,10 +398,12 @@ def ensure_postgres_max_connections(required: int) -> None:
     )
 
 
-def start_process(command: list[str]) -> subprocess.Popen:
-    """Start ``command`` with the current environment, as the leader of its own process group."""
+def start_process(command: list[str], env: dict[str, str] | None = None) -> subprocess.Popen:
+    """Start ``command`` with ``env`` (default: the current environment), as the leader of its own process group."""
     # Children (uvicorn workers, prefork pool) are signalled with the parent.
-    return subprocess.Popen(command, env=os.environ.copy(), start_new_session=True)
+    return subprocess.Popen(
+        command, env=env if env is not None else os.environ.copy(), start_new_session=True
+    )
 
 
 def wait_for_api_server(process: subprocess.Popen, port: int = API_SERVER_PORT, timeout: int = 120) -> None:
@@ -447,25 +454,26 @@ def start_processes(
     api_server_workers: int,
     port: int = API_SERVER_PORT,
     triggerer: bool = False,
+    env: dict[str, str] | None = None,
 ) -> tuple[dict[str, subprocess.Popen], float]:
     """Start the processes of a Celery executor setup, keyed by role, plus the scheduler's start time."""
     processes: dict[str, subprocess.Popen] = {}
     try:
         # First: every task's first act is to call it.
         processes["api_server"] = start_process(
-            build_api_server_command(port=port, workers=api_server_workers)
+            build_api_server_command(port=port, workers=api_server_workers), env
         )
         wait_for_api_server(processes["api_server"], port=port)
         for index in range(1, worker_count + 1):
             command = build_celery_worker_command(hostname=f"worker{index}", concurrency=worker_concurrency)
-            processes[f"worker_{index}"] = start_process(command)
+            processes[f"worker_{index}"] = start_process(command, env)
         # Only for Dags that defer.
         if triggerer:
-            processes["triggerer"] = start_process(["airflow", "triggerer"])
+            processes["triggerer"] = start_process(["airflow", "triggerer"], env)
         # There isn't any actual execution before the scheduler start,
         # so timing starts here and includes the settle sleep below.
         scheduler_started_at = time.monotonic()
-        processes["scheduler"] = start_process(["airflow", "scheduler"])
+        processes["scheduler"] = start_process(["airflow", "scheduler"], env)
 
         # Enough for a misconfigured process to have exited.
         time.sleep(5)
@@ -487,14 +495,19 @@ def terminate_processes(processes: dict[str, subprocess.Popen]) -> None:
 
 
 def create_queued_dag_runs(
-    dags: dict[str, SerializedDAG], *, run_id_prefix: str, dag_run_count: int, run_conf: dict[str, Any]
+    dags: dict[str, SerializedDAG],
+    *,
+    run_id_prefix: str,
+    dag_run_count: int,
+    run_conf: dict[str, Any],
+    unpause: bool = True,
 ) -> list[tuple[str, str]]:
-    """Unpause every Dag in ``dags`` and create ``dag_run_count`` queued manual runs of it through the ORM."""
+    """Create ``dag_run_count`` queued manual runs of every Dag in ``dags`` through the ORM, unpausing it unless told not to."""
     base = timezone.utcnow()
     runs: list[tuple[str, str]] = []
     with create_session() as session:
         for dag_id, dag in sorted(dags.items()):
-            session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_paused=False))
+            session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_paused=not unpause))
             for run_index in range(1, dag_run_count + 1):
                 run_id = f"{run_id_prefix}__{run_index}"
                 dag.create_dagrun(

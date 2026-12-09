@@ -22,7 +22,7 @@
 A scratch environment for measuring a scheduler or executor-path change under load, inside
 breeze. The test starts an API server, Celery workers and a scheduler as its own subprocesses,
 creates a backlog of queued Dag runs and measures how long the deployment takes to finish running them,
-once with the new code under test and once with the original code. While the Dag runs are active,
+once with the code of a base checkout (`original_code`) and once with the code of this checkout (`new_code`). While the Dag runs are active,
 metrics are captured which can then be examined in Grafana. Apart from the internal Airflow metrics,
 there are usage metrics for the scheduler and the workers which are captured and exported by a
 `poll_usage.py` script that runs for as long as the services are running.
@@ -31,7 +31,14 @@ The test setup isn't meant to run in the CI. The folder is collected only when i
 
 ## Running it
 
-Start breeze with Postgres and the two integrations the harness needs, and then run the test:
+Create the base checkout on the host, from the root of this checkout. `git` does not work inside
+breeze, which does not mount `.git`:
+
+```bash
+git worktree add --detach dev/.perf-base "$(git merge-base HEAD main)"
+```
+
+Then start breeze with Postgres and the two integrations the harness needs, and run the test:
 
 ```bash
 breeze shell --backend postgres --integration otel --integration redis
@@ -42,6 +49,10 @@ Progress lines are printed in the terminal every 15 seconds, and the elapsed tim
 Without a terminal, for example when an agent runs it, add `-s` so that output is not held back
 by pytest's capture.
 
+One worktree at a time: the OTel collector, Grafana, Prometheus and Jaeger containers have fixed names,
+so a breeze started from another worktree fails with "container name is already in use" until
+`breeze down` runs in the first one.
+
 Watch the run from the host: Grafana at <http://localhost:23000>, dashboard "Scheduler
 performance"; Jaeger at <http://localhost:26686>; Prometheus at <http://localhost:29090>.
 
@@ -51,19 +62,36 @@ possible, the test fails with the command to run on the host.
 
 ## Comparing new code with the original
 
-The test runs two test cases, `original_code` and then `new_code`, and sets `PERF_TEST__NEW_CODE` to `false`
-or `true` before starting the processes. Put the change in the code under test behind the flag:
+Each test function runs twice. `original_code` runs every Airflow process with the code of the base
+checkout in `dev/.perf-base`; `new_code` runs them with the code of this checkout. Commit or edit the
+change as usual: nothing in the code under test needs to know about the harness.
 
-```python
-if os.environ.get("PERF_TEST__NEW_CODE", "").lower() == "true":
-    ...  # new code with changes
-else:
-    ...  # original code, e.g. code from main
-```
+- Each test case resets the database with its own code, so a change that ships a migration, or changes the
+  ORM models or the serialized Dag format, is compared like any other change.
+- On the base side, `base_site/sitecustomize.py` swaps this checkout's `airflow-core`, `task-sdk` and
+  provider source folders on `sys.path` for the base checkout's. Swapping, not adding them in front, keeps
+  imports as fast on both sides. The harness itself, its Dags and `tests_common` always come from this
+  checkout, so both test cases get the same load.
+- Database work that goes through the ORM or the serializer, such as creating the Dag runs, runs in
+  `harness_db.py` under the test case's code. Keep it to APIs the base commit has too.
+- Both sides run in one breeze image. A change to the dependencies (`uv.lock`) runs the base code with the
+  new dependencies. An image built from a newer `main` can list a provider that neither checkout has, and
+  provider discovery then fails with `ModuleNotFoundError`: rebuild it from this checkout with
+  `breeze ci-image build`.
+- The harness cannot read the base commit from inside breeze. It prints the base checkout's newest
+  migration as a hint; write the base commit next to the results. To compare with another base, run
+  `git worktree remove dev/.perf-base` on the host and create it again. If the folder was deleted
+  without it, run `git worktree prune` before creating it again. `PERF_TEST__BASE_DIR` points to
+  another folder under `dev/`.
+- To compare two variants of an idea, commit one on a scratch branch, check that out as the base, and keep
+  the other in this checkout.
 
-Code that is purely additive only needs the first branch of the if-else statement.
-The flag belongs to the scratch change:
-nothing in the harness depends on it, so drop it together with the rest when you are done.
+Timings vary by about 5% between runs on a laptop, and the test case that runs second is usually the
+faster one: with the same code on both sides, the second took 4 to 10% less time. To claim a timing gain,
+measure as [performance-sensitive components](../../../../.agents/skills/airflow-publish-changes/references/performance-sensitive-components.md)
+asks: alternate the two sides, `-k original_code` and `-k new_code`, at least three times each, and compare
+the medians. Counts, such as the share of HOT updates or the WAL per write, do not depend on the order: one
+run of each side is enough for them.
 
 Run a single test case with `-k original_code` or `-k new_code`.
 
@@ -72,7 +100,7 @@ strips them. Pass `--keep-env-variables` to pytest to keep them.
 
 ## Shaping the load
 
-The test function chooses its load at its top, in `test_perf.py`. Edit the numbers there, or
+Each test function chooses its load at its top, in its `test_*.py` file. Edit the numbers there, or
 override one for a single run with its `PERF_TEST__<NAME>` variable in the shell. The profile is the one
 class-level choice, because it sizes the deployment before the database is created.
 
@@ -87,18 +115,22 @@ The Dag is fixed: a first task producing a list, then nine mapped stages that ex
 each depending on the whole previous stage. Only the size of a run changes, through its `conf`.
 The total mapped task instances per test case are `dag_run_count * 9 * mapped_task_count`.
 
-To adjust:
+## Adjusting the harness
 
 - The load: edit the numbers at the top of the test function, or override them in the shell.
-- The Dags, the runs or their `conf`: add a test function that picks them and calls
-  `execute_dag_runs`.
-- The shape: add a Dag file in `dags/` that reads its sizes from `params`. The class serializes
+- The Dags, the runs or their `conf`: add a scenario in its own `test_*.py`, as a class that subclasses
+  `PerformanceHarness` from `harness.py`. Its test functions take the `code_under_test` fixture, create
+  their runs with `create_runs` and start the processes with `start_deployment`. `test_perf.py` is the
+  smallest example.
+- Database work that must match a side's schema: a script run with `run_with_code`, like `harness_db.py`.
+- The shape: add a Dag file in `dags/` that reads its sizes from `params`. `create_runs` serializes
   every Dag in the folder. Keep task bodies empty, or the run turns into a worker throughput test.
+- A new kind of load or measurement: keep it in its own module, so the next scenario can reuse it.
 
 ## Profiles
 
 `dynamic` checks the available CPU cores and sets the required configs based on the machine size.
 
-`custom` is the `custom` entry of `PROFILES` in `test_perf.py`. Fill in what the machine or the experiment needs
+`custom` is the `custom` entry of `PROFILES` in `harness.py`. Fill in what the machine or the experiment needs
 and select it with `profile = "custom"` or `PERF_TEST__PROFILE=custom`.
 The current values set all configs at their Airflow default.
