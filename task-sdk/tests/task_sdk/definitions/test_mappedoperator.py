@@ -27,7 +27,7 @@ import pendulum
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule, literal
+from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule, literal, task as task_decorator
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
@@ -478,6 +478,82 @@ def test_mapped_literal_value_does_not_stop_same_object_rendering(create_runtime
     ti.task.render_template_fields(context=ti.get_template_context())
     assert ti.task.arg == "{{ ds }}"
     assert ti.task.other == "2024-12-01"
+
+
+class _ConvertingOperator(BaseOperator):
+    """An operator that converts a field after rendering, as SqlToS3Operator does."""
+
+    template_fields = ("arg", "size")
+
+    def __init__(self, *, arg: str, size: str, **kwargs):
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.size = size
+
+    def _do_render_template_fields(self, parent, template_fields, context, jinja_env, seen_oids):
+        super()._do_render_template_fields(parent, template_fields, context, jinja_env, seen_oids)
+        if parent is self:
+            self.size = int(self.size)
+
+    def execute(self, context):
+        pass
+
+
+def test_mapped_render_calls_operator_once_for_all_fields(create_runtime_ti):
+    with DAG("test_dag"):
+        mapped = _ConvertingOperator.partial(task_id="a", size="{{ 1 + 1 }}").expand(arg=["{{ ds }}"])
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "2024-12-01"
+    assert ti.task.size == 2
+
+
+# One object for both uses below, as one constant in a Dag file would be.
+_SHARED_TEMPLATE = "{{ ds }}"
+
+
+def _mock_upstream_output(mock_supervisor_comms):
+    def mock_comms(msg):
+        if isinstance(msg, GetXCom):
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=["x"])
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = mock_comms
+
+
+def test_mapped_upstream_object_does_not_stop_partial_field_rendering(
+    create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+        mapped = MockOperator.partial(task_id="a", arg2=_SHARED_TEMPLATE).expand(
+            arg1=upstream.output.map(lambda _: _SHARED_TEMPLATE)
+        )
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg1 == "{{ ds }}"  # An upstream value does not render.
+    assert ti.task.arg2 == "2024-12-01"
+
+
+def test_mapped_upstream_object_does_not_stop_partial_op_kwarg_rendering(
+    create_runtime_ti, mock_supervisor_comms
+):
+    with DAG("test_dag"):
+        upstream = BaseOperator(task_id="op1")
+
+        @task_decorator
+        def show(a, b):
+            pass
+
+        mapped = show.partial(b=_SHARED_TEMPLATE).expand(a=upstream.output.map(lambda _: _SHARED_TEMPLATE))
+    _mock_upstream_output(mock_supervisor_comms)
+
+    ti = create_runtime_ti(task=mapped.operator, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.op_kwargs == {"a": "{{ ds }}", "b": "2024-12-01"}
 
 
 def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mock_supervisor_comms):
