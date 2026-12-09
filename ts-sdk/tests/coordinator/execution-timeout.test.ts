@@ -38,7 +38,7 @@ function untilAborted<T>(signal: AbortSignal, onAbort: () => T): Promise<T> {
 function timeoutOf(
   seconds: number | null | undefined,
   stop: AbortSignal = new AbortController().signal,
-  tellSupervisor: (seconds: number) => Promise<void> = async () => {},
+  tellSupervisor: (seconds: number) => Promise<boolean> = async () => true,
 ) {
   return createExecutionTimeout({ execution_timeout: seconds }, stop, tellSupervisor);
 }
@@ -50,7 +50,7 @@ describe("createExecutionTimeout", () => {
 
   it.each([undefined, null, 0])("runs the task under no timeout for %s", async (seconds) => {
     const airflowStop = new AbortController();
-    const tellSupervisor = vi.fn(async () => {});
+    const tellSupervisor = vi.fn(async () => true);
     const timeout = timeoutOf(seconds, airflowStop.signal, tellSupervisor);
 
     await expect(timeout.run(async () => 42)).resolves.toBe(42);
@@ -65,6 +65,7 @@ describe("createExecutionTimeout", () => {
     const calls: string[] = [];
     const timeout = timeoutOf(2.5, undefined, async (seconds) => {
       calls.push(`supervisor ${seconds}`);
+      return true;
     });
 
     await timeout.run(async () => calls.push("task"));
@@ -72,7 +73,7 @@ describe("createExecutionTimeout", () => {
   });
 
   it("fails a negative timeout without starting the task", async () => {
-    const tellSupervisor = vi.fn(async () => {});
+    const tellSupervisor = vi.fn(async () => true);
     const start = vi.fn(async () => {});
     const timeout = timeoutOf(-1, undefined, tellSupervisor);
 
@@ -164,6 +165,21 @@ describe("createExecutionTimeout", () => {
 
     await expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
     expect(Date.now() - started).toBeLessThan(2000);
+  });
+
+  it("stops waiting for cleanup after 30 seconds when the supervisor did not take the timeout", async () => {
+    vi.useFakeTimers();
+    const timeout = timeoutOf(1, undefined, async () => false);
+
+    const outcome = timeout.run(() => new Promise<never>(() => {}));
+    const failed = expect(outcome).rejects.toBeInstanceOf(TaskTimeoutError);
+    let settled = false;
+    void outcome.catch(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(1000 + 30_000 - 1);
+    expect(timeout.signal.aborted).toBe(true);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
   });
 
   it("enforces a timeout too long for one timer", async () => {

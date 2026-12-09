@@ -562,25 +562,28 @@ function failTask(
 
 /**
  * Tell the supervisor the task's timeout now, so its own deadline counts from the
- * same moment as the runtime's. If the message is rejected or cannot be sent, the
- * supervisor keeps the deadline it set when the runtime started.
+ * same moment as the runtime's. Resolves `false` if the message is rejected or
+ * cannot be sent, as the supervisor then has no deadline for this task.
  */
 async function sendTimeoutToSupervisor(
   comm: CommChannel,
   logs: LogChannel,
   timeoutSeconds: number,
-): Promise<void> {
+): Promise<boolean> {
   try {
     const err = parseFrameError(
       await comm.request({ type: "SetExecutionTimeout", timeout_seconds: timeoutSeconds }),
     );
     if (err) {
       logs.warning("Supervisor did not take SetExecutionTimeout", { error: err.code });
+      return false;
     }
+    return true;
   } catch (err) {
     logs.warning("Could not send SetExecutionTimeout", {
       error: errorMessage(err),
     });
+    return false;
   }
 }
 

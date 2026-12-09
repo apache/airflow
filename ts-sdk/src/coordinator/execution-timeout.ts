@@ -29,6 +29,9 @@ const MAX_TIMER_MS = 2 ** 31 - 1;
 
 const TIMED_OUT = Symbol("timed out");
 
+// How long a timed-out task gets to clean up when the supervisor has no deadline to send SIGTERM.
+const UNARMED_CLEANUP_MS = 30_000;
+
 /** Runs one task's work under its `execution_timeout`, or under none. */
 export interface ExecutionTimeout {
   /** What the task's signal is: aborted when Airflow stops the task or its timeout passes. */
@@ -54,12 +57,13 @@ export interface ExecutionTimeout {
  * `stop` is the runtime's signal, which the supervisor's SIGTERM aborts.
  * `tellSupervisor` starts the supervisor's deadline together with this one, so
  * its SIGTERM comes exactly `killed_task_cleanup_time` after the timeout, the
- * cleanup time a Python task gets.
+ * cleanup time a Python task gets. It resolves `false` when the supervisor did
+ * not take the timeout.
  */
 export function createExecutionTimeout(
   tiContext: { execution_timeout?: number | null },
   stop: AbortSignal,
-  tellSupervisor: (seconds: number) => Promise<void>,
+  tellSupervisor: (seconds: number) => Promise<boolean>,
 ): ExecutionTimeout {
   const seconds = tiContext.execution_timeout;
   return seconds ? new EnforcedTimeout(seconds, stop, tellSupervisor) : new NoTimeout(stop);
@@ -82,7 +86,7 @@ class EnforcedTimeout implements ExecutionTimeout {
   constructor(
     private readonly seconds: number,
     private readonly stop: AbortSignal,
-    private readonly tellSupervisor: (seconds: number) => Promise<void>,
+    private readonly tellSupervisor: (seconds: number) => Promise<boolean>,
   ) {
     this.signal = AbortSignal.any([stop, this.controller.signal]);
   }
@@ -94,7 +98,7 @@ class EnforcedTimeout implements ExecutionTimeout {
   async run<T>(start: () => Promise<T>): Promise<T> {
     if (this.seconds < 0) throw new TaskTimeoutError(this.seconds);
     // Last thing before the work starts, so both deadlines count from the same moment.
-    await this.tellSupervisor(this.seconds);
+    const supervisorArmed = await this.tellSupervisor(this.seconds);
     const running = start();
 
     const first = await this.raceTimer(running);
@@ -102,7 +106,7 @@ class EnforcedTimeout implements ExecutionTimeout {
 
     const error = new TaskTimeoutError(this.seconds);
     this.controller.abort(error);
-    await this.finishedOrStopped(running);
+    await this.finishedOrStopped(running, supervisorArmed ? null : UNARMED_CLEANUP_MS);
     throw error;
   }
 
@@ -124,13 +128,19 @@ class EnforcedTimeout implements ExecutionTimeout {
     }
   }
 
-  /** Wait until the task finishes or the supervisor's SIGTERM arrives. */
-  private finishedOrStopped(running: Promise<unknown>): Promise<void> {
+  /**
+   * Wait until the task finishes or the supervisor's SIGTERM arrives, or for at
+   * most `capMs` when the supervisor has no deadline.
+   */
+  private finishedOrStopped(running: Promise<unknown>, capMs: number | null): Promise<void> {
     return new Promise((resolve) => {
+      let cap: ReturnType<typeof setTimeout> | undefined;
       const done = () => {
+        clearTimeout(cap);
         this.stop.removeEventListener("abort", done);
         resolve();
       };
+      if (capMs !== null) cap = setTimeout(done, capMs);
       this.stop.addEventListener("abort", done);
       if (this.stop.aborted) done();
       running.then(done, done);
