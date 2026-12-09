@@ -50,6 +50,7 @@ from airflow.sdk.definitions._internal.expandinput import (
     ListOfDictsExpandInput,
     is_mappable,
 )
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.external_clear import SupportsExternalClearTarget
 
@@ -845,7 +846,10 @@ class MappedOperator(AbstractOperator):
             jinja_env = self.get_template_env()
 
         mapped_kwargs, seen_oids = self._expand_mapped_kwargs(context)
-        unmapped_task = self.unmap(mapped_kwargs)
+        literal_keys = {k for k, v in mapped_kwargs.items() if isinstance(v, LiteralValue)}
+
+        # Pre-render literals. before unmapping.
+        unmapped_task = self.unmap({k: v.value if k in literal_keys else v for k, v in mapped_kwargs.items()})
         context_update_for_unmapped(context, unmapped_task)
 
         # Since the operators that extend `BaseOperator` are not subclasses of
@@ -854,7 +858,8 @@ class MappedOperator(AbstractOperator):
         # it to customize the parsing of nested fields.
         unmapped_task._do_render_template_fields(
             parent=unmapped_task,
-            template_fields=self.template_fields,
+            # Remove pre-rendered fields so they are not double-rendered.
+            template_fields=[f for f in self.template_fields if f not in literal_keys],
             context=context,
             jinja_env=jinja_env,
             seen_oids=seen_oids,

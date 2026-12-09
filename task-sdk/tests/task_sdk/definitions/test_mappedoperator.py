@@ -27,7 +27,7 @@ import pendulum
 import pytest
 
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule
+from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule, literal
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
@@ -431,6 +431,71 @@ def test_expand_kwargs_render_template_fields_validating_operator(
     assert isinstance(ti.task, MockOperator)
     assert ti.task.arg1 == expected
     assert ti.task.arg2 == "a"
+
+
+class _StrOperator(BaseOperator):
+    """An operator that checks its templated arguments when constructed."""
+
+    template_fields = ("arg", "other")
+
+    def __init__(self, *, arg: str, other: str = "", **kwargs):
+        if not isinstance(arg, str):
+            raise TypeError(f"expected str, got {type(arg).__name__}")
+        super().__init__(**kwargs)
+        self.arg = arg
+        self.other = other
+
+    def execute(self, context):
+        pass
+
+
+@pytest.mark.parametrize(
+    "expand",
+    [
+        pytest.param(lambda partial: partial.expand(arg=[literal("{{ ds }}")]), id="expand"),
+        pytest.param(
+            lambda partial: partial.expand_kwargs([{"arg": literal("{{ ds }}")}]), id="expand_kwargs"
+        ),
+    ],
+)
+def test_mapped_literal_value_is_unwrapped_and_not_rendered(expand, create_runtime_ti):
+    with DAG("test_dag"):
+        mapped = expand(_StrOperator.partial(task_id="a"))
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "{{ ds }}"  # Constructed with the value, not the wrapper.
+
+
+def test_mapped_literal_value_does_not_stop_same_object_rendering(create_runtime_ti):
+    # Equal string constants in one code object are one object, so this is
+    # what "{{ ds }}" written twice in a Dag file amounts to.
+    template = "{{ ds }}"
+    with DAG("test_dag"):
+        mapped = _StrOperator.partial(task_id="a", other=template).expand(arg=[literal(template)])
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg == "{{ ds }}"
+    assert ti.task.other == "2024-12-01"
+
+
+def test_expand_kwargs_literal_row_renders_upstream_output(create_runtime_ti, mock_supervisor_comms):
+    with DAG("test_dag"):
+        task1 = BaseOperator(task_id="op1")
+        mapped = MockOperator.partial(task_id="a").expand_kwargs([{"arg1": task1.output, "arg2": "{{ ds }}"}])
+
+    def mock_comms(msg):
+        if isinstance(msg, GetXCom):
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value="{{ ti.task_id }}")
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = mock_comms
+
+    ti = create_runtime_ti(task=mapped, map_index=0)
+    ti.task.render_template_fields(context=ti.get_template_context())
+    assert ti.task.arg1 == "{{ ti.task_id }}"  # Resolved when the field renders, as when passed directly.
+    assert ti.task.arg2 == "2024-12-01"
 
 
 def test_xcomarg_property_of_mapped_operator():
