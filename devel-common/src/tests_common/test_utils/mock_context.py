@@ -16,9 +16,9 @@
 # under the License.
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
-from unittest import mock
 
 from airflow.models import DagRun
 from airflow.providers.common.compat.sdk import timezone
@@ -85,7 +85,7 @@ def mock_context(task: Operator | SerializedOperator, run_id: str | None = None)
             values[key] = value
 
     values["task"] = task
-    values["ti"] = create_task_instance(task, dag_version_id=mock.MagicMock(), ti_type=MockedTaskInstance)
+    values["ti"] = create_task_instance(task, dag_version_id=uuid.uuid4(), ti_type=MockedTaskInstance)
     values["task_instance"] = values["ti"]
     values["run_id"] = generate_run_id() if run_id is None else run_id
 
