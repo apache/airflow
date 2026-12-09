@@ -135,9 +135,11 @@ class TestGetAssetsByAlias:
         )
 
     def test_get_assets_by_alias(self, client, session):
-        first = self._asset("first", extra={"foo": "bar"})
-        second = self._asset("second")
-        other = self._asset("other")
+        # The ids are the reverse of both the creation order and the name order, so only the
+        # ORDER BY on the asset id gives this response order.
+        first = self._asset("a_first", id=20, extra={"foo": "bar"})
+        second = self._asset("b_second", id=10)
+        other = self._asset("other", id=30)
         alias = AssetAliasModel(name="the_alias", group="asset")
         alias.assets = [first, second]
         other_alias = AssetAliasModel(name="other_alias", group="asset")
@@ -148,9 +150,9 @@ class TestGetAssetsByAlias:
         response = client.get("/execution/assets/by-alias", params={"alias_name": "the_alias"})
 
         assert response.status_code == 200
-        assert sorted(response.json(), key=lambda asset: asset["name"]) == [
-            {"name": "first", "uri": "s3://bucket/first", "group": "asset", "extra": {"foo": "bar"}},
-            {"name": "second", "uri": "s3://bucket/second", "group": "asset", "extra": {}},
+        assert response.json() == [
+            {"name": "b_second", "uri": "s3://bucket/b_second", "group": "asset", "extra": {}},
+            {"name": "a_first", "uri": "s3://bucket/a_first", "group": "asset", "extra": {"foo": "bar"}},
         ]
 
     def test_alias_without_assets(self, client, session):
