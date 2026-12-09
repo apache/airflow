@@ -59,6 +59,6 @@ type TriggerTask struct {
 var _ Task = (*TriggerTask)(nil)
 
 // Execute always fails, because the runtime runs a TriggerTask without calling it.
-func (*TriggerTask) Execute(context.Context, *slog.Logger, []binding.Arg) error {
+func (*TriggerTask) Execute(context.Context, *slog.Logger, []binding.Arg, ExecutionTimeout) error {
 	return errors.New("a TriggerDagRun task is run by the runtime, so Execute is never called")
 }
