@@ -23,13 +23,21 @@ from typing import TYPE_CHECKING, Any
 
 from airflow._shared.logging.factory import DEFAULT_LOGGING_CONFIG_PATH, resolve_remote_task_log
 from airflow._shared.module_loading import import_string
+from airflow._shared.secrets_masker import redact
 from airflow.configuration import conf
 from airflow.exceptions import AirflowConfigException
 
 if TYPE_CHECKING:
+    from structlog.typing import EventDict
+
     from airflow.logging.remote import RemoteLogIO
 
 log = logging.getLogger(__name__)
+
+
+def mask_logs(logger: Any, method_name: str, event_dict: EventDict) -> EventDict:
+    event_dict = redact(event_dict)  # type: ignore[assignment]
+    return event_dict
 
 
 class _ActiveLoggingConfig:
@@ -202,6 +210,7 @@ def configure_logging():
             callsite_parameters=callsite_params,
             colors=colors,
             json_output=json_output,
+            extra_processors=(mask_logs,),
         )
     except (ValueError, KeyError) as e:
         log.error("Unable to load the config, contains a configuration error.")

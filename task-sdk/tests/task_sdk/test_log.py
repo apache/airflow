@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 import textwrap
@@ -26,6 +27,12 @@ import pytest
 import structlog
 
 from airflow.sdk import log as sdk_log
+from airflow.sdk._shared.secrets_masker import (
+    DEFAULT_SENSITIVE_FIELDS,
+    _secrets_masker,
+    mask_secret,
+    reset_secrets_masker,
+)
 from airflow.sdk.execution_time.comms import MaskSecret
 
 from tests_common.test_utils.config import conf_vars
@@ -139,3 +146,57 @@ class TestMaskSecret:
         await sdk_log.amask_secret("s3cr3t", name="password")
 
         mock_supervisor_comms.asend.assert_awaited_once_with(MaskSecret(value="s3cr3t", name="password"))
+
+
+class TestGetMaskedLogger:
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize(
+        "already_has_mask_logs",
+        [
+            pytest.param(False, id="inserts-mask-logs-when-missing"),
+            pytest.param(True, id="avoids-duplicating-mask-logs"),
+        ],
+    )
+    def test_get_masked_logger_masks_sdk_secrets(self, monkeypatch, already_has_mask_logs):
+        captured: list[dict[str, object]] = []
+
+        def pass_through(_logger, _method_name, event_dict):
+            return event_dict
+
+        def capture_renderer(_logger, _method_name, event_dict):
+            captured.append(dict(event_dict))
+            return ""
+
+        prev_config = structlog.get_config()
+        secret = "sdk-fallback-secret-12345"
+        monkeypatch.setattr(_secrets_masker(), "sensitive_variables_fields", list(DEFAULT_SENSITIVE_FIELDS))
+        base_processors = (
+            [pass_through, sdk_log.mask_logs, capture_renderer]
+            if already_has_mask_logs
+            else [pass_through, capture_renderer]
+        )
+
+        try:
+            structlog.configure(
+                processors=base_processors,
+                wrapper_class=structlog.make_filtering_bound_logger(0),
+                logger_factory=structlog.PrintLoggerFactory(file=io.StringIO()),
+                cache_logger_on_first_use=False,
+            )
+            mask_secret(secret)
+
+            logger = sdk_log.get_masked_logger("task")
+            message = f"leaked {secret}"
+            logger.info(message, api_key="sensitive-api-key")
+        finally:
+            structlog.configure(**prev_config)
+            reset_secrets_masker()
+
+        assert logger._processors == [pass_through, sdk_log.mask_logs, capture_renderer]
+        assert captured == [
+            {
+                "logger_name": "task",
+                "event": "leaked ***",
+                "api_key": "***",
+            }
+        ]

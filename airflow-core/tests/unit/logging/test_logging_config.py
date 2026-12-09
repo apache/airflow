@@ -17,18 +17,28 @@
 # under the License.
 from __future__ import annotations
 
+import logging
 import sys
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+import structlog
 
 from airflow._shared.logging.factory import DEFAULT_LOGGING_CONFIG_PATH
+from airflow._shared.logging.structlog import PER_LOGGER_LEVELS
+from airflow._shared.secrets_masker import (
+    DEFAULT_SENSITIVE_FIELDS,
+    _secrets_masker,
+    mask_secret,
+    reset_secrets_masker,
+)
 from airflow.logging_config import (
     _ActiveLoggingConfig,
     _get_logging_config,
     _load_logging_config,
     _warn_if_missing_remote_task_log,
+    configure_logging,
     get_default_remote_conn_id,
     get_remote_task_log,
     load_logging_config,
@@ -263,3 +273,71 @@ class TestWarnIfMissingRemoteTaskLog:
 
         mock_log.warning.assert_not_called()
         assert _ActiveLoggingConfig.remote_task_log is sentinel_handler
+
+
+class TestConfigureLoggingSecretMasking:
+    @pytest.mark.enable_redact
+    @pytest.mark.parametrize(
+        ("emit_log", "expected_masked_count"),
+        [
+            pytest.param(
+                lambda secret, kwarg_secret: structlog.get_logger(logger_name="test.core.structlog").info(
+                    "leaked %s", secret, password=kwarg_secret
+                ),
+                2,
+                id="structlog",
+            ),
+            pytest.param(
+                lambda secret, _kwarg_secret: logging.getLogger("test.core.stdlib").info("leaked %s", secret),
+                1,
+                id="stdlib",
+            ),
+        ],
+    )
+    def test_configure_logging_masks_secrets(
+        self, tmp_path, monkeypatch, capsys, emit_log, expected_masked_count
+    ):
+        prev_config = structlog.get_config()
+        prev_levels = dict(PER_LOGGER_LEVELS)
+        root_logger = logging.getLogger()
+        prev_handlers = list(root_logger.handlers)
+        prev_level = root_logger.level
+        prev_extra_handlers = {
+            name: list(logging.getLogger(name).handlers) for name in ("uvicorn.error", "gunicorn.error")
+        }
+        secret = "super-secret-core-token-98765"
+        kwarg_secret = "sensitive-password-value"
+
+        monkeypatch.setenv("NO_COLOR", "1")
+        monkeypatch.setattr(_secrets_masker(), "sensitive_variables_fields", list(DEFAULT_SENSITIVE_FIELDS))
+
+        try:
+            with conf_vars(
+                {
+                    ("logging", "base_log_folder"): str(tmp_path),
+                    ("logging", "colored_console_log"): "False",
+                    ("logging", "json_logs"): "False",
+                    ("logging", "logging_level"): "INFO",
+                    ("logging", "namespace_levels"): "",
+                }
+            ):
+                configure_logging()
+            mask_secret(secret)
+            capsys.readouterr()
+
+            emit_log(secret, kwarg_secret)
+            output = capsys.readouterr().out
+        finally:
+            structlog.configure(**prev_config)
+            PER_LOGGER_LEVELS.clear()
+            PER_LOGGER_LEVELS.update(prev_levels)
+            root_logger.handlers[:] = prev_handlers
+            root_logger.setLevel(prev_level)
+            for name, handlers in prev_extra_handlers.items():
+                logging.getLogger(name).handlers[:] = handlers
+            reset_secrets_masker()
+
+        assert "leaked ***" in output
+        assert secret not in output
+        assert kwarg_secret not in output
+        assert output.count("***") >= expected_masked_count

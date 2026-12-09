@@ -58,6 +58,7 @@ from airflow.sdk.execution_time.supervisor import (
     _import_task_runner_before_fork,
     _make_process_nondumpable,
 )
+from airflow.sdk.log import get_masked_logger
 
 if TYPE_CHECKING:
     from typing import Self
@@ -501,7 +502,7 @@ def supervise_callback(
         if log_path:
             logger, log_file_descriptor = _configure_logging(log_path, client)
         else:
-            logger = structlog.get_logger(logger_name="callback").bind()
+            logger = get_masked_logger("callback")
 
         # Swap the single-use callback token for an execution token before any context read.
         # A failure here leaves the row QUEUED; the scheduler's executor-event fallback in

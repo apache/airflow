@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import inspect
+import io
 import json
 import logging
 import os
@@ -57,8 +58,13 @@ from task_sdk.execution_time import exec_probe_target
 from uuid6 import uuid7
 
 from airflow.executors.workloads import BundleInfo
-from airflow.sdk import DAG, BaseOperator, task_group, timezone
-from airflow.sdk._shared.secrets_masker import mask_secret
+from airflow.sdk import DAG, BaseOperator, log as sdk_log, task_group, timezone
+from airflow.sdk._shared.secrets_masker import (
+    DEFAULT_SENSITIVE_FIELDS,
+    _secrets_masker,
+    mask_secret,
+    reset_secrets_masker,
+)
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
@@ -390,6 +396,19 @@ class TestSuperviseTaskLaunchError:
             retry_reason="no jar for 'extract'",
         )
         client.task_instances.retry.assert_not_called()
+
+    @mock.patch("airflow.sdk.execution_time.supervisor.get_masked_logger", autospec=True)
+    def test_launch_error_without_log_path_uses_masked_logger(
+        self, mock_get_masked_logger, client, ti, upload_to_remote
+    ):
+        mock_logger = mock.Mock(spec=FilteringBoundLogger)
+        mock_get_masked_logger.return_value = mock_logger
+
+        exit_code = self._supervise(client, ti, TaskLaunchError("no jar for 'extract'"))
+
+        assert exit_code == 1
+        mock_get_masked_logger.assert_called_once_with("task")
+        mock_logger.error.assert_called_once()
 
     def test_retries_the_try_when_the_task_has_retries_left(
         self, client, ti, make_ti_context, upload_to_remote
@@ -6087,6 +6106,112 @@ def test_process_log_messages_unexpected_value_error_is_reraised():
             gen.send(b'{"level": "info", "event": "test"}\n')
 
 
+def _make_capturing_logger(sink: list[dict[str, Any]], *, include_mask_logs: bool) -> FilteringBoundLogger:
+    def capture(_logger, _method_name, event_dict):
+        sink.append(dict(event_dict))
+        return ""
+
+    procs = [sdk_log.mask_logs, capture] if include_mask_logs else [capture]
+    return structlog.wrap_logger(
+        structlog.WriteLogger(file=io.StringIO()),
+        processors=procs,
+    ).bind()
+
+
+@pytest.mark.enable_redact
+@mock.patch("airflow.sdk.log.redact", autospec=True, wraps=sdk_log.redact)
+@mock.patch("airflow.sdk.execution_time.supervisor.redact", autospec=True, wraps=supervisor.redact)
+def test_process_log_messages_masks_all_targets_once(
+    mock_supervisor_redact, mock_sdk_log_redact, monkeypatch
+):
+    secret = "supervisor-json-secret-12345"
+    file_events: list[dict[str, Any]] = []
+    stdout_events: list[dict[str, Any]] = []
+    file_logger = _make_capturing_logger(file_events, include_mask_logs=True)
+    stdout_logger = _make_capturing_logger(stdout_events, include_mask_logs=False)
+
+    monkeypatch.setattr(_secrets_masker(), "sensitive_variables_fields", list(DEFAULT_SENSITIVE_FIELDS))
+    try:
+        mask_secret(secret)
+        gen = process_log_messages_from_subprocess(loggers=(file_logger, stdout_logger))
+        next(gen)
+        gen.send(
+            msgspec.json.encode(
+                {
+                    "level": "info",
+                    "event": f"got {secret}",
+                    "api_key": "sensitive-api-key",
+                    "exception": [{"exc_type": "RuntimeError", "exc_value": f"boom {secret}", "frames": []}],
+                }
+            )
+            + b"\n"
+        )
+    finally:
+        reset_secrets_masker()
+
+    expected = [
+        {
+            "event": "got ***",
+            "api_key": "***",
+            "error_detail": [{"exc_type": "RuntimeError", "exc_value": "boom ***", "frames": []}],
+        }
+    ]
+    assert file_events == expected
+    assert stdout_events == expected
+    mock_supervisor_redact.assert_called_once()
+    mock_sdk_log_redact.assert_not_called()
+
+
+@mock.patch("airflow.sdk.execution_time.supervisor.redact", autospec=True, return_value="<redaction-failed>")
+def test_process_log_messages_fails_closed_when_redact_returns_non_dict(_mock_redact):
+    stdout_events: list[dict[str, Any]] = []
+    stdout_logger = _make_capturing_logger(stdout_events, include_mask_logs=False)
+
+    gen = process_log_messages_from_subprocess(loggers=(stdout_logger,))
+    next(gen)
+    gen.send(b'{"level": "error", "event": "raw secret", "api_key": "raw-key"}\n')
+
+    assert stdout_events == [{"event": "<redaction-failed>"}]
+
+
+@pytest.mark.enable_redact
+@mock.patch("airflow.sdk.log.redact", autospec=True, wraps=sdk_log.redact)
+@mock.patch("airflow.sdk.execution_time.supervisor.redact", autospec=True, wraps=supervisor.redact)
+def test_create_log_forwarder_and_forward_to_log_mask_all_targets_once(
+    mock_supervisor_redact, mock_sdk_log_redact
+):
+    secret = "supervisor-stdout-secret-67890"
+    file_events: list[dict[str, Any]] = []
+    stdout_events: list[dict[str, Any]] = []
+    file_logger = _make_capturing_logger(file_events, include_mask_logs=True)
+    stdout_logger = _make_capturing_logger(stdout_events, include_mask_logs=False)
+    proc = WatchedSubprocess(
+        id=TI_ID,
+        pid=12345,
+        stdin=mock.Mock(spec=socket.socket),
+        process=mock.Mock(spec=ProcessTracker),
+        process_log=file_logger,
+    )
+
+    try:
+        mask_secret(secret)
+        proc._create_log_forwarder(
+            (file_logger, stdout_logger),
+            "task.stdout",
+            data=f"stdout leak {secret}\n".encode(),
+            log_level=logging.INFO,
+        )
+    finally:
+        proc.selector.close()
+        reset_secrets_masker()
+
+    expected = [{"event": "stdout leak ***", "logger": "task.stdout"}]
+    assert file_events == expected
+    assert stdout_events == expected
+    mock_supervisor_redact.assert_called_once()
+    mock_sdk_log_redact.assert_not_called()
+
+
 def test_cleanup_sockets_after_kill_drains_logs_but_not_requests(mocker):
     request_read, request_write = socket.socketpair()
     stdout_read, stdout_write = socket.socketpair()
@@ -6546,6 +6671,29 @@ class TestStartUsesPosixSpawn:
     def test_setpgroup_omitted_when_not_new_process_group(self, mocker):
         spawn, _ = self._start(mocker, new_process_group=False)
         assert "setpgroup" not in spawn.call_args.kwargs
+
+    @mock.patch("airflow.sdk.execution_time.supervisor.psutil.Process", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.supervisor.os.posix_spawn", autospec=True, return_value=4321)
+    @mock.patch("airflow.sdk.execution_time.supervisor.get_masked_logger", autospec=True)
+    def test_start_without_logger_uses_masked_logger(
+        self, mock_get_masked_logger, _mock_spawn, _mock_process
+    ):
+        fallback_logger = _make_capturing_logger([], include_mask_logs=True)
+        mock_get_masked_logger.return_value = fallback_logger
+
+        proc = supervisor.WatchedSubprocess.start(
+            id=uuid7(),
+            target=supervisor._subprocess_main,
+            use_exec=True,
+        )
+        try:
+            mock_get_masked_logger.assert_called_once_with("task")
+            assert proc.process_log is fallback_logger
+        finally:
+            for sock in list(proc._open_sockets):
+                proc.selector.unregister(sock)
+                sock.close()
+            proc.selector.close()
 
     @pytest.mark.skipif(sys.platform == "win32", reason="os.fork/os.register_at_fork are POSIX-only")
     def test_hanging_after_fork_handler_wedges_bare_fork_but_not_posix_spawn(self):
