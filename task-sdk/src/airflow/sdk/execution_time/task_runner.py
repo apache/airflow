@@ -1468,6 +1468,9 @@ class IndexedTaskInstance(RuntimeTaskInstance):
         templates are rendered against. ``outlet_events`` is swapped when given, for the run;
         before it, nothing is emitted and the parent's accessor stays.
         """
+        if self.own_params is not None:
+            # Its own params replace the parent's, so clone_context need not deep-copy those first.
+            context = cast("Context", {**context, "params": {}})
         indexed: Context = {
             **clone_context(context),
             "ti": self,
