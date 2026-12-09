@@ -20,9 +20,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_version_for
+from cadwyn_core import RequestInfo, VersionChange, convert_request_to_next_version_for, schema
+from pydantic import BaseModel, ConfigDict
 
-from airflow.sdk.importers.yaml_importer.models import CONST_KEY, XCOM_KEYS, DagDocument
+from airflow.sdk.importers.yaml_importer.models import CONST_KEY, XCOM_KEYS, DagDocument, XComRef
+
+
+class _KeyedXComOperand(BaseModel):
+    """The operand of the removed ``{$x: {task: t, key: k}}`` form."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    task: str
+    key: str | None = None
 
 
 def _flatten_task_values(task: Any) -> Any:
@@ -66,7 +76,13 @@ class FlattenKeyedXComReference(VersionChange):
     """
 
     description = __doc__
-    instructions_to_migrate_to_previous_version = ()
+    instructions_to_migrate_to_previous_version = (
+        schema(XComRef).field("target").had(type=str | _KeyedXComOperand),
+        schema(XComRef).validator("_reject_nested_target").didnt_exist,
+        # It reads XCom targets as task IDs, which the operand above is not. HEAD checks the
+        # references after migration.
+        schema(DagDocument).validator("_check_refs").didnt_exist,
+    )
 
     @convert_request_to_next_version_for(DagDocument)  # type: ignore[arg-type]
     def flatten_keyed_xcom_reference(request: RequestInfo) -> None:
