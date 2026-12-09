@@ -118,12 +118,10 @@ export const handlers: Array<HttpHandler> = [
     const params = new URL(request.url).searchParams;
     const kinds = params.getAll("kind");
     const statuses = params.getAll("status");
-    const teams = params.getAll("teams");
     const rows = triggers.filter(
       (trigger) =>
         (kinds.length === 0 || kinds.includes(trigger.kind)) &&
-        (statuses.length === 0 || statuses.includes(trigger.status)) &&
-        (teams.length === 0 || (trigger.team_name !== null && teams.includes(trigger.team_name))),
+        (statuses.length === 0 || statuses.includes(trigger.status)),
     );
 
     return HttpResponse.json({ total_entries: rows.length, triggers: rows });

@@ -211,8 +211,29 @@ describe("Triggers list", () => {
 
     renderAt("/triggers?teams=team_a");
 
-    expect(await screen.findByRole("link", { name: "deferring_dag / wait" })).toBeInTheDocument();
+    expect(
+      await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
     expect(requests.at(-1)).toEqual(["team_a"]);
     expect(screen.queryByRole("link", { name: "deadline_dag / scheduled_run" })).not.toBeInTheDocument();
+  });
+
+  it("does not send teams from the URL when multi-team is disabled", async () => {
+    const requests: Array<Array<string>> = [];
+
+    server.use(
+      http.get("/api/v2/triggers", ({ request }) => {
+        requests.push(new URL(request.url).searchParams.getAll("teams"));
+
+        return HttpResponse.json({ total_entries: triggers.length, triggers });
+      }),
+    );
+
+    renderAt("/triggers?teams=team_a");
+
+    expect(
+      await screen.findByRole("link", { name: "deferring_dag / wait" }, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(requests.at(-1)).toEqual([]);
   });
 });

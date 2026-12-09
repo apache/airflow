@@ -214,7 +214,7 @@ export const Triggers = () => {
       offset: pagination.pageIndex * pagination.pageSize,
       orderBy,
       status: statuses.length > 0 ? statuses : undefined,
-      teams: teams.length > 0 ? teams : undefined,
+      teams: multiTeamEnabled && teams.length > 0 ? teams : undefined,
       triggererHostname: hostname ?? undefined,
     },
     undefined,
