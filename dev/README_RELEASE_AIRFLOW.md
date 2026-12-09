@@ -1730,7 +1730,12 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
 # Example for final release
