@@ -27,13 +27,13 @@
 Changelog
 ---------
 
-23.0.0
-......
-
 .. warning::
     ``CloudMonitoringHook`` now uses credentials from its configured Google Cloud connection for alert
     policy and notification channel operations instead of Application Default Credentials. Deployments
     that relied on the previous identity must grant the required permissions to the connection identity.
+
+23.0.0
+......
 
 .. warning::
     ``BigQueryGetDataOperator`` no longer accepts ``project_id``, which has been deprecated since
