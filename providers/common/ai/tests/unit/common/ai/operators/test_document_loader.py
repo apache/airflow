@@ -1515,10 +1515,16 @@ class TestContentHash:
 
         documents = DocumentLoaderOperator(task_id="test", source_path=str(f), content_hash=True).execute({})
 
-        assert len(documents) == 2
-        for doc in documents:
-            assert doc["metadata"]["content_sha256"] == hashlib.sha256(f.read_bytes()).hexdigest()
-            assert doc["metadata"]["file_size"] == 20
+        file_info = {
+            "file_name": "rows.csv",
+            "file_path": str(f),
+            "content_sha256": hashlib.sha256(b"name,amount\na,1\nb,2\n").hexdigest(),
+            "file_size": 20,
+        }
+        assert [doc["metadata"] for doc in documents] == [
+            {"row_index": 0, **file_info},
+            {"row_index": 1, **file_info},
+        ]
 
     def test_hashes_source_bytes(self):
         raw = b"some text"
@@ -1545,4 +1551,23 @@ class TestContentHash:
 
         (doc,) = DocumentLoaderOperator(task_id="test", source_path=str(f)).execute({})
 
-        assert "content_sha256" not in doc["metadata"]
+        assert doc["metadata"] == {"file_name": "a.txt", "file_path": str(f)}
+
+    def test_metadata_fields_cannot_override_the_hash_or_the_size(self, tmp_path):
+        f = tmp_path / "a.txt"
+        f.write_text("hello")
+
+        (doc,) = DocumentLoaderOperator(
+            task_id="test",
+            source_path=str(f),
+            content_hash=True,
+            metadata_fields={"content_sha256": "stale", "file_size": 0, "source": "crm"},
+        ).execute({})
+
+        assert doc["metadata"] == {
+            "file_name": "a.txt",
+            "file_path": str(f),
+            "content_sha256": hashlib.sha256(b"hello").hexdigest(),
+            "file_size": 5,
+            "source": "crm",
+        }

@@ -224,7 +224,8 @@ class DocumentLoaderOperator(BaseOperator):
     :param metadata_fields: Extra key-value pairs merged into every
         document's ``metadata`` dict. Auto-extracted fields such as
         ``file_name``, ``file_path``, ``row_index``, ``item_index``,
-        ``page_number``, and ``has_text`` take precedence over keys with the same name.
+        ``page_number``, ``has_text``, and ``content_sha256`` and ``file_size`` when
+        ``content_hash=True`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
         ``.txt``/``.md``/``.csv``/``.json``/``.jsonl`` and for the bytes path.
         Defaults to ``"utf-8"``.

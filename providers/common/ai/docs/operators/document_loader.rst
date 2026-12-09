@@ -154,9 +154,21 @@ Directory-mode behavior when ``file_extensions`` is omitted:
 Files are read one at a time, each into memory whole, and then parsed, so the
 largest file sets how much memory the task needs.
 
-A file that fails to parse fails the task by default. Set
-``on_file_error="skip"`` to leave it out instead: the operator logs a warning and
-pushes the skipped files, with their errors, to XCom under ``skipped_files``.
+Files that cannot be parsed
+---------------------------
+
+What happens to a file whose content cannot be parsed, such as malformed JSON or text
+that does not decode, depends on ``on_file_error``:
+
+- ``"fail"`` (default) fails the task without retrying, since the same file fails the same
+  way on every retry. The error names the file, and the parser's error is its cause.
+- ``"skip"`` leaves the file out and loads the rest. The task log names the first five
+  skipped files, and the ``skipped_files`` XCom lists every one with its error.
+
+Neither applies to a file that cannot be read, such as one on object storage when the
+connection drops: it raises its own error, so a retry reads it again. A ``parser`` or
+``file_type`` with no parser fails the task too, since it is a setting to fix rather than a
+bad file.
 
 Loading from bytes
 ------------------
@@ -364,9 +376,9 @@ Parameters
        (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
        ``"fail"`` (fails the task without retrying). See `PDF parsing`_.
    * - ``on_file_error``
-     - ``"fail"`` (default) fails the task when a file cannot be parsed.
-       ``"skip"`` leaves the file out and reports it in a warning and in the
-       ``skipped_files`` XCom.
+     - ``"fail"`` (default) fails the task without retrying when a file's content
+       cannot be parsed. ``"skip"`` leaves the file out and reports it in a warning
+       and in the ``skipped_files`` XCom. See `Files that cannot be parsed`_.
    * - ``content_hash``
      - When ``True``, adds the source file's ``content_sha256`` and
        ``file_size`` (bytes) to every document's metadata, for skipping
