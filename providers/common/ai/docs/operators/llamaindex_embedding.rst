@@ -92,7 +92,9 @@ they are kept in the task state store; before that, in a file under
 nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``, the
 task log says so and the task embeds every batch, as it does with ``durable=False``.
 So ``default_args={"durable": True}``, which also reaches resumable operators such as
-``KubernetesPodOperator``, never fails an embedding task.
+``KubernetesPodOperator``, never fails an embedding task. Nor do kept batches that
+cannot be read, such as a corrupt journal file: the task logs a warning and embeds the
+rest without keeping them, since embedding again is always safe.
 
 Parameters
 ----------

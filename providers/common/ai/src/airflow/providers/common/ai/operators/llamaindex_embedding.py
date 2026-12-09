@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 _BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
 # The most batches any attempt planned, so cleanup reaches every batch an attempt kept.
 _BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
+_UNREADABLE = "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them"
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -196,7 +197,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             index = VectorStoreIndex(nodes, embed_model=embed_model, show_progress=False)
             self._persist(index, self.persist_dir)
 
-        if storage is not None:
+        if storage is not None and batch_keys:
             # Only now has every step a retry could replay succeeded.
             storage.delete_steps(batch_keys)
 
@@ -307,23 +308,41 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         # attempt may have kept more (more chunks, a smaller durable_batch_size, or a clear
         # that kept task state), and a refused save leaves gaps, so cleanup deletes every
         # position up to the highest count recorded instead of probing for the last key.
-        recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
+        try:
+            recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
+        except Exception:
+            # Such as a corrupt journal file before Airflow 3.3, which every later read and
+            # write would hit too. Embedding again is always safe, unlike repeating an agent's
+            # tool calls, so this attempt goes on without the kept batches instead of failing.
+            self.log.warning(_UNREADABLE, exc_info=True)
+            return embed_model.get_text_embedding_batch(texts, show_progress=False), []
         planned = max(recorded, len(batches))
         if planned > recorded:
             storage.save_step(_BATCH_COUNT_KEY, {"count": planned})
         cleanup = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(planned)] + [_BATCH_COUNT_KEY]
 
+        readable = True
+
         def embed_and_keep(position: int) -> list[list[float]]:
             embedded = embed_model.get_text_embedding_batch(batches[position], show_progress=False)
-            storage.save_step(
-                keys[position], {"fingerprint": fingerprints[position], **_encode_batch(embedded)}
-            )
+            if readable:
+                storage.save_step(
+                    keys[position], {"fingerprint": fingerprints[position], **_encode_batch(embedded)}
+                )
             return embedded
 
         results: list[list[list[float]]] = []
         reused: list[int] = []
         for position, batch in enumerate(batches):
-            kept = _decode_batch(storage.load_step(keys[position]), fingerprints[position], len(batch))
+            kept = None
+            if readable:
+                try:
+                    entry = storage.load_step(keys[position])
+                except Exception:
+                    self.log.warning(_UNREADABLE, exc_info=True)
+                    readable = False
+                else:
+                    kept = _decode_batch(entry, fingerprints[position], len(batch))
             if kept is None:
                 results.append(embed_and_keep(position))
             else:
@@ -417,11 +436,15 @@ def _decode_batch(entry: dict[str, Any] | None, fingerprint: str, count: int) ->
     """Return the kept vectors of a batch, or ``None`` when there are none for this exact input."""
     if not entry or entry.get("fingerprint") != fingerprint:
         return None
+    dim = entry.get("dim")
     packed = array("d")
-    packed.frombytes(base64.b64decode(entry["data"]))
+    try:
+        packed.frombytes(base64.b64decode(entry["data"], validate=True))
+    except (KeyError, TypeError, ValueError):
+        # A malformed entry is embedded again, like one for other input.
+        return None
     if sys.byteorder == "big":
         packed.byteswap()
-    dim = entry["dim"]
-    if not dim or len(packed) != count * dim:
+    if not isinstance(dim, int) or dim <= 0 or len(packed) != count * dim:
         return None
     return [packed[i : i + dim].tolist() for i in range(0, len(packed), dim)]

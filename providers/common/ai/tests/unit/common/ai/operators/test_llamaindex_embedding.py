@@ -26,7 +26,9 @@ pytest.importorskip("llama_index.core")
 from llama_index.core import MockEmbedding
 from llama_index.core.schema import MetadataMode
 
+from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
+from airflow.providers.common.compat.sdk import ObjectStoragePath
 
 from tests_common.test_utils.config import conf_vars
 from unit.common.ai.durable.memory_storage import MemoryStorage
@@ -522,6 +524,84 @@ class TestEmbeddingOperatorDurable:
         ]
         assert storage.entries == {}
 
+    def test_a_corrupt_journal_before_3_3_embeds_without_failing(
+        self, storage, monkeypatch, caplog, tmp_path
+    ):
+        monkeypatch.setattr(
+            "airflow.providers.common.ai.operators.llamaindex_embedding.AIRFLOW_V_3_3_PLUS", False
+        )
+        cache_path = f"file://{tmp_path.as_posix()}"
+        embedding = _embedding_by_text()
+
+        with (
+            conf_vars({("common.ai", "durable_cache_path"): cache_path}),
+            patch("airflow.providers.common.ai.durable.storage._get_base_path", autospec=True) as base_path,
+        ):
+            base_path.return_value = ObjectStoragePath(cache_path)
+            # The real journal of Airflow before 3.3, holding a file cut off mid-write.
+            journal = DurableStorage(dag_id="dag", task_id="embed", run_id="run")
+            journal._get_path().write_bytes(b"{truncated")
+            monkeypatch.setattr(
+                "airflow.providers.common.ai.operators.llamaindex_embedding.build_task_storage",
+                lambda _: journal,
+            )
+
+            result = self._operator(embedding, durable=True).execute(context={})
+
+        embedding.get_text_embedding_batch.assert_called_once_with(
+            ["chunk 0", "chunk 1", "chunk 2", "chunk 3", "chunk 4"], show_progress=False
+        )
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: journal is corrupt; failing this attempt so finished steps don't run again",
+            "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them",
+        ]
+
+    def test_a_failed_read_embeds_the_rest_without_keeping_them(self, storage, monkeypatch, caplog):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        load_step = storage.load_step
+
+        def load_step_failing_on_batch_1(key):
+            if key == "__commonai_durable__embed_batch_1":
+                raise ConnectionError("API server unavailable")
+            return load_step(key)
+
+        monkeypatch.setattr(storage, "load_step", load_step_failing_on_batch_1)
+        saves_before = len(storage.saves())
+        caplog.clear()
+
+        retry_embedding = _embedding_by_text()
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_args_list == [
+            call(["chunk 2", "chunk 3"], show_progress=False),
+            call(["chunk 4"], show_progress=False),
+        ]
+        assert storage.saves()[saves_before:] == []
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them",
+            "Durable: reused 1 of 3 batches from an earlier attempt",
+        ]
+        assert storage.entries == {}
+
+    def test_a_malformed_kept_batch_is_embedded_again(self, storage):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        storage.entries["__commonai_durable__embed_batch_0"]["data"] = "not base64!"
+
+        retry_embedding = _embedding_by_text()
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_args_list == [
+            call(["chunk 0", "chunk 1"], show_progress=False),
+            call(["chunk 4"], show_progress=False),
+        ]
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+
     @pytest.mark.parametrize(
         ("kwargs", "batches"),
         [
@@ -610,3 +690,22 @@ def test_fingerprint_keeps_the_boundaries_between_texts():
 
     assert _fingerprint("m", ["a\x00b", "c"]) != _fingerprint("m", ["a", "b\x00c"])
     assert _fingerprint("m", ["a", "b"]) == _fingerprint("m", ["a", "b"])
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param({"data": "not base64!"}, id="not-base64"),
+        pytest.param({"data": "AAAA"}, id="cut-off"),
+        pytest.param({"data": 5}, id="data-not-text"),
+        pytest.param({"data": None}, id="no-data"),
+        pytest.param({"dim": "3"}, id="dim-not-a-number"),
+        pytest.param({"dim": None}, id="no-dim"),
+    ],
+)
+def test_a_malformed_kept_batch_is_not_reused(damage):
+    from airflow.providers.common.ai.operators.llamaindex_embedding import _decode_batch, _encode_batch
+
+    entry = {"fingerprint": "f", **_encode_batch([[0.1, -2.5, 1e-300], [3.0, 0.0, -0.0]]), **damage}
+
+    assert _decode_batch(entry, "f", 2) is None
