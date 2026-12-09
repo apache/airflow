@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -29,6 +29,7 @@ from llama_index.core.schema import MetadataMode
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 
 from tests_common.test_utils.config import conf_vars
+from unit.common.ai.durable.memory_storage import MemoryStorage
 
 
 @pytest.fixture
@@ -316,24 +317,6 @@ class TestEmbeddingOperatorPersist:
         index.storage_context.persist.assert_called_once_with(persist_dir="s3://bucket/idx/", fs=target.fs)
 
 
-class _MemoryStorage:
-    """In-memory stand-in for the durable journal storage."""
-
-    def __init__(self):
-        self.entries: dict[str, dict] = {}
-
-    def save_step(self, key, entry):
-        self.entries[key] = entry
-        return True
-
-    def load_step(self, key):
-        return self.entries.get(key)
-
-    def delete_steps(self, keys):
-        for key in keys:
-            self.entries.pop(key, None)
-
-
 # What a task on Airflow 3.3+ gets; the tests replace the storage the store would back.
 _CONTEXT = {"task_state_store": object()}
 
@@ -359,7 +342,7 @@ class TestEmbeddingOperatorDurable:
         _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
             _node(text=f"chunk {i}") for i in range(5)
         ]
-        storage = _MemoryStorage()
+        storage = MemoryStorage()
         monkeypatch.setattr(
             "airflow.providers.common.ai.operators.llamaindex_embedding.build_task_storage", lambda _: storage
         )
@@ -385,6 +368,28 @@ class TestEmbeddingOperatorDurable:
 
         retry_embedding.get_text_embedding_batch.assert_called_once_with(["chunk 4"], show_progress=False)
         assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert storage.entries == {}
+
+    def test_retry_embeds_again_a_batch_whose_save_was_refused(self, storage, caplog):
+        # The store refuses the second batch, as the task state store does with a value it cannot write.
+        storage.refuse.add("__commonai_durable__embed_batch_1")
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        assert list(storage.entries) == ["__commonai_durable__embed_batch_0"]
+
+        caplog.clear()
+        retry_embedding = _embedding_by_text()
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_args_list == [
+            call(["chunk 2", "chunk 3"], show_progress=False),
+            call(["chunk 4"], show_progress=False),
+        ]
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: reused 1 of 3 batches from an earlier attempt",
+        ]
         assert storage.entries == {}
 
     @pytest.mark.parametrize(
