@@ -228,7 +228,7 @@ class TestSQLExecuteQueryOperator:
         """Make ``hook.run`` call ``on_kill``, as the ``SIGTERM`` handler does while a statement runs."""
         hook.run.side_effect = lambda *args, **kwargs: operator.on_kill()
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_cancels_running_query(self, mock_get_hook):
         hook = mock.create_autospec(DbApiHook, instance=True)
         mock_get_hook.return_value = hook
@@ -254,7 +254,7 @@ class TestSQLExecuteQueryOperator:
 
         hook.cancel_query.assert_called_once_with()
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_does_not_create_a_hook(self, mock_get_hook):
         operator = self._construct_operator("SELECT pg_sleep(600);")
 
@@ -262,7 +262,7 @@ class TestSQLExecuteQueryOperator:
 
         mock_get_hook.assert_not_called()
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_does_nothing_when_cancel_on_kill_is_disabled(self, mock_get_hook):
         hook = mock.create_autospec(DbApiHook, instance=True)
         mock_get_hook.return_value = hook
@@ -273,7 +273,7 @@ class TestSQLExecuteQueryOperator:
 
         hook.cancel_query.assert_not_called()
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_does_not_raise_when_cancelling_fails(self, mock_get_hook, caplog):
         hook = mock.create_autospec(DbApiHook, instance=True)
         hook.cancel_query.side_effect = RuntimeError("connection is closed")
@@ -311,7 +311,7 @@ class TestSQLExecuteQueryOperator:
             ),
         ],
     )
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_does_not_log_and_execute_logs_the_outcome(
         self, mock_get_hook, caplog, cancel_query, level, message
     ):
@@ -324,8 +324,7 @@ class TestSQLExecuteQueryOperator:
         log_calls_in_on_kill = []
 
         def kill(*args, **kwargs):
-            log = MagicMock()
-            with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock, return_value=log):
+            with mock.patch.object(type(operator), "log", autospec=True) as log:
                 operator.on_kill()
             log_calls_in_on_kill.extend(log.method_calls)
 
@@ -340,14 +339,13 @@ class TestSQLExecuteQueryOperator:
     def test_on_kill_does_not_log_when_no_statement_is_running(self):
         operator = self._construct_operator("SELECT pg_sleep(600);")
 
-        log = MagicMock()
-        with mock.patch.object(type(operator), "log", new_callable=mock.PropertyMock, return_value=log):
+        with mock.patch.object(type(operator), "log", autospec=True) as log:
             operator.on_kill()
 
         assert log.method_calls == []
 
     @pytest.mark.parametrize("cancel_on_kill", [True, False])
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_during_execute_reaches_the_running_statement(self, mock_get_hook, cancel_on_kill):
         hook = mock_db_hook(DbApiHook)
         cursor = MagicMock(spec=["execute", "fetchall", "close", "description", "rowcount", "cancel"])
@@ -366,7 +364,7 @@ class TestSQLExecuteQueryOperator:
         assert cursor.cancel.call_count == (1 if cancel_on_kill else 0)
 
     @pytest.mark.parametrize("cancel_on_kill", [True, False])
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_execution_timeout_cancels_the_running_statement(self, mock_get_hook, cancel_on_kill):
         hook = mock_db_hook(DbApiHook)
         cursor = MagicMock(spec=["execute", "fetchall", "close", "description", "rowcount", "cancel"])
@@ -383,7 +381,7 @@ class TestSQLExecuteQueryOperator:
 
         assert cursor.cancel.call_count == (1 if cancel_on_kill else 0)
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_kill_while_the_hook_is_created_keeps_the_statement_from_starting(self, mock_get_hook):
         hook = mock_db_hook(DbApiHook)
         cursor = MagicMock(spec=["execute", "fetchall", "close", "description", "rowcount", "cancel"])
@@ -401,7 +399,7 @@ class TestSQLExecuteQueryOperator:
 
         cursor.execute.assert_not_called()
 
-    @mock.patch.object(SQLExecuteQueryOperator, "get_hook")
+    @mock.patch.object(BaseSQLOperator, "get_hook", autospec=True)
     def test_on_kill_after_execution_timeout_does_not_stop_the_next_run(self, mock_get_hook):
         hook = mock_db_hook(DbApiHook)
         cursor = MagicMock(spec=["execute", "fetchall", "close", "description", "rowcount", "cancel"])

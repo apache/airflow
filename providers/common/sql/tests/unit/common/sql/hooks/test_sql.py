@@ -626,9 +626,7 @@ class TestDbApiHookCancelQuery:
         hook = self._hook_with_cursor(cursor)
         if tracked:
             hook._running_cursor = cursor
-        log = MagicMock()
-
-        with patch.object(type(hook), "log", new_callable=PropertyMock, return_value=log):
+        with patch.object(type(hook), "log", autospec=True) as log:
             assert hook.cancel_query() is expected
 
         assert log.method_calls == []
@@ -766,19 +764,15 @@ class TestDbApiHookCancelQuery:
         # between reaches a cursor that has nothing running yet, which does not stop the statement.
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel"])
         hook = self._hook_with_cursor(cursor)
-        log = MagicMock()
 
         def cancel_while_logging_the_statement(msg, *args, **kwargs):
             if msg.startswith("Running statement"):
                 hook.cancel_query()
 
-        log.info.side_effect = cancel_while_logging_the_statement
-
-        with (
-            patch.object(type(hook), "log", new_callable=PropertyMock, return_value=log),
-            pytest.raises(RuntimeError, match="before the SQL statement started"),
-        ):
-            hook.run("select pg_sleep(600)")
+        with patch.object(type(hook), "log", autospec=True) as log:
+            log.info.side_effect = cancel_while_logging_the_statement
+            with pytest.raises(RuntimeError, match="before the SQL statement started"):
+                hook.run("select pg_sleep(600)")
 
         cursor.execute.assert_not_called()
         hook.get_conn().commit.assert_not_called()
