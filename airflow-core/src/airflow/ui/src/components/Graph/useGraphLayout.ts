@@ -19,6 +19,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ElkNode } from "elkjs";
 import ElkConstructor, { type ELK } from "elkjs/lib/elk-api.js";
+import { useTranslation } from "react-i18next";
 
 import type { NodeResponse, StructureDataResponse } from "openapi/requests/types.gen";
 
@@ -71,8 +72,12 @@ export const useGraphLayout = ({
   nodes,
   openGroupIds = [],
   versionNumber,
-}: LayoutProps) =>
-  useQuery({
+}: LayoutProps) => {
+  // Gate widths are measured from their translated "All" / "Any" labels, which may load after the
+  // first layout.
+  const { t: translate } = useTranslation();
+
+  return useQuery({
     queryFn: async () => {
       const font = `bold 18px ${globalThis.getComputedStyle(document.body).fontFamily}`;
 
@@ -112,5 +117,16 @@ export const useGraphLayout = ({
 
       return { edges: formattedEdges, nodes: flattenedData.nodes };
     },
-    queryKey: ["graphLayout", nodes, openGroupIds, versionNumber, edges, direction, mappedRowCounts],
+    queryKey: [
+      "graphLayout",
+      nodes,
+      openGroupIds,
+      versionNumber,
+      edges,
+      direction,
+      mappedRowCounts,
+      translate("expression.all"),
+      translate("expression.any"),
+    ],
   });
+};

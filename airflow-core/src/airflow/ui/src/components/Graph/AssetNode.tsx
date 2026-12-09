@@ -29,9 +29,9 @@ import { NodeWrapper } from "./NodeWrapper";
 import type { CustomNodeProps } from "./reactflowUtils";
 
 export const AssetNode = ({
-  data: { height, id, isSelected, label, width },
+  data: { height, id, isSelected, label, queuedEventTimestamp, width },
 }: NodeProps<NodeType<CustomNodeProps, "asset">>) => {
-  const { t: translate } = useTranslation("components");
+  const { t: translate } = useTranslation(["components", "common"]);
   const { dagId = "", runId = "" } = useParams();
   const { data: upstreamEventsData } = useDagRunServiceGetUpstreamAssetEvents(
     { dagId, dagRunId: runId },
@@ -86,6 +86,11 @@ export const AssetNode = ({
             ) : undefined}
           </>
         )}
+        {assetEvent === undefined && queuedEventTimestamp !== undefined ? (
+          <Text color="fg.muted">
+            {translate("common:states.queued")} · <Time datetime={queuedEventTimestamp} />
+          </Text>
+        ) : undefined}
       </Flex>
     </NodeWrapper>
   );
