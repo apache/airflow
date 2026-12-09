@@ -617,8 +617,10 @@ Comparison
    * - Skipped items
      - A skipped task instance pushes no XCom. Downstream tasks with ``all_success`` are skipped;
        with ``none_failed`` they run over the other items
-     - The same: a skipped iteration is left out of the result, downstream tasks with
-       ``all_success`` are skipped, and with ``none_failed`` they run over the other items
+     - A skipped iteration is left out of the result, but the skip stays inside the task: once
+       other iterations succeeded, the task succeeds and every downstream task runs over the other
+       items, ``all_success`` included. Only when every iteration skips is the task skipped, and
+       downstream tasks with it as after a skipped task
    * - Items that return ``None``
      - The task instance pushes no XCom and is not counted: a downstream ``.expand()`` over the
        output runs over the values that exist, and positions shift

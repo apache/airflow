@@ -4522,21 +4522,29 @@ class TestMappedTaskInstanceReceiveValue:
         assert sorted(outputs) == [(2, 5), (2, 10), (4, 5), (4, 10), (8, 5), (8, 10)]
 
     @pytest.mark.parametrize(
-        ("trigger_rule", "expected_received", "expected_states"),
+        ("upstream_is_iterated", "trigger_rule", "expected_received", "expected_states"),
         [
-            pytest.param("all_success", [], {TaskInstanceState.SKIPPED}, id="all_success"),
-            pytest.param("none_failed", [10, 30], {TaskInstanceState.SUCCESS}, id="none_failed"),
+            pytest.param(False, "all_success", [], {TaskInstanceState.SKIPPED}, id="expand-all_success"),
+            pytest.param(
+                False, "none_failed", [10, 30], {TaskInstanceState.SUCCESS}, id="expand-none_failed"
+            ),
+            pytest.param(
+                True, "all_success", [10, 30], {TaskInstanceState.SUCCESS}, id="iterate-all_success"
+            ),
+            pytest.param(
+                True, "none_failed", [10, 30], {TaskInstanceState.SUCCESS}, id="iterate-none_failed"
+            ),
         ],
     )
-    @pytest.mark.parametrize("upstream_is_iterated", [False, True], ids=["expand", "iterate"])
-    def test_skipped_indexed_task_downstream_matches_expand(
+    def test_skipped_item_downstream_expand_and_iterate(
         self, dag_maker, session, upstream_is_iterated, trigger_rule, expected_received, expected_states
     ):
         """
-        One skipped item of an upstream has the same effect downstream whether it is mapped or iterated.
+        One skipped item of a mapped upstream skips an ``all_success`` downstream task; one skipped
+        iteration stays inside the iterated task, which succeeds, so the downstream task runs.
 
-        With ``all_success`` the downstream task is skipped and receives nothing; with ``none_failed``
-        it runs over the items that produced a value, the skipped one left out.
+        Either way the downstream task runs over the items that produced a value, the skipped one
+        left out.
         """
         received = []
 
@@ -4571,6 +4579,54 @@ class TestMappedTaskInstanceReceiveValue:
         }
         assert sorted(received) == expected_received
         assert consume_states == expected_states
+
+    def test_partial_skip_leaves_a_join_with_a_failed_upstream_to_the_trigger_rule(self, dag_maker, session):
+        """
+        A join after an iterated task with a skipped iteration and a failed task is ``upstream_failed``.
+
+        The skipped iteration decides nothing about the join: the scheduler does, from the states of
+        both upstream tasks, so the failure of the other one makes the join ``upstream_failed``. Had
+        the iterated task skipped the join itself, the join would be ``skipped`` and the Dag run
+        could succeed despite the failure.
+        """
+        ran = []
+
+        with dag_maker(dag_id="partial_skip_join", session=session, serialized=True):
+
+            @task
+            def produce(x):
+                if x == 2:
+                    raise AirflowSkipException("nothing to do for this item")
+                return x * 10
+
+            @task
+            def fail():
+                """Set to failed by the test, the way a run of it that raised would leave it."""
+
+            @task
+            def join(values, _):
+                ran.append(list(values))
+
+            join(produce.iterate(x=[1, 2, 3]), fail())
+
+        dag_run = dag_maker.create_dagrun()
+        _run_in_order(dag_maker, dag_run, session, ("produce",))
+        dag_run.get_task_instance("fail", session=session).set_state(
+            TaskInstanceState.FAILED, session=session
+        )
+        session.commit()
+        _run_in_order(dag_maker, dag_run, session, ("join",))
+
+        states = {
+            ti.task_id: ti.state
+            for ti in session.scalars(select(TaskInstance).where(TaskInstance.run_id == dag_run.run_id))
+        }
+        assert ran == []
+        assert states == {
+            "produce": TaskInstanceState.SUCCESS,
+            "fail": TaskInstanceState.FAILED,
+            "join": TaskInstanceState.UPSTREAM_FAILED,
+        }
 
     @pytest.mark.parametrize("upstream_is_iterated", [False, True], ids=["expand", "iterate"])
     def test_empty_input_skips_like_expand(self, dag_maker, session, upstream_is_iterated):

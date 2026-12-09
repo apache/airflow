@@ -2168,22 +2168,13 @@ class TestIterableOperator:
                 assert [value[0] for value in result] == [1, 3]
 
     @pytest.mark.parametrize(
-        ("trigger_rule", "skipped"),
-        [
-            ("all_success", True),
-            ("none_skipped", True),
-            ("all_done_min_one_success", True),
-            ("none_failed", False),
-            ("all_done", False),
-            ("one_success", False),
-        ],
+        "trigger_rule",
+        ["all_success", "none_skipped", "all_done_min_one_success", "none_failed", "all_done", "one_success"],
     )
-    def test_partial_skip_skips_the_downstream_tasks_a_skipped_mapped_instance_would(
-        self, trigger_rule, skipped
-    ):
+    def test_partial_skip_skips_no_downstream_task(self, trigger_rule):
         """
-        A downstream task whose trigger rule skips it when an upstream task instance skipped is skipped,
-        after the result is pushed for the others; any other downstream task is left to run.
+        A skipped iteration stays inside the task: the task returns the others' values for the runner
+        to push and skips no downstream task, whatever its trigger rule, so the scheduler decides.
         """
         with DAG("test_dag") as dag:
             expand_input = ListOfDictsExpandInput(
@@ -2196,16 +2187,8 @@ class TestIterableOperator:
                 mock_context(task=iterable_op) as context,
                 patch("airflow.sdk.definitions.iterableoperator._push_xcom_if_needed", autospec=True) as push,
             ):
-                if skipped:
-                    with pytest.raises(DownstreamTasksSkipped) as raised:
-                        iterable_op.execute(context=context)
-                    assert raised.value.tasks == ["downstream"]
-                    (pushed, ti, _), _ = push.call_args
-                    assert ti is context["ti"]
-                    assert [value[0] for value in pushed] == [1]
-                else:
-                    assert len(iterable_op.execute(context=context)) == 1
-                    push.assert_not_called()
+                assert len(iterable_op.execute(context=context)) == 1
+                push.assert_not_called()
 
     def test_no_downstream_task_is_skipped_without_a_skipped_iteration(self):
         with DAG("test_dag") as dag:

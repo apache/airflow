@@ -40,7 +40,7 @@ from dataclasses import dataclass
 from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
-from airflow.sdk import BaseXCom, TaskInstanceState, TriggerRule
+from airflow.sdk import BaseXCom, TaskInstanceState
 from airflow.sdk.bases.operator import BaseOperator, event_loop
 from airflow.sdk.bases.sensor import BaseSensorOperator
 from airflow.sdk.bases.skipmixin import SkipMixin
@@ -89,13 +89,6 @@ if TYPE_CHECKING:
 # The outcome an indexed task's step returns, kept as it is by keeps_failure_to_its_indexed_task: None is
 # the replay's "no checkpoint, run the indexed task".
 Outcome = TypeVar("Outcome", bound="IndexedTaskOutcome | None")
-
-# The trigger rules under which one skipped upstream task instance skips a task, whatever the other
-# upstream task instances did (see TriggerRuleDep). A skipped iteration has the same effect on a
-# downstream task with one of these rules as a skipped mapped task instance would.
-SKIPPED_WITH_A_SKIPPED_UPSTREAM = frozenset(
-    {TriggerRule.ALL_SUCCESS, TriggerRule.NONE_SKIPPED, TriggerRule.ALL_DONE_MIN_ONE_SUCCESS}
-)
 
 
 # Raised by an indexed task, these fail the task without a retry, as the runner does for a task that raises
@@ -2236,8 +2229,8 @@ class IterationRun:
         """How many indexed tasks the resolved input gives, or None while it is still being resolved."""
         return self.resolved.length if self.resolved is not None else None
 
-    def run(self) -> tuple[XComIterable | None, list[int]]:
-        """Run every index to completion; return the task's result and the skipped indices."""
+    def run(self) -> XComIterable | None:
+        """Run every index to completion; return the task's result."""
         try:
             skipped = self._run_indexed_tasks()
         except AirflowSkipException:
@@ -2251,7 +2244,7 @@ class IterationRun:
                     assert isinstance(ti, RuntimeTaskInstance)
                 _push_xcom_if_needed(nothing, ti, self.log)
             raise
-        return self._build_result(skipped, returned_none=self.outcomes.returned_none), skipped
+        return self._build_result(skipped, returned_none=self.outcomes.returned_none)
 
     def _build_result(
         self, skipped: list[int], *, length: int | None = None, returned_none: Sequence[int] = ()
@@ -2492,10 +2485,12 @@ class IterableOperator(BaseOperator):
         only see the values that exist. An indexed task that returns ``None`` is not skipped: it succeeds,
         pushes no XCom and keeps its position in the sequence, which reads ``None`` there, so a
         downstream ``.expand()`` over the result runs over it; ``.expand()`` leaves a mapped task
-        instance that returned ``None`` out of the count instead. A direct downstream task whose trigger rule skips it when an
-        upstream task instance is skipped (``all_success``, ``none_skipped``,
-        ``all_done_min_one_success``) is skipped, as after a mapped upstream; one with a rule such
-        as ``none_failed`` runs over the remaining values. If *every* indexed task is skipped, a single
+        instance that returned ``None`` out of the count instead. A skipped indexed task stays local to
+        the IterableOperator: once some indexed tasks succeeded, the task succeeds and every downstream
+        task is scheduled as after any successful upstream task, whatever its trigger rule, and runs
+        over the remaining values. This differs from ``.expand()``, where one skipped mapped task
+        instance skips a downstream task whose trigger rule is ``all_success``, ``none_skipped`` or
+        ``all_done_min_one_success``. If *every* indexed task is skipped, a single
         ``AirflowSkipException`` is re-raised so the IterableOperator itself is marked ``SKIPPED``, and
         so is it over an empty input, as a mapped task over nothing is. All other exceptions of the
         indexed tasks are aggregated into a :class:`BaseExceptionGroup` and treated as a regular
@@ -2815,29 +2810,6 @@ class IterableOperator(BaseOperator):
         for operator, _ in XComArg.iter_xcom_references(self.expand_input):
             yield operator
 
-    def _skip_downstream_of_a_partial_skip(self, context: Context, result: XComIterable | None) -> None:
-        """
-        Skip the downstream tasks a skipped mapped task instance would have skipped.
-
-        Some iterations skipped and the others succeeded, so the task succeeds. Downstream tasks whose
-        trigger rule is satisfied by that are left to run over the values that exist; those whose
-        rule skips them when any upstream task instance skipped are skipped here, as they would be
-        after a mapped upstream. ``DownstreamTasksSkipped`` ends ``execute`` before the runner
-        pushes the return value, so it is pushed here first, for the downstream tasks that do run.
-        """
-        to_skip = [
-            task.task_id
-            for task in self.downstream_list
-            if task.trigger_rule in SKIPPED_WITH_A_SKIPPED_UPSTREAM
-        ]
-        if not to_skip:
-            return
-        ti = context["ti"]
-        if TYPE_CHECKING:
-            assert isinstance(ti, RuntimeTaskInstance)
-        _push_xcom_if_needed(result, ti, self.log)
-        raise DownstreamTasksSkipped(tasks=to_skip)
-
     @staticmethod
     def _declared_sensor_mode(operator: MappedOperator) -> Any:
         """Return the sensor mode set in ``.partial()``, else in the task group's or the Dag's ``default_args``."""
@@ -2883,14 +2855,9 @@ class IterableOperator(BaseOperator):
             state = self._state
             unmapper = IndexedTaskUnmapper(self, self._operator, context, stop_requested=state.stop_requested)
             try:
-                result, skipped = IterationRun(
-                    operator=self, unmapper=unmapper, state=state, context=context
-                ).run()
+                return IterationRun(operator=self, unmapper=unmapper, state=state, context=context).run()
             finally:
                 self._add_outlets(unmapper.added_outlets)
-            if skipped:
-                self._skip_downstream_of_a_partial_skip(context, result)
-            return result
         finally:
             # Renewed once the run ended, not when it starts (see IterationState): a kill that lands
             # before the run must stop it, and a rerun in the same process must not see that kill.
