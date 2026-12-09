@@ -83,6 +83,8 @@ class RecordedFailure(NamedTuple):
     consecutive_failures: int
     # Exception type and message only, already redacted and truncated
     error: str
+    # When the trigger may be re-created, for the kinds that are re-created.
+    next_attempt_at: datetime.datetime | None = None
 
 
 class TriggerKind(str, Enum):
@@ -164,6 +166,7 @@ class Trigger(Base):
     last_failed_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     last_event_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    next_attempt_at: Mapped[datetime.datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
     # What the trigger is used by, written once by whoever creates it: ``dag_id`` is its Dag and
     # ``used_by_ref`` the task instance or callback within it, ``{"ti_id": ...}`` or ``{"callback_id": ...}``.
@@ -500,6 +503,7 @@ class Trigger(Base):
                     else coalesce(cls.first_failed_at, now),
                     last_failed_at=now,
                     last_error=failure.error,
+                    next_attempt_at=failure.next_attempt_at,
                 ).execution_options(synchronize_session=False)
             )
 
@@ -513,9 +517,9 @@ class Trigger(Base):
         if triggerer_id is not None:
             stmt = stmt.where(cls.triggerer_id == triggerer_id)
         session.execute(
-            stmt.values(consecutive_failures=None, first_failed_at=None).execution_options(
-                synchronize_session=False
-            )
+            stmt.values(
+                consecutive_failures=None, first_failed_at=None, next_attempt_at=None
+            ).execution_options(synchronize_session=False)
         )
 
     @property

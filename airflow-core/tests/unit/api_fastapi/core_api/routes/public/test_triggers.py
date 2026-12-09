@@ -201,6 +201,7 @@ def triggers(session, create_task_instance):
         first_failed_at=NOW - timedelta(minutes=14),
         last_failed_at=NOW - timedelta(seconds=20),
         last_error="ConnectionError: token expired for user:***",
+        next_attempt_at=NOW + timedelta(seconds=30),
     )
     failing_asset = _watcher(session, "failing", failing)
     session.add(DagScheduleAssetReference(dag_id="dag_sensor", asset_id=failing_asset.id))
@@ -327,6 +328,7 @@ class TestGetTriggers:
             "last_failed_at": "2026-10-21T11:59:40Z",
             "last_error": "ConnectionError: token expired for user:***",
             "last_event_at": None,
+            "next_attempt_at": "2026-10-21T12:00:30Z",
             "dag_id": None,
             "task_instance": None,
             "callback": None,

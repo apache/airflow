@@ -104,8 +104,9 @@ class TriggerDetailResponse(BaseModel):
     status: TriggerStatus = Field(
         description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not "
         "failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, "
-        "that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two "
-        "minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
+        "that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for the "
+        "configured backoff cap. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will "
+        "take it."
     )
     triggerer_hostname: str | None = Field(
         description="Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` "
@@ -119,6 +120,9 @@ class TriggerDetailResponse(BaseModel):
         "recovery; the traceback is in the trigger's logs."
     )
     last_event_at: datetime | None = Field(description="When the trigger last fired an event.")
+    next_attempt_at: datetime | None = Field(
+        description="When a failing trigger will be re-created, if it is waiting out its backoff."
+    )
     dag_id: str | None = Field(description="The Dag of the task instance or callback the trigger runs for.")
     task_instance: TriggerTaskInstanceReferenceResponse | None
     callback: TriggerCallbackReferenceResponse | None

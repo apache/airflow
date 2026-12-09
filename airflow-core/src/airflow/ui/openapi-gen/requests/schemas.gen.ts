@@ -11041,7 +11041,7 @@ export const $TriggerDetailResponse = {
         },
         status: {
             '$ref': '#/components/schemas/TriggerStatus',
-            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it.`
+            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for the configured backoff cap. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it.`
         },
         triggerer_hostname: {
             anyOf: [
@@ -11110,6 +11110,19 @@ export const $TriggerDetailResponse = {
             title: 'Last Event At',
             description: 'When the trigger last fired an event.'
         },
+        next_attempt_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Attempt At',
+            description: 'When a failing trigger will be re-created, if it is waiting out its backoff.'
+        },
         dag_id: {
             anyOf: [
                 {
@@ -11152,7 +11165,7 @@ export const $TriggerDetailResponse = {
         }
     },
     type: 'object',
-    required: ['id', 'kind', 'classpath', 'created_date', 'queue', 'team_name', 'status', 'triggerer_hostname', 'consecutive_failures', 'first_failed_at', 'last_failed_at', 'last_error', 'last_event_at', 'dag_id', 'task_instance', 'callback', 'asset_watchers'],
+    required: ['id', 'kind', 'classpath', 'created_date', 'queue', 'team_name', 'status', 'triggerer_hostname', 'consecutive_failures', 'first_failed_at', 'last_failed_at', 'last_error', 'last_event_at', 'next_attempt_at', 'dag_id', 'task_instance', 'callback', 'asset_watchers'],
     title: 'TriggerDetailResponse',
     description: 'A trigger, who it runs for, and how it is doing; never its kwargs.'
 } as const;

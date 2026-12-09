@@ -178,6 +178,7 @@ def _build_response(
         last_failed_at=trigger.last_failed_at,
         last_error=trigger.last_error,
         last_event_at=trigger.last_event_at,
+        next_attempt_at=trigger.next_attempt_at,
         dag_id=trigger.dag_id,
         task_instance=task_instance,
         callback=None

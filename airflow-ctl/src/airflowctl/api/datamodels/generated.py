@@ -3199,7 +3199,7 @@ class TriggerDetailResponse(BaseModel):
     status: Annotated[
         TriggerStatus,
         Field(
-            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
+            description="`pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for the configured backoff cap. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it."
         ),
     ]
     triggerer_hostname: Annotated[
@@ -3226,6 +3226,13 @@ class TriggerDetailResponse(BaseModel):
     ]
     last_event_at: Annotated[
         datetime | None, Field(description="When the trigger last fired an event.", title="Last Event At")
+    ]
+    next_attempt_at: Annotated[
+        datetime | None,
+        Field(
+            description="When a failing trigger will be re-created, if it is waiting out its backoff.",
+            title="Next Attempt At",
+        ),
     ]
     dag_id: Annotated[
         str | None,
