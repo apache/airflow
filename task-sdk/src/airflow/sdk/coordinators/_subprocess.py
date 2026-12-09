@@ -40,7 +40,7 @@ import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, NoReturn, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NoReturn, TypeVar, cast
 
 import attrs
 import psutil
@@ -60,8 +60,15 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
-from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendError, runs_in_sidecar
+from airflow.sdk.coordinators._sidecar import PythonSidecar, SidecarCallError, send_unless_exited
+from airflow.sdk.coordinators._sidecar_comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._xcom_backend import (
+    LoadManyXCom,
+    LoadXCom,
+    PurgeXCom,
+    StoreXCom,
+    runs_in_sidecar,
+)
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
@@ -113,7 +120,6 @@ if TYPE_CHECKING:
     from airflow.sdk.api.client import Client
     from airflow.sdk.api.datamodels._generated import TaskInstance, TIRunContext
     from airflow.sdk.bases.xcom import BaseXCom, _OwnTaskInstance
-    from airflow.sdk.coordinators._xcom_backend import XComBackendResult
     from airflow.sdk.execution_time.comms import SetTaskStateStore
     from airflow.sdk.execution_time.supervisor import RequestResult
 
@@ -121,6 +127,7 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subprocess")
 
+# How long the supervisor waits for a Python sidecar call it cannot service from its request loop.
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
@@ -702,7 +709,10 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         finally:
             self._stop_sidecar()
 
-    def _start_sidecar_call(self, call: BaseModel, finish: Callable[[Any], None]) -> None:
+    def _start_sidecar_call(
+        self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]
+    ) -> None:
+        """Send ``call`` to the Python sidecar, which starts on the first call it handles."""
         if self._sidecar is not None and not self._sidecar.can_run_a_call:
             self._stop_sidecar()
         if self._sidecar is None:
@@ -715,19 +725,19 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._sidecar.send_call(call, finish)
 
     def _stop_sidecar(self) -> None:
-        """Stop the Python sidecar. The next call, if any, starts a new one."""
+        """Stop the Python sidecar, so that the next call starts one that can answer it."""
         if (sidecar := self._sidecar) is not None:
             self._sidecar = None
             sidecar.stop()
 
     def _call_sidecar(
         self,
-        call: XComBackendCall,
-        then: Callable[[XComBackendResult], RequestResult],
+        call: SidecarCall[ReplyT],
+        then: Callable[[ReplyT], RequestResult],
         req_id: int,
     ) -> ResponseSent:
         """
-        Answer request ``req_id`` with ``then(result)`` once the Python sidecar has run ``call``.
+        Answer request ``req_id`` with ``then(reply)`` once the Python sidecar has run ``call``.
 
         The request loop keeps servicing the task while the call runs. A call that fails fails the request.
         """
@@ -735,16 +745,20 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         def answer(resp: BaseModel | None, error: ErrorResponse | None, **dump_opts: bool) -> None:
             if not send_unless_exited(self, resp, req_id, error, **dump_opts):
                 self.process_log.warning(
-                    "The runtime exited before its XCom request was answered", request_id=req_id
+                    "The runtime exited before its request was answered", request_id=req_id
                 )
 
-        def finish(result: XComBackendResult) -> None:
+        def finish(outcome: ReplyT | SidecarCallFailed) -> None:
             try:
-                if result.error is not None:
-                    raise XComBackendError(result.error)
-                resp, dump_opts = then(result)
+                if isinstance(outcome, SidecarCallFailed):
+                    raise SidecarCallError(outcome.error)
+                resp, dump_opts = then(outcome)
             except Exception as e:
-                self.process_log.exception("Failed to handle the XCom backend result", request_id=req_id)
+                self.process_log.exception(
+                    "Failed to answer a request with its Python sidecar call",
+                    request_id=req_id,
+                    call=type(call).__name__,
+                )
                 answer(None, _build_request_error(e))
             else:
                 answer(resp, None, **dump_opts)
@@ -752,29 +766,32 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._start_sidecar_call(call, finish)
         return ResponseSent.ALREADY_SENT
 
-    def _run_sidecar_call(self, call: XComBackendCall) -> None:
+    def _run_sidecar_call(self, call: SidecarCall[ReplyT]) -> ReplyT:
         """
-        Run ``call`` and wait for it, for a caller with no request loop to return to.
+        Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
         :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
-        :raises XComBackendError: when the call fails or is not answered in time.
+        :raises SidecarCallError: when the call fails or is not answered in time.
         """
-        answer: list[XComBackendResult] = []
+        answer: list[ReplyT | SidecarCallFailed] = []
         self._start_sidecar_call(call, answer.append)
         deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
         # The task has not started, so it has no requests to read.
         while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
             self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
             self._send_heartbeat_if_needed()
-        error = answer[0].error if answer else "The Python sidecar did not answer in time"
+        outcome = (
+            answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer in time")
+        )
         if not answer:
             # The process is still running the call.
             self._stop_sidecar()
         if self._is_stopped():
             # The task must not start, even after a call that succeeded.
-            raise _TaskStoppedError(error)
-        if error is not None:
-            raise XComBackendError(error)
+            raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
+        if isinstance(outcome, SidecarCallFailed):
+            raise SidecarCallError(outcome.error)
+        return outcome
 
     def _is_stopped(self) -> bool:
         # kill() can fail to stop the process, so a server stop counts on its own.
@@ -798,7 +815,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             self.send_msg(None, request_id=req_id, error=error)
             return ResponseSent.ALREADY_SENT
         return self._call_sidecar(
-            XComBackendCall.store(coordinate, msg.resolved_map_index, msg.key, msg.value),
+            StoreXCom.build(coordinate, msg.resolved_map_index, msg.key, msg.value),
             lambda stored: handle_set_xcom(self.client, msg.model_copy(update={"value": stored.value})),
             req_id,
         )
@@ -810,15 +827,17 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A mapped task's values are loaded one by one; the lang SDK gets either as one XCom value.
         match result:
             case XComResult(value=stored) if stored is not None:
-                hook: Literal["load", "load_many"] = "load"
-            case XComSequenceSliceResult(root=stored) if stored:
-                hook = "load_many"
+                if not _is_loaded_through_backend():
+                    return XComResult(key=msg.key, value=stored), {}
+                call: LoadXCom | LoadManyXCom = LoadXCom(key=msg.key, row=stored)
+            case XComSequenceSliceResult(root=rows) if rows:
+                if not _is_loaded_through_backend():
+                    return XComResult(key=msg.key, value=rows), {}
+                call = LoadManyXCom(key=msg.key, rows=rows)
             case _:
                 return result, dump_opts
-        if not _is_loaded_through_backend():
-            return XComResult(key=msg.key, value=stored), {}
         return self._call_sidecar(
-            XComBackendCall(hook=hook, key=msg.key, value=stored),
+            call,
             lambda loaded: (XComResult(key=msg.key, value=loaded.value), {}),
             req_id,
         )
@@ -830,7 +849,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if not (isinstance(result, XComSequenceIndexResult) and _is_loaded_through_backend()):
             return result, dump_opts
         return self._call_sidecar(
-            XComBackendCall(hook="load", key=msg.key, value=result.root),
+            LoadXCom(key=msg.key, row=result.root),
             lambda loaded: (XComSequenceIndexResult(root=loaded.value), dump_opts),
             req_id,
         )
@@ -842,7 +861,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         if not (isinstance(result, XComSequenceSliceResult) and result.root and _is_loaded_through_backend()):
             return result, dump_opts
         return self._call_sidecar(
-            XComBackendCall(hook="load_many", key=msg.key, value=result.root),
+            LoadManyXCom(key=msg.key, rows=result.root),
             lambda loaded: (
                 XComSequenceSliceResult(root=cast("list[JsonValue]", loaded.value)),
                 dump_opts,
@@ -859,7 +878,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A failed purge fails the request, as XCom.delete does.
         return self._call_sidecar(purge, lambda _: result, req_id)
 
-    def _delete_xcom(self, msg: DeleteXCom) -> tuple[RequestResult, XComBackendCall | None]:
+    def _delete_xcom(self, msg: DeleteXCom) -> tuple[RequestResult, PurgeXCom | None]:
         """
         Delete an XCom, and return the call that purges it from the XCom backend as ``XCom.delete`` does.
 
@@ -880,7 +899,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         )
         result = handle_delete_xcom(self.client, msg)
         if isinstance(row, XComResult) and row.value is not None:
-            return result, XComBackendCall(hook="purge", key=msg.key, value=row.value)
+            return result, PurgeXCom(key=msg.key, row=row.value)
         return result, None
 
     _request_handlers: ClassVar[dict[type[BaseModel], RequestHandler[Any]]] = {

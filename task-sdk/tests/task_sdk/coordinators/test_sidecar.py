@@ -22,7 +22,7 @@ import selectors
 import signal
 import socket
 import time
-from typing import Any, ClassVar, Literal, cast, get_args
+from typing import Any, Literal, cast, get_args
 from unittest.mock import MagicMock, call, create_autospec, patch
 
 import httpx2
@@ -37,17 +37,31 @@ from airflow.sdk import Connection
 from airflow.sdk.api.client import Client
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar import (
-    SIDECAR_HANDLERS,
-    AwaitSidecarCall,
+    SIDECAR_CALL_TYPES,
+    SIDECAR_REQUESTS,
     PythonSidecar,
-    SidecarExit,
+    _build_call_handlers,
     _FromSidecar,
     _serve_calls,
     _ToSidecar,
     answer_call,
+    read_reply,
     run_sidecar,
 )
-from airflow.sdk.coordinators._xcom_backend import XComBackendCall, XComBackendHandler, XComBackendResult
+from airflow.sdk.coordinators._sidecar_comms import (
+    AwaitSidecarCall,
+    SidecarCall,
+    SidecarCallDone,
+    SidecarCallFailed,
+    SidecarExit,
+)
+from airflow.sdk.coordinators._xcom_backend import (
+    LoadXCom,
+    PurgeXCom,
+    StoreXCom,
+    XComBackend,
+    XComValue,
+)
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
@@ -81,47 +95,23 @@ class _ConnectionXCom(BaseXCom):
         raise PermissionError("purge refused")
 
 
-class _EchoCall(BaseModel):
+class _EchoReply(BaseModel):
+    value: int
+
+
+class _EchoCall(SidecarCall[_EchoReply]):
     value: int
     type: Literal["EchoCall"] = "EchoCall"
 
 
-class _OtherCall(BaseModel):
+class _OtherCall(SidecarCall[_EchoReply]):
     type: Literal["OtherCall"] = "OtherCall"
 
 
-class _EchoReply(BaseModel):
-    value: int | None = None
-    error: str | None = None
-    type: Literal["EchoReply"] = "EchoReply"
-
-
-class _EchoHandler:
-    calls: ClassVar[tuple[type[BaseModel], ...]] = (_EchoCall,)
-    replies: ClassVar[tuple[type[BaseModel], ...]] = (_EchoReply,)
-    requests: ClassVar[tuple[type[BaseModel], ...]] = ()
-
-    def handle(self, call: _EchoCall) -> _EchoReply:
-        if call.value < 0:
-            raise RuntimeError("negative")
-        return _EchoReply(value=call.value)
-
-    @classmethod
-    def build_failure(cls, call: _EchoCall, error: str) -> _EchoReply:
-        return _EchoReply(error=error)
-
-
-class _OtherHandler:
-    calls: ClassVar[tuple[type[BaseModel], ...]] = (_OtherCall,)
-    replies: ClassVar[tuple[type[BaseModel], ...]] = (_EchoReply,)
-    requests: ClassVar[tuple[type[BaseModel], ...]] = ()
-
-    def handle(self, call: _OtherCall) -> _EchoReply:
-        return _EchoReply(value=0)
-
-    @classmethod
-    def build_failure(cls, call: _OtherCall, error: str) -> _EchoReply:
-        return _EchoReply(error=error)
+def _echo(call: _EchoCall) -> _EchoReply:
+    if call.value < 0:
+        raise RuntimeError("negative")
+    return _EchoReply(value=call.value)
 
 
 def _get_union_members(annotated: Any) -> set[type]:
@@ -129,36 +119,55 @@ def _get_union_members(annotated: Any) -> set[type]:
     return set(get_args(union))
 
 
-def test_decoder_unions_match_the_handlers():
-    """A handler that is added without updating the unions would send or receive messages that fail to decode."""
-    calls = [call_type for handler in SIDECAR_HANDLERS for call_type in handler.calls]
-    replies = {reply for handler in SIDECAR_HANDLERS for reply in handler.replies}
-    requests = {request for handler in SIDECAR_HANDLERS for request in handler.requests}
+def test_decoder_unions_match_the_calls_and_requests():
+    """A call or request that is added without updating the unions would fail to decode."""
     # What the supervisor answers each request with, besides ErrorResponse. MaskSecret is not answered.
     answers = {GetConnection: {ConnectionResult}, GetVariable: {VariableResult}, MaskSecret: set()}
 
-    assert len(calls) == len(set(calls)), "A call type is taken by more than one handler"
     assert _get_union_members(_ToSidecar) == {
-        *calls,
+        *SIDECAR_CALL_TYPES,
         SidecarExit,
         ErrorResponse,
-        *(answer for request in requests for answer in answers[request]),
+        *(answer for request in SIDECAR_REQUESTS for answer in answers[request]),
     }
-    assert _get_union_members(_FromSidecar) == {AwaitSidecarCall, *replies, *requests}
+    assert _get_union_members(_FromSidecar) == {
+        AwaitSidecarCall,
+        SidecarCallDone,
+        SidecarCallFailed,
+        *SIDECAR_REQUESTS,
+    }
+
+
+def test_every_call_type_has_a_handler():
+    assert set(_build_call_handlers(BaseXCom)) == set(SIDECAR_CALL_TYPES)
+
+
+def test_a_call_names_its_reply_type():
+    assert _EchoCall.reply_type is _EchoReply
+    assert {call_type.reply_type for call_type in SIDECAR_CALL_TYPES} == {XComValue}
+    assert "reply_type" not in _EchoCall(value=1).model_dump()
 
 
 @pytest.mark.parametrize(
     ("calls", "expected"),
     [
         pytest.param(
-            [_EchoCall(value=2), _OtherCall()],
-            [_EchoReply(value=2), _EchoReply(value=0)],
-            id="each-call-reaches-its-handler",
+            [_EchoCall(value=2), _EchoCall(value=3)],
+            [SidecarCallDone(reply={"value": 2}), SidecarCallDone(reply={"value": 3})],
+            id="each-call-is-answered",
         ),
         pytest.param(
             [_EchoCall(value=-1), _EchoCall(value=3)],
-            [_EchoReply(error="RuntimeError: negative"), _EchoReply(value=3)],
+            [SidecarCallFailed(error="RuntimeError: negative"), SidecarCallDone(reply={"value": 3})],
             id="a-failed-call-is-answered-and-the-next-is-served",
+        ),
+        pytest.param(
+            [_OtherCall(), _EchoCall(value=3)],
+            [
+                SidecarCallFailed(error="The Python sidecar takes no _OtherCall"),
+                SidecarCallDone(reply={"value": 3}),
+            ],
+            id="a-call-with-no-handler-fails-and-the-next-is-served",
         ),
     ],
 )
@@ -166,23 +175,38 @@ def test_serve_calls_answers_each_call_until_the_supervisor_sends_exit(calls, ex
     comms = create_autospec(CommsDecoder, instance=True)
     comms.send.side_effect = [*calls, SidecarExit()]
 
-    _serve_calls(comms, {_EchoCall: _EchoHandler(), _OtherCall: _OtherHandler()})
+    _serve_calls(comms, {_EchoCall: _echo})
 
     assert comms.send.call_args_list == [call(AwaitSidecarCall()), *(call(reply) for reply in expected)]
 
 
-def test_answer_call_reports_a_raising_handler_with_its_failure_reply():
-    reply = answer_call(_EchoHandler(), _EchoCall(value=-1))
-
-    assert reply == _EchoReply(error="RuntimeError: negative")
-
-
 def test_failed_call_reports_the_error():
-    purge = XComBackendCall(hook="purge", key="return_value", value={})
+    purge = PurgeXCom(key="return_value", row={})
 
-    result = answer_call(XComBackendHandler(_ConnectionXCom), purge)
+    outcome = answer_call(XComBackend(_ConnectionXCom).purge, purge)
 
-    assert result == XComBackendResult(error="PermissionError: purge refused")
+    assert outcome == SidecarCallFailed(error="PermissionError: purge refused")
+
+
+@pytest.mark.parametrize(
+    ("done", "expected"),
+    [
+        pytest.param(SidecarCallDone(reply={"value": 2}), _EchoReply(value=2), id="valid"),
+        pytest.param(
+            SidecarCallDone(reply={"value": "two"}),
+            SidecarCallFailed(error="The Python sidecar answered _EchoCall with an invalid reply: "),
+            id="invalid",
+        ),
+    ],
+)
+def test_read_reply_reads_the_reply_as_the_calls_reply_type(done, expected):
+    outcome = read_reply(_EchoCall(value=2), done)
+
+    if isinstance(expected, SidecarCallFailed):
+        assert isinstance(outcome, SidecarCallFailed)
+        assert outcome.error.startswith(expected.error)
+    else:
+        assert outcome == expected
 
 
 @pytest.mark.parametrize("uses_exec", [True, False])
@@ -205,9 +229,7 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     assert mock_start.call_args.kwargs["selector"] is selector
 
 
-def _run_call(
-    proc: PythonSidecar, results: list[XComBackendResult], call: XComBackendCall, timeout: float = 10.0
-) -> XComBackendResult:
+def _run_call(proc: PythonSidecar, results: list[Any], call: SidecarCall[Any], timeout: float = 10.0) -> Any:
     """Send *call* and service the process until it answers, the way the task's request loop does."""
     proc.send_call(call, results.append)
     deadline = time.monotonic() + timeout
@@ -225,11 +247,11 @@ def _decode_sent_call(stdin: socket.socket) -> dict:
 
 class TestPythonSidecar:
     @pytest.fixture
-    def results(self) -> list[XComBackendResult]:
+    def results(self) -> list[Any]:
         return []
 
     @pytest.fixture
-    def backend_process(self, results):
+    def sidecar_process(self, results):
         def handle_request(request: httpx2.Request) -> httpx2.Response:
             if request.url.path == "/connections/xcom_store":
                 return httpx2.Response(
@@ -267,46 +289,40 @@ class TestPythonSidecar:
         proc.stop()
         proc.selector.close()
 
-    def test_runs_the_calls_and_exits(self, backend_process, results):
+    def test_runs_the_calls_and_exits(self, sidecar_process, results):
         coordinate = XComCoordinate("dag", "run", "task", uuid7())
 
         stored = _run_call(
-            backend_process, results, XComBackendCall.store(coordinate, -1, "return_value", [12, 3402.0])
+            sidecar_process, results, StoreXCom.build(coordinate, -1, "return_value", [12, 3402.0])
         )
-        loaded = _run_call(
-            backend_process, results, XComBackendCall(hook="load", key="return_value", value=stored.value)
-        )
-        backend_process.stop()
+        loaded = _run_call(sidecar_process, results, LoadXCom(key="return_value", row=stored.value))
+        sidecar_process.stop()
 
         assert stored.value == {"host": "store.example.com", "value": [12, 3402.0]}
         assert loaded.value == {"__classname__": "builtins.tuple", "__version__": 1, "__data__": [12, 3402.0]}
-        assert backend_process._exit_code == 0
+        assert sidecar_process._exit_code == 0
 
-    def test_reports_the_error_of_a_failed_call(self, backend_process, results):
-        result = _run_call(
-            backend_process, results, XComBackendCall(hook="purge", key="return_value", value={})
-        )
+    def test_reports_the_error_of_a_failed_call(self, sidecar_process, results):
+        result = _run_call(sidecar_process, results, PurgeXCom(key="return_value", row={}))
 
         assert result.error == "PermissionError: purge refused"
 
-    def test_stops_a_process_that_died_while_waiting_for_a_call(self, backend_process):
+    def test_stops_a_process_that_died_while_waiting_for_a_call(self, sidecar_process):
         deadline = time.monotonic() + 10
-        while backend_process._call_request_id is None:
+        while sidecar_process._call_request_id is None:
             assert time.monotonic() < deadline, "The Python sidecar did not ask for a call"
-            backend_process._service_subprocess(max_wait_time=1)
-        os.kill(backend_process.pid, signal.SIGKILL)
-        os.waitid(os.P_PID, backend_process.pid, os.WEXITED | os.WNOWAIT)
+            sidecar_process._service_subprocess(max_wait_time=1)
+        os.kill(sidecar_process.pid, signal.SIGKILL)
+        os.waitid(os.P_PID, sidecar_process.pid, os.WEXITED | os.WNOWAIT)
 
-        backend_process.stop()
+        sidecar_process.stop()
 
-        assert backend_process._exit_code == -signal.SIGKILL
+        assert sidecar_process._exit_code == -signal.SIGKILL
 
-    def test_reports_an_error_when_the_process_exits_before_it_answers(self, backend_process, results):
-        os.kill(backend_process.pid, signal.SIGKILL)
+    def test_reports_an_error_when_the_process_exits_before_it_answers(self, sidecar_process, results):
+        os.kill(sidecar_process.pid, signal.SIGKILL)
 
-        result = _run_call(
-            backend_process, results, XComBackendCall(hook="purge", key="return_value", value={})
-        )
+        result = _run_call(sidecar_process, results, PurgeXCom(key="return_value", row={}))
 
         assert result.error == "The Python sidecar exited before it answered"
 
@@ -319,7 +335,7 @@ class TestPythonSidecarSendCall:
         return MagicMock()
 
     @pytest.fixture
-    def backend(self):
+    def sidecar(self):
         proc = PythonSidecar(
             id=uuid7(),
             pid=12345,
@@ -332,146 +348,157 @@ class TestPythonSidecarSendCall:
         proc.selector.close()
 
     @pytest.fixture
-    def live_backend(self, backend):
-        backend._open_sockets[backend.stdin] = "requests"
-        return backend
+    def live_sidecar(self, sidecar):
+        sidecar._open_sockets[sidecar.stdin] = "requests"
+        return sidecar
 
-    def test_a_call_sent_before_the_process_asks_is_held_until_it_does(self, live_backend, on_result):
-        backend = live_backend
-        call = XComBackendCall(hook="purge", key="return_value", value={})
+    def test_a_call_sent_before_the_process_asks_is_held_until_it_does(self, live_sidecar, on_result):
+        sidecar = live_sidecar
+        call = PurgeXCom(key="return_value", row={})
 
-        backend.send_call(call, on_result)
+        sidecar.send_call(call, on_result)
 
-        assert cast("MagicMock", backend.stdin).sendall.call_count == 0
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 0
 
-        backend._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
+        sidecar._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
 
-        assert cast("MagicMock", backend.stdin).sendall.call_count == 1
-        assert _decode_sent_call(backend.stdin)["hook"] == "purge"
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 1
+        assert _decode_sent_call(sidecar.stdin)["type"] == "PurgeXCom"
 
-    def test_calls_sent_while_one_runs_are_answered_in_order(self, live_backend, on_result):
+    def test_calls_sent_while_one_runs_are_answered_in_order(self, live_sidecar, on_result):
         """A runtime can send several XCom requests at once, and each one gets its own result."""
-        backend = live_backend
+        sidecar = live_sidecar
         log = structlog.get_logger(logger_name="task")
-        backend._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
 
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar.send_call(LoadXCom(key="second", row={}), on_result)
 
         # Only the first call reaches the process, which runs one call at a time.
-        assert cast("MagicMock", backend.stdin).sendall.call_count == 1
-        assert _decode_sent_call(backend.stdin)["key"] == "first"
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 1
+        assert _decode_sent_call(sidecar.stdin)["key"] == "first"
 
-        backend._handle_result(XComBackendResult(value="first value"), log, req_id=2)
+        sidecar._handle_call_done(SidecarCallDone(reply={"value": "first value"}), log, req_id=2)
 
-        assert cast("MagicMock", backend.stdin).sendall.call_count == 2
-        assert _decode_sent_call(backend.stdin)["key"] == "second"
-        on_result.assert_called_once_with(XComBackendResult(value="first value"))
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 2
+        assert _decode_sent_call(sidecar.stdin)["key"] == "second"
+        on_result.assert_called_once_with(XComValue(value="first value"))
 
-        backend._handle_result(XComBackendResult(value="second value"), log, req_id=3)
+        sidecar._handle_call_done(SidecarCallDone(reply={"value": "second value"}), log, req_id=3)
 
-        assert on_result.call_args_list[-1].args == (XComBackendResult(value="second value"),)
+        assert on_result.call_args_list[-1].args == (XComValue(value="second value"),)
 
-    def test_a_closed_requests_socket_reports_that_the_process_exited(self, backend, on_result):
-        backend.send_call(XComBackendCall(hook="purge", key="return_value", value={}), on_result)
+    def test_a_closed_requests_socket_reports_that_the_process_exited(self, sidecar, on_result):
+        sidecar.send_call(PurgeXCom(key="return_value", row={}), on_result)
         other_socket = MagicMock(spec=socket.socket)
 
-        backend._on_socket_closed(other_socket)
+        sidecar._on_socket_closed(other_socket)
 
         on_result.assert_not_called()
 
-        backend._on_socket_closed(backend.stdin)
+        sidecar._on_socket_closed(sidecar.stdin)
 
         on_result.assert_called_once_with(
-            XComBackendResult(error="The Python sidecar exited before it answered")
+            SidecarCallFailed(error="The Python sidecar exited before it answered")
         )
 
-    def test_a_closed_requests_socket_fails_every_call_that_waits(self, backend, on_result):
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+    def test_a_closed_requests_socket_fails_every_call_that_waits(self, sidecar, on_result):
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar.send_call(LoadXCom(key="second", row={}), on_result)
 
-        backend._on_socket_closed(backend.stdin)
+        sidecar._on_socket_closed(sidecar.stdin)
 
-        exited = XComBackendResult(error="The Python sidecar exited before it answered")
+        exited = SidecarCallFailed(error="The Python sidecar exited before it answered")
         assert on_result.call_args_list == [call(exited), call(exited)]
 
-    def test_a_stopped_process_fails_the_calls_it_never_answered(self, backend, on_result):
+    def test_a_stopped_process_fails_the_calls_it_never_answered(self, sidecar, on_result):
         """A caller is told the call will not be answered rather than waiting for it forever."""
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend._exit_code = 0
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar._exit_code = 0
 
-        backend.stop()
+        sidecar.stop()
 
-        on_result.assert_called_once_with(XComBackendResult(error="The Python sidecar was stopped"))
+        on_result.assert_called_once_with(SidecarCallFailed(error="The Python sidecar was stopped"))
 
-    def test_a_stopping_process_is_sent_exit_instead_of_a_queued_call(self, live_backend, on_result):
+    def test_a_stopping_process_is_sent_exit_instead_of_a_queued_call(self, live_sidecar, on_result):
         """A queued call would run for a task that is already over, so it fails before the wait."""
-        backend = live_backend
+        sidecar = live_sidecar
         log = structlog.get_logger(logger_name="task")
-        backend._handle_await_call(AwaitSidecarCall(), log, req_id=1)
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
-        backend.send_call(XComBackendCall(hook="load", key="second", value={}), on_result)
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar.send_call(LoadXCom(key="second", row={}), on_result)
 
         def answer_the_running_call(**_):
-            backend._handle_result(XComBackendResult(value="first value"), log, req_id=2)
-            backend._open_sockets.clear()
-            backend._exit_code = 0
+            sidecar._handle_call_done(SidecarCallDone(reply={"value": "first value"}), log, req_id=2)
+            sidecar._open_sockets.clear()
+            sidecar._exit_code = 0
 
         with patch.object(PythonSidecar, "_service_subprocess", side_effect=answer_the_running_call):
-            backend.stop()
+            sidecar.stop()
 
         sent = [
             msgspec.msgpack.decode(frame.args[0][4:])[1]
-            for frame in cast("MagicMock", backend.stdin).sendall.call_args_list
+            for frame in cast("MagicMock", sidecar.stdin).sendall.call_args_list
         ]
-        assert [body["type"] for body in sent] == ["XComBackendCall", "SidecarExit"]
+        assert [body["type"] for body in sent] == ["LoadXCom", "SidecarExit"]
         assert sent[0]["key"] == "first"
         assert on_result.call_args_list == [
-            call(XComBackendResult(error="The Python sidecar was stopped")),
-            call(XComBackendResult(value="first value")),
+            call(SidecarCallFailed(error="The Python sidecar was stopped")),
+            call(XComValue(value="first value")),
         ]
 
-    def test_a_dead_process_is_reaped_without_servicing_the_shared_selector(self, backend):
+    def test_a_dead_process_is_reaped_without_servicing_the_shared_selector(self, sidecar):
         """The selector belongs to the task, so servicing it would dispatch the task's own requests."""
-        backend._exit_code = 0
+        sidecar._exit_code = 0
 
         with patch.object(PythonSidecar, "_service_subprocess") as service:
-            backend.stop()
+            sidecar.stop()
 
         service.assert_not_called()
 
-    def test_a_live_process_is_serviced_until_its_sockets_close(self, backend):
-        backend._open_sockets[backend.stdin] = "requests"
+    def test_a_live_process_is_serviced_until_its_sockets_close(self, sidecar):
+        sidecar._open_sockets[sidecar.stdin] = "requests"
         logs = MagicMock(spec=socket.socket)
-        backend._open_sockets[logs] = "logs"
-        backend._exit_code = 0
+        sidecar._open_sockets[logs] = "logs"
+        sidecar._exit_code = 0
 
         def close_one_socket(**_):
-            backend._open_sockets.pop(next(iter(backend._open_sockets)))
+            sidecar._open_sockets.pop(next(iter(sidecar._open_sockets)))
 
         with patch.object(PythonSidecar, "_service_subprocess", side_effect=close_one_socket) as service:
-            backend.stop()
+            sidecar.stop()
 
         assert service.call_count == 2
 
-    def test_a_call_that_cannot_be_sent_fails_rather_than_waits(self, live_backend, on_result):
+    def test_a_call_that_cannot_be_sent_fails_rather_than_waits(self, live_sidecar, on_result):
         """The process can die between its stdin closing and that close being handled."""
-        backend = live_backend
-        cast("MagicMock", backend.stdin).sendall.side_effect = BrokenPipeError("Broken pipe")
-        backend._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
+        sidecar = live_sidecar
+        cast("MagicMock", sidecar.stdin).sendall.side_effect = BrokenPipeError("Broken pipe")
+        sidecar._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
 
-        backend.send_call(XComBackendCall(hook="load", key="first", value={}), on_result)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
 
         on_result.assert_called_once_with(
-            XComBackendResult(error="The Python sidecar exited before it was sent a call")
+            SidecarCallFailed(error="The Python sidecar exited before it was sent a call")
         )
 
-    def test_a_call_no_handler_takes_is_refused(self, live_backend, on_result):
-        backend = live_backend
-        backend._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
+    def test_a_call_no_handler_takes_is_refused(self, live_sidecar, on_result):
+        sidecar = live_sidecar
+        sidecar._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
 
-        with pytest.raises(ValueError, match="No Python sidecar handler takes _OtherCall"):
-            backend.send_call(_OtherCall(), on_result)
+        with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
+            sidecar.send_call(_OtherCall(), on_result)
 
-        assert cast("MagicMock", backend.stdin).sendall.call_count == 0
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 0
         on_result.assert_not_called()
+
+    def test_a_failed_call_passes_its_failure_to_the_caller(self, live_sidecar, on_result):
+        sidecar = live_sidecar
+        log = structlog.get_logger(logger_name="task")
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+
+        sidecar._handle_call_failed(SidecarCallFailed(error="ImportError: no module"), log, req_id=2)
+
+        on_result.assert_called_once_with(SidecarCallFailed(error="ImportError: no module"))
+        assert sidecar._call_request_id == 2

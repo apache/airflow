@@ -47,7 +47,14 @@ from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
-from airflow.sdk.coordinators._sidecar import PythonSidecar, answer_call
+from airflow.sdk.coordinators._sidecar import (
+    PythonSidecar,
+    SidecarCallError,
+    _build_call_handlers,
+    answer_call,
+    read_reply,
+)
+from airflow.sdk.coordinators._sidecar_comms import SidecarCallDone
 from airflow.sdk.coordinators._subprocess import (
     SubprocessCoordinator,
     _accept_connections,
@@ -60,11 +67,7 @@ from airflow.sdk.coordinators._subprocess import (
     _start_server,
     log,
 )
-from airflow.sdk.coordinators._xcom_backend import (
-    XComBackendCall,
-    XComBackendError,
-    XComBackendHandler,
-)
+from airflow.sdk.coordinators._xcom_backend import LoadXCom, PurgeXCom, XComBackendCall
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
@@ -1472,6 +1475,12 @@ class _LegacyXCom(BaseXCom):
         return f"legacy:{value}"
 
 
+def _answer_in_test_process(xcom: type[BaseXCom], call: Any) -> Any:
+    """Run ``call`` with ``xcom``, and return what the Python sidecar would pass to the call's ``finish``."""
+    outcome = answer_call(_build_call_handlers(xcom)[type(call)], call)
+    return read_reply(call, outcome) if isinstance(outcome, SidecarCallDone) else outcome
+
+
 @attrs.define
 class _InProcessXComBackend:
     """Runs XCom backend calls in the test process, the way the Python sidecar runs them."""
@@ -1482,7 +1491,7 @@ class _InProcessXComBackend:
 
     def send_call(self, call, finish):
         self.calls.append(call)
-        finish(answer_call(XComBackendHandler(self.xcom), call))
+        finish(_answer_in_test_process(self.xcom, call))
 
     def stop(self):
         pass
@@ -1502,7 +1511,7 @@ class _DeferredXComBackend:
     def answer_next(self) -> None:
         """Answer the oldest call that is still waiting."""
         call, finish = self.calls.pop(0)
-        finish(answer_call(XComBackendHandler(self.xcom), call))
+        finish(_answer_in_test_process(self.xcom, call))
 
     def stop(self):
         pass
@@ -1797,7 +1806,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert _sent_body(proc)["root"] == expected
-        assert proc._sidecar.calls == [XComBackendCall(hook="load", key="summary", value=item)]
+        assert proc._sidecar.calls == [LoadXCom(key="summary", row=item)]
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -2068,7 +2077,7 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert api_request in api.requests
         assert {
-            "event": "The runtime exited before its XCom request was answered",
+            "event": "The runtime exited before its request was answered",
             "request_id": 1,
             "level": "warning",
             "logger": "task",
@@ -2080,7 +2089,7 @@ class TestPopenActivitySubprocessXComBackend:
     def test_starts_one_sidecar_for_the_task(self, mock_start, make_proc):
         proc = make_proc(_RefXCom, _FakeApi())
         proc._sidecar = None
-        backend_call = XComBackendCall(hook="load", key="summary", value=1)
+        backend_call = LoadXCom(key="summary", row=1)
 
         proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=1)
         proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=2)
@@ -2100,9 +2109,7 @@ class TestPopenActivitySubprocessXComBackend:
         dead = proc._sidecar = MagicMock(spec=PythonSidecar)
         dead.can_run_a_call = False
 
-        proc._call_sidecar(
-            XComBackendCall(hook="load", key="summary", value=1), lambda result: (result, {}), req_id=1
-        )
+        proc._call_sidecar(LoadXCom(key="summary", row=1), lambda result: (result, {}), req_id=1)
 
         dead.stop.assert_called_once_with()
         assert mock_start.call_count == 1
@@ -2115,8 +2122,8 @@ class TestPopenActivitySubprocessXComBackend:
         backend = proc._sidecar = MagicMock(spec=PythonSidecar)
         backend.can_run_a_call = True
 
-        with pytest.raises(XComBackendError, match="did not answer in time"):
-            proc._run_sidecar_call(XComBackendCall(hook="purge", key="summary", value=1))
+        with pytest.raises(SidecarCallError, match="did not answer in time"):
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         backend.stop.assert_called_once_with()
         assert proc._sidecar is None
@@ -2136,7 +2143,7 @@ class TestPopenActivitySubprocessXComBackend:
         with patch.object(
             _PopenActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service
         ):
-            proc._run_sidecar_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         assert waits == [MIN_HEARTBEAT_INTERVAL, MIN_HEARTBEAT_INTERVAL]
         assert mock_heartbeat.call_count == 2

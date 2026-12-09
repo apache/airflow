@@ -379,7 +379,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # The coordinator-side backend and the Python sidecar that runs it, the base XCom class it
             # calls, the object storage backend, and the mode's own compose override and tests. The
             # language SDKs themselves are the business of their own e2e modes.
-            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar\.py$",
+            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar(_comms)?\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/_xcom_backend\.py$",
             r"^task-sdk/src/airflow/sdk/bases/xcom\.py$",
             r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
