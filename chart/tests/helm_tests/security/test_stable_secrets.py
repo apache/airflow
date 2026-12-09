@@ -61,10 +61,10 @@ class TestStableSecrets:
 
         for rbac in (service_account, role, role_binding):
             assert rbac["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == (
-                "before-hook-creation,hook-succeeded"
+                "before-hook-creation,hook-succeeded,hook-failed"
             )
             assert rbac["metadata"]["annotations"]["argocd.argoproj.io/hook-delete-policy"] == (
-                "BeforeHookCreation,HookSucceeded"
+                "BeforeHookCreation,HookSucceeded,HookFailed"
             )
 
         job = by_kind["Job"]
