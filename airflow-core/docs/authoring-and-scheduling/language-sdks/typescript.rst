@@ -603,7 +603,7 @@ Two functions give it what it needs while it runs:
    * - ``getContext()``
      - The task's context (a ``TaskContext``): ``dagId``, ``taskId`` (including any task group prefix),
        ``runId``, ``tryNumber``, ``mapIndex`` (``-1`` for an unmapped task), ``dagRun``, and ``signal``,
-       an ``AbortSignal`` that fires when Airflow stops the task.
+       an ``AbortSignal`` that fires when Airflow stops the task or its ``executionTimeout`` passes.
        ``dagRun`` (a ``DagRun``) holds the Dag run's ``dagId``, ``runId``, ``logicalDate``, ``dataIntervalStart`` and
        ``dataIntervalEnd`` (each a ``Date``, ``null`` when the run has none), ``runAfter`` (a ``Date``, set even when the
        run has no logical date), ``runType`` (such as ``"scheduled"`` or ``"manual"``), and ``conf``
@@ -621,6 +621,14 @@ A value the handler returns becomes the task's ``return_value`` XCom, as with Py
 downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
 stores a null XCom. An uncaught exception or a rejected promise fails the task, and retries it if the task has
 retries.
+
+When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
+handler then has until Airflow sends SIGTERM,
+:ref:`[core] killed_task_cleanup_time <config:core__killed_task_cleanup_time>` after the timeout, to finish. When it
+finishes, or at the SIGTERM, the task fails with the timeout, even if the handler returned a value, and retries if it
+has retries. The process then exits, so any work still running stops with it. A handler that never yields to the
+event loop, such as one stuck in a synchronous loop, cannot see the signal or the SIGTERM; Airflow kills its process
+``[core] killed_task_cleanup_time`` after the SIGTERM.
 
 The ``TaskClient``
 ~~~~~~~~~~~~~~~~~~
