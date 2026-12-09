@@ -146,6 +146,8 @@ def check_expansions_over_loop_tasks(dag: Any) -> None:
     def refuse_fanning_out_from_outside(loop: LoopTaskGroup) -> None:
         # A task outside the loop that reads one of its tasks depends on the loop's gate instead (see
         # get_edge_source), so only the gate's downstream tasks can fan out over a task of this loop.
+        # That holds because loops do not nest (LoopTaskGroup refuses it): a task in a nested loop
+        # would read an outer-loop task directly, not through the outer gate.
         for task in dag.get_task(loop.gate_task_id).downstream_list:
             consumers = [(task.task_id, task.iter_expansion_sources())]
             consumers.extend(

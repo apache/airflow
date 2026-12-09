@@ -807,6 +807,41 @@ def _expand_in_another_loop(dag):
 
 
 @pytest.mark.parametrize(
+    "fan_out",
+    [
+        pytest.param(lambda consume, produced: consume.expand(value=produced), id="mapped-task"),
+        pytest.param(lambda consume, produced: consume.iterate(value=produced), id="iterated-task"),
+    ],
+)
+def test_a_task_cannot_fan_out_over_an_outer_loop_task_from_a_nested_loop(fan_out):
+    """
+    Nested loops are refused, so no task can fan out over a loop task from a loop inside that loop.
+
+    The loop check relies on it: it only looks at the tasks downstream of each loop's gate (see
+    check_expansions_over_loop_tasks). Once nested loops are allowed, a task in the inner loop reads
+    an outer-loop task without going through the outer gate, and the check must look there too.
+    """
+    with DAG("expand_outer_loop_output", schedule=None):
+
+        @task_group
+        def outer():
+            @task
+            def produce():
+                return [1, 2]
+
+            produced = produce()
+
+            @task_group
+            def inner():
+                fan_out(_consume, produced)
+
+            create_loop(inner, max_iterations=2)
+
+        with pytest.raises(NotImplementedError, match="Nested loops are not supported"):
+            create_loop(outer, max_iterations=2)
+
+
+@pytest.mark.parametrize(
     ("build_consumer", "consumer_id"),
     [
         pytest.param(_expand_task_outside, "_consume", id="mapped-task"),
