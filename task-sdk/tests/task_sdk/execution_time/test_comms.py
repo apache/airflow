@@ -881,11 +881,11 @@ class TestCommsDecoder:
         assert result.value == "v"
 
 
-class _TemplateStr(str):
+class TemplateStr(str):
     pass
 
 
-class _MaskedStr(str):
+class MaskedStr(str):
     def __str__(self):
         return "***"
 
@@ -893,8 +893,8 @@ class _MaskedStr(str):
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        pytest.param(_TemplateStr("{{ var.value.x }}"), "{{ var.value.x }}", id="str-subclass"),
-        pytest.param(_MaskedStr("abc"), "abc", id="overridden-str-keeps-the-value"),
+        pytest.param(TemplateStr("{{ var.value.x }}"), "{{ var.value.x }}", id="str-subclass"),
+        pytest.param(MaskedStr("abc"), "abc", id="overridden-str-keeps-the-value"),
     ],
 )
 def test_str_subclass_is_encoded_as_its_string_value(value, expected):
