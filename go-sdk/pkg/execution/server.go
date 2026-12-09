@@ -160,7 +160,7 @@ func Serve(b bundle.Bundle, commAddr, logsAddr string) error {
 		result := RunTask(ctx, b, msg, comm, logger)
 		// Bound the terminal write so a wedged socket cannot hang shutdown.
 		_ = commConn.SetWriteDeadline(time.Now().Add(terminalSendTimeout))
-		if err := comm.SendRequest(frame.ID, result); err != nil {
+		if err := comm.SendFinal(frame.ID, result); err != nil {
 			return fmt.Errorf("sending task result: %w", err)
 		}
 		logger.Debug("Task execution complete")
@@ -171,7 +171,7 @@ func Serve(b bundle.Bundle, commAddr, logsAddr string) error {
 		result := parseDags(serializer, msg, logger)
 		// Bound the write so a wedged socket cannot hang shutdown.
 		_ = commConn.SetWriteDeadline(time.Now().Add(terminalSendTimeout))
-		if err := comm.SendRequest(frame.ID, result); err != nil {
+		if err := comm.SendFinal(frame.ID, result); err != nil {
 			return fmt.Errorf("sending Dag parsing result: %w", err)
 		}
 

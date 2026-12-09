@@ -2860,13 +2860,14 @@ export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 export type TriggerResponse = {
     id: number;
     classpath: string;
-    /**
-     * @deprecated
-     */
-    kwargs: string;
     created_date: string;
     queue: string | null;
     triggerer_id: number | null;
+    /**
+     * Return empty trigger kwargs, kept for backwards compatibility.
+     * @deprecated
+     */
+    readonly kwargs: string;
 };
 
 /**
@@ -3167,6 +3168,7 @@ export type CalendarDeadlineResponse = {
 export type CalendarTimeRangeCollectionResponse = {
     total_entries: number;
     dag_runs: Array<CalendarTimeRangeResponse>;
+    planned_runs_capped: boolean;
 };
 
 /**
@@ -3192,6 +3194,7 @@ export type ConfigResponse = {
     enable_swagger_ui: boolean;
     require_confirmation_dag_change: boolean;
     default_wrap: boolean;
+    default_match_anywhere: boolean;
     test_connection: string;
     dashboard_alert: Array<UIAlert>;
     show_external_log_redirect: boolean;
