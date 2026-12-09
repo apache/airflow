@@ -38,6 +38,8 @@ jobs:
     runs-on: ["ubuntu-slim"]
     # A workflow of the same name on any branch fires this one too, so the run is matched on its
     # file as well. The allowlist is the union of those of the three workflows: keep it in sync.
+    # The RunsOn app re-runs jobs stopped by Spot interruptions; such an attempt is held to the
+    # person who dispatched the run, as a re-run keeps its commit, ref and inputs.
     if: >
       github.repository == 'apache/airflow' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -66,7 +68,10 @@ jobs:
         "utkarsharma2",
         "vincbeck",
         "vatsrahul1001"
-        ]'), github.event.workflow_run.triggering_actor.login)
+        ]'), contains(fromJSON('["runs-on-airflow-2[bot]", "runsonairflow[bot]"]'),
+          github.event.workflow_run.triggering_actor.login)
+        && github.event.workflow_run.actor.login
+        || github.event.workflow_run.triggering_actor.login)
     permissions:
       contents: read
       actions: read
@@ -364,8 +369,11 @@ jobs:
           }
           if [[ "$(get_sha providers.json)" != "${PROVIDERS_SHA}" ]] ||
              { [[ -n "${PROVIDERS_SHA}" ]] && [[ "$(get_sha modules.json)" != "${MODULES_SHA}" ]]; }; then
-            echo "::error::The registry in ${S3_BUCKET} changed after the build read it, so publishing" \
-              "would drop that change. Re-run the build."
+            # The build reads the public site, which can serve a copy up to max-age (5 minutes) old:
+            # the CloudFront invalidation of a publish does not reach the cache in front of it.
+            echo "::error::The registry in ${S3_BUCKET} differs from what the build read, so publishing" \
+              "would drop a change. Another publish changed it, possibly within the 5 minutes the public" \
+              "site caches it. Wait 5 minutes after the last registry publish, then dispatch the build again."
             exit 1
           fi
       - name: "Sync registry to S3"
