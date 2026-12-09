@@ -1599,6 +1599,11 @@ job then:
    (`project-ci=false`: `external`, `pilot`, `label_fork_ci`) as the `pull-requests` input, unless a
    scheduled run has not started yet (see below).
 
+When listing the pull requests of the push or the monitor's runs fails, the job warns and leaves the
+push to the scheduled runs, as it does for a pull request it cannot decide. A failed dispatch fails
+the run instead: the push then lost its targeted run, and the failed runs in the list of runs count
+those pushes.
+
 The targeted run runs `breeze ci fork-ci-reconcile --pull-request <n>` for each and reuses
 everything a scheduled run does for a pull request: discovery labels a newly gated one, using the
 gate configuration of its base branch, and classification, the tampering and gate checks,

@@ -110,11 +110,16 @@ jobs:
           set -euo pipefail
           [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head sha"; exit 1; }
           [[ "${CI_RUN_ID}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected run id"; exit 1; }
+          # What this job cannot read it leaves to the scheduled runs with a warning. A failed dispatch
+          # fails the run instead: the push then lost its targeted run, which the list of runs shows.
           # -f with GET encodes the branch into the query string.
-          pulls="$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f per_page=100 \
+          if ! pulls="$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f per_page=100 \
             -f head="${HEAD_REPOSITORY%%/*}:${HEAD_BRANCH}" \
             --jq ".[] | select(.head.sha == \"${HEAD_SHA}\")
-              | [.number, .user.login, .author_association, .created_at, .base.ref] | @tsv")"
+              | [.number, .user.login, .author_association, .created_at, .base.ref] | @tsv")"; then
+            echo "::warning::Could not list the pull requests of the push"
+            exit 0
+          fi
           gated=()
           # A pull request whose gate cannot be decided here is left to the scheduled runs, and the
           # others of the push still get their targeted run.
@@ -164,9 +169,12 @@ jobs:
           (( ${#gated[@]} )) || exit 0
           # A scheduled run that has not started reconciles them anyway, and a dispatched run would
           # cancel it in the concurrency group.
-          waiting="$(gh api -X GET "repos/${REPO}/actions/workflows/fork-ci-monitor.yml/runs" \
+          if ! waiting="$(gh api -X GET "repos/${REPO}/actions/workflows/fork-ci-monitor.yml/runs" \
             -f event=schedule -f per_page=10 --jq '[.workflow_runs[] | select(.status == "requested"
-              or .status == "queued" or .status == "waiting" or .status == "pending")] | length')"
+              or .status == "queued" or .status == "waiting" or .status == "pending")] | length')"; then
+            echo "::warning::Could not list the monitor's scheduled runs; ${gated[*]} left to them"
+            exit 0
+          fi
           if (( waiting )); then
             echo "A scheduled run that has not started reconciles ${gated[*]}" >> "${GITHUB_STEP_SUMMARY}"
             exit 0

@@ -7007,6 +7007,9 @@ def test_draft_state_job_runs_for_draft_changes_and_for_every_scheduled_run(even
 
 
 PUSH_SHA = "a" * 40
+PUSH_PULL_REQUESTS = f"repos/{REPO}/pulls?head=someone:my-change&per_page=100&state=open"
+MONITOR_RUNS = f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs"
+MONITOR_DISPATCHES = f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/dispatches"
 GATE_ON = textwrap.dedent(
     """\
     enabled = true
@@ -7062,11 +7065,11 @@ def _dispatch_for_push(tmp_path, pulls, gate_files, monitor_runs=(), gate_script
             "CI_RUN_ID": "77",
         },
         responses={
-            f"repos/{REPO}/pulls?head=someone:my-change&per_page=100&state=open": list(pulls),
+            PUSH_PULL_REQUESTS: list(pulls),
             **{f"repos/{REPO}/pulls/{pull['number']}": {"labels": []} for pull in pulls},
             **{f"graphql {base}": files for base, files in gate_files.items()},
             **{
-                f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs?event={event}&per_page=10": {
+                f"{MONITOR_RUNS}?event={event}&per_page=10": {
                     "workflow_runs": [run for run in monitor_runs if run["event"] == event]
                 }
                 for event in ("schedule", "workflow_dispatch", "workflow_run")
@@ -7076,9 +7079,7 @@ def _dispatch_for_push(tmp_path, pulls, gate_files, monitor_runs=(), gate_script
         files={GATE_SCRIPT_PATH: script},
     )
     dispatches = [
-        fields
-        for method, endpoint, fields in calls
-        if (method, endpoint) == ("POST", f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/dispatches")
+        fields for method, endpoint, fields in calls if (method, endpoint) == ("POST", MONITOR_DISPATCHES)
     ]
     assert len(dispatches) <= 1
     assert all(fields["ref"] == "main" for fields in dispatches)
@@ -7240,6 +7241,26 @@ def test_dispatch_job_leaves_the_push_to_a_scheduled_run_that_has_not_started(tm
 
     assert process.returncode == 0, process.stderr
     assert started == dispatched
+
+
+@pytest.mark.parametrize(
+    ("failing", "returncode", "dispatched"),
+    [
+        pytest.param(PUSH_PULL_REQUESTS, 0, None, id="listing-the-pull-requests"),
+        pytest.param(f"{MONITOR_RUNS}?event=schedule&per_page=10", 0, None, id="listing-the-scheduled-runs"),
+        pytest.param(f"POST {MONITOR_DISPATCHES}", 1, "1", id="dispatching"),
+    ],
+)
+def test_dispatch_job_leaves_a_push_it_cannot_read_to_the_scheduled_runs_but_fails_a_failed_dispatch(
+    tmp_path, failing, returncode, dispatched
+):
+    process, started = _dispatch_for_push(
+        tmp_path, [_push_pull_request(1)], {"main": _gate_files(GATE_ON)}, responses={failing: None}
+    )
+
+    assert process.returncode == returncode
+    assert started == dispatched
+    assert ("::warning::Could not list" in process.stdout) is (returncode == 0)
 
 
 def test_dispatch_job_is_not_held_by_dispatch_job_runs_waiting_for_a_runner(tmp_path):
