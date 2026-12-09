@@ -146,14 +146,17 @@ describe("nested route prefetch", () => {
   });
 
   it.each([
-    "/dags/example",
-    "/dags/example/runs/run_1",
-    "/dags/example/runs/run_1/tasks/task_1/details",
-    "/dags/example/runs/run_1/tasks/task_1/mapped/0/details",
-  ])("prefetches only the page queries for %s", async (pathname) => {
+    ["/dags/example", false],
+    ["/dags/example/runs/run_1", true],
+    ["/dags/example/runs/run_1/tasks/task_1/details", true],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped/0/details", true],
+    ["/dags/example/tasks/task_1", false],
+    ["/dags/example/tasks/group/group_1", false],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped", false],
+    ["/dags/example/runs/run_1/tasks/group/group_1", false],
+  ])("prefetches shared Dag data and the page queries for %s", async (pathname, hasRunLoader) => {
     const matches = matchRoutes(routerConfig as Array<RouteObject>, pathname) ?? [];
     const request = new Request(`http://localhost${pathname}`);
-    const isDagPage = pathname === "/dags/example";
 
     expect(matches.length).toBeGreaterThan(1);
     await Promise.all(
@@ -173,8 +176,8 @@ describe("nested route prefetch", () => {
     await vi.waitFor(() => {
       expect(DagService.getDag).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
       expect(DagService.getDagDetails).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
-      expect(DagService.getLatestRunInfo).toHaveBeenCalledTimes(isDagPage ? 1 : 0);
-      expect(DagRunService.getDagRun).toHaveBeenCalledTimes(isDagPage ? 0 : 1);
+      expect(DagService.getLatestRunInfo).toHaveBeenCalledTimes(1);
+      expect(DagRunService.getDagRun).toHaveBeenCalledTimes(hasRunLoader ? 1 : 0);
     });
   });
 

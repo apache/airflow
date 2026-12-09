@@ -75,9 +75,6 @@ export const createRunLoader =
   ({ params }: LoaderFunctionArgs) => {
     const { dagId = "", runId = "" } = params;
 
-    void prefetchUseDagServiceGetDag(queryClient, { dagId });
-    // The breadcrumb's query, which every run and task page renders.
-    void prefetchUseDagServiceGetDagDetails(queryClient, { dagId });
     void prefetchUseDagRunServiceGetDagRun(queryClient, { dagId, dagRunId: runId });
 
     return null;

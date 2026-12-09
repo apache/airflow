@@ -336,8 +336,6 @@ export const routerConfig = [
               pluginRoute,
             ],
             lazy: loadDag,
-            loader: createDagLoader(client),
-            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [
@@ -410,7 +408,9 @@ export const routerConfig = [
           },
         ],
         lazy: loadDagDetailsRoute,
+        loader: createDagLoader(client),
         path: "dags/:dagId",
+        shouldRevalidate: shouldRevalidateRoutePrefetch,
       },
       {
         element: <ErrorPage />,
