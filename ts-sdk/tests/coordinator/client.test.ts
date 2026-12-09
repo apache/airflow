@@ -41,7 +41,16 @@ const FAKE_CTX: TaskContext = {
   runId: "r",
   tryNumber: 1,
   mapIndex: -1,
-  conf: {},
+  dagRun: {
+    dagId: "d",
+    runId: "r",
+    logicalDate: null,
+    dataIntervalStart: null,
+    dataIntervalEnd: null,
+    runAfter: new Date("2026-01-01T00:00:00Z"),
+    runType: "manual",
+    conf: {},
+  },
   signal: new AbortController().signal,
 };
 
