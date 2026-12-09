@@ -3562,7 +3562,7 @@ def _reconcile_targeted(
     search_error=None,
 ):
     """
-    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE` and ``same_head_others``.
+    A targeted run for ``nodes``, while every search lists them, `PROJECT_CI_NODE` and ``same_head_others``.
 
     :param pull_requests: the numbers the run is for; those of ``nodes`` by default.
     :param same_head_others: other pull requests, which the search for a head commit lists too.
@@ -3576,7 +3576,7 @@ def _reconcile_targeted(
         if "search(" in query:
             if search_error is not None:
                 raise search_error
-            return _search_result(PROJECT_CI_NODE, *same_head_others)
+            return _search_result(PROJECT_CI_NODE, *nodes, *same_head_others)
         if "pullRequest(number:" in query:
             numbers = re.findall(r"(pr\d+): pullRequest\(number: (\d+)\)", query)
             return {"repository": {alias: {**by_number[int(n)], "state": "OPEN"} for alias, n in numbers}}
