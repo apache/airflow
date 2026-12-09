@@ -47,9 +47,7 @@ class TestStableSecrets:
 
         role = by_kind["Role"]
         assert role["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-2"
-        assert role["rules"] == [
-            {"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "create"]}
-        ]
+        assert role["rules"] == [{"apiGroups": [""], "resources": ["secrets"], "verbs": ["get", "create"]}]
 
         role_binding = by_kind["RoleBinding"]
         assert role_binding["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "-1"
@@ -61,8 +59,17 @@ class TestStableSecrets:
             }
         ]
 
+        for rbac in (service_account, role, role_binding):
+            assert rbac["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == (
+                "before-hook-creation,hook-succeeded"
+            )
+            assert rbac["metadata"]["annotations"]["argocd.argoproj.io/hook-delete-policy"] == (
+                "BeforeHookCreation,HookSucceeded"
+            )
+
         job = by_kind["Job"]
         assert job["metadata"]["annotations"]["helm.sh/hook"] == "pre-install,pre-upgrade"
+        assert job["metadata"]["annotations"]["helm.sh/hook-delete-policy"] == "before-hook-creation"
         assert job["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "PreSync"
         assert job["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"] == "0"
         assert job["spec"]["template"]["spec"]["serviceAccountName"] == "release-name-stable-secrets"
@@ -90,8 +97,7 @@ class TestStableSecrets:
             show_only=[STABLE_SECRETS_TEMPLATE],
         )[-1]
         env = {
-            item["name"]: item["value"]
-            for item in job["spec"]["template"]["spec"]["containers"][0]["env"]
+            item["name"]: item["value"] for item in job["spec"]["template"]["spec"]["containers"][0]["env"]
         }
 
         assert env == {
