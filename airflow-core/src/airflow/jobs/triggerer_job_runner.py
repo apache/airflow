@@ -1080,7 +1080,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Each call reads at most 4 KiB of logs. Keep draining so the runner can write to its log socket.
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass.
+        # Each call reads at most 4 KiB per output socket. Keep draining so the runner can keep writing.
         deadline = time.monotonic() + 1
         while (remaining := deadline - time.monotonic()) > 0:
             self._service_subprocess(remaining)

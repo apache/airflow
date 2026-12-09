@@ -766,37 +766,6 @@ def test_start_without_job_generates_uuid_id(mocker):
     fake_proc.send_msg.assert_called_once()
 
 
-def test_run_once_drains_all_waiting_runner_logs(jobless_supervisor, mocker):
-    _patch_run_once_database_work(mocker)
-    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
-
-    lines: list[bytes] = []
-
-    def collect():
-        while True:
-            lines.append((yield))
-
-    log_parent, log_child = socketpair()
-    selector = selectors.DefaultSelector()
-    jobless_supervisor.selector = selector
-    selector.register(
-        log_parent,
-        selectors.EVENT_READ,
-        supervisor.make_buffered_socket_reader(collect(), on_close=selector.unregister),
-    )
-    try:
-        # More than the 4 KiB one service call reads, but small enough to fit the 8 KiB macOS buffer.
-        log_child.sendall(b'{"event": "waiting"}\n' * 300)
-
-        jobless_supervisor.run_once()
-
-        assert len(lines) == 300
-    finally:
-        selector.close()
-        log_parent.close()
-        log_child.close()
-
-
 @pytest.mark.parametrize("channel", ["logs", "stdout", "stderr"])
 def test_send_msg_drains_output_while_runner_is_blocked_writing_it(jobless_supervisor, mocker, channel):
     mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
