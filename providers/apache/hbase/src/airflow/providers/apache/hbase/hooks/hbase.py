@@ -29,7 +29,7 @@ from airflow.providers.apache.hbase.hooks.hbase_strategy import (
     PooledThrift2Strategy,
     Thrift2Strategy,
 )
-from airflow.providers.apache.hbase.thrift2_pool import get_or_create_thrift2_pool
+from airflow.providers.apache.hbase.thrift2_pool import _pool_lock, _thrift2_pools, get_or_create_thrift2_pool
 from airflow.providers.common.compat.sdk import BaseHook
 
 
@@ -266,6 +266,8 @@ class HBaseThriftHook(BaseHook):
         if self._strategy:
             if isinstance(self._strategy, PooledThrift2Strategy):
                 self._strategy.pool.close_all()
+                with _pool_lock:
+                    _thrift2_pools.pop(self.hbase_conn_id, None)
             elif hasattr(self._strategy, "client") and self._strategy.client:
                 self._strategy.client.close()
             self._strategy = None

@@ -180,6 +180,7 @@ class Thrift2ConnectionPool:
             try:
                 client = self._pool.get_nowait()
                 client.close()
+                self._semaphore.release()
             except queue.Empty:
                 break
 

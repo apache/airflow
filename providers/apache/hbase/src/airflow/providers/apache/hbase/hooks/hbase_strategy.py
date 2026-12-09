@@ -60,6 +60,15 @@ class HBaseStrategy(ABC):
             return {}
         return {col: data["value"] for col, data in result["columns"].items()}
 
+    @staticmethod
+    def _parse_row(row: Any) -> tuple[str, dict[str, Any]] | None:
+        """Parse a row in either tuple or dict format into (row_key, data)."""
+        if isinstance(row, tuple) and len(row) == 2:
+            return row[0], row[1]
+        if isinstance(row, dict) and "row_key" in row:
+            return row["row_key"], {k: v for k, v in row.items() if k != "row_key"}
+        return None
+
     @abstractmethod
     def table_exists(self, table_name: str) -> bool:
         """Check if table exists."""
@@ -228,20 +237,17 @@ class Thrift2Strategy(HBaseStrategy):
 
             try:
                 puts = []
+                skipped = 0
                 for row in chunk:
-                    # Handle both dict and tuple formats
-                    if isinstance(row, tuple) and len(row) == 2:
-                        # Format: (row_key, {col: val, ...})
-                        row_key, row_data = row
-                        puts.append((row_key, row_data))
-                    elif isinstance(row, dict) and "row_key" in row:
-                        # Format: {"row_key": "key", "col": "val", ...}
-                        row_key = row.get("row_key")
-                        row_data = {k: v for k, v in row.items() if k != "row_key"}
-                        puts.append((row_key, row_data))
-                    else:
+                    parsed = self._parse_row(row)
+                    if parsed is None:
                         self.log.warning("Unknown row format: %s, %s", type(row), row)
+                        skipped += 1
+                    else:
+                        puts.append(parsed)
 
+                if skipped:
+                    self.log.warning("Skipped %d rows with unknown format", skipped)
                 if puts:
                     self.client.put_multiple(table_name, puts)
                 else:
@@ -416,16 +422,15 @@ class PooledThrift2Strategy(HBaseStrategy):
                     puts = []
                     skipped = 0
                     for row in chunk:
-                        if "row_key" in row:
-                            row_key = row.get("row_key")
-                            row_data = {k: v for k, v in row.items() if k != "row_key"}
-                            puts.append((row_key, row_data))
-                        else:
+                        parsed = self._parse_row(row)
+                        if parsed is None:
+                            self.log.warning("Unknown row format: %s, %s", type(row), row)
                             skipped += 1
+                        else:
+                            puts.append(parsed)
 
                     if skipped:
-                        self.log.warning("Skipped %d rows missing 'row_key' field", skipped)
-
+                        self.log.warning("Skipped %d rows with unknown format", skipped)
                     if puts:
                         client.put_multiple(table_name, puts)
 
