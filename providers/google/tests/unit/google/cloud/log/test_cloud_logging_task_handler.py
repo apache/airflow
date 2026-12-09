@@ -22,7 +22,7 @@ import re
 import warnings
 from contextlib import nullcontext
 from pathlib import Path
-from types import SimpleNamespace
+from types import GeneratorType, SimpleNamespace
 from unittest import mock
 from unittest.mock import PropertyMock
 from urllib.parse import parse_qs, urlsplit
@@ -212,6 +212,11 @@ class TestCloudLoggingRemoteLogIO:
         assert self.io.read("executor_callbacks/dag/run/cb", None) == ([], None)
         mock_client.assert_not_called()
 
+    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    def test_stream_returns_no_logs_when_ti_is_none(self, mock_client):
+        assert self.io.stream("executor_callbacks/dag/run/cb", None) == ([], [])
+        mock_client.assert_not_called()
+
     @mock.patch(
         "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
     )
@@ -293,6 +298,63 @@ class TestCloudLoggingRemoteLogIO:
 
         assert len(messages) == 1
         assert logs == []
+
+    @mock.patch(
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
+    )
+    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    def test_stream_logs(self, mock_client, mock_get_creds_and_project_id):
+        mock_client.return_value.list_log_entries.return_value.pages = iter(
+            [_create_list_log_entries_response_mock(["MSG1", "MSG2"], None)]
+        )
+        mock_get_creds_and_project_id.return_value = ("creds", "project_id")
+
+        ti = mock.create_autospec(TaskInstance, instance=True)
+        ti.id = "abc"
+        ti.task_id = "test_task"
+        ti.dag_id = "test_dag"
+        ti.run_id = "run1"
+        ti.map_index = 2
+        ti.try_number = 1
+        if AIRFLOW_V_3_0_PLUS:
+            ti.logical_date = timezone.datetime(2016, 1, 1)
+        else:
+            ti.execution_date = timezone.datetime(2016, 1, 1)
+
+        sources, streams = self.io.stream("dag_id=test_dag/run_id=run1/task_id=test_task/attempt=1.log", ti)
+
+        assert len(sources) == 1
+        assert "Cloud Logging" in sources[0]
+        assert len(streams) == 1
+        assert isinstance(streams[0], GeneratorType)
+        assert list(streams[0]) == ["MSG1", "MSG2"]
+
+    @mock.patch(
+        "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
+    )
+    @mock.patch("airflow.providers.google.cloud.log.cloud_logging_task_handler.LoggingServiceV2Client")
+    def test_stream_logs_empty(self, mock_client, mock_get_creds_and_project_id):
+        mock_client.return_value.list_log_entries.return_value.pages = iter(
+            [_create_list_log_entries_response_mock([], None)]
+        )
+        mock_get_creds_and_project_id.return_value = ("creds", "project_id")
+
+        ti = mock.create_autospec(TaskInstance, instance=True)
+        ti.id = "abc"
+        ti.task_id = "test_task"
+        ti.dag_id = "test_dag"
+        ti.run_id = "run1"
+        ti.map_index = -1
+        ti.try_number = 1
+        if AIRFLOW_V_3_0_PLUS:
+            ti.logical_date = timezone.datetime(2016, 1, 1)
+        else:
+            ti.execution_date = timezone.datetime(2016, 1, 1)
+
+        sources, streams = self.io.stream("test/path", ti)
+
+        assert len(sources) == 1
+        assert streams == []
 
     @mock.patch(
         "airflow.providers.google.cloud.log.cloud_logging_task_handler.get_credentials_and_project_id"
@@ -742,7 +804,7 @@ class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
         return self.transport.send.call_args.args[1], self.transport.send.call_args.kwargs["labels"]
 
     def _store(self, *pages: list[LogEntry]):
-        """Make Cloud Logging answer with these pages, newest entries first, as ``read`` asks for them."""
+        """Make Cloud Logging answer with these pages, newest entries first, as ``stream`` asks for them."""
         self.pages = iter(
             ListLogEntriesResponse(entries=entries, next_page_token="more" if i < len(pages) - 1 else "")
             for i, entries in enumerate(pages)
@@ -896,18 +958,83 @@ class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
         # The trailing slash keeps trigger 5's directory from matching trigger 50's.
         assert request.filter.splitlines()[2:] == [r'labels.log_path=~"^triggers/trigger_id=5/"']
 
-    def test_read_stops_at_the_newest_tail_lines(self):
+    def test_a_watchers_directory_is_streamed_as_one_stream_per_file(self):
+        jobless = "triggers/trigger_id=5/triggerer_job_id=0b6a51e4-6c8e-4a0d-9a43-4b4e8f3c2d11/trigger.log"
+        self._store(
+            [
+                _stored_entry({"event": "c", "trigger_id": 5}, jobless),
+                _stored_entry({"event": "b", "trigger_id": 5}),
+                _stored_entry({"event": "a", "trigger_id": 5}, jobless),
+            ]
+        )
+
+        sources, streams = self.io.stream("triggers/trigger_id=5/", None)
+
+        assert sources == [
+            f"Reading remote log from Cloud Logging for {jobless}",
+            f"Reading remote log from Cloud Logging for {WATCHER_LOG}",
+        ]
+        assert all(isinstance(stream, GeneratorType) for stream in streams)
+        assert [[json.loads(line)["event"] for line in stream] for stream in streams] == [
+            ["a", "c"],
+            ["b"],
+        ]
+
+    def test_stream_stops_at_the_newest_tail_lines(self):
         self._store(
             [_stored_entry({"event": "4", "trigger_id": 5}), _stored_entry({"event": "3", "trigger_id": 5})],
             [_stored_entry({"event": "2", "trigger_id": 5}), _stored_entry({"event": "1", "trigger_id": 5})],
             [_stored_entry({"event": "0", "trigger_id": 5})],
         )
 
-        _, logs = self.io.read(WATCHER_LOG, None, tail_lines=3)
+        _, streams = self.io.stream(WATCHER_LOG, None, tail_lines=3)
 
-        assert [json.loads(line)["event"] for line in logs[0].splitlines()] == ["2", "3", "4"]
+        assert len(streams) == 1
+        assert isinstance(streams[0], GeneratorType)
+        assert [json.loads(line)["event"] for line in streams[0]] == ["2", "3", "4"]
         assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 3
         # The page after the one holding the third line is not asked for.
+        assert next(self.pages).entries[0].json_payload["event"] == "0"
+
+    def test_stream_reads_multiple_pages_past_page_size(self):
+        pages = [
+            [_stored_entry({"event": str(i), "trigger_id": 5}) for i in range(start, start - 1000, -1)]
+            for start in (4000, 3000, 2000, 1000)
+        ]
+        self._store(*pages)
+
+        _, streams = self.io.stream(WATCHER_LOG, None, tail_lines=2500)
+
+        assert len(streams) == 1
+        assert isinstance(streams[0], GeneratorType)
+        events = [json.loads(line)["event"] for line in streams[0]]
+        assert events == [str(i) for i in range(1501, 4001)]
+        assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 1000
+        # The page after the one holding the 2,500th line is not asked for.
+        assert next(self.pages).entries[0].json_payload["event"] == "1000"
+
+    @pytest.mark.parametrize(
+        "tail_lines",
+        [
+            pytest.param(0, id="zero"),
+            pytest.param(-1, id="negative"),
+        ],
+    )
+    def test_stream_with_non_positive_tail_lines_reads_nothing(self, tail_lines):
+        assert self.io.stream(WATCHER_LOG, None, tail_lines=tail_lines) == ([], [])
+        self.client.list_log_entries.assert_not_called()
+
+    def test_stream_without_tail_lines_reads_one_page(self):
+        newest = [_stored_entry({"event": str(i), "trigger_id": 5}) for i in range(1000, 0, -1)]
+        self._store(newest, [_stored_entry({"event": "0", "trigger_id": 5})])
+
+        _, streams = self.io.stream(WATCHER_LOG, None)
+
+        assert len(streams) == 1
+        assert isinstance(streams[0], GeneratorType)
+        events = [json.loads(line)["event"] for line in streams[0]]
+        assert events == [str(i) for i in range(1, 1001)]
+        assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 1000
         assert next(self.pages).entries[0].json_payload["event"] == "0"
 
     def test_read_without_tail_lines_reads_one_page(self):
@@ -921,10 +1048,11 @@ class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
         assert self.client.list_log_entries.call_args.kwargs["request"].page_size == 1000
         assert next(self.pages).entries[0].json_payload["event"] == "0"
 
-    def test_a_watcher_without_stored_lines_reads_nothing(self):
+    @pytest.mark.parametrize("method_name", ["stream", "read"])
+    def test_a_watcher_without_stored_lines_reads_nothing(self, method_name):
         self._store([])
 
-        assert self.io.read(WATCHER_LOG, None) == ([], [])
+        assert getattr(self.io, method_name)(WATCHER_LOG, None) == ([], [])
 
     @pytest.mark.parametrize(
         "relative_path",
@@ -938,6 +1066,7 @@ class TestCloudLoggingRemoteLogIOAssetWatcherLogs:
     )
     def test_read_without_a_task_instance_finds_nothing_but_a_watchers_lines(self, relative_path):
         assert self.io.read(relative_path, None) == ([], None)
+        assert self.io.stream(relative_path, None) == ([], [])
         self.client.list_log_entries.assert_not_called()
 
 

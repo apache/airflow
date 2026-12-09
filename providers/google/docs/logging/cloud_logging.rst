@@ -101,6 +101,11 @@ each triggerer that ran while the trigger existed, newest first, until it has en
 triggerers), and one more for each further 1,000 lines it asks of a triggerer. These requests count against the
 project's Cloud Logging read quota.
 
+Airflow installations sharing a Cloud Logging project, monitored resource, and log name all number their
+triggers and triggerer jobs from 1, so they share the same watcher ``log_path`` values. Give each
+installation its own log name in ``remote_base_log_folder`` (or monitored resource) to keep their asset
+watcher logs separate.
+
 
 .. _log-link-stackdriver:
 

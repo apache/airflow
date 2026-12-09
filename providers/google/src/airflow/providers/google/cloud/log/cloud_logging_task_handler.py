@@ -69,7 +69,7 @@ if TYPE_CHECKING:
 
     from airflow.models import TaskInstance
     from airflow.sdk.types import RuntimeTaskInstanceProtocol as RuntimeTI
-    from airflow.utils.log.file_task_handler import LogResponse
+    from airflow.utils.log.file_task_handler import LogResponse, StreamingLogResponse
 
 DEFAULT_LOGGER_NAME = "airflow"
 _GLOBAL_RESOURCE = Resource(type="global", labels={})
@@ -254,7 +254,7 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             labels[LABEL_LOG_PATH] = str(log_path)
             message: str | dict[str, Any] = str(msg.get("event", ""))
             if _TRIGGER_LOG_FILE_RE.fullmatch(labels[LABEL_LOG_PATH]):
-                # ``read`` returns an asset watcher's lines as they are in its file, so the whole line is sent.
+                # ``stream`` returns an asset watcher's lines as they are in its file, so the whole line is sent.
                 message = _get_json_payload(event) or message
             _transport.send(record, message, resource=self.resource, labels=labels)
             return event
@@ -281,28 +281,45 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             if parent.exists():
                 shutil.rmtree(parent, ignore_errors=True)
 
-    def read(self, relative_path: str, ti: RuntimeTI | None, tail_lines: int | None = None) -> LogResponse:
+    def read(self, relative_path: str, ti: RuntimeTI | None) -> LogResponse:
+        """Read a task instance's logs by its labels, or an asset watcher's newest lines by their log path."""
+        if ti is None and _get_trigger_id(relative_path) is None:
+            return [], None
+        sources, streams = self.stream(relative_path, ti)
+        return sources, ["\n".join(stream) for stream in streams]
+
+    def stream(
+        self, relative_path: str, ti: RuntimeTI | None, *, tail_lines: int | None = None
+    ) -> StreamingLogResponse:
         """
-        Read a task instance's logs by its labels, or an asset watcher's newest lines by their log path.
+        Stream a task instance's logs by its labels, or an asset watcher's newest lines by their log path.
 
         :param tail_lines: How many of an asset watcher's newest lines to read; one page (1,000) if not given.
         """
         if ti is None:
             # Without a task instance, only an asset watcher's lines are found, by the file they were written to.
             if (trigger_id := _get_trigger_id(relative_path)) is None:
-                return [], None
-            return self._read_trigger_log(relative_path, trigger_id, tail_lines or _MAX_PAGE_SIZE)
+                return [], []
+            limit = _MAX_PAGE_SIZE if tail_lines is None else tail_lines
+            if limit <= 0:
+                return [], []
+            return self._stream_trigger_log(relative_path, trigger_id, limit)
         ti_labels = _task_instance_to_labels(ti)
         # The writer's path went through ``pathlib``, which drops empty and ``.`` segments.
         log_filter = self.prepare_log_filter(ti_labels, log_path=PurePosixPath(relative_path).as_posix())
-        messages, end_of_log, _ = self.read_logs(log_filter, next_page_token=None, all_pages=True)
-        return [f"Reading remote log from Cloud Logging for {relative_path}"], [messages] if messages else []
+        messages, _, _ = self.read_logs(log_filter, next_page_token=None, all_pages=True)
+        sources = [f"Reading remote log from Cloud Logging for {relative_path}"]
+        if not messages:
+            return sources, []
+        return sources, [(line for line in messages.split("\n"))]
 
-    def _read_trigger_log(self, relative_path: str, trigger_id: int, tail_lines: int) -> LogResponse:
+    def _stream_trigger_log(
+        self, relative_path: str, trigger_id: int, tail_lines: int
+    ) -> StreamingLogResponse:
         """
-        Read an asset watcher's newest ``tail_lines`` lines, from one file or from every file under a directory.
+        Stream an asset watcher's newest ``tail_lines`` lines, from one file or from every file under a directory.
 
-        Each file's lines are returned as one log, oldest first, and each line as the watcher wrote it to its file,
+        Each file's lines are yielded as one stream, oldest first, and each line as the watcher wrote it to its file,
         so that core sees a line it also reads from a triggerer's disk as the same line.
         """
         if relative_path.endswith("/"):
@@ -328,7 +345,7 @@ class CloudLoggingRemoteLogIO(LoggingMixin):
             if read >= tail_lines:
                 break
         sources = [f"Reading remote log from Cloud Logging for {path}" for path in lines_by_path]
-        return sources, ["\n".join(reversed(lines)) for lines in lines_by_path.values()]
+        return sources, [(line for line in reversed(lines)) for lines in lines_by_path.values()]
 
     def prepare_log_filter(self, ti_labels: dict[str, str], log_path: str | None = None) -> str:
         def escape_label_key(key: str) -> str:
