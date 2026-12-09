@@ -16,7 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { describe, expect, it } from "vitest";
+import i18next from "i18next";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
@@ -482,5 +483,35 @@ describe("open loop group header", () => {
     const plain = buildNode({ ...buildLoopGroup(10), is_loop: false });
 
     expect(getNodeHeaderWidth(buildLoopGroup(10), font)).toBeGreaterThan(getNodeHeaderWidth(plain, font));
+  });
+});
+
+const getGateWidth = (label: string) => {
+  vi.spyOn(i18next, "t").mockReturnValue(label);
+  const root = generateElkGraph({
+    direction: "RIGHT",
+    edges: [],
+    font: "bold 18px sans-serif",
+    nodes: [
+      buildNode({
+        asset_condition_type: "or-gate",
+        id: "dag:d-or-gate-0",
+        label: "g",
+        type: "asset-condition",
+      }),
+    ],
+    openGroupIds: [],
+  });
+
+  return root.children?.[0]?.width ?? 0;
+};
+
+describe("generateElkGraph — asset-condition gates", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("sizes the gate to its translated All/Any label", () => {
+    expect(getGateWidth("Οποιοδήποτε")).toBeGreaterThan(getGateWidth("Any"));
   });
 });

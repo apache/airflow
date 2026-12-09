@@ -81,7 +81,7 @@ const CustomEdge = ({ data, source, target }: Props) => {
           key={section.id}
           stroke={edgeStrokeColor}
           strokeDasharray={rest.isSetupTeardown ? "10,5" : undefined}
-          strokeWidth={isSelected ? 3 : 1}
+          strokeWidth={isSelected ? 3 : rest.isUsed ? 2.5 : 1}
           x={(point: ElkPoint) => point.x}
           y={(point: ElkPoint) => point.y}
         />
