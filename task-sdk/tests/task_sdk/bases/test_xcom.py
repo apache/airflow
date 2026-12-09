@@ -30,6 +30,7 @@ import pytest
 from airflow.sdk import BaseOperator
 from airflow.sdk.bases.xcom import (
     BaseXCom,
+    IndexRanges,
     XComCoordinate,
     XComIterable,
     _current_trigger_ti,
@@ -454,13 +455,13 @@ class TestXComIterable:
         assert iterable.run_id == "run"
         assert iterable.map_index == 2
         assert iterable.length == 5
-        assert iterable.skipped == []
+        assert list(iterable.skipped) == []
         assert len(iterable) == 5
 
     def test_skipped_indices_round_trip(self):
         iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=4, skipped=[3, 1])
         restored = XComIterable.deserialize(iterable.serialize(), version=1)
-        assert restored.skipped == [1, 3]
+        assert list(restored.skipped) == [1, 3]
         assert len(restored) == 2
 
     @pytest.mark.asyncio
@@ -659,8 +660,89 @@ class TestXComIterable:
 
         restored = XComIterable.deserialize(iterable.serialize(), version=1)
 
-        assert restored.returned_none == [0, 3]
+        assert list(restored.returned_none) == [0, 3]
         assert len(restored) == 4
+
+    def test_indices_that_follow_each_other_are_stored_as_one_range(self):
+        """100,000 iterations that return nothing store one pair, not 100,000 numbers."""
+        iterable = XComIterable(
+            task_id="task",
+            dag_id="dag",
+            run_id="run",
+            length=100_002,
+            skipped=[0, 100_001],
+            returned_none=range(1, 100_001),
+        )
+
+        data = iterable.serialize()
+
+        assert data["returned_none"] == [[1, 100_001]]
+        assert data["skipped"] == [[0, 1], [100_001, 100_002]]
+        restored = XComIterable.deserialize(data, version=1)
+        assert restored.returned_none == iterable.returned_none
+        assert len(restored) == 100_000
+
+
+class TestIndexRanges:
+    def test_indices_in_any_order_and_with_repeats_make_sorted_disjoint_ranges(self):
+        ranges = IndexRanges.of([7, 3, 4, 3, 0, 5, 9])
+
+        assert ranges.serialize() == [[0, 1], [3, 6], [7, 8], [9, 10]]
+        assert list(ranges) == [0, 3, 4, 5, 7, 9]
+        assert len(ranges) == 6
+
+    @pytest.mark.parametrize(
+        ("index", "expected"),
+        [
+            (-1, False),
+            (0, True),
+            (1, False),
+            (2, False),
+            (3, True),
+            (5, True),
+            (6, False),
+            (9, True),
+            (10, False),
+        ],
+    )
+    def test_membership_at_every_boundary(self, index, expected):
+        assert (index in IndexRanges.of([0, 3, 4, 5, 9])) is expected
+
+    def test_nothing_is_held_by_empty_ranges(self):
+        ranges = IndexRanges.of([])
+
+        assert ranges.serialize() == []
+        assert len(ranges) == 0
+        assert 0 not in ranges
+
+    def test_ranges_round_trip_through_their_pairs(self):
+        ranges = IndexRanges.of([1, 2, 5])
+
+        restored = IndexRanges.from_pairs(ranges.serialize())
+
+        assert restored == ranges
+        assert hash(restored) == hash(ranges)
+
+    def test_ranges_are_taken_as_they_are(self):
+        ranges = IndexRanges.of([1])
+
+        assert IndexRanges.of(ranges) is ranges
+
+    @pytest.mark.parametrize(
+        ("left_out", "positions"),
+        [
+            ([], [0, 1, 2, 3]),
+            ([0], [1, 2, 3, 4]),
+            ([1, 2], [0, 3, 4, 5]),
+            ([1, 3], [0, 2, 4, 5]),
+            ([0, 1, 3, 4], [2, 5, 6, 7]),
+        ],
+    )
+    def test_index_of_steps_over_every_index_left_out(self, left_out, positions):
+        """Two ranges with one index between them are the case a single pass over them can get wrong."""
+        ranges = IndexRanges.of(left_out)
+
+        assert [ranges.index_of(position) for position in range(4)] == positions
 
 
 class LegacyXCom(BaseXCom):

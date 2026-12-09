@@ -2028,7 +2028,7 @@ class TestIterableOperator:
         assert isinstance(result, XComIterable)
         assert len(result) == 0
         # An empty result, whatever the length of the input: not every index listed as skipped.
-        assert (result.length, result.skipped) == (0, [])
+        assert (result.length, list(result.skipped)) == (0, [])
 
     def test_execute_skip_next_to_a_failure_raises_only_the_failure(self):
         """A skipped indexed task is not a failure, so the group holds what failed and nothing else."""
@@ -2098,8 +2098,8 @@ class TestIterableOperator:
                 result = iterable_op.execute(context=context)
                 store = context["task_state_store"]
 
-                assert result.skipped == [2]
-                assert result.returned_none == [1]
+                assert list(result.skipped) == [2]
+                assert list(result.returned_none) == [1]
                 assert len(result) == 3
                 assert list(result) == [1, None, 4]
                 assert store.checkpoint(1)["status"] == "success"
@@ -2123,7 +2123,7 @@ class TestIterableOperator:
 
                 result = iterable_op.execute(context=context)
 
-                assert result.returned_none == [0]
+                assert list(result.returned_none) == [0]
                 assert list(result) == [None, (2, None, None)]
 
     def test_the_result_names_the_attempt_that_pushed_its_items(self):
@@ -2167,7 +2167,7 @@ class TestIterableOperator:
             with mock_context(task=iterable_op) as context:
                 result = iterable_op.execute(context=context)
 
-                assert result.skipped == [1]
+                assert list(result.skipped) == [1]
                 assert len(result) == 2
                 assert [value[0] for value in result] == [1, 3]
 
@@ -2626,7 +2626,7 @@ class TestIterableOperator:
                 store.aset = aset_failing_the_skip
                 result = iterable_op.execute(context=context)
 
-        assert result.skipped == [0]
+        assert list(result.skipped) == [0]
         assert store.checkpoint(0)["status"] == "skipped"
         assert store.checkpoint(1)["status"] == "success"
 
@@ -5886,7 +5886,7 @@ def test_a_result_pushed_by_the_success_callback_is_read_and_not_taken_for_none(
         with mock_context(task=iterable_op) as context:
             result = iterable_op.execute(context=context)
 
-            assert result.returned_none == []
+            assert list(result.returned_none) == []
             assert list(result) == ["pushed by the callback"]
 
 

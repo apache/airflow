@@ -22,7 +22,7 @@ import bisect
 import collections
 import contextvars
 import hashlib
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -822,6 +822,90 @@ class BaseXCom:
         cls.purge(xcom_result)
 
 
+class IndexRanges:
+    """
+    A set of input indices, held as sorted, disjoint ``[start, stop)`` ranges.
+
+    An iterated task's result names the indices it skipped and those that returned ``None``. Listed
+    one by one they grow with the input, and a run of 100,000 iterations that return nothing would
+    store 100,000 numbers in the result every reader loads. Indices that follow each other share one
+    range, so the usual cases (none of them, all of them, a few gaps) cost a pair or two.
+
+    Immutable: build it from the indices with :meth:`of`, or from what :meth:`serialize` stored with
+    :meth:`from_pairs`.
+    """
+
+    __slots__ = ("_count", "_starts", "_stops")
+
+    def __init__(self, starts: Sequence[int] = (), stops: Sequence[int] = ()) -> None:
+        self._starts = list(starts)
+        self._stops = list(stops)
+        self._count = sum(stop - start for start, stop in zip(self._starts, self._stops, strict=True))
+
+    @classmethod
+    def of(cls, indices: Iterable[int] | IndexRanges) -> IndexRanges:
+        """Return the ranges that hold ``indices``, in any order and with repeats; ranges as they are."""
+        if isinstance(indices, IndexRanges):
+            return indices
+        starts: list[int] = []
+        stops: list[int] = []
+        for index in sorted(set(indices)):
+            if stops and stops[-1] == index:
+                stops[-1] = index + 1
+            else:
+                starts.append(index)
+                stops.append(index + 1)
+        return cls(starts, stops)
+
+    @classmethod
+    def from_pairs(cls, pairs: Iterable[Sequence[int]]) -> IndexRanges:
+        """Restore the ranges from the ``[start, stop]`` pairs :meth:`serialize` returned."""
+        starts: list[int] = []
+        stops: list[int] = []
+        for start, stop in pairs:
+            starts.append(start)
+            stops.append(stop)
+        return cls(starts, stops)
+
+    def serialize(self) -> list[list[int]]:
+        return [[start, stop] for start, stop in zip(self._starts, self._stops, strict=True)]
+
+    def __contains__(self, index: int) -> bool:
+        position = bisect.bisect_right(self._starts, index) - 1
+        return position >= 0 and index < self._stops[position]
+
+    def __len__(self) -> int:
+        return self._count
+
+    def __iter__(self) -> Iterator[int]:
+        for start, stop in zip(self._starts, self._stops, strict=True):
+            yield from range(start, stop)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IndexRanges):
+            return NotImplemented
+        return (self._starts, self._stops) == (other._starts, other._stops)
+
+    def __hash__(self) -> int:
+        return hash((tuple(self._starts), tuple(self._stops)))
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}.from_pairs({self.serialize()!r})"
+
+    def index_of(self, position: int) -> int:
+        """
+        Return the input index at ``position`` among the indices these ranges leave out.
+
+        Each range that starts at or before the index found so far moves it past its end.
+        """
+        index = position
+        for start, stop in zip(self._starts, self._stops, strict=True):
+            if start > index:
+                break
+            index += stop - start
+        return index
+
+
 class XComIterable(Sequence):
     """
     An iterable that lazily fetches XCom values one by one instead of loading all at once.
@@ -833,9 +917,9 @@ class XComIterable(Sequence):
 
     Indexing follows the usual sequence rules, negative indices included: ``result[-1]`` is the last
     value. Iterations that were skipped pushed nothing and are left out, as the XComs of skipped
-    mapped task instances are: ``length`` counts every input item, ``skipped`` lists the indices
+    mapped task instances are: ``length`` counts every input item, ``skipped`` holds the indices
     that were skipped, and positions in the sequence run over the others only. An iteration that
-    returned ``None`` pushed nothing either but keeps its position: ``returned_none`` lists those
+    returned ``None`` pushed nothing either but keeps its position: ``returned_none`` holds those
     indices, and reading one gives ``None`` without a fetch, where ``.expand()`` would not count
     such a mapped task instance at all. Any other position whose value is not found raises
     :class:`~airflow.sdk.exceptions.XComNotFound`: its iteration succeeded and pushed a value, so a
@@ -854,6 +938,9 @@ class XComIterable(Sequence):
     another attempt, which pushes other items under the same keys: the handle with its try number
     tells them apart without reading an item, which the input fingerprint of a task taking this
     iterable as a partial kwarg relies on. None for an iterable that does not record it.
+
+    ``skipped`` and ``returned_none`` are taken as indices and kept as :class:`IndexRanges`, so the
+    stored handle stays small however many iterations skipped or returned ``None``.
     """
 
     #: Version of the serialized form, stored with it. Raised when a field changes what the stored
@@ -872,6 +959,8 @@ class XComIterable(Sequence):
         "region_index",
         "try_number",
     )
+    #: The fields stored as the ``[start, stop]`` pairs of :class:`IndexRanges`.
+    _RANGE_FIELDS: ClassVar[tuple[str, ...]] = ("skipped", "returned_none")
 
     def __init__(
         self,
@@ -880,10 +969,10 @@ class XComIterable(Sequence):
         run_id: str,
         map_index: int | None = None,
         length: int | None = None,
-        skipped: Sequence[int] = (),
+        skipped: Iterable[int] | IndexRanges = (),
         region_id: UUID | str | None = None,
         region_index: int | None = None,
-        returned_none: Sequence[int] = (),
+        returned_none: Iterable[int] | IndexRanges = (),
         try_number: int | None = None,
     ):
         self.task_id = task_id
@@ -891,8 +980,8 @@ class XComIterable(Sequence):
         self.run_id = run_id
         self.map_index = map_index
         self.length = length or 0
-        self.skipped: list[int] = sorted(skipped)
-        self.returned_none: list[int] = sorted(returned_none)
+        self.skipped = IndexRanges.of(skipped)
+        self.returned_none = IndexRanges.of(returned_none)
         # A serialized iterable carries the region id as a string.
         self.region_id = UUID(str(region_id)) if region_id is not None else None
         self.region_index = region_index
@@ -901,12 +990,7 @@ class XComIterable(Sequence):
     def _index_of(self, position: int) -> int:
         """Map ``position`` in the sequence to its input index, stepping over the skipped indices."""
         # range() maps a negative position from the end and raises IndexError past either end.
-        index = range(len(self))[position]
-        for skipped_index in self.skipped:
-            if skipped_index > index:
-                break
-            index += 1
-        return index
+        return self.skipped.index_of(range(len(self))[position])
 
     def is_produced_by(self, ti: Any) -> bool:
         """
@@ -953,7 +1037,7 @@ class XComIterable(Sequence):
             return [self[i] for i in range(start, stop, step)]
 
         index = self._index_of(key)
-        if self.returned_none and self._returned_none(index):
+        if index in self.returned_none:
             return None
         query = self._item_query(index)
         if (value := XCom.get_one(**query)) is None:
@@ -971,17 +1055,12 @@ class XComIterable(Sequence):
         from airflow.sdk.execution_time.xcom import XCom
 
         input_index = self._index_of(index)
-        if self.returned_none and self._returned_none(input_index):
+        if input_index in self.returned_none:
             return None
         query = self._item_query(input_index)
         if (value := await XCom.aget_one(**query)) is None:
             raise self._not_found(query)
         return value
-
-    def _returned_none(self, index: int) -> bool:
-        """Whether the iteration of input ``index`` returned ``None``, and so pushed nothing."""
-        position = bisect.bisect_left(self.returned_none, index)
-        return position < len(self.returned_none) and self.returned_none[position] == index
 
     def _not_found(self, query: dict[str, Any]) -> XComNotFound:
         """
@@ -1022,8 +1101,8 @@ class XComIterable(Sequence):
             "run_id": self.run_id,
             "map_index": self.map_index,
             "length": self.length,
-            "skipped": self.skipped,
-            "returned_none": self.returned_none,
+            "skipped": self.skipped.serialize(),
+            "returned_none": self.returned_none.serialize(),
         }
         if self.region_id is not None:
             data["region_id"] = str(self.region_id)
@@ -1046,7 +1125,11 @@ class XComIterable(Sequence):
                 f"serialized version of {cls.__qualname__} is newer than this worker's "
                 f"({version} > {cls.__version__}): upgrade the worker that reads the result"
             )
-        return cls(**{name: data[name] for name in cls._SERIALIZED_FIELDS if name in data})
+        fields = {name: data[name] for name in cls._SERIALIZED_FIELDS if name in data}
+        for name in cls._RANGE_FIELDS:
+            if name in fields:
+                fields[name] = IndexRanges.from_pairs(fields[name])
+        return cls(**fields)
 
 
 class _AsyncXComIterator:
