@@ -902,18 +902,18 @@ class TestGoogleDataprepHookCreatingCalls:
     }
 
     def setup_method(self):
-        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection") as conn:
+        with mock.patch(f"{BASEHOOK_PATCH_PATH}.get_connection", autospec=True) as conn:
             conn.return_value.extra_dejson = EXTRA
             self.hook = GoogleDataprepHook(dataprep_conn_id="dataprep_default")
 
     @pytest.mark.parametrize(("method", "kwargs"), list(CREATING_CALLS.items()))
-    @patch("airflow.providers.google.cloud.hooks.dataprep.requests.post")
+    @patch("airflow.providers.google.cloud.hooks.dataprep.requests.post", autospec=True)
     def test_accepted_but_unreadable_body_does_not_send_the_request_again(self, mock_post, method, kwargs):
         accepted = mock.MagicMock(spec=requests.Response)
         accepted.json.side_effect = JSONDecodeError("Expecting value", "", 0)
         mock_post.return_value = accepted
         creating_call = getattr(self.hook, method)
-        creating_call.retry.sleep = mock.Mock()
+        creating_call.retry.sleep = mock.Mock(spec=lambda sleep_time: None)
 
         with pytest.raises(JSONDecodeError, match="Expecting value"):
             creating_call(**kwargs)
@@ -922,11 +922,12 @@ class TestGoogleDataprepHookCreatingCalls:
 
     @patch(
         "airflow.providers.google.cloud.hooks.dataprep.requests.post",
+        autospec=True,
         side_effect=[ConnectionError(), mock.MagicMock(spec=requests.Response)],
     )
     def test_connection_error_is_still_retried(self, mock_post):
         """A ConnectionError can also follow an accepted POST, so it stays retryable."""
-        self.hook.create_flow.retry.sleep = mock.Mock()
+        self.hook.create_flow.retry.sleep = mock.Mock(spec=lambda sleep_time: None)
 
         self.hook.create_flow(body_request=DATA)
 
