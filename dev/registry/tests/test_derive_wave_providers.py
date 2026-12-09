@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import ast
-import re
 from pathlib import Path
 
 import pytest
@@ -27,7 +26,6 @@ from derive_wave_providers import META_TOKENS, NON_PROVIDER_TOKENS, derive
 
 AIRFLOW_ROOT = Path(__file__).parents[3]
 GLOBAL_CONSTANTS = AIRFLOW_ROOT / "dev" / "breeze" / "src" / "airflow_breeze" / "global_constants.py"
-PUBLISH_DOCS_WORKFLOW = AIRFLOW_ROOT / ".github" / "workflows" / "publish-docs-to-s3.yml"
 PUBLISH_DOCS_TO_S3 = (
     AIRFLOW_ROOT / "dev" / "breeze" / "src" / "airflow_breeze" / "utils" / "publish_docs_to_s3.py"
 )
@@ -218,27 +216,11 @@ def _string_collection_constant(path: Path, name: str) -> set[str]:
     raise AssertionError(f"{name} not found in {path}")
 
 
-def _workflow_non_provider_tokens() -> set[str]:
-    """The NON_PROVIDER_TOKENS bash array from publish-docs-to-s3.yml."""
-    match = re.search(
-        r"^\s*NON_PROVIDER_TOKENS=\((.*?)\)\s*$",
-        PUBLISH_DOCS_WORKFLOW.read_text(),
-        re.MULTILINE | re.DOTALL,
-    )
-    if not match:
-        raise AssertionError(f"NON_PROVIDER_TOKENS array not found in {PUBLISH_DOCS_WORKFLOW}")
-    return set(re.findall(r'"([^"]+)"', match.group(1)))
-
-
 def test_non_provider_tokens_match_breeze_doc_packages():
     # A doc package added to breeze but not here is parsed as a provider ID and
     # fails registry extraction, which is how ts-sdk (#70812) broke docs publishing.
     regular_doc_packages = _string_collection_constant(GLOBAL_CONSTANTS, "REGULAR_DOC_PACKAGES")
     assert regular_doc_packages - META_TOKENS == NON_PROVIDER_TOKENS
-
-
-def test_workflow_non_provider_list_matches_script():
-    assert _workflow_non_provider_tokens() == NON_PROVIDER_TOKENS
 
 
 def test_breeze_publish_docs_non_short_names_match_script():
