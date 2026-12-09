@@ -74,6 +74,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     MAX_JOB_STATUS_BUDGET_INTERVAL,
     MAX_PROJECT_CI_PASSED_PER_RUN,
     MONITOR_INTERVAL,
+    NOT_STARTED_RUN_STATUSES,
     RATE_LIMITED_NOTE,
     RATE_LIMITED_RUNS_BEFORE_ALERT,
     STALE_BEHIND_REASON,
@@ -6681,7 +6682,8 @@ def test_monitor_interval_is_the_monitor_workflow_cadence():
 MONITOR_WORKFLOW = AIRFLOW_ROOT_PATH / ".github/workflows/fork-ci-monitor.yml"
 GATE_WORKFLOW = AIRFLOW_ROOT_PATH / ".github/workflows/ci-amd.yml"
 GATE_SCRIPT_PATH = "dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py"
-# Answers `gh api` from the JSON file FAKE_GH_RESPONSES, by endpoint, and records each call.
+# Answers `gh api` from the JSON file FAKE_GH_RESPONSES, by endpoint and the query fields of a GET,
+# and records each call.
 FAKE_GH = r"""
 import json, os, subprocess, sys
 
@@ -6700,11 +6702,16 @@ while args:
         endpoint = flag
 with open(os.environ["FAKE_GH_CALLS"], "a") as calls:
     calls.write(json.dumps([method, endpoint, fields]) + "\n")
+responses = json.load(open(os.environ["FAKE_GH_RESPONSES"]))
 if endpoint == "graphql":
     endpoint = "graphql " + (fields.get("config", "").partition(":")[0] or fields.get("id", ""))
 elif method in ("POST", "DELETE"):
-    sys.exit(0)
-response = json.load(open(os.environ["FAKE_GH_RESPONSES"]))[endpoint]
+    sys.exit("gh: Server Error (HTTP 502)" if responses.get(f"{method} {endpoint}", {}) is None else 0)
+elif fields:
+    endpoint += "?" + "&".join(f"{name}={value}" for name, value in sorted(fields.items()))
+if endpoint not in responses:
+    sys.exit(f"fake gh: no response for {endpoint}")
+response = responses[endpoint]
 if response is None:
     sys.exit("gh: Server Error (HTTP 502)")
 output = json.dumps(response)
@@ -6720,8 +6727,11 @@ def _run_workflow_step(tmp_path, job, step_name, env, responses, files=None, wor
     Run a step of a workflow with bash, against a fake ``gh`` answering from ``responses``.
 
     :param env: the values of the step's ``${{ }}`` environment variables.
-    :param responses: per endpoint, what ``gh api`` returns; None fails the call. A GraphQL request is
-        ``graphql <base branch>`` for the gate files and ``graphql <node id>`` for a mutation.
+    :param responses: per endpoint, what ``gh api`` returns; None fails the call. A GET with query
+        fields is ``<endpoint>?<name>=<value>&...``, sorted by name. A GraphQL request is
+        ``graphql <base branch>`` for the gate files and ``graphql <node id>`` for a mutation. A
+        ``POST <endpoint>`` or ``DELETE <endpoint>`` entry of None fails that write, which succeeds
+        otherwise.
     :param files: files to create in the working directory, by path.
     :return: the finished process, and the ``gh`` calls as ``[method, endpoint, fields]``.
     """
@@ -7034,6 +7044,7 @@ def _dispatch_for_push(tmp_path, pulls, gate_files, monitor_runs=(), gate_script
 
     :param gate_files: per base branch, what the gate files query returns; None fails the query.
     :param gate_script: the gate script main has; ``fork_ci_gate.py`` by default.
+    :param monitor_runs: the monitor's runs, each listed for a query of its event.
     :param responses: answers of ``gh api`` that replace the default ones, by endpoint.
     :return: the finished step, and the pull requests it started a targeted run for, or None.
     """
@@ -7051,21 +7062,27 @@ def _dispatch_for_push(tmp_path, pulls, gate_files, monitor_runs=(), gate_script
             "CI_RUN_ID": "77",
         },
         responses={
-            f"repos/{REPO}/pulls": list(pulls),
+            f"repos/{REPO}/pulls?head=someone:my-change&per_page=100&state=open": list(pulls),
             **{f"repos/{REPO}/pulls/{pull['number']}": {"labels": []} for pull in pulls},
             **{f"graphql {base}": files for base, files in gate_files.items()},
-            f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs": {"workflow_runs": list(monitor_runs)},
+            **{
+                f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/runs?event={event}&per_page=10": {
+                    "workflow_runs": [run for run in monitor_runs if run["event"] == event]
+                }
+                for event in ("schedule", "workflow_dispatch", "workflow_run")
+            },
             **(responses or {}),
         },
         files={GATE_SCRIPT_PATH: script},
     )
     dispatches = [
-        fields["inputs[pull-requests]"]
+        fields
         for method, endpoint, fields in calls
-        if method == "POST" and endpoint.endswith("/fork-ci-monitor.yml/dispatches")
+        if (method, endpoint) == ("POST", f"repos/{REPO}/actions/workflows/fork-ci-monitor.yml/dispatches")
     ]
     assert len(dispatches) <= 1
-    return process, dispatches[0] if dispatches else None
+    assert all(fields["ref"] == "main" for fields in dispatches)
+    return process, dispatches[0]["inputs[pull-requests]"] if dispatches else None
 
 
 def test_dispatch_job_starts_a_targeted_run_for_the_gated_pull_requests_of_the_push(tmp_path):
@@ -7208,9 +7225,8 @@ def test_dispatch_job_reads_the_decision_from_the_outputs_the_gate_job_sets(tmp_
 @pytest.mark.parametrize(
     ("status", "dispatched"),
     [
-        pytest.param("pending", None, id="waiting-in-the-group"),
-        pytest.param("queued", None, id="queued"),
-        pytest.param("in_progress", "1", id="in-progress"),
+        *(pytest.param(status, None, id=status) for status in sorted(NOT_STARTED_RUN_STATUSES)),
+        pytest.param("in_progress", "1", id="in_progress"),
         pytest.param("completed", "1", id="completed"),
     ],
 )
@@ -7224,6 +7240,39 @@ def test_dispatch_job_leaves_the_push_to_a_scheduled_run_that_has_not_started(tm
 
     assert process.returncode == 0, process.stderr
     assert started == dispatched
+
+
+def test_dispatch_job_is_not_held_by_dispatch_job_runs_waiting_for_a_runner(tmp_path):
+    process, started = _dispatch_for_push(
+        tmp_path,
+        [_push_pull_request(1)],
+        {"main": _gate_files(GATE_ON)},
+        monitor_runs=[{"id": 5, "status": "queued", "event": "workflow_run"}],
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert started == "1"
+
+
+@pytest.mark.parametrize(
+    "pulls",
+    [
+        pytest.param([], id="no-open-pull-request"),
+        pytest.param([_push_pull_request(1, head_sha="b" * 40)], id="head-moved-on"),
+    ],
+)
+def test_dispatch_job_does_nothing_for_a_push_without_an_open_pull_request_at_its_commit(tmp_path, pulls):
+    process, started = _dispatch_for_push(tmp_path, pulls, {})
+
+    assert process.returncode == 0, process.stderr
+    assert started is None
+
+
+def test_monitor_reacts_to_the_runs_of_the_workflow_with_the_gate_job():
+    monitor = yaml.safe_load(MONITOR_WORKFLOW.read_text())
+    gate = yaml.safe_load(GATE_WORKFLOW.read_text())
+
+    assert monitor[True]["workflow_run"]["workflows"] == [gate["name"]]
 
 
 def _change_draft_state(tmp_path, *, pull_requests, recorded):
