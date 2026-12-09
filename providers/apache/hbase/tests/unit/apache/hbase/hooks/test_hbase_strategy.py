@@ -22,7 +22,59 @@ import logging
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
-from airflow.providers.apache.hbase.hooks.hbase_strategy import PooledThrift2Strategy
+from airflow.providers.apache.hbase.hooks.hbase_strategy import (
+    HBaseStrategy,
+    PooledThrift2Strategy,
+    Thrift2Strategy,
+)
+
+
+class TestParseRow:
+    """Test HBaseStrategy._parse_row handles both row formats"""
+
+    def test_tuple_format(self):
+        assert HBaseStrategy._parse_row(("key1", {"cf:col": "val"})) == ("key1", {"cf:col": "val"})
+
+    def test_dict_format(self):
+        assert HBaseStrategy._parse_row({"row_key": "key1", "cf:col": "val"}) == ("key1", {"cf:col": "val"})
+
+    def test_dict_format_strips_row_key(self):
+        key, data = HBaseStrategy._parse_row({"row_key": "key1", "cf:a": "1", "cf:b": "2"})
+        assert key == "key1"
+        assert "row_key" not in data
+        assert data == {"cf:a": "1", "cf:b": "2"}
+
+    def test_unknown_format_returns_none(self):
+        assert HBaseStrategy._parse_row("bad") is None
+        assert HBaseStrategy._parse_row({"no_row_key": "x"}) is None
+        assert HBaseStrategy._parse_row(("only_one",)) is None
+
+
+class TestThrift2StrategyBatchPutRows:
+    """Test Thrift2Strategy.batch_put_rows handles both row formats"""
+
+    def _make_strategy(self):
+        mock_client = MagicMock()
+        strategy = Thrift2Strategy(client=mock_client, logger=logging.getLogger("test"))
+        return strategy, mock_client
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_dict_format(self):
+        strategy, mock_client = self._make_strategy()
+        strategy.batch_put_rows("t", [{"row_key": "k1", "cf:col": "v1"}])
+        mock_client.put_multiple.assert_called_once_with("t", [("k1", {"cf:col": "v1"})])
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_tuple_format(self):
+        strategy, mock_client = self._make_strategy()
+        strategy.batch_put_rows("t", [("k1", {"cf:col": "v1"})])
+        mock_client.put_multiple.assert_called_once_with("t", [("k1", {"cf:col": "v1"})])
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_unknown_format_skipped(self):
+        strategy, mock_client = self._make_strategy()
+        strategy.batch_put_rows("t", ["bad_row"])
+        mock_client.put_multiple.assert_not_called()
 
 
 class TestPooledThrift2StrategyBatching:
@@ -56,6 +108,37 @@ class TestPooledThrift2StrategyBatching:
         for call in calls:
             _, puts = call[0]  # (table_name, puts)
             assert len(puts) <= 200
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_batch_put_rows_tuple_format(self):
+        """PooledThrift2Strategy must accept tuple (row_key, data) format"""
+
+        strategy, mock_client = self._make_strategy()
+        rows = [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
+        strategy.batch_put_rows("test_table", rows, batch_size=200, max_workers=1)
+        mock_client.put_multiple.assert_called_once_with(
+            "test_table", [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
+        )
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_batch_put_rows_mixed_formats(self):
+        """PooledThrift2Strategy must handle mix of tuple and dict rows"""
+
+        strategy, mock_client = self._make_strategy()
+        rows = [("k1", {"cf:col": "v1"}), {"row_key": "k2", "cf:col": "v2"}]
+        strategy.batch_put_rows("test_table", rows, batch_size=200, max_workers=1)
+        mock_client.put_multiple.assert_called_once_with(
+            "test_table", [("k1", {"cf:col": "v1"}), ("k2", {"cf:col": "v2"})]
+        )
+
+    @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
+    def test_batch_put_rows_unknown_format_skipped(self):
+        """PooledThrift2Strategy must skip unknown row formats without crashing"""
+
+        strategy, mock_client = self._make_strategy()
+        rows = ["bad_row", ("k1", {"cf:col": "v1"})]
+        strategy.batch_put_rows("test_table", rows, batch_size=200, max_workers=1)
+        mock_client.put_multiple.assert_called_once_with("test_table", [("k1", {"cf:col": "v1"})])
 
     @patch("airflow.providers.apache.hbase.hooks.hbase_strategy.BATCH_DELAY", 0)
     def test_batch_delete_rows_respects_batch_size(self):
