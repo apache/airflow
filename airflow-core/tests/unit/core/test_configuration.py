@@ -20,6 +20,8 @@ from __future__ import annotations
 import copy
 import os
 import re
+import subprocess
+import sys
 import textwrap
 import warnings
 from collections.abc import Callable
@@ -32,7 +34,6 @@ import pytest
 from airflow.configuration import (
     AirflowConfigException,
     AirflowConfigParser,
-    _show_airflow_deprecation_warnings,
     conf,
     ensure_secrets_loaded,
     expand_env_var,
@@ -43,7 +44,6 @@ from airflow.configuration import (
     run_command,
     write_default_airflow_configuration_if_needed,
 )
-from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers_manager import ProvidersManager
 from airflow.sdk.execution_time.secrets import DEFAULT_SECRETS_SEARCH_PATH_WORKERS
 
@@ -1888,21 +1888,36 @@ sql_alchemy_conn=sqlite://test
                 assert not airflow_cfg.has_option("test_deprecated_section", deprecated_key)
 
 
-def test_provider_deprecation_warning_attributed_to_user_code_is_shown():
-    with warnings.catch_warnings(record=True) as captured:
-        warnings.resetwarnings()
-        # Python's default for code outside ``__main__``.
-        warnings.simplefilter("ignore", DeprecationWarning)
-        _show_airflow_deprecation_warnings()
-        warnings.warn_explicit(
-            "deprecated",
-            AirflowProviderDeprecationWarning,
-            filename="/dags/my_dag.py",
-            lineno=1,
-            module="unusual_prefix_0123_my_dag",
-        )
+def test_airflow_deprecation_warnings_attributed_to_dag_file_are_shown():
+    """Runs in a subprocess because pytest replaces the warning filters a process starts with."""
+    script = textwrap.dedent(
+        """
+        import warnings
 
-    assert [w.category for w in captured] == [AirflowProviderDeprecationWarning]
+        from airflow.exceptions import AirflowProviderDeprecationWarning, RemovedInAirflow4Warning
+
+        with warnings.catch_warnings(record=True) as shown:
+            for category in (DeprecationWarning, AirflowProviderDeprecationWarning, RemovedInAirflow4Warning):
+                warnings.warn_explicit(
+                    "deprecated",
+                    category,
+                    filename="/dags/my_dag.py",
+                    lineno=1,
+                    module="unusual_prefix_0123_my_dag",
+                )
+        print(",".join(w.category.__name__ for w in shown))
+        """
+    )
+    env = {key: value for key, value in os.environ.items() if key != "PYTHONWARNINGS"}
+
+    result = subprocess.run(
+        [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.splitlines()[-1].split(",") == [
+        "AirflowProviderDeprecationWarning",
+        "RemovedInAirflow4Warning",
+    ]
 
 
 @skip_if_force_lowest_dependencies_marker
