@@ -212,6 +212,30 @@ github:
       required_conversation_resolution: true
       required_signatures: false
 
+  environments:
+    # Gates the upload of the scheduled canary's docs build to the apache-airflow-docs bucket
+    # (.github/workflows/ci-image-checks.yml): the AWS role it assumes trusts only this environment.
+    # No reviewers, as a scheduled run has nobody to approve it; the gate is the main-only branch
+    # policy together with the required review of every change to main.
+    docs-canary:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Gates the upload of released docs and of the provider registry to the live and staging docs
+    # buckets (.github/workflows/publish-artifacts-to-s3.yml): the AWS role it assumes trusts only this
+    # environment. That workflow runs on `workflow_run`, so always from main; no reviewers, as the
+    # publish is started by a release manager's dispatch of the build it follows.
+    docs-publish:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+
   collaborators:
     # Max 10 collaborators allowed
     # https://github.com/apache/infrastructure-asfyaml/blob/main/README.md#assigning-the-github-triage-role-to-external-collaborators

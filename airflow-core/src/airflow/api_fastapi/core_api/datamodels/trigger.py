@@ -17,28 +17,12 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
 
-from pydantic import BeforeValidator, ConfigDict, Field
+from pydantic import ConfigDict, Field, computed_field
 
 from airflow.api_fastapi.core_api.base import BaseModel
 from airflow.models.trigger import TriggerKind, TriggerStatus
 from airflow.utils.state import CallbackState, TaskInstanceState
-
-
-def _remove_kwargs(_: object) -> str:
-    """
-    Return empty trigger kwargs for API responses.
-
-    Trigger ``kwargs`` may contain sensitive values (for example credentials a deferred
-    operator hands to its trigger -- an API key, a token), so they are never exposed through
-    the REST API. The field is kept in the response schema for backwards compatibility -- so
-    existing API consumers do not break on a missing property -- but it is always returned
-    empty, as ``"{}"`` (the stringified empty dict, matching the string format the field has
-    always used). The triggerer still decrypts and uses the real kwargs at runtime; only the
-    API representation is emptied.
-    """
-    return "{}"
 
 
 class TriggerResponse(BaseModel):
@@ -48,13 +32,21 @@ class TriggerResponse(BaseModel):
 
     id: int
     classpath: str
-    # Deprecated: always emptied (see ``_remove_kwargs``). Marked deprecated in the schema so
-    # consumers are nudged off it. ``deprecated`` only warns on direct attribute access, not
-    # during model serialization, so our own response rendering stays warning-free.
-    kwargs: Annotated[str, BeforeValidator(_remove_kwargs), Field(deprecated=True)]
     created_date: datetime
     queue: str | None
     triggerer_id: int | None
+
+    # Trigger ``kwargs`` may contain sensitive values (for example credentials a deferred operator
+    # hands to its trigger -- an API key, a token), so they are never exposed through the REST API.
+    # The field is kept for backwards compatibility but always returned as ``"{}"``. A computed
+    # field, so building the response never reads ``Trigger.kwargs``, which decrypts and
+    # deserializes them. Deprecated only in the schema: ``computed_field(deprecated=True)`` would
+    # warn on every serialization of our own responses.
+    @computed_field(json_schema_extra={"deprecated": True})  # type: ignore[prop-decorator]
+    @property
+    def kwargs(self) -> str:
+        """Return empty trigger kwargs, kept for backwards compatibility."""
+        return "{}"
 
 
 class TriggerTaskInstanceReferenceResponse(BaseModel):

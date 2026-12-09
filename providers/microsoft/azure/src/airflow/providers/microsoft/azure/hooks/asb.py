@@ -49,6 +49,7 @@ if TYPE_CHECKING:
 
     from azure.identity import DefaultAzureCredential
 
+    from airflow.providers.common.compat.sdk import Connection
     from airflow.sdk import Context
 
     MessageCallback = Callable[[ServiceBusMessage, Context], None]
@@ -86,14 +87,15 @@ class BaseAzureServiceBusHook(BaseHook):
     def get_ui_field_behaviour(cls) -> dict[str, Any]:
         """Return custom field behaviour."""
         return {
-            "hidden_fields": ["port", "host", "extra", "login", "password"],
-            "relabeling": {"schema": "Connection String"},
+            "hidden_fields": ["port", "host", "extra", "login"],
+            "relabeling": {"password": "Connection String", "schema": "Legacy Connection String"},
             "placeholders": {
                 "fully_qualified_namespace": (
                     "<Resource group>.servicebus.windows.net (for Azure AD authentication)"
                 ),
                 "credential": "credential",
-                "schema": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                "password": "Endpoint=sb://<Resource group>.servicebus.windows.net/;SharedAccessKeyName=<AccessKeyName>;SharedAccessKey=<SharedAccessKey>",
+                "schema": "Leave empty, use Connection String",
             },
         }
 
@@ -103,6 +105,16 @@ class BaseAzureServiceBusHook(BaseHook):
 
     def get_conn(self):
         raise NotImplementedError
+
+    def _get_connection_string(self, conn: Connection) -> str | None:
+        # Connections created before the connection string moved to ``password`` keep it in ``schema``.
+        if conn.password and conn.schema:
+            self.log.warning(
+                "Connection %s has a connection string in both Connection String and Legacy Connection "
+                "String; using Connection String. Clear Legacy Connection String.",
+                self.conn_id,
+            )
+        return conn.password or conn.schema
 
     def _get_field(self, extras: dict, field_name: str) -> str:
         return get_field(
@@ -129,7 +141,7 @@ class AdminClientHook(BaseAzureServiceBusHook):
         This uses the connection string in connection details.
         """
         conn = self.get_connection(self.conn_id)
-        connection_string: str = str(conn.schema)
+        connection_string = self._get_connection_string(conn)
         if connection_string:
             client = ServiceBusAdministrationClient.from_connection_string(connection_string)
         else:
@@ -443,7 +455,7 @@ class MessageHook(BaseAzureServiceBusHook):
     def get_conn(self) -> ServiceBusClient:
         """Create and returns ServiceBusClient by using the connection string in connection details."""
         conn = self.get_connection(self.conn_id)
-        connection_string: str = str(conn.schema)
+        connection_string = self._get_connection_string(conn)
         if connection_string:
             client = ServiceBusClient.from_connection_string(connection_string, logging_enable=True)
         else:

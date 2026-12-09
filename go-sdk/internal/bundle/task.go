@@ -19,6 +19,8 @@ package bundle
 
 import (
 	"context"
+	"encoding"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,7 +36,31 @@ import (
 // authors do not implement this directly. airflow.TaskHandler, airflow.DagRef.Task,
 // airflow.DagRef.If and airflow.DagRef.Switch wrap a plain Go function into a Task.
 type Task interface {
-	Execute(ctx context.Context, logger *slog.Logger, args []binding.Arg) error
+	Execute(
+		ctx context.Context,
+		logger *slog.Logger,
+		args []binding.Arg,
+		timeout ExecutionTimeout,
+	) error
+}
+
+// ExecutionTimeout runs the task function under the task's execution_timeout. As in the Python
+// task runner, only the task function counts against the timeout: resolving its arguments,
+// pushing its return value and skipping downstream tasks do not.
+type ExecutionTimeout interface {
+	// Run calls fn. It returns an error wrapping sdk.TaskTimeout when fn runs past the
+	// timeout, or the error that kept it from applying the timeout, in which case fn does not run.
+	Run(fn func()) error
+}
+
+// NoExecutionTimeout runs the task function without a timeout.
+var NoExecutionTimeout ExecutionTimeout = noExecutionTimeout{}
+
+type noExecutionTimeout struct{}
+
+func (noExecutionTimeout) Run(fn func()) error {
+	fn()
+	return nil
 }
 
 // Bundle looks up a registered task by dag_id and task_id. The coordinator
@@ -97,7 +123,8 @@ func NewPositionalTaskFunction(fn any) (Task, error) {
 
 // DecideFunc takes the result of the function of a task from NewPositionalBranchFunction. It
 // returns value, which the task pushes as its return_value XCom, and the task_ids of the tasks to
-// skip. When value is a nil pointer, the task does not push the return_value XCom. A non-nil error
+// skip. value is always pushed: a nil pointer or nil interface stores null, and a nil slice or map
+// is pushed as an empty one unless it has its own MarshalJSON or MarshalText method. A non-nil error
 // fails the task.
 type DecideFunc func(result any) (value any, skipped []string, err error)
 
@@ -137,6 +164,7 @@ func (f *taskFunction) Execute(
 	ctx context.Context,
 	logger *slog.Logger,
 	args []binding.Arg,
+	timeout ExecutionTimeout,
 ) error {
 	sdkClient, err := clientFrom(ctx)
 	if err != nil {
@@ -152,7 +180,12 @@ func (f *taskFunction) Execute(
 	if err != nil {
 		return err
 	}
-	return f.call(ctx, sdkClient, reflectArgs, logger, branch)
+	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
+	var retValues []reflect.Value
+	if err := timeout.Run(func() { retValues = f.fn.Call(reflectArgs) }); err != nil {
+		return err
+	}
+	return f.handleResults(ctx, sdkClient, retValues, logger, branch)
 }
 
 func clientFrom(ctx context.Context) (sdk.Client, error) {
@@ -163,16 +196,13 @@ func clientFrom(ctx context.Context) (sdk.Client, error) {
 	return client, nil
 }
 
-func (f *taskFunction) call(
+func (f *taskFunction) handleResults(
 	ctx context.Context,
 	sdkClient sdk.Client,
-	reflectArgs []reflect.Value,
+	retValues []reflect.Value,
 	logger *slog.Logger,
 	branch *branchRun,
 ) error {
-	slog.Debug("Attempting to call fn", "fn", f.fn, "args", reflectArgs)
-	retValues := f.fn.Call(reflectArgs)
-
 	var err error
 	if errResult := retValues[len(retValues)-1].Interface(); errResult != nil {
 		var ok bool
@@ -192,16 +222,13 @@ func (f *taskFunction) call(
 		if err != nil {
 			return err
 		}
-		rv := reflect.ValueOf(value)
-		if rv.Kind() != reflect.Ptr || !rv.IsNil() {
-			if err := pushReturnValue(ctx, value, sdkClient); err != nil {
-				return err
-			}
+		if err := pushReturnValue(ctx, value, sdkClient); err != nil {
+			return err
 		}
 		return branch.skipDownstream(ctx, sdkClient, skipped, logger)
 	}
-	// If there are two results, convert the first only if it's not a nil pointer
-	if len(retValues) > 1 && (retValues[0].Kind() != reflect.Ptr || !retValues[0].IsNil()) {
+	// A function that returns only an error has no result to push.
+	if len(retValues) > 1 {
 		return pushReturnValue(ctx, retValues[0].Interface(), sdkClient)
 	}
 	return nil
@@ -283,10 +310,30 @@ func pushReturnValue(ctx context.Context, value any, c sdk.XComClient) error {
 	if err != nil {
 		return fmt.Errorf("setting the return value XCom: %w", err)
 	}
-	if err := c.PushXCom(ctx, ti, sdk.XComReturnValueKey, value); err != nil {
+	if err := c.PushXCom(ctx, ti, sdk.XComReturnValueKey, emptyIfNilCollection(value)); err != nil {
 		return fmt.Errorf("setting the return value XCom: %w", err)
 	}
 	return nil
+}
+
+// emptyIfNilCollection replaces a nil slice or map with an empty one. Go code
+// uses a nil slice as its empty slice, so a task that, say, filters out every
+// row means an empty list, not null.
+func emptyIfNilCollection(value any) any {
+	// A type with its own MarshalJSON or MarshalText decides how its nil value is written,
+	// and may not accept an empty one. json.RawMessage does not.
+	switch value.(type) {
+	case json.Marshaler, encoding.TextMarshaler:
+		return value
+	}
+	rv := reflect.ValueOf(value)
+	switch {
+	case rv.Kind() == reflect.Slice && rv.IsNil():
+		return reflect.MakeSlice(rv.Type(), 0, 0).Interface()
+	case rv.Kind() == reflect.Map && rv.IsNil():
+		return reflect.MakeMap(rv.Type()).Interface()
+	}
+	return value
 }
 
 func (f *taskFunction) validateFn(

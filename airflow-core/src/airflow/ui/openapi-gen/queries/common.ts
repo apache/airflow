@@ -185,6 +185,12 @@ export const UseBackfillServiceListBackfillsUiKeyFn = ({ active, completedAtGt, 
   toDateLt?: string;
   toDateLte?: string;
 } = {}, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillsUiKey, ...(queryKey ?? [{ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }])];
+export type BackfillServiceGetBackfillProgressDefaultResponse = Awaited<ReturnType<typeof BackfillService.getBackfillProgress>>;
+export type BackfillServiceGetBackfillProgressQueryResult<TData = BackfillServiceGetBackfillProgressDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useBackfillServiceGetBackfillProgressKey = "BackfillServiceGetBackfillProgress";
+export const UseBackfillServiceGetBackfillProgressKeyFn = ({ backfillId }: {
+  backfillId: number;
+}, queryKey?: Array<unknown>) => [useBackfillServiceGetBackfillProgressKey, ...(queryKey ?? [{ backfillId }])];
 export type ConnectionServiceGetConnectionDefaultResponse = Awaited<ReturnType<typeof ConnectionService.getConnection>>;
 export type ConnectionServiceGetConnectionQueryResult<TData = ConnectionServiceGetConnectionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useConnectionServiceGetConnectionKey = "ConnectionServiceGetConnection";
@@ -1071,6 +1077,15 @@ export const useTriggerServiceGetTriggerKey = "TriggerServiceGetTrigger";
 export const UseTriggerServiceGetTriggerKeyFn = ({ triggerId }: {
   triggerId: number;
 }, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerKey, ...(queryKey ?? [{ triggerId }])];
+export type TriggerServiceGetTriggerLogsDefaultResponse = Awaited<ReturnType<typeof TriggerService.getTriggerLogs>>;
+export type TriggerServiceGetTriggerLogsQueryResult<TData = TriggerServiceGetTriggerLogsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useTriggerServiceGetTriggerLogsKey = "TriggerServiceGetTriggerLogs";
+export const UseTriggerServiceGetTriggerLogsKeyFn = ({ accept, tailLines, token, triggerId }: {
+  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  tailLines?: number;
+  token?: string;
+  triggerId: number;
+}, queryKey?: Array<unknown>) => [useTriggerServiceGetTriggerLogsKey, ...(queryKey ?? [{ accept, tailLines, token, triggerId }])];
 export type VariableServiceGetVariableDefaultResponse = Awaited<ReturnType<typeof VariableService.getVariable>>;
 export type VariableServiceGetVariableQueryResult<TData = VariableServiceGetVariableDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useVariableServiceGetVariableKey = "VariableServiceGetVariable";
@@ -1319,18 +1334,21 @@ export const UseGridServiceGetLoopHistoryKeyFn = ({ dagId, groupId, limit }: {
 export type GanttServiceGetGanttDataDefaultResponse = Awaited<ReturnType<typeof GanttService.getGanttData>>;
 export type GanttServiceGetGanttDataQueryResult<TData = GanttServiceGetGanttDataDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useGanttServiceGetGanttDataKey = "GanttServiceGetGanttData";
-export const UseGanttServiceGetGanttDataKeyFn = ({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
+export const UseGanttServiceGetGanttDataKeyFn = ({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
   endDateGt?: string;
   endDateGte?: string;
   endDateLt?: string;
   endDateLte?: string;
+  mapIndexGte?: number;
+  mapIndexLte?: number;
+  mappedTaskIds?: string[];
   runId: string;
   startDateGt?: string;
   startDateGte?: string;
   startDateLt?: string;
   startDateLte?: string;
-}, queryKey?: Array<unknown>) => [useGanttServiceGetGanttDataKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }])];
+}, queryKey?: Array<unknown>) => [useGanttServiceGetGanttDataKey, ...(queryKey ?? [{ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }])];
 export type CalendarServiceGetCalendarDefaultResponse = Awaited<ReturnType<typeof CalendarService.getCalendar>>;
 export type CalendarServiceGetCalendarQueryResult<TData = CalendarServiceGetCalendarDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useCalendarServiceGetCalendarKey = "CalendarServiceGetCalendar";
