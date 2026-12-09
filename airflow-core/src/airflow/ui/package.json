@@ -103,7 +103,7 @@
     "oxfmt": "0.81.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",
-    "ts-morph": "^27.0.2",
+    "ts-morph": "^28.0.0",
     "typescript": "npm:@typescript/typescript6@^6.0.2",
     "vite": "^8.4.1",
     "vite-plugin-css-injected-by-js": "^5.0.3",
