@@ -782,7 +782,7 @@ class TestDatabricksHook:
             {"task_key": "crashed", "start_time": 1, "state": {"life_cycle_state": "INTERNAL_ERROR"}},
             {"task_key": "running", "start_time": 1, "state": {"life_cycle_state": "RUNNING"}},
         ]
-        with mock.patch.object(self.hook, "get_run_tasks", return_value=run_tasks):
+        with mock.patch.object(self.hook, "get_run_tasks", autospec=True, return_value=run_tasks):
             failed = self.hook.get_run_failed_task_keys(RUN_ID)
 
         assert failed == ["boom", "slow", "killed", "crashed"]
@@ -818,7 +818,7 @@ class TestDatabricksHook:
                 "state": {"result_state": "FAILED", "life_cycle_state": "TERMINATED"},
             },
         ]
-        with mock.patch.object(self.hook, "get_run_tasks", return_value=run_tasks):
+        with mock.patch.object(self.hook, "get_run_tasks", autospec=True, return_value=run_tasks):
             failed = self.hook.get_run_failed_task_keys(RUN_ID)
 
         # "flaky" latest attempt (start_time 300) succeeded → excluded; "still_bad" latest failed.
@@ -846,7 +846,7 @@ class TestDatabricksHook:
                 "state": {"result_state": "FAILED", "life_cycle_state": "TERMINATED"},
             },
         ]
-        with mock.patch.object(self.hook, "get_run_tasks", return_value=run_tasks):
+        with mock.patch.object(self.hook, "get_run_tasks", autospec=True, return_value=run_tasks):
             failed = self.hook.get_run_failed_task_keys(RUN_ID)
 
         assert failed == ["still_bad"]
