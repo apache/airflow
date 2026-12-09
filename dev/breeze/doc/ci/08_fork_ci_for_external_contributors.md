@@ -1521,9 +1521,9 @@ shared by gate protection and the CI-defining files check, and writes only what 
   whose head repository is a fork that still exists. See "Targeted runs" below. It gets `actions:
   write` (reading the `Tests (AMD)` run's creation time, listing the monitor's runs that have not
   started, and dispatching this workflow), `contents: read` (the gate files of each base branch) and
-  `pull-requests: read`, and runs on `ubuntu-latest`: on 2026-12-02 jobs on
-  `ubuntu-slim` waited 7 to 15 minutes (p50 by hour) for a runner, `ubuntu-latest` ones 9 to
-  249 seconds.
+  `pull-requests: read`, and runs on `ubuntu-latest`: for scheduled jobs in `apache/airflow`,
+  `ubuntu-slim` waited longer for a runner than `ubuntu-latest` in 80 of 121 hours, with an hourly
+  median difference of 1 second (p90 150 seconds).
 - The `reconcile` job: `actions: write, contents: read, pull-requests: write, statuses: write`.
   Comments and labels on pull requests are covered by `pull-requests: write`; the commit status
   needs `statuses: write`; the gate tampering check lists runs and their jobs, and the
@@ -1685,9 +1685,12 @@ runs; in the second the pull requests wait for the next scheduled run that start
 without them. `queue: max` would keep every pending run instead, and run them in order. Every run
 holds the group from its start to the end of its draft-state job, runner waits included: a
 scheduled run 202 seconds at the median (n=300, 2026-11-29 to 2026-12-02). One targeted run per
-gated push (131 `Tests (AMD)` runs of pushes from forks on 2026-12-01, 12 in its busiest hour)
-adds one such hold per push, and with every run kept a scheduled run waits behind all the targeted
-runs queued before it, without a bound. The dispatch job's run is not in the group: it would
+gated push adds one such hold per push, and with every run kept a scheduled run waits behind all
+the targeted runs queued before it, without a bound. Once every external pull request is gated,
+that is up to one hold per `Tests (AMD)` run of a pull request from a fork: 198 on 2026-12-01 (UTC),
+16 in its busiest hour, counted as the runs that
+`GET /repos/apache/airflow/actions/workflows/ci-amd.yml/runs?event=pull_request&created=2026-12-01`
+lists with a head repository other than `apache/airflow`. The dispatch job's run is not in the group: it would
 otherwise wait in it, or cancel a scheduled run that waits, for every pull request push from a fork.
 
 ## `breeze ci audit`
