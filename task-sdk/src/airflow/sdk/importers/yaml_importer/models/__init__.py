@@ -791,6 +791,15 @@ class Literal(RootModel):
         return ctx.ensure_literal(self.root, rendered=rendered)
 
 
+def _iter_value_xcom_refs(value: Value) -> Iterator[XComRef]:
+    """Yield the XCom references in *value*, nested ones included."""
+    if isinstance(value, XComRef):
+        yield value
+    elif isinstance(value, Literal):
+        for child in value._iter_nested_values():
+            yield from _iter_value_xcom_refs(child)
+
+
 Value = Annotated[
     Annotated[XComRef, Tag("xcom")]
     | Annotated[TemplateRef, Tag("template")]
@@ -969,8 +978,11 @@ class Task(BaseModel):
                     yield from row.root.values()
 
     def _iter_expanded_xcom_refs(self) -> Iterator[XComRef]:
-        if self.expand_kwargs is not None:
-            yield from self.expand_kwargs.iter_xcom_refs()
+        if isinstance(source := self.expand_kwargs, KwargsListSource):
+            for item in source.root:  # An $x row, or a literal row and the references inside it.
+                yield from _iter_value_xcom_refs(item)
+        elif source is not None:
+            yield from source.iter_xcom_refs()
         for value in itertools.chain(self.with_.values(), (self.run or {}).values()):
             if isinstance(value, ExpandRef):
                 yield from value.iter_xcom_refs()

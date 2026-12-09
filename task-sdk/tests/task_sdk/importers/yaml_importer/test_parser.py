@@ -849,6 +849,11 @@ def test_unmapped_task_is_not_mapped():
             id="keyed-xcom-kwargs-list",
         ),
         pytest.param(
+            "- {id: up, run: {}}\n- {id: t, uses: X, with: {$expand: [{p: [{$x: up, key: k}]}]}}",
+            r"cannot expand over a non-return XCom",
+            id="keyed-xcom-in-row",
+        ),
+        pytest.param(
             "- {id: t, run: {p: {$expand: [{$x: up}]}}}",
             r"cannot contain a marker",
             id="marker-in-literal-list",
@@ -919,7 +924,9 @@ def test_mapping_rejected(body, message):
             id="row-template",
         ),
         pytest.param(
-            "{d: {$: expand}, $expand: [{d: {$x: up, key: k}}]}", "non-return-value XCom", id="row-keyed-xcom"
+            "{d: {$: expand}, $expand: [{d: {$x: up, key: k}}]}",
+            r"cannot expand over a non-return XCom",
+            id="row-keyed-xcom",
         ),
         pytest.param(
             "{d: {$: expand}, $expand: [{d: [{$x: up}]}]}",
