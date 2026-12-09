@@ -987,10 +987,12 @@ export const ensureUseDagServiceGetDagTimetableTypesUiData = (queryClient: Query
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
 * path can exist in several bundles, so every folder is paired with its bundle
-* name to keep them apart. Dags located directly at the bundle root have no folder
-* and are not represented here. The result powers the folder navigation tree in
-* the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
-* groups it under its bundle when more than one bundle is present.
+* name to keep them apart. Dags located directly at the bundle root are
+* represented by an empty ``folder`` string so root-only bundles appear
+* alongside multi-folder bundles and bundle roots stay distinguishable. The
+* result powers the folder navigation tree in the UI, which reconstructs the
+* hierarchy by splitting each path on ``/`` and groups it under its bundle
+* when more than one bundle is present.
 *
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
@@ -2148,6 +2150,36 @@ export const ensureUseTriggerServiceGetTriggersData = (queryClient: QueryClient,
 export const ensureUseTriggerServiceGetTriggerData = (queryClient: QueryClient, { triggerId }: {
   triggerId: number;
 }) => queryClient.ensureQueryData({ queryKey: Common.UseTriggerServiceGetTriggerKeyFn({ triggerId }), queryFn: () => TriggerService.getTrigger({ triggerId }) });
+/**
+* Get Trigger Logs
+* Get the most recent lines a trigger logged, whatever its kind.
+*
+* For a deferred task's trigger, the trigger part of that task try's log; for a callback's trigger, the
+* callback's log; for an asset watcher, its own log files. Lines come from the triggerer running it now,
+* from remote logging, and from the API server's own log folder, merged in time order. The trigger must be
+* visible to the caller, as in GET /triggers/{trigger_id}, and the logs of the task, callback or Dag that uses
+* it readable.
+*
+* A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
+* lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
+* way any more, as when the trigger moved to another triggerer: ask again without one.
+*
+* An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
+* same token.
+* @param data The data for the request.
+* @param data.triggerId
+* @param data.tailLines Number of most recent log lines to return.
+* @param data.token The continuation token of an earlier response, to get only the lines logged since.
+* @param data.accept
+* @returns TaskInstancesLogResponse Successful Response
+* @throws ApiError
+*/
+export const ensureUseTriggerServiceGetTriggerLogsData = (queryClient: QueryClient, { accept, tailLines, token, triggerId }: {
+  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  tailLines?: number;
+  token?: string;
+  triggerId: number;
+}) => queryClient.ensureQueryData({ queryKey: Common.UseTriggerServiceGetTriggerLogsKeyFn({ accept, tailLines, token, triggerId }), queryFn: () => TriggerService.getTriggerLogs({ accept, tailLines, token, triggerId }) });
 /**
 * Get Variable
 * Get a variable entry.

@@ -2990,6 +2990,126 @@ export const $ConnectionResponse = {
     description: 'Connection serializer for responses.'
 } as const;
 
+export const $ConnectionTestBody = {
+    properties: {
+        connection_id: {
+            type: 'string',
+            maxLength: 200,
+            pattern: '^[\\w.-]+$',
+            title: 'Connection Id'
+        },
+        conn_type: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Conn Type'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        host: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Host'
+        },
+        login: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login'
+        },
+        schema: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Schema'
+        },
+        port: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Port'
+        },
+        password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Password'
+        },
+        extra: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra'
+        },
+        team_name: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 50
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Team Name'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['connection_id'],
+    title: 'ConnectionTestBody',
+    description: `Connection to test.
+
+Either only \`\`connection_id\`\`, to test the stored connection as it is, or a complete
+connection, tested exactly as given. A stored connection's secrets are never
+combined with a connection supplied in the request.`
+} as const;
+
 export const $ConnectionTestQueuedResponse = {
     properties: {
         token: {
@@ -11174,11 +11294,6 @@ export const $TriggerResponse = {
             type: 'string',
             title: 'Classpath'
         },
-        kwargs: {
-            type: 'string',
-            title: 'Kwargs',
-            deprecated: true
-        },
         created_date: {
             type: 'string',
             format: 'date-time',
@@ -11205,10 +11320,17 @@ export const $TriggerResponse = {
                 }
             ],
             title: 'Triggerer Id'
+        },
+        kwargs: {
+            type: 'string',
+            title: 'Kwargs',
+            description: 'Return empty trigger kwargs, kept for backwards compatibility.',
+            deprecated: true,
+            readOnly: true
         }
     },
     type: 'object',
-    required: ['id', 'classpath', 'kwargs', 'created_date', 'queue', 'triggerer_id'],
+    required: ['id', 'classpath', 'created_date', 'queue', 'triggerer_id', 'kwargs'],
     title: 'TriggerResponse',
     description: 'Trigger serializer for responses.'
 } as const;
@@ -12076,6 +12198,11 @@ export const $AuthenticatedMeResponse = {
             type: 'string',
             title: 'Username'
         },
+        display_name: {
+            type: 'string',
+            title: 'Display Name',
+            description: 'Human-readable name of the user, as returned by the auth manager.'
+        },
         teams: {
             anyOf: [
                 {
@@ -12093,7 +12220,7 @@ export const $AuthenticatedMeResponse = {
         }
     },
     type: 'object',
-    required: ['id', 'username'],
+    required: ['id', 'username', 'display_name'],
     title: 'AuthenticatedMeResponse',
     description: 'Authenticated user information serializer for responses.'
 } as const;
@@ -12258,10 +12385,14 @@ export const $CalendarTimeRangeCollectionResponse = {
             },
             type: 'array',
             title: 'Dag Runs'
+        },
+        planned_runs_capped: {
+            type: 'boolean',
+            title: 'Planned Runs Capped'
         }
     },
     type: 'object',
-    required: ['total_entries', 'dag_runs'],
+    required: ['total_entries', 'dag_runs', 'planned_runs_capped'],
     title: 'CalendarTimeRangeCollectionResponse',
     description: 'Response model for calendar time range results.'
 } as const;
@@ -12324,6 +12455,10 @@ export const $ConfigResponse = {
             type: 'boolean',
             title: 'Default Wrap'
         },
+        default_match_anywhere: {
+            type: 'boolean',
+            title: 'Default Match Anywhere'
+        },
         test_connection: {
             type: 'string',
             title: 'Test Connection'
@@ -12377,7 +12512,7 @@ export const $ConfigResponse = {
         }
     },
     type: 'object',
-    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
+    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'default_match_anywhere', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
     title: 'ConfigResponse',
     description: 'configuration serializer.'
 } as const;

@@ -322,6 +322,40 @@ const submitRejectedAnswer = async (rejection: unknown) => {
   return { createToast, invalidateQueries };
 };
 
+describe("HITLResponseForm – the timeout default and the outcome are stated", () => {
+  it("names the timeout default of a pending request", () => {
+    renderForm(["Approve", "Reject"], { defaults: ["Reject"] });
+    expect(screen.getByTestId("hitl-timeout-default")).toHaveTextContent("response.defaultOnTimeout");
+  });
+
+  it("does not mention a timeout default when the request has none", () => {
+    renderForm(["Approve", "Reject"]);
+    expect(screen.queryByTestId("hitl-timeout-default")).not.toBeInTheDocument();
+  });
+
+  it("states what a user chose", () => {
+    renderForm(["Approve", "Reject"], {
+      chosen_options: ["Reject"],
+      defaults: ["Reject"],
+      responded_at: new Date().toISOString(),
+      responded_by_user: { id: "1", name: "alice" },
+      response_received: true,
+    });
+    expect(screen.getByTestId("hitl-outcome")).toHaveTextContent("response.outcome");
+    expect(screen.queryByTestId("hitl-timeout-default")).not.toBeInTheDocument();
+  });
+
+  it("states that the timeout applied the defaults when no user responded", () => {
+    renderForm(["Approve", "Reject"], {
+      chosen_options: ["Reject"],
+      defaults: ["Reject"],
+      responded_at: new Date().toISOString(),
+      response_received: true,
+    });
+    expect(screen.getByTestId("hitl-outcome")).toHaveTextContent("response.timedOut");
+  });
+});
+
 describe("useUpdateHITLDetail – a refused answer", () => {
   const refusalDetail =
     "The Task Instance is no longer waiting for a response, so this Human-in-the-loop response was not recorded.";

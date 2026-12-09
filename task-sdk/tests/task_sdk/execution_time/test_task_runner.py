@@ -1239,6 +1239,7 @@ def test_run_deferred_basic(time_machine, create_runtime_ti, mock_supervisor_com
 
         # Run the task
         ti = create_runtime_ti(dag_id="basic_deferred_run", task=task)
+        ti.queue = task_queue
         run(ti, context=ti.get_template_context(), log=mock.MagicMock())
 
         assert ti.state == TaskInstanceState.DEFERRED
@@ -1275,12 +1276,13 @@ class FakeEventTrigger(BaseEventTrigger):
 def test_defer_task_queue_assignment(
     create_runtime_ti, mock_trigger: BaseTrigger, expected_trigger_queue: str | None
 ) -> None:
-    """Ensure `_defer_task` will only pass along origin task queue information to the trigger message when expected."""
+    """Ensure `_defer_task` will only pass along the task instance's queue to the trigger message when expected."""
     from airflow.providers.standard.operators.empty import EmptyOperator
 
-    mock_task_queue = "task_q_test"
-    task = EmptyOperator(task_id="empty_trig_queue_test", queue=mock_task_queue)
+    task = EmptyOperator(task_id="empty_trig_queue_test", queue="dag_file_q")
     runtime_ti = create_runtime_ti(dag_id="deferred_run", task=task)
+    # A cluster policy can move the task instance off the queue its Dag file sets.
+    runtime_ti.queue = "task_q_test"
     actual_msg, actual_state = _defer_task(
         defer=TaskDeferred(trigger=mock_trigger, method_name="foo"), ti=runtime_ti, log=mock.MagicMock()
     )
@@ -1288,7 +1290,7 @@ def test_defer_task_queue_assignment(
     assert actual_state == TaskInstanceState.DEFERRED
     actual_queue = actual_msg.queue
     assert actual_queue == expected_trigger_queue, (
-        f"Expected DeferTask's queue value to be {mock_task_queue}, but got {actual_queue}"
+        f"Expected DeferTask's queue value to be {expected_trigger_queue}, but got {actual_queue}"
     )
 
 
@@ -5718,6 +5720,59 @@ class TestDagParamRuntime:
         mock_supervisor_comms.send.assert_called_once_with(
             SucceedTask(state=TaskInstanceState.SUCCESS, end_date=instant, task_outlets=[], outlet_events=[]),
         )
+
+    class ValueOperator(BaseOperator):
+        template_fields = ("value",)
+
+        def __init__(self, *, value, **kwargs):
+            super().__init__(**kwargs)
+            self.value = value
+
+        def execute(self, context): ...
+
+    @pytest.mark.parametrize(
+        ("conf_overrides_params", "task_params", "dag_run_conf", "expected"),
+        [
+            pytest.param("False", None, {"x": "from-conf"}, "from-dag", id="params-are-constants"),
+            pytest.param("True", {"x": "from-task"}, None, "from-task", id="task-params-override"),
+        ],
+    )
+    def test_dag_argument_matches_params_in_context(
+        self,
+        create_runtime_ti,
+        mock_supervisor_comms,
+        conf_overrides_params,
+        task_params,
+        dag_run_conf,
+        expected,
+    ):
+        @dag_decorator(schedule=None, start_date=timezone.datetime(2024, 12, 3))
+        def dag_with_argument(x="from-dag"):
+            self.ValueOperator(task_id="task_with_argument", value=x, params=task_params)
+
+        dag = dag_with_argument()
+
+        with conf_vars({("core", "dag_run_conf_overrides_params"): conf_overrides_params}):
+            runtime_ti = create_runtime_ti(task=dag.get_task("task_with_argument"), conf=dag_run_conf)
+            context = runtime_ti.get_template_context()
+            run(runtime_ti, context=context, log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+        assert runtime_ti.task.value == context["params"]["x"] == expected
+
+    def test_dag_argument_matches_mapped_params(self, create_runtime_ti, mock_supervisor_comms):
+        @dag_decorator(schedule=None, start_date=timezone.datetime(2024, 12, 3))
+        def dag_with_argument(x="from-dag"):
+            self.ValueOperator.partial(task_id="task_with_argument", value=x).expand(
+                params=[{"x": "first"}, {"x": "second"}]
+            )
+
+        dag = dag_with_argument()
+
+        runtime_ti = create_runtime_ti(task=dag.get_task("task_with_argument"), map_index=1)
+        context = runtime_ti.get_template_context()
+        run(runtime_ti, context=context, log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
+
+        assert runtime_ti.task.value == context["params"]["x"] == "second"
 
     @pytest.mark.parametrize("value", [VALUE, 0])
     def test_set_params_for_dag(
