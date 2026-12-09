@@ -4435,6 +4435,9 @@ class TestHandleRequest:
         process._handle_process_overtime_if_needed()
 
         kill.assert_not_called()
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+        kill.assert_called_once_with(process, signal.SIGKILL)
 
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
