@@ -291,6 +291,22 @@ class TestLLMSQLQueryOperator:
         assert op._get_schema_context() == ""
         mock_introspect.assert_not_called()
 
+    @patch.object(LLMSQLQueryOperator, "_introspect_schemas", autospec=True)
+    def test_stringified_empty_table_names_require_db_conn_id(self, mock_introspect):
+        with DAG(dag_id="stringified_empty_tables"):
+            op = LLMSQLQueryOperator(
+                task_id="test",
+                prompt="get users",
+                llm_conn_id="my_llm",
+                table_names="{{ params.table_names }}",
+            )
+        op.render_template_fields({"params": {"table_names": []}})
+
+        assert op.table_names == "[]"
+        with pytest.raises(ValueError, match="'db_conn_id' is required when using 'table_names'"):
+            op._get_schema_context()
+        mock_introspect.assert_not_called()
+
     def test_template_fields_include_parent_and_sql_specific(self):
         expected = {
             "prompt",

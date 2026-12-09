@@ -225,7 +225,10 @@ class LLMSQLQueryOperator(LLMOperator):
         if self.schema_context:
             return self.schema_context
         if self.table_names and not self.db_conn_id:
-            raise ValueError("'db_conn_id' is required when using 'table_names'.")
+            raise ValueError(
+                "'db_conn_id' is required when using 'table_names'; "
+                "alternatively, provide 'schema_context' to supply the schema manually."
+            )
         if (self.db_hook and self.table_names) or self.datasource_config:
             return self._introspect_schemas()
 
