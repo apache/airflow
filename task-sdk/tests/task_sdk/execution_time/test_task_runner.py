@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import contextvars
 import functools
@@ -2721,6 +2722,11 @@ def test_run_with_asset_outlets(
     """Test running a basic task that contains asset outlets."""
     from airflow.providers.standard.operators.bash import BashOperator
 
+    mock_supervisor_comms.send.return_value = AssetResult(
+        name="s3://bucket/my-task",
+        uri="s3://bucket/my-task",
+        group="asset",
+    )
     task = BashOperator(
         outlets=task_outlets,
         task_id="asset-outlet-task",
@@ -2739,6 +2745,49 @@ def test_run_with_asset_outlets(
     validate_mock.assert_called_once()
 
     mock_supervisor_comms.send.assert_any_call(expected_msg)
+
+
+def test_ref_outlet_lookup_does_not_block_event_loop(create_runtime_ti, mock_supervisor_comms):
+    asset_lookups = []
+    lookups_on_event_loop = []
+
+    def send(msg=None, *args, **kwargs):
+        msg = msg or kwargs.get("msg")
+        if isinstance(msg, GetAssetByName):
+            asset_lookups.append(msg)
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                lookups_on_event_loop.append(msg)
+            return AssetResult(name="sales", uri="s3://bucket/sales.parquet", group="asset")
+        return None
+
+    mock_supervisor_comms.send.side_effect = send
+
+    async def produce(outlet_events):
+        outlet_events[Asset(name="sales", uri="s3://bucket/sales.parquet")].extra = {"rows": 5}
+
+    task = PythonOperator(
+        task_id="produce",
+        python_callable=produce,
+        outlets=[Asset.ref(name="sales")],
+    )
+    ti = create_runtime_ti(task=task)
+
+    with mock.patch.object(context_module._AssetRefResolutionMixin, "_asset_ref_cache", {}):
+        with mock.patch("airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets"):
+            run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert any(
+        isinstance((call.args or (call.kwargs.get("msg"),))[0], SucceedTask)
+        for call in mock_supervisor_comms.send.call_args_list
+    )
+    assert asset_lookups == [GetAssetByName(name="sales")]
+    assert lookups_on_event_loop == [], (
+        "Asset.ref outlet was resolved with a blocking send() on the event loop"
+    )
 
 
 def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):

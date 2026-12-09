@@ -1489,6 +1489,11 @@ class OutletEventAccessors(
     def __init__(self) -> None:
         self._dict: dict[BaseAssetUniqueKey, OutletEventAccessor] = {}
 
+    def build_lookups(self, outlets: Iterable[AssetRef]) -> None:
+        """Resolve asset reference outlets before task code runs without creating outlet events."""
+        for outlet in outlets:
+            self._resolve_asset_ref(outlet)
+
     def __str__(self) -> str:
         return f"OutletEventAccessors(_dict={self._dict})"
 
