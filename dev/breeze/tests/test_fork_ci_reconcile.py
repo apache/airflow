@@ -3540,10 +3540,13 @@ PROJECT_CI_NODE = _pr_node(
 
 
 @pytest.fixture
-def project_ci_passes(mock_project_ci_heads, mock_report_project_ci_passed):
+def project_ci_passes(mock_project_ci_heads, mock_report_project_ci_passed, up_to_date_in_run_reconcile):
     """The passes over pull requests whose CI runs in apache/airflow, as a scheduled run makes them."""
     mock_project_ci_heads.side_effect = find_project_ci_label_heads
     mock_report_project_ci_passed.side_effect = report_project_ci_passed
+    report_up_to_date, find_cutoff = up_to_date_in_run_reconcile
+    report_up_to_date.side_effect = report_ci_up_to_date
+    find_cutoff.side_effect = find_rebase_cutoff
 
 
 def _reconcile_targeted(
@@ -3588,6 +3591,8 @@ def _reconcile_targeted(
             return []
         if "/compare/" in path:
             return {"merge_base_commit": {"sha": MERGE_BASE}, "behind_by": 0, "files": []}
+        if path.startswith(f"repos/{REPO}/commits?sha=main"):
+            return []
         if "/actions/workflows/fork-ci-monitor.yml/runs" in path:
             return {
                 "workflow_runs": [
