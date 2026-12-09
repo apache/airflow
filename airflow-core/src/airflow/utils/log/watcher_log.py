@@ -843,6 +843,12 @@ class WatcherLogs:
         if not _acquire_orphan_claim(claim):
             return None
         try:
+            staged_prefix = f".{CALLBACK_LOG_FILE_NAME}.orphaned."
+
+            def _staged_seq(p: Path) -> int:
+                head, sep, _ = p.name.removeprefix(staged_prefix).partition(".")
+                return int(head) if sep and head.isdigit() else 0
+
             live_file = callback_dir / CALLBACK_LOG_FILE_NAME
             relative_path = live_file.relative_to(base).as_posix()
             if (
@@ -851,18 +857,22 @@ class WatcherLogs:
                 and _has_lines(live_file)
                 and relative_path not in active_log_paths()
             ):
-                # Atomically move aside so a re-run callback starting now writes to a fresh file.
-                staged = callback_dir / f".{CALLBACK_LOG_FILE_NAME}.orphaned.{uuid.uuid4().hex}"
+                # Atomically move aside with an explicit sequence so coarse mtimes preserve upload order.
+                next_seq = (
+                    max((_staged_seq(p) for p in callback_dir.glob(f"{staged_prefix}*")), default=0) + 1
+                )
+                staged = callback_dir / f"{staged_prefix}{next_seq:06d}.{uuid.uuid4().hex}"
                 with suppress(FileNotFoundError):
                     os.replace(live_file, staged)
 
-            def _mtime_key(p: Path) -> tuple[float, str]:
+            def _sort_key(p: Path) -> tuple[int, float, str]:
                 try:
-                    return (p.stat().st_mtime, p.name)
+                    mtime = p.stat().st_mtime
                 except OSError:
-                    return (0.0, p.name)
+                    mtime = 0.0
+                return (_staged_seq(p), mtime, p.name)
 
-            staged_files = sorted(callback_dir.glob(f".{CALLBACK_LOG_FILE_NAME}.orphaned.*"), key=_mtime_key)
+            staged_files = sorted(callback_dir.glob(f"{staged_prefix}*"), key=_sort_key)
             for staged in staged_files:
                 if not staged.is_file():
                     continue
@@ -873,9 +883,10 @@ class WatcherLogs:
                     upload_watcher_log_file(handler, relative_path, staged)
                 except Exception:
                     log.exception("Failed to upload an orphaned callback trigger log", path=relative_path)
-                    continue
+                    # Stop so newer chunks do not append ahead of an un-uploaded older chunk.
+                    break
                 if _has_lines(staged) and _tells_stored(handler):
-                    continue
+                    break
                 staged.unlink(missing_ok=True)
                 log.info(
                     "Uploaded a callback trigger log left behind by a triggerer that is not alive",
