@@ -37,7 +37,7 @@
     "@tanstack/react-virtual": "^3.14.32",
     "@visx/group": "^4.0.0",
     "@visx/shape": "^4.0.0",
-    "@xyflow/react": "^12.12.1",
+    "@xyflow/react": "^13.0.3",
     "anser": "^2.3.6",
     "axios": "^1.22.0",
     "chakra-react-select": "^6.1.3",
