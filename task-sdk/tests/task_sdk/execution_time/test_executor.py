@@ -21,6 +21,7 @@ import contextvars
 import gc
 import threading
 import time
+import warnings
 from concurrent.futures import Executor, ThreadPoolExecutor
 from unittest import mock
 
@@ -257,6 +258,41 @@ class TestAsyncAwareExecutor:
             loop.run_until_complete(asyncio.sleep(0))
 
         assert task.cancelled()
+
+    @pytest.mark.parametrize("started", [False, True], ids=["before-its-first-step", "waiting-for-a-slot"])
+    @pytest.mark.parametrize("as_object", [False, True], ids=["coroutine-function", "coroutine"])
+    def test_a_task_cancelled_before_awaiting_its_coroutine_leaves_none_never_awaited(
+        self, started, as_object
+    ):
+        """
+        A coroutine function is only called once its task has a slot, so a task cancelled before
+        then created no coroutine; a coroutine handed in ready-made is closed.
+        """
+        release = asyncio.Event()
+
+        async def holds_the_only_slot():
+            await release.wait()
+
+        async def never_runs():
+            pass
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            with event_loop() as loop:
+                executor = AsyncAwareExecutor(loop=loop, max_workers=1)
+                holder = executor.submit(holds_the_only_slot)
+                task = executor.submit(never_runs() if as_object else never_runs)
+                if started:
+                    # Its first step runs and waits for the slot the holder keeps.
+                    loop.run_until_complete(asyncio.sleep(0))
+                task.cancel()
+                release.set()
+                loop.run_until_complete(asyncio.gather(holder, task, return_exceptions=True))
+                executor.shutdown()
+            del task
+            gc.collect()
+
+        assert [str(warning.message) for warning in caught if "never awaited" in str(warning.message)] == []
 
     @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
     def test_imap_unordered_leaves_no_unretrieved_exception_when_several_calls_fail(self, is_async):

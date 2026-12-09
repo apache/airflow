@@ -24,7 +24,6 @@ import os
 import time
 from asyncio import (
     AbstractEventLoop,
-    CancelledError,
     Future,
     Semaphore,
     TimeoutError as AsyncTimeoutError,
@@ -33,7 +32,7 @@ from asyncio import (
     wrap_future,
 )
 from collections import deque
-from collections.abc import AsyncIterable, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterable, Awaitable, Callable, Coroutine, Iterator
 from concurrent.futures import Executor, Future as ConcurrentFuture, ThreadPoolExecutor
 from contextlib import suppress
 from functools import partial
@@ -180,28 +179,32 @@ class AsyncAwareExecutor(Executor):
         if self._shutdown:
             raise RuntimeError("cannot schedule new futures after shutdown")
 
+        if inspect.iscoroutinefunction(func):
+            return self._track(self._loop.create_task(self._call_when_free(func, *args, **kwargs)))
         if inspect.iscoroutine(func):
-            coro = func
-        elif inspect.iscoroutinefunction(func):
-            coro = func(*args, **kwargs)
-        else:
-            # Wrap thread pool future as asyncio.Future for consistent return type
-            return self._track(
-                wrap_future(self._submit_to_thread_pool(func, *args, **kwargs), loop=self._loop)
-            )
+            task = self._loop.create_task(self._await_when_free(func))
+            # A task cancelled before its first step, or while it waits for a slot, never awaited
+            # ``func``: closing it prevents the "coroutine was never awaited" RuntimeWarning.
+            # Closing one that ran to its end does nothing.
+            task.add_done_callback(lambda _: func.close())
+            return self._track(task)
+        # Wrap thread pool future as asyncio.Future for consistent return type
+        return self._track(wrap_future(self._submit_to_thread_pool(func, *args, **kwargs), loop=self._loop))
 
-        async def guarded():
-            try:
-                async with self._semaphore:
-                    return await coro
-            except CancelledError:
-                # If cancellation occurs while waiting for the semaphore,
-                # the inner coroutine was never awaited. Close it to prevent
-                # "coroutine was never awaited" RuntimeWarning.
-                coro.close()
-                raise
+    async def _call_when_free(self, func: Callable[..., Awaitable[Any]], *args, **kwargs) -> Any:
+        """
+        Call ``func`` once a slot is free, and await it.
 
-        return self._track(self._loop.create_task(guarded()))
+        The coroutine is only created then: a task cancelled before its first step, or while it
+        waits for the slot, leaves none behind that was never awaited, and costs nothing for it.
+        """
+        async with self._semaphore:
+            return await func(*args, **kwargs)
+
+    async def _await_when_free(self, coro: Coroutine[Any, Any, Any]) -> Any:
+        """Await ``coro``, created by the caller, once a slot is free."""
+        async with self._semaphore:
+            return await coro
 
     def _track(self, future: Future[Any]) -> Future[Any]:
         """Keep ``future`` until it is done, so that ``shutdown`` can cancel it and wait for it."""
