@@ -279,9 +279,12 @@ concurrent approach is dramatically faster — see the
 
     Inputs are shared between iterations. All iterations run in one process, so a value handed
     to several of them is the same object in each: every value passed through ``partial()``, and
-    with ``iterate(a=..., b=...)`` every element of ``a`` and of ``b``, which the cross product
-    combines more than once. With ``expand()`` each task instance runs in its own process and
-    gets its own copy. Rendering changes some objects in place, so within a ``partial()`` value in a
+    with ``iterate(a=..., b=...)`` what the elements of ``a`` and of ``b`` hold, as the cross
+    product hands each of them to more than one iteration. With ``expand()`` each task instance
+    runs in its own process and gets its own copy. Such an element that is a list, dict or set is
+    copied for each iteration, one level: adding, removing or replacing its items stays with that
+    iteration, but the values it holds are still shared, as copying every element whole for every
+    iteration would cost as much as the element is large. Rendering changes some objects in place, so within a ``partial()`` value in a
     template field each object that rendering changes is copied for each iteration before it is
     rendered: an object with ``template_fields``, or, for an operator that renders other types
     itself (such as a Kubernetes ``V1EnvVar`` for ``KubernetesPodOperator``), anything but plain

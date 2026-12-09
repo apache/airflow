@@ -2506,13 +2506,16 @@ class IterableOperator(BaseOperator):
 
         All iterations run in one process, so a value handed to several of them is the same object
         in each of them: every value passed through ``.partial()``, and with
-        ``.iterate(a=..., b=...)`` every element of ``a`` and of ``b``, which the cross product
-        combines more than once. A mapped task instance gets its own copy, because it runs in its
-        own process; an iteration does not. Rendering changes some objects in place, so a
-        ``.partial()`` value in a template field each object that rendering changes is copied for
-        each iteration before it is rendered: an object with ``template_fields``, or, for an operator
-        that renders other types itself (such as a Kubernetes ``V1EnvVar``), anything but plain data.
-        Everything else in the value stays shared (see :class:`PartialObjectCopies`). Treat inputs as
+        ``.iterate(a=..., b=...)`` what the elements of ``a`` and of ``b`` hold, as the cross product
+        hands each of them to more than one iteration. A mapped task instance gets its own copy,
+        because it runs in its own process; an iteration does not. Such an element that is a list,
+        dict or set is copied for each iteration, one level: adding, removing or replacing its items
+        stays with that iteration, but the values it holds are still shared (see
+        :func:`~airflow.sdk.definitions._internal.expandinput.own_copy`). Rendering changes some
+        objects in place, so within a ``.partial()`` value in a template field each object that
+        rendering changes is copied for each iteration before it is rendered: an object with
+        ``template_fields``, or, for an operator that renders other types itself (such as a
+        Kubernetes ``V1EnvVar``), anything but plain data. Everything else in the value stays shared (see :class:`PartialObjectCopies`). Treat inputs as
         read-only, or copy what the task changes in place.
 
         The same holds for the context: each iteration gets its own ``ti``, ``task``, ``params``,

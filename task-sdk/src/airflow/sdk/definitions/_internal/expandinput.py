@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import math
 from abc import ABC, abstractmethod
 from collections import OrderedDict
@@ -43,6 +44,22 @@ OperatorExpandArgument = Union["MappedArgument", "XComArg", Sequence, dict[str, 
 # The single argument of expand_kwargs() can be an XComArg, or a list with each
 # element being either an XComArg or a dict.
 OperatorExpandKwargsArgument = Union["XComArg", Sequence[Union["XComArg", Mapping[str, Any]]]]
+
+# The containers an indexed task gets its own copy of when the others read the same element.
+COPIED_TYPES = (list, dict, set)
+
+
+def own_copy(value: Any) -> Any:
+    """
+    Return ``value`` as one indexed task gets it when the others of its run read the same element.
+
+    Under ``.expand()`` every mapped task instance deserializes its own value in its own process, so
+    a change it makes in place stays its own. A ``list``, ``dict`` or ``set`` is copied, one level:
+    adding, removing or replacing its items stays with the indexed task that does it. The values it
+    holds are shared, as a deep copy of every element for every indexed task would cost as much as
+    the element is large: they must not be changed in place. Any other value is handed as it is.
+    """
+    return copy.copy(value) if isinstance(value, COPIED_TYPES) else value
 
 
 class Resolved(NamedTuple):
@@ -132,13 +149,37 @@ class Source:
         """
         Return the source to read when several indexed tasks ask for the same position.
 
-        An in-memory container is read in place at no cost, so it is its own; a lazy value, whose
-        every read is a supervisor round trip or a ``.map()`` call, shares its recent reads
-        through a :class:`SharedReadsSource`.
+        Each of them gets its own copy of a list, dict or set element (see :func:`own_copy`), so adding,
+        removing or replacing its items is not seen by the others, as under ``.expand()``. An in-memory
+        container is read in
+        place at no cost, so a :class:`CopiedReadsSource` only copies; a lazy value, whose every read
+        is a supervisor round trip or a ``.map()`` call, shares its recent reads through a
+        :class:`SharedReadsSource`.
         """
         if isinstance(self.value, (list, tuple, range)):
-            return self
+            return CopiedReadsSource(self.value)
         return SharedReadsSource(self.value)
+
+    def copied(self) -> Source:
+        """
+        Return the source to read when several indexed tasks ask for the same position, not in a row.
+
+        The last source of a cross product varies fastest: each of its elements comes back once per
+        element of the sources before it. An in-memory container hands the same object every time,
+        so each indexed task gets its own copy (see :func:`own_copy`); a lazy value reads and
+        deserializes the element again for each of them, which is already their own object.
+        """
+        if isinstance(self.value, (list, tuple, range)):
+            return CopiedReadsSource(self.value)
+        return self
+
+
+class CopiedReadsSource(Source):
+    """An in-memory source of a cross product, which hands each indexed task its own copy of an element."""
+
+    async def aget(self, index: int) -> Any:
+        # Read in place, as Source.aget reads a list, a tuple or a range.
+        return own_copy(self.value[index])
 
 
 class SharedReadsSource(Source):
@@ -157,7 +198,8 @@ class SharedReadsSource(Source):
     A read is started once and shared, with ``asyncio.shield`` so that an indexed task being
     cancelled does not cancel a read others wait for; a read that fails is forgotten, so the next
     indexed task reads it again. A ``.map()`` callable then runs once per shared read, in the
-    context of the first indexed task that asks for it.
+    context of the first indexed task that asks for it. Each indexed task gets its own copy of a
+    list, dict or set read (see :func:`own_copy`), and the read stays as it was, for the next one.
     """
 
     #: How many reads a source keeps: the element its indexed tasks use now.
@@ -176,7 +218,7 @@ class SharedReadsSource(Source):
                 self._reads.popitem(last=False)
         else:
             self._reads.move_to_end(index)
-        return await asyncio.shield(read)
+        return own_copy(await asyncio.shield(read))
 
     def _forget_failed_read(self, index: int, read: asyncio.Future[Any]) -> None:
         if (read.cancelled() or read.exception() is not None) and self._reads.get(index) is read:
@@ -379,11 +421,16 @@ class DictOfListsExpandInput(ExpandInput):
 
     async def aresolve(self, context: Mapping[str, Any]) -> Resolved:
         sources = {key: await Source.from_argument(value, context) for key, value in self.value.items()}
-        # The cross product asks for an element of a source again over the positions in a row that
-        # use it: every one of the sources after it. The last source, varying fastest, uses each
-        # element for one position only, as a single source does, so it is read as it is.
-        *outer, _last = sources
-        sources = {key: source.shared() if key in outer else source for key, source in sources.items()}
+        # A cross product hands every element of a source to several indexed tasks. An element of a
+        # source before the last is asked for again over the positions in a row that use it, so its
+        # read is shared; the last source, varying fastest, comes back to an element once per
+        # element of the sources before it. A single source uses each element for one position
+        # only, so it is read as it is.
+        *outer, last = sources
+        if outer:
+            sources = {
+                key: source.copied() if key == last else source.shared() for key, source in sources.items()
+            }
         lengths = {key: await source.alen() for key, source in sources.items()}
 
         async def aget(index: int) -> Mapping[str, Any]:

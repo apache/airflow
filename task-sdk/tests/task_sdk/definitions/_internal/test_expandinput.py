@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import asyncio
+import collections
+import copy
 import itertools
 import threading
 from collections.abc import Sequence
@@ -25,6 +27,7 @@ import pytest
 from task_sdk.definitions.conftest import make_xcom_arg
 
 from airflow.sdk.definitions._internal.expandinput import (
+    CopiedReadsSource,
     DecoratedExpandInput,
     DictOfListsExpandInput,
     ExpandInput,
@@ -34,6 +37,7 @@ from airflow.sdk.definitions._internal.expandinput import (
     SharedReadsSource,
     Source,
     compute_index_for_each_field,
+    own_copy,
 )
 from airflow.sdk.exceptions import UnmappableXComTypePushed, XComForMappingNotPushed
 
@@ -57,6 +61,13 @@ class AsyncOnlyValues(Sequence):
     async def aget(self, index):
         self.reads.append(index)
         return self.values[index]
+
+
+class DeserializingValues(AsyncOnlyValues):
+    """Async-read values that, like an XCom read, give a new object on every read of an element."""
+
+    async def aget(self, index):
+        return copy.deepcopy(await super().aget(index))
 
 
 def _async_only_xcom_arg(values):
@@ -430,9 +441,79 @@ class TestSharedReadsSource:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", [[1, 2], (1, 2), range(1, 3)])
-    async def test_an_in_memory_source_is_its_own_shared_source(self, value):
-        source = await Source.from_argument(value, {})
-        assert source.shared() is source
+    async def test_an_in_memory_source_is_read_in_place_and_only_copied(self, value):
+        shared = (await Source.from_argument(value, {})).shared()
+
+        assert type(shared) is CopiedReadsSource
+        assert shared.value is value
+
+
+class TestCrossProductElementsAreEachIndexedTasksOwn:
+    """
+    Every source of a cross product hands an element to several indexed tasks: each gets its own copy
+    of a list, dict or set, so adding, removing or replacing its items is not seen by the others, as
+    under ``.expand()``.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lazy", [False, True], ids=["in-memory", "lazy"])
+    async def test_a_change_in_place_stays_with_the_indexed_task_that_made_it(self, lazy):
+        outer = [{"x": 1}]
+        length, aget = await DictOfListsExpandInput(
+            {"a": AsyncOnlyValues(outer) if lazy else outer, "b": [1, 2, 3]}
+        ).aresolve({})
+
+        for index in range(length):
+            kwargs = await aget(index)
+            assert kwargs["a"] == {"x": 1}
+            kwargs["a"]["seen_by"] = index
+
+        assert outer == [{"x": 1}]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("lazy", [False, True], ids=["in-memory", "lazy"])
+    async def test_a_change_in_place_to_a_last_element_stays_with_the_indexed_task_that_made_it(self, lazy):
+        """The last source comes back to each of its elements once per element of the sources before it."""
+        last = [{"x": 1}]
+        length, aget = await DictOfListsExpandInput(
+            {"a": [1, 2, 3], "b": DeserializingValues(last) if lazy else last}
+        ).aresolve({})
+
+        for index in range(length):
+            kwargs = await aget(index)
+            assert kwargs["b"] == {"x": 1}
+            kwargs["b"]["seen_by"] = index
+
+        assert last == [{"x": 1}]
+
+    @pytest.mark.asyncio
+    async def test_a_single_source_hands_its_elements_as_they_are(self):
+        """It uses each element for one position only: nothing to copy."""
+        only = [{"x": 1}, {"x": 2}]
+        length, aget = await DictOfListsExpandInput({"a": only}).aresolve({})
+
+        handed = [(await aget(index))["a"] for index in range(length)]
+
+        assert all(element is only[index] for index, element in enumerate(handed))
+
+    @pytest.mark.parametrize("value", ["text", b"bytes", 10**20, (1, [2]), None, frozenset({1})])
+    def test_any_other_value_is_handed_as_it_is(self, value):
+        assert own_copy(value) is value
+
+    @pytest.mark.parametrize(
+        "value",
+        [[1, [2]], {"rows": [1]}, {1, 2}, collections.defaultdict(list, {"rows": [1]})],
+        ids=["list", "dict", "set", "dict subclass"],
+    )
+    def test_a_container_is_copied_one_level(self, value):
+        """A deep copy of every element for every indexed task would cost as much as the element is large."""
+        copied = own_copy(value)
+
+        assert copied == value
+        assert copied is not value
+        assert type(copied) is type(value)
+        if isinstance(value, dict):
+            assert copied["rows"] is value["rows"]
 
 
 class TestIndexForEachField:
