@@ -49,7 +49,7 @@ from airflow.providers.common.ai.utils.hitl_review import (
     unwrap_review_text,
 )
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY, TaskStateStoreUsageBudget
-from airflow.providers.common.compat.sdk import DAG, task
+from airflow.providers.common.compat.sdk import DAG, AirflowOptionalProviderFeatureException, task
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTimeoutError
 from airflow.providers.standard.operators.empty import EmptyOperator
 
@@ -787,6 +787,34 @@ def test_mapped_task_serializes_as_able_to_skip_downstream(form):
             mapped = summarize.expand(text=["a", "b"]).operator
 
     assert OperatorSerialization.serialize_mapped_operator(mapped)["_can_skip_downstream"] is True
+
+
+@parks
+@pytest.mark.parametrize(
+    ("hitl_assigned_users", "expected"),
+    [
+        pytest.param(None, [], id="anyone"),
+        pytest.param({"id": "u1", "name": "alice"}, [{"id": "u1", "name": "alice"}], id="one-user"),
+    ],
+)
+def test_the_review_request_names_the_assigned_users(park, ctx, hitl_assigned_users, expected):
+    with patch(UPSERT, autospec=True) as upsert:
+        park(lambda: _operator(hitl_assigned_users=hitl_assigned_users).execute(ctx))
+
+    assert upsert.call_args.kwargs["assigned_users"] == expected
+
+
+def test_malformed_hitl_assigned_users_fail_at_parse_time():
+    with pytest.raises(TypeError, match="hitl_assigned_users entries must be"):
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", hitl_assigned_users=["alice"])
+
+
+@patch("airflow.providers.common.ai.operators.agent.AIRFLOW_V_3_3_PLUS", False)
+def test_hitl_assigned_users_rejected_on_old_core():
+    with pytest.raises(AirflowOptionalProviderFeatureException, match="needs Airflow 3.3"):
+        AgentOperator(
+            task_id="t", prompt="p", llm_conn_id="llm", hitl_assigned_users={"id": "u1", "name": "alice"}
+        )
 
 
 @patch.object(HITLReviewMixin, "_parks_between_rounds", autospec=True, return_value=False)

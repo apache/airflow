@@ -2142,6 +2142,26 @@ class TestAnswerParkedReview:
         assert ti.state == "awaiting_input"
         assert detail.chosen_options == ["Reject"]
 
+    @pytest.mark.parametrize(
+        ("assignees", "status_code", "state"),
+        [
+            pytest.param([{"id": "test", "name": "test"}], 200, "scheduled", id="assigned"),
+            pytest.param([{"id": "alice", "name": "Alice"}], 403, "awaiting_input", id="not-assigned"),
+        ],
+    )
+    def test_only_an_assigned_user_answers(
+        self, test_client, session, parked_ti, assignees, status_code, state
+    ):
+        session.get(HITLDetail, parked_ti.id).assignees = assignees
+        session.commit()
+
+        response = test_client.post("/hitl-review/sessions/approve", params=self.PARAMS)
+
+        assert response.status_code == status_code
+        ti, detail = self._reload(session, parked_ti)
+        assert ti.state == state
+        assert detail.response_received is (status_code == 200)
+
     @pytest.mark.parametrize("state", [None, "success", "failed", "scheduled"])
     def test_answer_is_refused_when_the_task_is_not_waiting_for_one(
         self, test_client, session, parked_ti, state

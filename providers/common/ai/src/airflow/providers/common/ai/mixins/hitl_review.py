@@ -71,6 +71,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from airflow.sdk import Context
+    from airflow.sdk.execution_time.hitl import HITLUser
 
 
 def _read_review_state(context: Context, state_sha256: str) -> str:
@@ -128,6 +129,7 @@ class HITLReviewProtocol(Protocol):
     max_hitl_iterations: int
     hitl_timeout: timedelta | None
     hitl_poll_interval: float
+    hitl_assigned_users: list[HITLUser]
     task_id: str
     log: Any
 
@@ -202,6 +204,7 @@ class HITLReviewMixin:
     - ``enable_hitl_review`` (``bool``)
     - ``hitl_timeout`` (``timedelta | None``)
     - ``hitl_poll_interval`` (``float``, seconds)
+    - ``hitl_assigned_users`` (``list[HITLUser]``)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
 
     And must implement :meth:`regenerate_with_feedback`. To park between rounds on Airflow 3.3+,
@@ -388,6 +391,7 @@ class HITLReviewMixin:
                     "schema": {"type": ["string", "null"]},
                 },
             },
+            assigned_users=self.hitl_assigned_users,
         )
         ti.xcom_push(key=XCOM_AGENT_SESSION, value=session.model_dump(mode="json"))
         ti.xcom_push(

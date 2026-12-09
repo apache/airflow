@@ -30,7 +30,7 @@ if not AIRFLOW_V_3_1_PLUS:
 import hashlib
 import json
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 from pydantic_ai.messages import BinaryContent, UserContent
@@ -60,6 +60,9 @@ from airflow.sdk.execution_time.comms import GetXCom, XComResult
 if AIRFLOW_V_3_3_PLUS:
     from airflow.sdk.execution_time.comms import CreateHITLDetailPayload
 
+if TYPE_CHECKING:
+    from airflow.sdk.execution_time.hitl import HITLUser
+
 MIXIN = "airflow.providers.common.ai.mixins.hitl_review"
 
 
@@ -80,6 +83,7 @@ class FakeAgenticOperator(HITLReviewMixin):
         self.max_hitl_iterations = 5
         self.hitl_timeout = hitl_timeout or timedelta(seconds=30)
         self.hitl_poll_interval = hitl_poll_interval
+        self.hitl_assigned_users: list[HITLUser] = []
         self.log = MagicMock(spec=["info", "warning", "error"])
 
     def regenerate_with_feedback(self, *, feedback: str, message_history):
