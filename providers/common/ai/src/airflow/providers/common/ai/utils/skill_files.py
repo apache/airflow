@@ -35,7 +35,7 @@ import shlex
 import shutil
 import signal
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -310,6 +310,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
         self,
         runs: Mapping[str, Mapping[str, Path]],
         *,
+        loaded: Mapping[str, Collection[str]],
         resources: bool,
         scripts: bool,
         exclude_resources: Sequence[str],
@@ -318,6 +319,7 @@ class _SkillFilesToolset(FunctionToolset[Any]):
     ) -> None:
         super().__init__(id=TOOLSET_ID, max_retries=validate_max_retries(max_retries))
         self._runs = runs
+        self._loaded = loaded
         self._inherit_env = tuple(inherit_env)
         self._exclude_patterns = (*DEFAULT_RESOURCE_EXCLUDES, *exclude_resources)
         if resources:
@@ -330,10 +332,15 @@ class _SkillFilesToolset(FunctionToolset[Any]):
         if skill_dirs is None or skill_name not in skill_dirs:
             available = ", ".join(sorted(skill_dirs)) if skill_dirs is not None else "none"
             raise ModelRetry(f"Unknown skill {skill_name!r}. Available skills: {available}.")
+        # self._loaded holds this run's loads whose tool results are not in the messages yet.
         # The window loaded_capability_ids is derived from: every run's messages since the latest compaction.
-        if skill_name not in ctx.loaded_capability_ids and not any(
-            get_loaded_skill_name(call) == skill_name
-            for _, call in iter_successful_calls(post_compaction_window(ctx.messages))
+        if (
+            skill_name not in ctx.loaded_capability_ids
+            and skill_name not in self._loaded.get(ctx.run_id or "", ())
+            and not any(
+                get_loaded_skill_name(call) == skill_name
+                for _, call in iter_successful_calls(post_compaction_window(ctx.messages))
+            )
         ):
             raise ModelRetry(
                 f"Load the skill first with load_capability(id={skill_name!r}), "
@@ -512,6 +519,7 @@ async def _collect_output(process: asyncio.subprocess.Process, data: bytearray) 
 def build_skill_files_toolset(
     *,
     runs: Mapping[str, Mapping[str, Path]],
+    loaded: Mapping[str, Collection[str]],
     resources: bool,
     scripts: bool,
     exclude_resources: Sequence[str],
@@ -528,6 +536,7 @@ def build_skill_files_toolset(
         return None
     return _SkillFilesToolset(
         runs,
+        loaded=loaded,
         resources=resources,
         scripts=scripts,
         exclude_resources=exclude_resources,

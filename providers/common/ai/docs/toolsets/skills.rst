@@ -130,6 +130,12 @@ when its ``SKILL.md`` is a regular file. ``list_skills`` and ``load_skill`` are 
 a run offers at least one lowered skill; a lowered skill is not in the ``load_capability`` catalog.
 A successful ``load_skill`` counts as a load: it is counted in the skills XCom under
 ``load_skill``, and it lets ``read_skill_resource`` and ``run_skill_script`` use that skill.
+A successful ``load_skill`` also lets the file tools use that skill before its result is in the
+message history, until the next model request: later in the same ``CodeMode`` ``run_code`` snippet, or
+in another tool call of the same model response that runs after the load. Once the model request has
+been made, the load is kept in the message history like any other, including a history restored from
+JSON, as when a run resumes after an approval or continues from ``message_history``. A snippet that
+fails before it returns leaves no load in the history, so later model requests do not see it.
 
 .. code-block:: python
 

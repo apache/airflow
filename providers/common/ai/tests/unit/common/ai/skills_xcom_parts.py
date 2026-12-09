@@ -17,8 +17,8 @@
 """Test helpers shared by the skills XCom tests.
 
 A fake task instance, the patch target for ``get_current_context``, builders for an expected XCom
-entry and a local source, a demo skill writer, and a model that makes a scripted sequence of tool
-calls.
+entry and a local source, a demo skill writer, a model that makes a scripted sequence of tool
+calls, and a JSON round trip of a message history.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
@@ -93,3 +93,8 @@ def build_once_calling_model(*calls: tuple[str, dict[str, Any]], answer: str = "
         return ModelResponse(parts=[ToolCallPart(*call)])
 
     return FunctionModel(model_fn)
+
+
+def build_json_round_trip(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """The messages as they come back from JSON: a code-mode return's nested parts become dicts."""
+    return ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json(messages))

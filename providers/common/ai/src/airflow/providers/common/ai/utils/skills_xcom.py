@@ -22,8 +22,9 @@ import logging
 import os
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+from pydantic import TypeAdapter, ValidationError
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart
 
 from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
@@ -37,6 +38,10 @@ if TYPE_CHECKING:
     from airflow.providers.common.ai.skills import _SkillsLocation
 
 log = logging.getLogger(__name__)
+
+_TOOL_CALL_ADAPTER = TypeAdapter(ToolCallPart)
+_TOOL_RETURN_ADAPTER = TypeAdapter(ToolReturnPart)
+_PartT = TypeVar("_PartT")
 
 
 class OfferedSkill(NamedTuple):
@@ -67,23 +72,39 @@ def describe_skill_source(skill_dir: str, locations: Sequence[_SkillsLocation]) 
     }
 
 
+def _rebuild_nested_parts(
+    nested: object, part_type: type[_PartT], adapter: TypeAdapter[_PartT]
+) -> Iterator[_PartT]:
+    if not isinstance(nested, dict):
+        return
+    for value in nested.values():
+        if isinstance(value, part_type):
+            yield value
+        elif isinstance(value, dict):
+            try:
+                yield adapter.validate_python(value)
+            except ValidationError:
+                continue
+
+
 def _iter_parts(message: ModelMessage) -> Iterator[ModelRequestPart | ModelResponsePart]:
     """
     Yield the parts of ``message``, and the tool calls CodeMode ran inside a ``run_code`` return.
 
     CodeMode reports those nested calls only in the ``run_code`` return's metadata, calls first so that
-    each return finds its call. A snippet that fails before returning leaves no metadata, so the calls
-    it made are not seen.
+    each return finds its call. After a JSON round trip the nested values are dicts: they are rebuilt
+    into parts, and a value that does not validate is skipped. A snippet that fails before returning
+    leaves no metadata, so the calls it made are not seen.
     """
     for part in message.parts:
         yield part
         metadata = part.metadata if isinstance(part, ToolReturnPart) else None
         # The flag, not the tool name, is how the harness marks these returns.
         if isinstance(metadata, dict) and metadata.get("code_mode") is True:
-            for key, nested_type in (("tool_calls", ToolCallPart), ("tool_returns", ToolReturnPart)):
-                nested = metadata.get(key)
-                if isinstance(nested, dict):
-                    yield from (value for value in nested.values() if isinstance(value, nested_type))
+            yield from _rebuild_nested_parts(metadata.get("tool_calls"), ToolCallPart, _TOOL_CALL_ADAPTER)
+            yield from _rebuild_nested_parts(
+                metadata.get("tool_returns"), ToolReturnPart, _TOOL_RETURN_ADAPTER
+            )
 
 
 def iter_successful_calls(messages: Sequence[ModelMessage]) -> Iterator[tuple[ModelMessage, ToolCallPart]]:

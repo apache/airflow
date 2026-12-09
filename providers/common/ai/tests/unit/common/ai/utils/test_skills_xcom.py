@@ -29,7 +29,7 @@ from airflow.providers.common.ai.utils.skills_xcom import (
     describe_skill_source,
 )
 
-from unit.common.ai.skills_xcom_parts import write_demo_skill
+from unit.common.ai.skills_xcom_parts import build_json_round_trip, write_demo_skill
 
 
 class TestCountSkillCalls:
@@ -68,17 +68,16 @@ class TestCountSkillCalls:
             pytest.param("success", {"code_mode": True}, "other", {}, id="another_run"),
         ],
     )
+    @pytest.mark.parametrize("round_trip", [False, True], ids=["native", "json_round_trip"])
     def test_counts_the_calls_a_code_mode_return_holds(
-        self, nested_return_outcome, metadata_extra, return_run_id, expected
+        self, nested_return_outcome, metadata_extra, return_run_id, expected, round_trip
     ):
         nested_call = ToolCallPart(
             "run_skill_script", {"skill_name": "alpha", "script": "x"}, tool_call_id="outer__1"
         )
-        nested_returns = {
-            "outer__1": ToolReturnPart(
-                "run_skill_script", "out", tool_call_id="outer__1", outcome=nested_return_outcome
-            )
-        }
+        nested_return = ToolReturnPart(
+            "run_skill_script", "out", tool_call_id="outer__1", outcome=nested_return_outcome
+        )
         messages = [
             ModelResponse(
                 parts=[ToolCallPart("run_code", {"code": "..."}, tool_call_id="outer")], run_id="run"
@@ -92,18 +91,36 @@ class TestCountSkillCalls:
                         metadata={
                             **metadata_extra,
                             "tool_calls": {"outer__1": nested_call},
-                            "tool_returns": nested_returns,
+                            "tool_returns": {"outer__1": nested_return},
                         },
                     )
                 ],
                 run_id=return_run_id,
             ),
         ]
+        if round_trip:
+            restored = build_json_round_trip(messages)
+            assert isinstance(restored[1].parts[0].metadata["tool_calls"]["outer__1"], dict)
+            messages = restored
 
         assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == expected
+        # A return that is not marked as CodeMode's holds no nested parts, however it was stored.
+        assert list(_iter_parts(messages[1]))[1:] == ([nested_call, nested_return] if metadata_extra else [])
 
-    def test_nested_values_that_are_not_parts_are_skipped(self):
-        # What a code-mode return holds after a JSON round trip: plain dicts instead of parts.
+    @pytest.mark.parametrize(
+        "malformed",
+        [
+            pytest.param({"part_kind": "tool-return", "tool_name": "run_skill_script"}, id="missing_content"),
+            pytest.param({"part_kind": "retry-prompt", "tool_name": "run_skill_script"}, id="wrong_kind"),
+            pytest.param("not a part", id="string"),
+            pytest.param(None, id="none"),
+        ],
+    )
+    def test_a_nested_value_that_cannot_be_rebuilt_is_skipped_on_its_own(self, malformed):
+        good_call = ToolCallPart(
+            "run_skill_script", {"skill_name": "alpha", "script": "x"}, tool_call_id="outer__2"
+        )
+        good_return = ToolReturnPart("run_skill_script", "out", tool_call_id="outer__2")
         request = ModelRequest(
             parts=[
                 ToolReturnPart(
@@ -112,8 +129,8 @@ class TestCountSkillCalls:
                     tool_call_id="outer",
                     metadata={
                         "code_mode": True,
-                        "tool_calls": {"outer__1": {"tool_name": "run_skill_script"}},
-                        "tool_returns": {"outer__1": {"tool_name": "run_skill_script"}},
+                        "tool_calls": {"outer__1": malformed, "outer__2": good_call},
+                        "tool_returns": {"outer__1": malformed, "outer__2": good_return},
                     },
                 )
             ],
@@ -123,11 +140,13 @@ class TestCountSkillCalls:
             ModelResponse(
                 parts=[ToolCallPart("run_code", {"code": "..."}, tool_call_id="outer")], run_id="run"
             ),
-            request,
+            build_json_round_trip([request])[0],
         ]
 
-        assert list(_iter_parts(request)) == list(request.parts)
-        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == {}
+        assert list(_iter_parts(messages[1])) == [messages[1].parts[0], good_call, good_return]
+        assert count_skill_calls(messages, "run", _attribute_agent_skills_call) == {
+            "alpha": {"run_skill_script": 1}
+        }
 
     def test_a_code_mode_return_does_not_hide_native_calls(self):
         nested_call = ToolCallPart(

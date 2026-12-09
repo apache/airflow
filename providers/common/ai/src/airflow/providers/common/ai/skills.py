@@ -69,10 +69,11 @@ from airflow.providers.common.ai.utils.skills_xcom import OfferedSkill, publish_
 
 if TYPE_CHECKING:
     from pydantic_ai import RunContext
-    from pydantic_ai.capabilities import WrapRunHandler
+    from pydantic_ai.capabilities import ValidatedToolArgs, WrapRunHandler
     from pydantic_ai.messages import ModelMessage, ToolCallPart
     from pydantic_ai.models import ModelRequestContext
     from pydantic_ai.run import AgentRunResult
+    from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.toolsets import AbstractToolset
     from pydantic_ai.workspaces import LocalWorkspaceBackend
     from pydantic_ai_harness.skills import Skills
@@ -319,10 +320,17 @@ def _find_nested_skill_files(directory: str) -> list[str]:
 
 
 def _discard_run(
-    runs: dict[str, dict[str, Path]], run_id: str, skill_dirs: dict[str, Path], cleanup: Callable[[], None]
+    runs: dict[str, dict[str, Path]],
+    loaded: dict[str, set[str]],
+    run_id: str,
+    skill_dirs: dict[str, Path],
+    loaded_names: set[str],
+    cleanup: Callable[[], None],
 ) -> None:
     if runs.get(run_id) is skill_dirs:
         del runs[run_id]
+    if loaded.get(run_id) is loaded_names:
+        del loaded[run_id]
     cleanup()
 
 
@@ -447,8 +455,10 @@ class AgentSkills(AbstractCapability[AgentDepsT]):
         self._include = include
         self._exclude = exclude
         self._runs: dict[str, dict[str, Path]] = {}
+        self._loaded: dict[str, set[str]] = {}
         self._toolset = build_skill_files_toolset(
             runs=self._runs,
+            loaded=self._loaded,
             resources=resources,
             scripts=scripts is not None,
             exclude_resources=exclude_resources or [],
@@ -457,6 +467,8 @@ class AgentSkills(AbstractCapability[AgentDepsT]):
         )
         self._script_env_names = env_names if scripts is not None else []
         self._finalizer: weakref.finalize | None = None
+        # Set on the copy that serves a run: the skills it has loaded since its last model request.
+        self._loaded_names: set[str] | None = None
         # Set on the copy that serves a run, which is what ``wrap_run`` publishes from.
         self._published_skills: _PublishedSkills | None = None
         self._run_messages: _RunMessages | None = None
@@ -542,21 +554,46 @@ class AgentSkills(AbstractCapability[AgentDepsT]):
         run._published_skills = _PublishedSkills(ctx.run_id, tuple(locations), offered_skills)
         run._run_messages = _RunMessages()
         self._runs[run_id] = skill_dirs
-        run._finalizer = weakref.finalize(run, _discard_run, self._runs, run_id, skill_dirs, cleanup)
+        loaded_names: set[str] = set()
+        self._loaded[run_id] = loaded_names
+        run._loaded_names = loaded_names
+        run._finalizer = weakref.finalize(
+            run, _discard_run, self._runs, self._loaded, run_id, skill_dirs, loaded_names, cleanup
+        )
         return CombinedCapability([run, offered])
 
     async def before_model_request(
         self, ctx: RunContext[AgentDepsT], request_context: ModelRequestContext
     ) -> ModelRequestContext:
         """
-        Keep the run's message list for the skills XCom, leaving the request unchanged.
+        Keep the run's message list for the skills XCom and forget the loads that are now in it.
 
         The ctx of ``wrap_run`` holds only an empty snapshot, so the live list is taken from every model
-        request. A history processor can replace the list, which is why each request overwrites it.
+        request. A history processor can replace the list, which is why each request overwrites it. The
+        request itself is left unchanged.
         """
         if self._run_messages is not None:
             self._run_messages.messages = ctx.messages
+        if self._loaded_names is not None:
+            # By the next request the snippet's return is in the messages, which the file tools read.
+            self._loaded_names.clear()
         return request_context
+
+    async def after_tool_execute(
+        self,
+        ctx: RunContext[AgentDepsT],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: ValidatedToolArgs,
+        result: Any,
+    ) -> Any:
+        """Record a successful ``load_skill`` so the file tools accept the skill before the load is in the messages."""
+        if self._loaded_names is not None:
+            # A load made inside a CodeMode snippet reaches the messages only when the snippet returns.
+            if (skill_name := get_loaded_skill_name(call)) is not None:
+                self._loaded_names.add(skill_name)
+        return result
 
     async def wrap_run(self, ctx: RunContext[AgentDepsT], *, handler: WrapRunHandler) -> AgentRunResult[Any]:
         if self._finalizer is None:
