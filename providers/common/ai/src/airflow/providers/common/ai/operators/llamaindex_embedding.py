@@ -30,7 +30,9 @@ from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
+    conf,
 )
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
 
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
@@ -99,8 +101,9 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     :param durable: Whether a retry reuses the batches an earlier attempt already
         embedded instead of embedding them again. Off by default. On Airflow 3.3+ the
         batches are kept in the task state store; before that, in a file under
-        ``[common.ai] durable_cache_path``, which must be set. The kept batches are
-        deleted once the task succeeds.
+        ``[common.ai] durable_cache_path``. When there is nowhere to keep them, the task
+        logs why and embeds without keeping them. The kept batches are deleted once the
+        task succeeds.
     :param durable_batch_size: Number of chunks embedded, and kept, per batch when
         ``durable`` is on. A retry re-embeds only the batches an earlier attempt did not
         finish. Must be above 0.
@@ -261,6 +264,22 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     def _durable_storage(self, context: Context) -> DurableStorageProtocol | None:
         """Return where finished batches are kept, or ``None`` when ``durable`` is off."""
         if not self.durable:
+            return None
+        # Embedding again is always safe, so a task with nowhere to keep its batches runs
+        # without durability instead of failing; ``default_args={"durable": True}`` reaches
+        # this operator too.
+        if AIRFLOW_V_3_3_PLUS:
+            if "task_state_store" not in context:
+                self.log.warning(
+                    "Durable: off for this attempt, since there is no task state store to keep "
+                    "the batches in; a retry embeds every batch again"
+                )
+                return None
+        elif not conf.get("common.ai", "durable_cache_path", fallback=""):
+            self.log.warning(
+                "Durable: off for this attempt, since [common.ai] durable_cache_path is not set "
+                "to say where to keep the batches; a retry embeds every batch again"
+            )
             return None
         from airflow.providers.common.ai.durable.journal import build_task_storage
 

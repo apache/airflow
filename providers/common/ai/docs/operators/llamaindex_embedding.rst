@@ -85,7 +85,11 @@ keeps each finished batch, so a retry embeds only what an earlier attempt did no
 finish. A kept batch is reused only for the same model and the exact same chunk
 texts, and the kept batches are deleted once the task succeeds. On Airflow 3.3+
 they are kept in the task state store; before that, in a file under
-``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`).
+``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`). When there is
+nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``, the
+task log says so and the task embeds every batch, as it does with ``durable=False``.
+So ``default_args={"durable": True}``, which also reaches resumable operators such as
+``KubernetesPodOperator``, never fails an embedding task.
 
 Parameters
 ----------

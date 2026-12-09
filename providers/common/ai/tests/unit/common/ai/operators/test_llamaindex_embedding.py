@@ -28,6 +28,8 @@ from llama_index.core.schema import MetadataMode
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 
+from tests_common.test_utils.config import conf_vars
+
 
 @pytest.fixture
 def _li(monkeypatch):
@@ -332,6 +334,10 @@ class _MemoryStorage:
             self.entries.pop(key, None)
 
 
+# What a task on Airflow 3.3+ gets; the tests replace the storage the store would back.
+_CONTEXT = {"task_state_store": object()}
+
+
 def _embedding_by_text(fail_on_call: int | None = None):
     """An embedding model whose vector is the chunk number, failing on the given call."""
     embedding = _byo_embedding()
@@ -357,6 +363,11 @@ class TestEmbeddingOperatorDurable:
         monkeypatch.setattr(
             "airflow.providers.common.ai.durable.journal.build_task_storage", lambda _: storage
         )
+        # Run as on Airflow 3.3+ whatever version the tests run on; a test that needs the
+        # older behaviour sets it back.
+        monkeypatch.setattr(
+            "airflow.providers.common.ai.operators.llamaindex_embedding.AIRFLOW_V_3_3_PLUS", True
+        )
         return storage
 
     def _operator(self, embedding, **kwargs):
@@ -366,11 +377,11 @@ class TestEmbeddingOperatorDurable:
 
     def test_retry_embeds_only_the_batches_an_earlier_attempt_did_not_finish(self, storage):
         with pytest.raises(ConnectionError):
-            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context={})
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
         assert len(storage.entries) == 2
 
         retry_embedding = _embedding_by_text()
-        result = self._operator(retry_embedding, durable=True).execute(context={})
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
 
         retry_embedding.get_text_embedding_batch.assert_called_once_with(["chunk 4"], show_progress=False)
         assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
@@ -387,9 +398,63 @@ class TestEmbeddingOperatorDurable:
     def test_durable_is_off_unless_turned_on(self, storage, kwargs, batches):
         embedding = _embedding_by_text()
 
-        self._operator(embedding, **kwargs).execute(context={"task_state_store": object()})
+        self._operator(embedding, **kwargs).execute(context=_CONTEXT)
 
         assert embedding.get_text_embedding_batch.call_count == batches
+
+    @pytest.mark.parametrize(
+        ("airflow_3_3", "context", "cache_path", "batches", "message"),
+        [
+            pytest.param(
+                True,
+                _CONTEXT,
+                "",
+                3,
+                "Durable: reused 0 of 3 batches from an earlier attempt",
+                id="3.3+",
+            ),
+            pytest.param(
+                True,
+                {},
+                "",
+                1,
+                "Durable: off for this attempt, since there is no task state store to keep "
+                "the batches in; a retry embeds every batch again",
+                id="3.3+-without-task-state-store",
+            ),
+            pytest.param(
+                False,
+                {},
+                "file:///tmp/durable",
+                3,
+                "Durable: reused 0 of 3 batches from an earlier attempt",
+                id="before-3.3",
+            ),
+            pytest.param(
+                False,
+                {},
+                "",
+                1,
+                "Durable: off for this attempt, since [common.ai] durable_cache_path is not set "
+                "to say where to keep the batches; a retry embeds every batch again",
+                id="before-3.3-without-durable-cache-path",
+            ),
+        ],
+    )
+    def test_nowhere_to_keep_the_batches_embeds_without_durability(
+        self, storage, monkeypatch, caplog, airflow_3_3, context, cache_path, batches, message
+    ):
+        monkeypatch.setattr(
+            "airflow.providers.common.ai.operators.llamaindex_embedding.AIRFLOW_V_3_3_PLUS", airflow_3_3
+        )
+        embedding = _embedding_by_text()
+
+        with conf_vars({("common.ai", "durable_cache_path"): cache_path}):
+            result = self._operator(embedding, durable=True).execute(context=context)
+
+        assert embedding.get_text_embedding_batch.call_count == batches
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert caplog.messages == ["Split 1 documents into 5 chunks", message]
 
 
 def test_kept_batch_is_reused_only_for_the_same_input():
