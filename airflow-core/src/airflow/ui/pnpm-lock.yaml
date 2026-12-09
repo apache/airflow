@@ -135,8 +135,8 @@ importers:
         specifier: ^19.3.1
         version: 19.3.1
       react-chartjs-2:
-        specifier: ^5.3.1
-        version: 5.3.1(chart.js@4.6.2)(react@19.3.1)
+        specifier: ^6.0.0
+        version: 6.0.0(chart.js@4.6.2)(react@19.3.1)
       react-dom:
         specifier: ^19.3.1
         version: 19.3.1(react@19.3.1)
@@ -4058,8 +4058,8 @@ packages:
   rc9@2.1.2:
     resolution: {integrity: sha512-btXCnMmRIBINM2LDZoEmOogIZU7Qe7zn4BpomSKZ/ykbLObuBdvG+mFq11DL6fjH1DRwHhrlgtYWG96bJiC7Cg==}
 
-  react-chartjs-2@5.3.1:
-    resolution: {integrity: sha512-h5IPXKg9EXpjoBzUfyWJvllMjG2mQ4EiuHQFhms/AjUm0XSZHhyRy2xVmLXHKrtcdrPO4mnGqRtYoD0vp95A0A==}
+  react-chartjs-2@6.0.0:
+    resolution: {integrity: sha512-+kQd5ekL8DP1HVooZrJW7e4ZpNx7O3jxERv8+qg9XSExClt0sC/38MP0YdR3YIXjVeLQtAOlnlBXliYzT+MGUQ==}
     peerDependencies:
       chart.js: ^4.1.1
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
@@ -9347,7 +9347,7 @@ snapshots:
       defu: 6.1.6
       destr: 2.0.5
 
-  react-chartjs-2@5.3.1(chart.js@4.6.2)(react@19.3.1):
+  react-chartjs-2@6.0.0(chart.js@4.6.2)(react@19.3.1):
     dependencies:
       chart.js: 4.6.2
       react: 19.3.1
