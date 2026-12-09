@@ -136,7 +136,7 @@ def get_backfill_progress(
         .where(BackfillDagRun.backfill_id == backfill_id)
         .group_by(DagRun.state)
     ).all()
-    counts = dict(rows)
+    counts: dict[str | None, int] = {state: count for state, count in rows}
     return BackfillProgressResponse(
         success=counts.get(DagRunState.SUCCESS, 0),
         failed=counts.get(DagRunState.FAILED, 0),
