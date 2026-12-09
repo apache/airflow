@@ -151,6 +151,9 @@ Directory-mode behavior when ``file_extensions`` is omitted:
   matches an unknown extension is treated as intentional and parsed via
   the explicit ``parser`` argument.
 
+Files are read one at a time, each into memory whole, and then parsed, so the
+largest file sets how much memory the task needs.
+
 A file that fails to parse fails the task by default. Set
 ``on_file_error="skip"`` to leave it out instead: the operator logs a warning and
 pushes the skipped files, with their errors, to XCom under ``skipped_files``.
@@ -367,5 +370,6 @@ Parameters
    * - ``content_hash``
      - When ``True``, adds the source file's ``content_sha256`` and
        ``file_size`` (bytes) to every document's metadata, for skipping
-       unchanged files and spotting duplicates. Reads each file once more;
-       for remote files that is a second download. Defaults to ``False``.
+       unchanged files and spotting duplicates. Computed from the bytes the
+       loader already read to parse the file, so it costs no extra read.
+       Defaults to ``False``.

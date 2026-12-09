@@ -46,8 +46,7 @@ if TYPE_CHECKING:
 # Type alias for path-like inputs that the parsers can read from. ``Path`` is
 # the local filesystem; ``ObjectStoragePath`` covers ``s3://``, ``gs://``,
 # ``azure://``, ``file://``, ... via fsspec. Both expose the methods we need
-# (``read_bytes``, ``open``, ``name``, ``suffix``) so the parsers stay
-# polymorphic.
+# (``read_bytes``, ``name``, ``suffix``) so the loader stays polymorphic.
 FilePathT = Any  # Path | ObjectStoragePath
 
 # Word allows at most 63 cells in a row, but rows whose borders do not line up add grid
@@ -246,8 +245,8 @@ class DocumentLoaderOperator(BaseOperator):
         ``skipped_files``, so one corrupt file does not stop the rest.
     :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
         the source file to every document's metadata, so a pipeline can skip unchanged
-        files and spot duplicates. Reads each file once more to compute them, which costs a
-        second download for remote files. Defaults to ``False``.
+        files and spot duplicates. They are computed from the bytes read to parse the file,
+        so they cost no extra read. Defaults to ``False``.
     """
 
     template_fields: Sequence[str] = (
@@ -337,7 +336,7 @@ class DocumentLoaderOperator(BaseOperator):
                 "<bytes>", skipped, self._parse_bytes, self.source_bytes, self.file_type
             )
             if self.content_hash:
-                info = _content_info(io.BytesIO(self.source_bytes))
+                info = _content_info(self.source_bytes)
                 for doc in documents:
                     doc["metadata"].update(info)
             file_count = 1
@@ -352,11 +351,14 @@ class DocumentLoaderOperator(BaseOperator):
             skipped = []
             for file_path in files:
                 ext = self.file_type or file_path.suffix.lower()
-                parsed = self._parse_or_skip(str(file_path), skipped, self._parse_file, file_path, ext)
+                # Each file is read once: the parser and the content hash see the same bytes.
+                raw = file_path.read_bytes()
+                parsed = self._parse_or_skip(
+                    str(file_path), skipped, self._parse_bytes, raw, ext, source_hint=str(file_path)
+                )
                 file_info: dict[str, Any] = {"file_name": file_path.name, "file_path": str(file_path)}
                 if self.content_hash:
-                    with file_path.open("rb") as fh:
-                        file_info.update(_content_info(fh))
+                    file_info.update(_content_info(raw))
                 for doc in parsed:
                     doc["metadata"].update(file_info)
                 documents.extend(parsed)
@@ -382,10 +384,11 @@ class DocumentLoaderOperator(BaseOperator):
         skipped: list[dict[str, str]],
         parse: Callable[..., list[dict[str, Any]]],
         *args: Any,
+        **kwargs: Any,
     ) -> list[dict[str, Any]]:
-        """Run ``parse(*args)``; with ``on_file_error="skip"`` record a failure in ``skipped`` instead of raising."""
+        """Run ``parse(*args, **kwargs)``; with ``on_file_error="skip"`` record a failure in ``skipped`` instead of raising."""
         try:
-            return parse(*args)
+            return parse(*args, **kwargs)
         except AirflowException:
             # A missing extra, a task timeout and the like are not problems with the file.
             raise
@@ -479,10 +482,13 @@ class DocumentLoaderOperator(BaseOperator):
 
         return results
 
-    def _parse_bytes(self, raw: bytes, file_type: str) -> list[dict[str, Any]]:
+    def _parse_bytes(
+        self, raw: bytes, file_type: str, *, source_hint: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Parse the bytes of one file; ``source_hint`` names it in errors and warnings."""
         ext = file_type if file_type.startswith(".") else f".{file_type}"
         backend = self._resolve_backend(ext)
-        source_hint = f"<bytes:{ext}>"
+        source_hint = source_hint or f"<bytes:{ext}>"
 
         if backend == "pypdf":
             return self._parse_pdf_stream(io.BytesIO(raw), source_hint=source_hint)
@@ -497,26 +503,6 @@ class DocumentLoaderOperator(BaseOperator):
         if backend == "jsonl":
             return self._parse_json_lines_text(text, source_hint=source_hint)
         return [{"text": text, "metadata": {}}]
-
-    def _parse_file(self, file_path: Path, ext: str) -> list[dict[str, Any]]:
-        backend = self._resolve_backend(ext)
-
-        if backend == "text":
-            return self._parse_text(file_path)
-        if backend == "csv":
-            return self._parse_csv(file_path)
-        if backend == "json":
-            return self._parse_json(file_path)
-        if backend == "jsonl":
-            return self._parse_json_lines(file_path)
-        if backend == "pypdf":
-            with file_path.open("rb") as fh:
-                return self._parse_pdf_stream(fh, source_hint=str(file_path))
-        if backend == "python-docx":
-            with file_path.open("rb") as fh:
-                return self._parse_docx_stream(fh, source_hint=str(file_path))
-
-        raise ValueError(f"No parser found for backend '{backend}'.")
 
     def _resolve_backend(self, ext: str) -> str:
         if self.parser != "auto":
@@ -543,15 +529,6 @@ class DocumentLoaderOperator(BaseOperator):
                 f"Pass encoding=... or encoding_errors='replace' to tolerate this."
             ) from e
 
-    def _read_text(self, file_path: Path) -> str:
-        return self._decode(file_path.read_bytes(), source_hint=str(file_path))
-
-    def _parse_text(self, file_path: Path) -> list[dict[str, Any]]:
-        return [{"text": self._read_text(file_path), "metadata": {}}]
-
-    def _parse_csv(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_csv_text(self._read_text(file_path))
-
     def _parse_csv_text(self, text: str) -> list[dict[str, Any]]:
         reader = csv.DictReader(io.StringIO(text))
         documents = []
@@ -561,17 +538,11 @@ class DocumentLoaderOperator(BaseOperator):
             documents.append({"text": row_text, "metadata": {"row_index": row_idx}})
         return documents
 
-    def _parse_json(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_json_text(self._read_text(file_path))
-
     def _parse_json_text(self, text: str) -> list[dict[str, Any]]:
         data = json.loads(text)
         if isinstance(data, list):
             return [self._json_item_to_doc(item, item_index=idx) for idx, item in enumerate(data)]
         return [self._json_item_to_doc(data, item_index=None)]
-
-    def _parse_json_lines(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_json_lines_text(self._read_text(file_path), source_hint=str(file_path))
 
     def _parse_json_lines_text(self, text: str, *, source_hint: str) -> list[dict[str, Any]]:
         documents: list[dict[str, Any]] = []
@@ -836,11 +807,6 @@ class DocumentLoaderOperator(BaseOperator):
         return " ".join(parts)
 
 
-def _content_info(stream: BinaryIO) -> dict[str, Any]:
-    """Return the SHA-256 and size in bytes of everything ``stream`` holds, read in 1 MiB chunks."""
-    digest = hashlib.sha256()
-    size = 0
-    for chunk in iter(lambda: stream.read(1 << 20), b""):
-        digest.update(chunk)
-        size += len(chunk)
-    return {"content_sha256": digest.hexdigest(), "file_size": size}
+def _content_info(raw: bytes) -> dict[str, Any]:
+    """Return the SHA-256 and the size in bytes of a file's content."""
+    return {"content_sha256": hashlib.sha256(raw).hexdigest(), "file_size": len(raw)}

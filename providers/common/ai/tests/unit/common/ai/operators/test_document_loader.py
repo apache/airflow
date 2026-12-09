@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import logging
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -1385,6 +1386,15 @@ class TestOnFileError:
         with pytest.raises(ValueError, match="on_file_error must be"):
             DocumentLoaderOperator(task_id="test", source_path="/x", on_file_error="ignore")
 
+    def test_a_file_that_cannot_be_read_is_not_skipped(self, files):
+        # A read error, such as a dropped connection to object storage, is not a problem with
+        # the file, so a retry should read it again rather than this attempt leaving it out.
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=OSError("connection reset")):
+            with pytest.raises(OSError, match="connection reset"):
+                DocumentLoaderOperator(task_id="test", source_path=str(files), on_file_error="skip").execute(
+                    {}
+                )
+
 
 class TestContentHash:
     def test_adds_hash_and_size_to_every_document_of_a_file(self, tmp_path):
@@ -1406,6 +1416,16 @@ class TestContentHash:
         ).execute({})
 
         assert doc["metadata"] == {"content_sha256": hashlib.sha256(raw).hexdigest(), "file_size": 9}
+
+    def test_hashes_the_bytes_that_were_parsed_reading_the_file_once(self, tmp_path):
+        f = tmp_path / "rows.csv"
+        f.write_bytes(b"name,amount\na,1\n")
+
+        with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
+            (doc,) = DocumentLoaderOperator(task_id="test", source_path=str(f), content_hash=True).execute({})
+
+        opened.assert_called_once_with(f, mode="rb")
+        assert doc["metadata"]["content_sha256"] == hashlib.sha256(b"name,amount\na,1\n").hexdigest()
 
     def test_off_by_default(self, tmp_path):
         f = tmp_path / "a.txt"
