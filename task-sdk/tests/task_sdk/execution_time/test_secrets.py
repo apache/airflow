@@ -24,6 +24,8 @@ from unittest import mock
 
 import httpx2
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm.exc import StaleDataError
 
 from airflow.sdk import Connection, SecretCache
 from airflow.sdk.api.client import ServerResponseError
@@ -283,6 +285,39 @@ class TestDispatcherBackendErrors:
             assert detail is not None
             assert detail["status_code"] == 500
         # A failing Execution API must not stop a later backend from answering.
+        assert later.calls == 1
+
+    @pytest.mark.parametrize("kind", ["connection", "variable"])
+    @pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("found_later", [False, True], ids=["missing-later", "found-later"])
+    @pytest.mark.parametrize(
+        "error",
+        [
+            OperationalError("SELECT", {}, RuntimeError("database unavailable")),
+            StaleDataError("stale secret"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_database_error_is_not_reported_as_missing(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        kind: str,
+        is_async: bool,
+        found_later: bool,
+        error: OperationalError | StaleDataError,
+    ) -> None:
+        value = (
+            Connection(conn_id="target", conn_type="http", host="fallback") if kind == "connection" else "v"
+        )
+        later = _AnsweringBackend(value if found_later else None)
+        self.use_backends(monkeypatch, _AnsweringBackend(error), later)
+
+        if found_later:
+            assert await self.lookup(kind, is_async) == value
+        else:
+            with pytest.raises(type(error)) as raised:
+                await self.lookup(kind, is_async)
+            assert raised.value is error
         assert later.calls == 1
 
     @pytest.mark.parametrize("kind", ["connection", "variable"])
