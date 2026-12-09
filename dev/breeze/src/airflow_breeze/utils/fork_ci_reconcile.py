@@ -92,6 +92,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     gate_modified_close_comment,
     inactivity_close_comment,
     is_fork_ci_passed_description,
+    is_project_ci_passed_description,
     is_stale_ci_passed_description,
     job_status_context,
     nudge_comment,
@@ -2374,18 +2375,6 @@ def observe_for_targeted_run(
     return fork
 
 
-def is_kept_by_project_ci_passes(description: str | None) -> bool:
-    """
-    Whether a `CI passed` description is one that a scheduled run's passes over the pull requests
-    whose CI runs in apache/airflow write, and write back when a gated pull request with the same
-    head commit overwrites it.
-    """
-    return description in (
-        CI_PASSED_PROJECT_DESCRIPTION,
-        CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
-    ) or is_stale_ci_passed_description(description)
-
-
 def count_jobs(jobs: Iterable[dict[str, Any]]) -> JobCounts:
     """The finished jobs of a fork run that passed and that were cancelled, of those job statuses cover."""
     conclusions = [
@@ -3561,7 +3550,7 @@ class TargetedPullRequests(NamedTuple):
     prs: list[PullRequestSnapshot]
     # The other gated pull requests with the head commit of one of them. A targeted run does not
     # reconcile them, but they decide whether that head commit is shared across bases.
-    sharing: list[PullRequestSnapshot]
+    same_head_others: list[PullRequestSnapshot]
 
 
 def read_targeted_pull_requests(
@@ -3587,7 +3576,7 @@ def read_targeted_pull_requests(
         nodes.extend(fetch_open_pull_requests(client, others, repo=repo))
     except GitHubError as e:
         console_print(f"[warning]Pull requests {list(numbers)} are left for the scheduled runs: {e}[/]")
-        return TargetedPullRequests(prs=[], sharing=[])
+        return TargetedPullRequests(prs=[], same_head_others=[])
     prs = [parse_pull_request(node) for node in nodes]
     labelled = discover(
         client,
@@ -3599,7 +3588,7 @@ def read_targeted_pull_requests(
     gated = [pr for pr in prs if LABEL_FORK_CI_REQUIRED in pr.labels or pr.number in labelled]
     return TargetedPullRequests(
         prs=[pr for pr in gated if pr.number in numbers],
-        sharing=[pr for pr in gated if pr.number not in numbers],
+        same_head_others=[pr for pr in gated if pr.number not in numbers],
     )
 
 
@@ -3690,7 +3679,7 @@ class ScheduledWork:
             notes=notes,
         )
 
-    def report_project_ci_passed(
+    def report_project_ci_results(
         self, client: GitHubClient, *, repo: str, attention: list[tuple[int, str]]
     ) -> None:
         """
@@ -3761,9 +3750,11 @@ def run_reconcile(
     targeted = bool(pull_requests)
     scheduled: ScheduledWork | None = None
     project_ci_heads: set[str] | None = None
-    sharing: list[PullRequestSnapshot] = []
+    same_head_others: list[PullRequestSnapshot] = []
     if targeted:
-        prs, sharing = read_targeted_pull_requests(client, configs, pull_requests, repo=repo, unknown=unknown)
+        prs, same_head_others = read_targeted_pull_requests(
+            client, configs, pull_requests, repo=repo, unknown=unknown
+        )
         job_status_budget = 0
     else:
         scheduled = ScheduledWork.label_and_report(
@@ -3797,7 +3788,7 @@ def run_reconcile(
     )
     previous_job_status_failure_runs = read_job_status_failure_runs(reported_file)
     job_status_failure_runs: dict[int, int] = {}
-    shared_heads = find_heads_shared_across_bases([*prs, *sharing])
+    shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
     for listed in prs:
         try:
@@ -3876,7 +3867,7 @@ def run_reconcile(
                 plan.ci_passed = None
             # Such a status belongs to a pull request whose CI runs in apache/airflow, which a targeted
             # run does not read, and the next scheduled run would write it back.
-            if targeted and is_kept_by_project_ci_passes(pr.ci_passed_description):
+            if targeted and is_project_ci_passed_description(pr.ci_passed_description):
                 plan.ci_passed = None
             draft_change = apply_plan(client, pr, plan)
             if draft_change is not None:
@@ -3897,7 +3888,7 @@ def run_reconcile(
 
     notes = [bypass_finder.incomplete] if bypass_finder.incomplete else []
     if scheduled is not None:
-        scheduled.report_project_ci_passed(client, repo=repo, attention=attention)
+        scheduled.report_project_ci_results(client, repo=repo, attention=attention)
         notes.extend(scheduled.notes)
     attention.extend(bypass_finder.ambiguous)
     attention.extend(job_reporter.delayed)

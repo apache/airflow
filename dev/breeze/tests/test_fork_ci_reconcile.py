@@ -3558,25 +3558,25 @@ def _reconcile_targeted(
     workflow_state="active",
     reported_file=None,
     jobs=(),
-    sharing=(),
+    same_head_others=(),
     search_error=None,
 ):
     """
-    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE` and ``sharing``.
+    A targeted run for ``nodes``, while every search lists `PROJECT_CI_NODE` and ``same_head_others``.
 
     :param pull_requests: the numbers the run is for; those of ``nodes`` by default.
-    :param sharing: other pull requests, which the search for a head commit lists too.
+    :param same_head_others: other pull requests, which the search for a head commit lists too.
     :param search_error: raised by every search instead.
     :param fork_reads: the fork's check suites of the head commit at each read; None for an unreadable fork.
     """
     reads = iter(fork_reads)
-    by_number = {node["number"]: node for node in (*nodes, *sharing)}
+    by_number = {node["number"]: node for node in (*nodes, *same_head_others)}
 
     def graphql(query, variables=None, allow_partial=False):
         if "search(" in query:
             if search_error is not None:
                 raise search_error
-            return _search_result(PROJECT_CI_NODE, *sharing)
+            return _search_result(PROJECT_CI_NODE, *same_head_others)
         if "pullRequest(number:" in query:
             numbers = re.findall(r"(pr\d+): pullRequest\(number: (\d+)\)", query)
             return {"repository": {alias: {**by_number[int(n)], "state": "OPEN"} for alias, n in numbers}}
@@ -3708,7 +3708,7 @@ def test_targeted_run_counts_a_gated_pull_request_of_another_branch_with_the_sam
     )
     backport = _pr_node(2, baseRefName="v3-1-test", headRefName="backport", headRefOid="sha1")
 
-    _reconcile_targeted(client, tmp_path, node, sharing=[backport])
+    _reconcile_targeted(client, tmp_path, node, same_head_others=[backport])
 
     statuses = _head_statuses_after(client, node)
     assert statuses[STATUS_CONTEXT] == ("pending", "Maintainers' turn: review and add `use project ci`")
@@ -3727,7 +3727,7 @@ def test_targeted_run_leaves_its_pull_requests_when_the_head_commit_search_fails
 
 
 @pytest.mark.parametrize(
-    ("ci_passed", "sharing", "status"),
+    ("ci_passed", "same_head_others", "status"),
     [
         pytest.param(
             {"state": "SUCCESS", "description": CI_PASSED_PROJECT_DESCRIPTION},
@@ -3749,12 +3749,14 @@ def test_targeted_run_leaves_its_pull_requests_when_the_head_commit_search_fails
         ),
     ],
 )
-def test_targeted_run_leaves_a_ci_passed_that_project_ci_keeps(client, tmp_path, ci_passed, sharing, status):
+def test_targeted_run_leaves_a_ci_passed_that_project_ci_keeps(
+    client, tmp_path, ci_passed, same_head_others, status
+):
     node = _pr_node(
         1, isDraft=False, commits={"nodes": [{"commit": {"oid": "sha1", "status": {"ciPassed": ci_passed}}}]}
     )
 
-    _reconcile_targeted(client, tmp_path, node, sharing=sharing)
+    _reconcile_targeted(client, tmp_path, node, same_head_others=same_head_others)
 
     statuses = _head_statuses_after(client, node)
     assert statuses[STATUS_CONTEXT][1] == status
