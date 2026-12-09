@@ -93,7 +93,7 @@ def test_asset_listener_on_asset_event_emitted(asset, ti, listener_manager, sess
     ]
 
 
-def test_asset_event_keeps_positional_order_of_pre_existing_fields():
+def test_asset_event_keeps_existing_field_positions_and_new_fields_keyword_only():
     asset = ensure_serialized_asset(Asset(uri="test://asset/", name="test_asset"))
     timestamp = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -108,5 +108,5 @@ def test_asset_event_keeps_positional_order_of_pre_existing_fields():
         "pk",
     )
     assert (event.id, event.timestamp, event.asset_id) == (1, timestamp, 2)
-    with pytest.raises(TypeError):
-        AssetEvent(1, timestamp, 2, asset, {}, "dag", "task", "run", -1, [], "pk")
+    with pytest.raises(TypeError, match=r"missing 3 required keyword-only arguments"):
+        AssetEvent(asset, {}, "dag", "task", "run", -1, [], "pk")
