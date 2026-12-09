@@ -897,7 +897,8 @@ class AirflowConfigParser(ConfigParser):
                 if self._names_sensitive_team_env_var(env_var):
                     # Covers the cmd/secret variants too; see is_sensitive_option.
                     opt = "< hidden >"
-                # Don't hide cmd/secret values here
+                # Don't hide cmd/secret values here: _include_commands and _include_secrets still have
+                # to resolve them. Any left unresolved are hidden at the end of as_dict.
                 elif not env_var.lower().endswith(("cmd", "secret")):
                     if (section, key) in self.sensitive_config_values:
                         opt = "< hidden >"
