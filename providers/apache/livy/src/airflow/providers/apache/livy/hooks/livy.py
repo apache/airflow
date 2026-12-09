@@ -90,8 +90,31 @@ class LivyHook(HttpHook):
         self.extra_headers = extra_headers or {}
         self.extra_options = extra_options or {}
         self.endpoint_prefix = sanitize_endpoint_prefix(endpoint_prefix)
+        self._cookies = requests.cookies.RequestsCookieJar()
         if auth_type:
             self.auth_type = auth_type
+
+    def get_conn(
+        self,
+        headers: dict[Any, Any] | None = None,
+        extra_options: dict[str, Any] | None = None,
+    ) -> requests.Session:
+        """Create an HTTP session with cookies retained by this hook."""
+        session = super().get_conn(headers=headers, extra_options=extra_options)
+        session.cookies.update(self._cookies)
+        return session
+
+    def run_and_check(
+        self,
+        session: requests.Session,
+        prepped_request: requests.PreparedRequest,
+        extra_options: dict[Any, Any],
+    ) -> requests.Response:
+        """Retain response cookies, including updates received with HTTP errors."""
+        try:
+            return super().run_and_check(session, prepped_request, extra_options)
+        finally:
+            self._cookies = session.cookies.copy()
 
     def run_method(
         self,
