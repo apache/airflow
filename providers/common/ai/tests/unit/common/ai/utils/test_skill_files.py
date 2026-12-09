@@ -34,6 +34,8 @@ from pydantic_ai.usage import RunUsage
 from airflow.providers.common.ai.utils import skill_files
 from airflow.providers.common.ai.utils.skill_files import build_skill_files_toolset
 
+from unit.common.ai.skills_xcom_parts import build_json_round_trip
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
@@ -64,6 +66,7 @@ def make_toolset(skill_dir: Path, **overrides: Any):
     runs = {RUN_ID: {"demo": skill_dir}}
     options: dict[str, Any] = {
         "runs": runs,
+        "loaded": {},
         "resources": True,
         "scripts": True,
         "exclude_resources": [],
@@ -133,6 +136,7 @@ class TestToolRegistration:
         assert (
             build_skill_files_toolset(
                 runs={},
+                loaded={},
                 resources=False,
                 scripts=False,
                 exclude_resources=[],
@@ -261,8 +265,9 @@ class TestSkillLookup:
 
         assert result == "a"
 
+    @pytest.mark.parametrize("round_trip", [False, True], ids=["native", "json_round_trip"])
     @pytest.mark.asyncio
-    async def test_a_load_skill_made_from_run_code_unlocks_the_file_tools(self, skill_dir):
+    async def test_a_load_skill_made_from_run_code_unlocks_the_file_tools(self, skill_dir, round_trip):
         (skill_dir / "references" / "a.md").write_text("a")
         nested_call, nested_return = make_load_skill_history(run_id="r")
         messages = [
@@ -282,6 +287,8 @@ class TestSkillLookup:
                 run_id=RUN_ID,
             )
         ]
+        if round_trip:
+            messages = build_json_round_trip(messages)
 
         result = await call(
             make_toolset(skill_dir),
@@ -292,6 +299,31 @@ class TestSkillLookup:
         )
 
         assert result == "a"
+
+    @pytest.mark.parametrize(
+        ("loaded", "allowed"),
+        [
+            pytest.param({RUN_ID: {"demo"}}, True, id="this-run-loaded-the-skill"),
+            pytest.param({"other": {"demo"}}, False, id="another-run-loaded-the-skill"),
+            pytest.param({RUN_ID: {"other-skill"}}, False, id="this-run-loaded-another-skill"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_load_recorded_for_the_run_unlocks_the_file_tools(self, skill_dir, loaded, allowed):
+        (skill_dir / "references" / "a.md").write_text("a")
+        request = {
+            "toolset": make_toolset(skill_dir, loaded=loaded),
+            "name": "read_skill_resource",
+            "ctx": make_context(loaded=set()),
+            "skill_name": "demo",
+            "resource": "references/a.md",
+        }
+
+        if allowed:
+            assert await call(**request) == "a"
+        else:
+            with pytest.raises(ModelRetry, match="Load the skill first"):
+                await call(**request)
 
     @pytest.mark.asyncio
     async def test_unknown_skill_lists_the_available_ones(self, skill_dir):

@@ -36,6 +36,7 @@ from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
+    RetryPromptPart,
     TextPart,
     ToolCallPart,
     ToolReturnPart,
@@ -68,6 +69,7 @@ from unit.common.ai.skills_xcom_parts import (
     GET_CONTEXT,
     FakeTaskInstance,
     build_expected_entry,
+    build_json_round_trip,
     build_local_source,
     build_once_calling_model,
 )
@@ -255,6 +257,34 @@ def write_skill(
     return skill
 
 
+requires_lowered_skills = pytest.mark.skipif(
+    Version(importlib.metadata.version("pydantic-ai-harness")) < Version("0.75.0"),
+    reason=(
+        "pydantic-ai-harness < 0.75 has no list_skills/load_skill tools for skills below operator "
+        "authority; the lowest-direct job resolves 0.66.0"
+    ),
+)
+
+
+def write_lowered_skill(tmp_path: Path, monkeypatch, *, files: dict[str, str]) -> Path:
+    """Write the skill ``alpha`` below ``tmp_path / "library"`` so the harness offers it through ``load_skill``."""
+    alpha = write_skill(tmp_path / "library", "alpha", files=files)
+    skill_file = alpha / "SKILL.md"
+    text = skill_file.read_text()
+    skill_file.unlink()
+    target = tmp_path / "elsewhere" / "alpha.md"
+    target.parent.mkdir()
+    target.write_text(text)
+    skill_file.symlink_to(target)
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    assert skill_file.is_symlink()
+    assert alpha not in target.parents
+    assert Path.cwd() not in target.parents
+    return alpha
+
+
 def build_calling_model(
     *calls: tuple[str, dict[str, Any]], answer: str = "done", seen: list[AgentInfo] | None = None
 ):
@@ -270,6 +300,18 @@ def build_calling_model(
         return ModelResponse(parts=[TextPart(answer)])
 
     return FunctionModel(model_fn)
+
+
+RUN_SCRIPT_SNIPPET = "print(await run_skill_script(skill_name='alpha', script='scripts/hello.py'))"
+
+
+def get_run_code_text(result) -> str:
+    """What the model was told by the last ``run_code``: its return, or the retry that replaced it."""
+    for message in reversed(result.all_messages()):
+        for part in message.parts:
+            if isinstance(part, (ToolReturnPart, RetryPromptPart)) and part.tool_name == "run_code":
+                return str(part.content)
+    raise AssertionError("run_code was not called")
 
 
 def get_tool_returns(result) -> dict[str, Any]:
@@ -754,6 +796,7 @@ class TestAgentSkillsCleanup:
         assert len(clones) == 1
         assert not clones[0].exists()
         assert capability._runs == {}
+        assert capability._loaded == {}
 
     @mock.patch("airflow.providers.common.ai.skills._clone_git", autospec=True)
     @pytest.mark.asyncio
@@ -868,12 +911,14 @@ class TestAgentSkillsCleanup:
         offered = await capability.for_run(ctx)
         assert clones[0].exists()
         assert "run-1" in capability._runs
+        assert "run-1" in capability._loaded
 
         del offered
         gc.collect()
 
         assert not clones[0].exists()
         assert capability._runs == {}
+        assert capability._loaded == {}
 
 
 class TestAgentSkillsXCom:
@@ -983,32 +1028,13 @@ class TestAgentSkillsXCom:
             )
         ]
 
-    @pytest.mark.skipif(
-        Version(importlib.metadata.version("pydantic-ai-harness")) < Version("0.75.0"),
-        reason=(
-            "pydantic-ai-harness < 0.75 has no list_skills/load_skill tools for skills below operator "
-            "authority; the lowest-direct job resolves 0.66.0"
-        ),
-    )
+    @requires_lowered_skills
     @pytest.mark.asyncio
     @mock.patch(GET_CONTEXT, autospec=True)
     async def test_counts_a_real_load_skill_for_a_lowered_skill_and_lets_its_script_run(
         self, mock_get_context, tmp_path, monkeypatch
     ):
-        alpha = write_skill(tmp_path / "library", "alpha", files={"scripts/hello.py": "print('hello')\n"})
-        skill_file = alpha / "SKILL.md"
-        text = skill_file.read_text()
-        skill_file.unlink()
-        target = tmp_path / "elsewhere" / "alpha.md"
-        target.parent.mkdir()
-        target.write_text(text)
-        skill_file.symlink_to(target)
-        workdir = tmp_path / "workdir"
-        workdir.mkdir()
-        monkeypatch.chdir(workdir)
-        assert skill_file.is_symlink()
-        assert alpha not in target.parents
-        assert Path.cwd() not in target.parents
+        alpha = write_lowered_skill(tmp_path, monkeypatch, files={"scripts/hello.py": "print('hello')\n"})
         ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         seen: list[AgentInfo] = []
@@ -1035,6 +1061,225 @@ class TestAgentSkillsXCom:
                 "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "run_skill_script": 1}}
             )
         ]
+
+    @requires_lowered_skills
+    @pytest.mark.asyncio
+    @mock.patch(GET_CONTEXT, autospec=True)
+    async def test_a_lowered_skill_loaded_in_a_code_mode_snippet_can_run_its_script_in_that_snippet(
+        self, mock_get_context, tmp_path, monkeypatch
+    ):
+        write_lowered_skill(tmp_path, monkeypatch, files={"scripts/hello.py": "print('hello')\n"})
+        ti = FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        snippet = (
+            "await load_skill(name='alpha')\n"
+            "print(await run_skill_script(skill_name='alpha', script='scripts/hello.py'))"
+        )
+        agent = Agent(
+            build_calling_model(("run_code", {"code": snippet})),
+            capabilities=[CodeMode(), AgentSkills([tmp_path / "library"])],
+        )
+
+        result = await agent.run("go", run_id="run")
+
+        assert "hello" in get_run_code_text(result)
+        entry = ti.xcoms[SKILLS_XCOM_KEY][0]
+        assert entry["calls_by_run"] == {"run": {"load_skill": 1, "run_skill_script": 1}}
+
+    @requires_lowered_skills
+    @pytest.mark.asyncio
+    @mock.patch(GET_CONTEXT, autospec=True)
+    async def test_a_lowered_skill_loaded_in_a_code_mode_snippet_stays_loaded_after_a_json_round_trip(
+        self, mock_get_context, tmp_path, monkeypatch
+    ):
+        write_lowered_skill(tmp_path, monkeypatch, files={"scripts/hello.py": "print('hello')\n"})
+        ti = FakeTaskInstance()
+        mock_get_context.return_value = {"ti": ti}
+        capabilities = [CodeMode(), AgentSkills([tmp_path / "library"])]
+        paused = await Agent(
+            build_calling_model(("run_code", {"code": "print(await load_skill(name='alpha'))"})),
+            capabilities=capabilities,
+        ).run("go", run_id="paused")
+        history = build_json_round_trip(paused.all_messages())
+        nested = [
+            part.metadata["tool_calls"]
+            for message in history
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == "run_code"
+        ]
+        assert nested
+        assert all(isinstance(call, dict) for calls in nested for call in calls.values())
+        snippet = "print(await run_skill_script(skill_name='alpha', script='scripts/hello.py'))"
+
+        resumed = await Agent(
+            build_once_calling_model(("run_code", {"code": snippet})), capabilities=capabilities
+        ).run("go on", message_history=history, run_id="resumed")
+
+        assert "hello" in get_run_code_text(resumed)
+        entry = ti.xcoms[SKILLS_XCOM_KEY][0]
+        assert entry["calls_by_run"] == {"paused": {"load_skill": 1}, "resumed": {"run_skill_script": 1}}
+
+    @pytest.mark.parametrize(
+        ("load_fails", "snippets", "usable"),
+        [
+            pytest.param(
+                False,
+                ["await load_skill(name='alpha')\n" + RUN_SCRIPT_SNIPPET],
+                True,
+                id="load-then-use-in-one-snippet",
+            ),
+            pytest.param(
+                True,
+                [
+                    "try:\n    await load_skill(name='alpha')\nexcept Exception:\n    pass\n"
+                    + RUN_SCRIPT_SNIPPET
+                ],
+                False,
+                id="a-load-that-failed-does-not-unlock",
+            ),
+            pytest.param(
+                False,
+                ["await load_skill(name='alpha')\nraise RuntimeError('boom')", RUN_SCRIPT_SNIPPET],
+                False,
+                id="a-load-in-a-snippet-that-failed-does-not-reach-the-next-one",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_a_load_inside_a_snippet_unlocks_the_file_tools_only_while_it_runs(
+        self, tmp_path, load_fails, snippets, usable
+    ):
+        write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        stand_in = FunctionToolset[Any]()
+
+        @stand_in.tool_plain
+        def load_skill(name: str) -> str:
+            if load_fails:
+                raise ModelRetry(f"Unknown skill {name!r}.")
+            return "alpha body"
+
+        agent = Agent(
+            build_calling_model(*(("run_code", {"code": snippet}) for snippet in snippets)),
+            capabilities=[CodeMode(), AgentSkills([tmp_path])],
+            toolsets=[stand_in],
+        )
+
+        result = await agent.run("go", run_id="run")
+
+        text = get_run_code_text(result)
+        if usable:
+            assert "hello" in text
+            assert "Load the skill first" not in text
+        else:
+            assert "Load the skill first" in text
+
+    @pytest.mark.asyncio
+    async def test_a_load_in_one_snippet_unlocks_the_file_tools_in_another_snippet_of_the_same_response(
+        self, tmp_path
+    ):
+        write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        loaded = asyncio.Event()
+        toolset = FunctionToolset[Any]()
+
+        @toolset.tool_plain
+        def load_skill(name: str) -> str:
+            return "alpha body"
+
+        @toolset.tool_plain
+        def announce_load() -> str:
+            loaded.set()
+            return "ok"
+
+        @toolset.tool_plain
+        async def wait_for_load() -> str:
+            await asyncio.wait_for(loaded.wait(), timeout=10)
+            return "ok"
+
+        loader = "await load_skill(name='alpha')\nawait announce_load()"
+        reader = "await wait_for_load()\n" + RUN_SCRIPT_SNIPPET
+        answered = False
+
+        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal answered
+            if answered:
+                return ModelResponse(parts=[TextPart("done")])
+            answered = True
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("run_code", {"code": loader}, tool_call_id="loader"),
+                    ToolCallPart("run_code", {"code": reader}, tool_call_id="reader"),
+                ]
+            )
+
+        agent = Agent(
+            FunctionModel(model_fn), capabilities=[CodeMode(), AgentSkills([tmp_path])], toolsets=[toolset]
+        )
+
+        result = await agent.run("go", run_id="run")
+
+        returns = {
+            part.tool_call_id: part
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == "run_code"
+        }
+        assert returns["reader"].outcome == "success"
+        assert "hello" in str(returns["reader"].content)
+
+    @pytest.mark.asyncio
+    async def test_a_load_made_in_one_run_does_not_unlock_the_file_tools_in_another(self, tmp_path):
+        write_skill(tmp_path, "alpha", files={"scripts/hello.py": "print('hello')\n"})
+        capability = AgentSkills([tmp_path])
+        loaded_in_a = asyncio.Event()
+        b_finished = asyncio.Event()
+        toolset = FunctionToolset[Any]()
+
+        @toolset.tool_plain
+        def load_skill(name: str) -> str:
+            return "alpha body"
+
+        @toolset.tool_plain
+        async def hold_run_a() -> str:
+            loaded_in_a.set()
+            await asyncio.wait_for(b_finished.wait(), timeout=10)
+            return "ok"
+
+        @toolset.tool_plain
+        async def wait_for_run_a() -> str:
+            await asyncio.wait_for(loaded_in_a.wait(), timeout=10)
+            return "ok"
+
+        agent_a = Agent(
+            build_calling_model(("run_code", {"code": "await load_skill(name='alpha')\nawait hold_run_a()"})),
+            capabilities=[CodeMode(), capability],
+            toolsets=[toolset],
+        )
+        agent_b = Agent(
+            build_calling_model(
+                ("wait_for_run_a", {}),
+                ("run_skill_script", {"skill_name": "alpha", "script": "scripts/hello.py"}),
+            ),
+            capabilities=[capability],
+            toolsets=[toolset],
+        )
+
+        async def run_b():
+            try:
+                return await agent_b.run("go", run_id="b")
+            finally:
+                b_finished.set()
+
+        _, result_b = await asyncio.gather(agent_a.run("go", run_id="a"), run_b())
+
+        retried = [
+            part
+            for message in result_b.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_name == "run_skill_script"
+        ]
+        assert [part.outcome for part in retried] == ["retried"]
+        assert "Load the skill first" in str(retried[0].content)
+        assert capability._loaded == {}
 
     @pytest.mark.asyncio
     @mock.patch(GET_CONTEXT, autospec=True)
