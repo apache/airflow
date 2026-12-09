@@ -19,10 +19,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-# Installed only in the agent framework CI job (scripts/in_container/run_agent_framework_tests.sh).
-pytest.importorskip("llama_index.core")
-
 from llama_index.core import MockEmbedding
 from llama_index.core.schema import MetadataMode
 
