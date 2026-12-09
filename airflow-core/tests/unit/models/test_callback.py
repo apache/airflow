@@ -36,6 +36,7 @@ from airflow.models import Trigger
 from airflow.models.callback import (
     Callback,
     CallbackFetchMethod,
+    CallbackKey,
     CallbackState,
     CallbackType,
     DagProcessorCallback,
@@ -518,6 +519,11 @@ class TestExecutorCallback:
         assert retrieved.priority_weight == 1
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
+
+    def test_key_is_the_callback_id(self):
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+
+        assert callback.key == CallbackKey(id=str(callback.id))
 
     def test_queue(self, session):
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)

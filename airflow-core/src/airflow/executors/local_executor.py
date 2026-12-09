@@ -52,6 +52,7 @@ else:
 if TYPE_CHECKING:
     from airflow.executors.workloads import ExecutorWorkload
     from airflow.executors.workloads.types import WorkloadKey, WorkloadState
+    from airflow.models.callback import ExecutorCallback
     from airflow.models.taskinstance import TaskInstance
 
     LocalResult = tuple[int, WorkloadKey, WorkloadState | None, Exception | None]
@@ -429,10 +430,15 @@ class LocalExecutor(BaseExecutor):
         super().fail_connection_test(key)
 
     def revoke_task(self, *, ti: TaskInstance) -> None:
-        key = self.get_task_key(ti)
-        self.executor_queues[WorkloadType.EXECUTE_TASK].pop(key, None)
-        for pid, task_key in self._worker_tasks.items():
-            if task_key == key:
+        self._remove_workload(WorkloadType.EXECUTE_TASK, self.get_task_key(ti))
+
+    def revoke_callback(self, *, callback: ExecutorCallback) -> None:
+        self._remove_workload(WorkloadType.EXECUTE_CALLBACK, callback.key)
+
+    def _remove_workload(self, workload_type: WorkloadType, key: WorkloadKey) -> None:
+        self.executor_queues[workload_type].pop(key, None)
+        for pid, worker_key in self._worker_tasks.items():
+            if worker_key == key:
                 self._terminate_worker_process(self.workers[pid])
         self._forget_workload(key)
         self.running.discard(key)
