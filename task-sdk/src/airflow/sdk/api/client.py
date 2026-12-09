@@ -901,6 +901,11 @@ class TaskStateStoreOperations:
             if e.response.status_code == HTTPStatus.NOT_FOUND:
                 log.debug("Task store key not found", ti_id=ti_id, key=key)
                 return ErrorResponse(error=ErrorType.TASK_STORE_NOT_FOUND, detail={"key": key})
+            if e.response.status_code == HTTPStatus.GONE:
+                log.debug("Task instance archived; refusing the task store read", ti_id=ti_id, key=key)
+                return ErrorResponse(
+                    error=ErrorType.TASK_INSTANCE_ARCHIVED, detail={"key": key, "status_code": 410}
+                )
             raise
         return TaskStateStoreResponse.model_validate_json(resp.read())
 

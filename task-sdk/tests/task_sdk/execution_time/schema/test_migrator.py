@@ -722,6 +722,32 @@ class TestRealBundleXComBackendError:
         assert out.detail == {"message": "backend refused"}
 
 
+class TestRealBundleTaskInstanceArchivedError:
+    """A runtime whose version has no type for an archived-attempt rejection gets a generic one."""
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            pytest.param("2027-02-28", ErrorType.TASK_INSTANCE_ARCHIVED, id="head"),
+            pytest.param("2026-10-30", ErrorType.GENERIC_ERROR, id="3.4.0"),
+            pytest.param("2026-06-16", ErrorType.GENERIC_ERROR, id="oldest"),
+        ],
+    )
+    def test_downgrade_reports_the_error_the_version_knows(self, real_migrator, version, expected):
+        msg = ErrorResponse(
+            error=ErrorType.TASK_INSTANCE_ARCHIVED, detail={"key": "job_id", "status_code": 410}
+        )
+
+        out = real_migrator.downgrade(msg, version)
+
+        assert out.error.value == expected.value
+        assert out.detail == {"key": "job_id", "status_code": 410}
+
+
 class TestRealBundleFirstTaskRescheduleStartDate:
     """
     Drive the *real* supervisor bundle through the ``first_task_reschedule_start_date`` migration.

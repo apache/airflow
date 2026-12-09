@@ -93,6 +93,10 @@ class ErrorType(enum.Enum):
     ASSET_NOT_FOUND = "ASSET_NOT_FOUND"
     TASK_STORE_NOT_FOUND = "TASK_STORE_NOT_FOUND"
     ASSET_STORE_NOT_FOUND = "ASSET_STORE_NOT_FOUND"
+    # Distinct from TASK_STORE_NOT_FOUND: the server answered 410 because the calling
+    # attempt was archived (retry/clear), not because the key has no value. Readers must
+    # not silently fall back to their default in this case.
+    TASK_INSTANCE_ARCHIVED = "TASK_INSTANCE_ARCHIVED"
     DAGRUN_ALREADY_EXISTS = "DAGRUN_ALREADY_EXISTS"
     # Distinct from API_SERVER_ERROR: signals an explicit 401/403 from the
     # Execution API. Callers like ExecutionAPISecretsBackend treat this as

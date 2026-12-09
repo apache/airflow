@@ -2570,6 +2570,26 @@ class TestTaskStateOperations:
         assert isinstance(result, ErrorResponse)
         assert result.error == ErrorType.TASK_STORE_NOT_FOUND
 
+    def test_get_returns_error_response_on_410(self):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            return httpx2.Response(
+                status_code=410,
+                json={
+                    "detail": {
+                        "reason": "not_found",
+                        "message": (
+                            "Task Instance not found, it may have been moved to the "
+                            "Task Instance History table"
+                        ),
+                    }
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.task_state_store.get(ti_id=self.TI_ID, key="job_id")
+        assert isinstance(result, ErrorResponse)
+        assert result.error == ErrorType.TASK_INSTANCE_ARCHIVED
+
     def test_set_success(self):
         expires = datetime(2026, 6, 13, 12, 0, 0, tzinfo=UTC)
 

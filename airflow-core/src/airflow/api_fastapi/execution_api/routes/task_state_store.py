@@ -30,8 +30,12 @@ from airflow.api_fastapi.execution_api.datamodels.task_state_store import (
     TaskStateStorePutBody,
     TaskStateStoreResponse,
 )
+from airflow.api_fastapi.execution_api.routes.task_instances import _raise_ti_not_in_live_table
 from airflow.api_fastapi.execution_api.security import ExecutionAPIRoute, require_auth
-from airflow.api_fastapi.execution_api.versions.v2026_10_30 import ReturnNotFoundForMissingDagRun
+from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
+    IdentifyArchivedTaskStateUpdates,
+    ReturnNotFoundForMissingDagRun,
+)
 from airflow.exceptions import DagRunNotFound
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.state import get_state_backend
@@ -42,6 +46,7 @@ router = VersionedAPIRouter(
         status.HTTP_401_UNAUTHORIZED: {"description": "Unauthorized"},
         status.HTTP_403_FORBIDDEN: {"description": "Access denied"},
         status.HTTP_404_NOT_FOUND: {"description": "Not found"},
+        status.HTTP_410_GONE: {"description": "Task Instance archived to history"},
     },
     dependencies=[Security(require_auth, scopes=["ti:self"])],
 )
@@ -49,13 +54,21 @@ router = VersionedAPIRouter(
 
 def _get_task_scope_for_ti(task_instance_id: UUID, session: Session) -> TaskScope:
     ti = session.get(TI, task_instance_id)
-    if ti is None or ti.working_set is not True:
+    if ti is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={
                 "reason": "not_found",
                 "message": f"Task instance {task_instance_id} not found",
             },
+        )
+    if ti.working_set is not True:
+        # A retried or cleared attempt keeps its row with ``working_set`` unset. Callers
+        # still holding that attempt's TI id are addressing an archived attempt, so reject
+        # the request the way the other task-instance-addressed endpoints do: 410 for
+        # clients on the archived-state version gate, 404 for older ones.
+        _raise_ti_not_in_live_table(
+            task_instance_id, archived_in_history=IdentifyArchivedTaskStateUpdates.is_applied
         )
     return TaskScope(
         dag_id=ti.dag_id,
