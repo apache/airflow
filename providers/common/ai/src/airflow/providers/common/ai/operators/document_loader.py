@@ -43,6 +43,9 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
 
 
+# The skipped files named in the warning; the skipped_files XCom lists them all.
+_MAX_SKIPPED_FILES_SHOWN = 5
+
 # Type alias for path-like inputs that the parsers can read from. ``Path`` is
 # the local filesystem; ``ObjectStoragePath`` covers ``s3://``, ``gs://``,
 # ``azure://``, ``file://``, ... via fsspec. Both expose the methods we need
@@ -369,11 +372,17 @@ class DocumentLoaderOperator(BaseOperator):
                     doc["metadata"].setdefault(key, value)
 
         if skipped:
-            self.log.warning(
-                "Skipped %d of %d file(s) that could not be parsed: %s", len(skipped), file_count, skipped
-            )
+            # Name only the first few: a glob over a broken export can skip hundreds of files,
+            # and the full list with each file's error goes to XCom.
+            shown = ", ".join(item["file_path"] for item in skipped[:_MAX_SKIPPED_FILES_SHOWN])
+            if len(skipped) > _MAX_SKIPPED_FILES_SHOWN:
+                shown += f" and {len(skipped) - _MAX_SKIPPED_FILES_SHOWN} more"
             if ti := context.get("ti"):
                 ti.xcom_push(key="skipped_files", value=skipped)
+                shown += "; each file's error is in the skipped_files XCom"
+            self.log.warning(
+                "Skipped %d of %d files that could not be parsed: %s", len(skipped), file_count, shown
+            )
         self.log.info("Parsed %d documents from %d file(s)", len(documents), file_count)
         return documents
 

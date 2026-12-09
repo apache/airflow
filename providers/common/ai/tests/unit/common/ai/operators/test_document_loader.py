@@ -1374,7 +1374,7 @@ class TestOnFileError:
         (tmp_path / "bad.json").write_text("{not json")
         return tmp_path
 
-    def test_skip_keeps_going_and_reports_the_file(self, files):
+    def test_skip_keeps_going_and_reports_the_file(self, files, caplog):
         ti = MagicMock(spec=["xcom_push"])
 
         documents = DocumentLoaderOperator(
@@ -1382,10 +1382,49 @@ class TestOnFileError:
         ).execute({"ti": ti})
 
         assert [doc["text"] for doc in documents] == ["fine"]
-        (call,) = ti.xcom_push.call_args_list
-        assert call.kwargs["key"] == "skipped_files"
-        assert [item["file_path"] for item in call.kwargs["value"]] == [str(files / "bad.json")]
-        assert "JSONDecodeError" in call.kwargs["value"][0]["error"]
+        ti.xcom_push.assert_called_once_with(
+            key="skipped_files",
+            value=[
+                {
+                    "file_path": str(files / "bad.json"),
+                    "error": "JSONDecodeError('Expecting property name enclosed in double quotes: "
+                    "line 1 column 2 (char 1)')",
+                }
+            ],
+        )
+        assert caplog.messages == [
+            f"Skipped 1 of 2 files that could not be parsed: {files / 'bad.json'}; "
+            "each file's error is in the skipped_files XCom",
+            "Parsed 1 documents from 2 file(s)",
+        ]
+
+    def test_the_warning_names_only_the_first_five_skipped_files(self, tmp_path, caplog):
+        for i in range(7):
+            (tmp_path / f"bad{i}.json").write_text("{not json")
+        (tmp_path / "good.txt").write_text("fine")
+        ti = MagicMock(spec=["xcom_push"])
+
+        DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), on_file_error="skip").execute(
+            {"ti": ti}
+        )
+
+        shown = ", ".join(str(tmp_path / f"bad{i}.json") for i in range(5))
+        assert caplog.messages == [
+            f"Skipped 7 of 8 files that could not be parsed: {shown} and 2 more; "
+            "each file's error is in the skipped_files XCom",
+            "Parsed 1 documents from 8 file(s)",
+        ]
+        assert [item["file_path"] for item in ti.xcom_push.call_args.kwargs["value"]] == [
+            str(tmp_path / f"bad{i}.json") for i in range(7)
+        ]
+
+    def test_without_a_task_instance_the_warning_does_not_point_to_xcom(self, files, caplog):
+        DocumentLoaderOperator(task_id="test", source_path=str(files), on_file_error="skip").execute({})
+
+        assert caplog.messages == [
+            f"Skipped 1 of 2 files that could not be parsed: {files / 'bad.json'}",
+            "Parsed 1 documents from 2 file(s)",
+        ]
 
     def test_fail_by_default_fails_without_retrying(self, files, caplog):
         with pytest.raises(AirflowFailException) as exc_info:
