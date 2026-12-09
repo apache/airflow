@@ -51,7 +51,7 @@ type GetColumnsParams = {
 /**
  * Every cell renderer below is a module-level component rather than an inline arrow.
  * `flexRender` renders them as component types, so a new function identity each render would
- * remount the cell instead of updating it â€” see `DagsListCountsContext`.
+ * remount the cell instead of updating it â€" see `DagsListCountsContext`.
  */
 type CellProps = { readonly row: { readonly original: DAGWithLatestDagRunsResponse } };
 
@@ -91,7 +91,7 @@ const ScheduleCell = ({ row: { original } }: CellProps) => (
 
 const NextRunCell = ({ row: { original } }: CellProps) =>
   original.is_paused ? undefined : original.scheduling_state === "draining" ? (
-    <DrainingBadge dagId={original.dag_id} />
+    <DrainingBadge dagId={original.dag_id} dagDisplayName={original.dag_display_name} />
   ) : Boolean(original.next_dagrun_run_after) ? (
     <Box whiteSpace="nowrap">
       <DagRunInfo

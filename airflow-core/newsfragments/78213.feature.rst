@@ -1,0 +1,1 @@
+Confirm before pausing a DAG from the UI drain banner when ``api.require_confirmation_dag_change`` is enabled.
