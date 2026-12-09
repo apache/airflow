@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-07T15:08:28.954948
+# This constraints file was automatically generated on 2026-12-09T05:04:43.820965
 # via `uv sync --resolution highest for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
