@@ -54,6 +54,26 @@ CI_PASSED_REVOKED_DESCRIPTION = "Fork CI result no longer trusted for this commi
 # `use project ci`.
 CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION = "Waiting for project CI (use project ci)"
 CI_PASSED_PROJECT_DESCRIPTION = "Project CI passed for this commit"
+# A failure rather than a missing status, which GitHub shows as waiting, on a gated pull request whose
+# fork result cannot count: it changes CI-defining files, or shares its head commit with a gated pull
+# request to another base. It stays until a maintainer adds `use project ci` or the author pushes.
+CI_PASSED_CHANGES_CI_DESCRIPTION = "Changes CI files: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION = "Needs project CI: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+)
+# Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
+# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
+# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# both a check run and a status of one required name to pass, so the failing status blocks the merge.
+CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
+CI_PASSED_STALE_DOCS_URL = (
+    "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
+    "#when-ci-passed-asks-to-rebase"
+)
+# Replaces that failure when the head commit no longer needs project CI and its fork run is not green.
+CI_PASSED_WAITING_FORK_CI_DESCRIPTION = "Waiting for fork CI to pass for this commit"
 # Also required by the merge rulesets, so GitHub lists it as expected and waiting on every pull
 # request from the moment it is pushed. The reconciler reports it, linking the run: for a gated pull
 # request once the fork has a run for the head commit, for any other once project CI has one.
@@ -538,6 +558,15 @@ def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
 
 
+def stale_ci_passed_description(reason: str) -> str:
+    return f"{CI_PASSED_STALE_PREFIX}{reason}"
+
+
+def is_stale_ci_passed_description(description: str | None) -> bool:
+    """Whether a `CI passed` status description is the monitor's request to rebase a project CI result."""
+    return bool(description) and description.startswith(CI_PASSED_STALE_PREFIX)  # type: ignore[union-attr]
+
+
 def is_fork_ci_passed_description(description: str | None) -> bool:
     """
     Whether a `CI passed` status description is one the reconciler wrote from a fork run.
@@ -552,6 +581,8 @@ def is_fork_ci_passed_description(description: str | None) -> bool:
     ) or description in (
         CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
         CI_PASSED_REVOKED_DESCRIPTION,
+        *CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
+        CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     )
 
 
