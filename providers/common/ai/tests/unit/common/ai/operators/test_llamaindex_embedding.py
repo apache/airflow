@@ -377,23 +377,17 @@ class TestEmbeddingOperatorDurable:
         assert storage.entries == {}
 
     @pytest.mark.parametrize(
-        ("durable", "retries", "airflow_3_3", "batches"),
+        ("kwargs", "batches"),
         [
-            pytest.param(None, 0, True, 1, id="default-without-retries"),
-            pytest.param(None, 2, True, 3, id="default-with-retries"),
-            pytest.param(None, 2, False, 1, id="default-before-3.3"),
-            pytest.param(True, 0, False, 3, id="on"),
+            pytest.param({"retries": 2}, 1, id="off-by-default-even-with-retries"),
+            pytest.param({"durable": False, "retries": 2}, 1, id="off"),
+            pytest.param({"durable": True}, 3, id="on-without-retries"),
         ],
     )
-    def test_when_durable_is_on(self, storage, monkeypatch, durable, retries, airflow_3_3, batches):
-        monkeypatch.setattr(
-            "airflow.providers.common.ai.operators.llamaindex_embedding.AIRFLOW_V_3_3_PLUS", airflow_3_3
-        )
+    def test_durable_is_off_unless_turned_on(self, storage, kwargs, batches):
         embedding = _embedding_by_text()
 
-        self._operator(embedding, durable=durable, retries=retries).execute(
-            context={"task_state_store": object()}
-        )
+        self._operator(embedding, **kwargs).execute(context={"task_state_store": object()})
 
         assert embedding.get_text_embedding_batch.call_count == batches
 

@@ -31,7 +31,6 @@ from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
 )
-from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
@@ -98,13 +97,10 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     :param persist_conn_id: Airflow connection ID for cloud-storage
         credentials when ``persist_dir`` is a URI.
     :param durable: Whether a retry reuses the batches an earlier attempt already
-        embedded instead of embedding them again. ``None`` (default) turns it on on
-        Airflow 3.3+ for a task that can retry (``retries`` above 0, or from Airflow 3.4
-        a ``retry_policy``), keeping the batches in the task state store, and off for any
-        other task. ``True`` turns it on wherever the task runs; before Airflow 3.3 the
-        batches are kept in a file under ``[common.ai] durable_cache_path``, which must
-        be set. ``False`` turns it off. The kept batches are deleted once the task
-        succeeds.
+        embedded instead of embedding them again. Off by default. On Airflow 3.3+ the
+        batches are kept in the task state store; before that, in a file under
+        ``[common.ai] durable_cache_path``, which must be set. The kept batches are
+        deleted once the task succeeds.
     :param durable_batch_size: Number of chunks embedded, and kept, per batch when
         ``durable`` is on. A retry re-embeds only the batches an earlier attempt did not
         finish. Must be above 0.
@@ -132,7 +128,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         chunk_overlap: int = 50,
         persist_dir: str | None = None,
         persist_conn_id: str | None = None,
-        durable: bool | None = None,
+        durable: bool = False,
         durable_batch_size: int = 100,
         **kwargs: Any,
     ) -> None:
@@ -263,15 +259,9 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         )
 
     def _durable_storage(self, context: Context) -> DurableStorageProtocol | None:
-        """Return where finished batches are kept, or ``None`` when ``durable`` is off for this run."""
-        if self.durable is False:
+        """Return where finished batches are kept, or ``None`` when ``durable`` is off."""
+        if not self.durable:
             return None
-        if self.durable is None:
-            # From 3.4 a retry policy can run a task with no retries again; before that it cannot.
-            if not self.retries and (not AIRFLOW_V_3_4_PLUS or getattr(self, "retry_policy", None) is None):
-                return None
-            if not AIRFLOW_V_3_3_PLUS or "task_state_store" not in context:
-                return None
         from airflow.providers.common.ai.durable.journal import build_task_storage
 
         return build_task_storage(context)

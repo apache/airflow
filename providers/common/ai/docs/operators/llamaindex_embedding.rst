@@ -80,7 +80,7 @@ point at the Airflow connection that holds the cloud credentials:
 Resuming after a failure
 ------------------------
 
-With ``durable`` on, the operator embeds in batches of ``durable_batch_size`` and
+With ``durable=True``, the operator embeds in batches of ``durable_batch_size`` and
 keeps each finished batch, so a retry embeds only what an earlier attempt did not
 finish. A kept batch is reused only for the same model and the exact same chunk
 texts, and the kept batches are deleted once the task succeeds. On Airflow 3.3+
@@ -130,8 +130,8 @@ Parameters
    * - ``persist_conn_id``
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
    * - ``durable``
-     - ``None`` (default): on for a task that can retry on Airflow 3.3+.
-       ``True``: on everywhere. ``False``: off. See `Resuming after a failure`_.
+     - ``True``: a retry reuses the batches an earlier attempt finished. ``False``
+       (default): off. See `Resuming after a failure`_.
    * - ``durable_batch_size``
      - Chunks embedded and kept per batch when ``durable`` is on (default 100).
 
