@@ -967,6 +967,7 @@ class XComIterable(Sequence):
         task_id: str,
         dag_id: str,
         run_id: str,
+        *,
         map_index: int | None = None,
         length: int | None = None,
         skipped: Iterable[int] | IndexRanges = (),
