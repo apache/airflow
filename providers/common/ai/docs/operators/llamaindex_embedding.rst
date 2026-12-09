@@ -82,8 +82,11 @@ Resuming after a failure
 
 With ``durable=True``, the operator embeds in batches of ``durable_batch_size`` and
 keeps each finished batch, so a retry embeds only what an earlier attempt did not
-finish. A kept batch is reused only for the same model and the exact same chunk
-texts, and the kept batches are deleted once the task succeeds. On Airflow 3.3+
+finish. A kept batch is reused only for the exact same chunk texts and the same
+embedding model: its class, ``model_name``, ``dimensions``, ``api_base``,
+``api_version`` and ``additional_kwargs``. Other settings of a pre-built model are not
+compared, but kept vectors of a different size from the ones the retry embeds are
+embedded again. The kept batches are deleted once the task succeeds. On Airflow 3.3+
 they are kept in the task state store; before that, in a file under
 ``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`). When there is
 nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``, the

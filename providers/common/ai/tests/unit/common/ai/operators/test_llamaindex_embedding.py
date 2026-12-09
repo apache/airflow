@@ -321,16 +321,34 @@ class TestEmbeddingOperatorPersist:
 _CONTEXT = {"task_state_store": object()}
 
 
-def _embedding_by_text(fail_on_call: int | None = None):
-    """An embedding model whose vector is the chunk number, failing on the given call."""
-    embedding = _byo_embedding()
+# Settings of an OpenAIEmbedding, which the fingerprint of a kept batch covers.
+_SETTINGS = {
+    "model_name": "text-embedding-3-small",
+    "dimensions": 512,
+    "api_base": "https://api.openai.com/v1",
+    "api_version": None,
+    "additional_kwargs": {"user": "etl"},
+}
+
+
+def _embedding_by_text(fail_on_call: int | None = None, size: int = 1, **settings):
+    """
+    An embedding model whose vector is the chunk number repeated ``size`` times.
+
+    It fails on the given call, and carries ``settings`` as attributes like a real model.
+    """
+    embedding = MagicMock(
+        name="MyBaseEmbedding", spec=["get_text_embedding_batch", "_get_query_embedding", *settings]
+    )
+    for name, value in settings.items():
+        setattr(embedding, name, value)
     calls = []
 
     def embed(texts, show_progress=False):
         calls.append(texts)
         if len(calls) == fail_on_call:
             raise ConnectionError("embedding API unavailable")
-        return [[float(text.split()[-1])] for text in texts]
+        return [[float(text.split()[-1])] * size for text in texts]
 
     embedding.get_text_embedding_batch.side_effect = embed
     return embedding
@@ -389,6 +407,66 @@ class TestEmbeddingOperatorDurable:
         assert caplog.messages == [
             "Split 1 documents into 5 chunks",
             "Durable: reused 1 of 3 batches from an earlier attempt",
+        ]
+        assert storage.entries == {}
+
+    def test_retry_embeds_again_a_batch_whose_text_changed(self, storage, _li):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
+            _node(text=text) for text in ["chunk 0", "chunk 1", "amended chunk 2", "chunk 3", "chunk 4"]
+        ]
+
+        retry_embedding = _embedding_by_text()
+        self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_args_list == [
+            call(["amended chunk 2", "chunk 3"], show_progress=False),
+            call(["chunk 4"], show_progress=False),
+        ]
+
+    @pytest.mark.parametrize(
+        ("changed", "calls"),
+        [
+            pytest.param({}, 1, id="unchanged"),
+            pytest.param({"model_name": "text-embedding-3-large"}, 3, id="model_name"),
+            pytest.param({"dimensions": 256}, 3, id="dimensions"),
+            pytest.param({"api_base": "https://proxy.example.com/v1"}, 3, id="api_base"),
+            pytest.param({"api_version": "2024-06-01"}, 3, id="api_version"),
+            pytest.param({"additional_kwargs": {"user": "backfill"}}, 3, id="additional_kwargs"),
+        ],
+    )
+    def test_retry_with_a_changed_model_setting_embeds_every_batch_again(self, storage, changed, calls):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3, **_SETTINGS), durable=True).execute(
+                context=_CONTEXT
+            )
+
+        retry_embedding = _embedding_by_text(**{**_SETTINGS, **changed})
+        self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_count == calls
+
+    def test_kept_batches_of_another_vector_size_are_embedded_again(self, storage, caplog):
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+
+        caplog.clear()
+        # Same settings, so the fingerprints match, but the vectors now have two values.
+        retry_embedding = _embedding_by_text(size=2)
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        assert retry_embedding.get_text_embedding_batch.call_args_list == [
+            call(["chunk 4"], show_progress=False),
+            call(["chunk 0", "chunk 1"], show_progress=False),
+            call(["chunk 2", "chunk 3"], show_progress=False),
+        ]
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[float(i)] * 2 for i in range(5)]
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: the kept batches hold vectors of a different size from this attempt's, "
+            "so they are embedded again",
+            "Durable: reused 0 of 3 batches from an earlier attempt",
         ]
         assert storage.entries == {}
 
@@ -471,3 +549,12 @@ def test_kept_batch_is_reused_only_for_the_same_input():
     assert _decode_batch(entry, "f", 2) == vectors
     assert _decode_batch(entry, "other input", 2) is None
     assert _decode_batch(entry, "f", 3) is None
+    # Six values read as three vectors of two would be a different batch than the one kept.
+    assert _decode_batch({**entry, "dim": 2}, "f", 2) is None
+
+
+def test_fingerprint_keeps_the_boundaries_between_texts():
+    from airflow.providers.common.ai.operators.llamaindex_embedding import _fingerprint
+
+    assert _fingerprint("m", ["a\x00b", "c"]) != _fingerprint("m", ["a", "b\x00c"])
+    assert _fingerprint("m", ["a", "b"]) == _fingerprint("m", ["a", "b"])

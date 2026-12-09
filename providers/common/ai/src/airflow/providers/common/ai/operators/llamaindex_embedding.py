@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import os
 import sys
 from array import array
@@ -288,28 +289,45 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         self, texts: list[str], embed_model: BaseEmbedding, storage: DurableStorageProtocol
     ) -> tuple[list[list[float]], list[str]]:
         """Embed ``texts`` in batches, reusing each batch an earlier attempt kept for the same input."""
-        model_class = type(embed_model)
-        model = (
-            f"{model_class.__module__}.{model_class.__qualname__}:{getattr(embed_model, 'model_name', '')}"
-        )
-        vectors: list[list[float]] = []
-        keys: list[str] = []
-        reused = 0
-        for position, start in enumerate(range(0, len(texts), self.durable_batch_size)):
-            batch = texts[start : start + self.durable_batch_size]
-            key = f"{_BATCH_KEY_PREFIX}{position}"
-            fingerprint = _fingerprint(model, batch)
-            keys.append(key)
-            kept = _decode_batch(storage.load_step(key), fingerprint, len(batch))
-            if kept is not None:
-                vectors.extend(kept)
-                reused += 1
-                continue
-            embedded = embed_model.get_text_embedding_batch(batch, show_progress=False)
-            storage.save_step(key, {"fingerprint": fingerprint, **_encode_batch(embedded)})
-            vectors.extend(embedded)
-        self.log.info("Durable: reused %d of %d batches from an earlier attempt", reused, len(keys))
-        return vectors, keys
+        model = _model_identity(embed_model)
+        batches = [
+            texts[start : start + self.durable_batch_size]
+            for start in range(0, len(texts), self.durable_batch_size)
+        ]
+        keys = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(len(batches))]
+        fingerprints = [_fingerprint(model, batch) for batch in batches]
+
+        def embed_and_keep(position: int) -> list[list[float]]:
+            embedded = embed_model.get_text_embedding_batch(batches[position], show_progress=False)
+            storage.save_step(
+                keys[position], {"fingerprint": fingerprints[position], **_encode_batch(embedded)}
+            )
+            return embedded
+
+        results: list[list[list[float]]] = []
+        reused: list[int] = []
+        for position, batch in enumerate(batches):
+            kept = _decode_batch(storage.load_step(keys[position]), fingerprints[position], len(batch))
+            if kept is None:
+                results.append(embed_and_keep(position))
+            else:
+                results.append(kept)
+                reused.append(position)
+
+        # The fingerprint covers the settings known to change the vectors, but a pre-built
+        # model can have others. Vectors of two sizes mean one of those changed, so the
+        # kept batches are embedded again, which keeps every vector from the same model.
+        if len({len(vectors[0]) for vectors in results if vectors}) > 1:
+            self.log.warning(
+                "Durable: the kept batches hold vectors of a different size from this attempt's, "
+                "so they are embedded again"
+            )
+            for position in reused:
+                results[position] = embed_and_keep(position)
+            reused = []
+
+        self.log.info("Durable: reused %d of %d batches from an earlier attempt", len(reused), len(keys))
+        return [vector for vectors in results for vector in vectors], keys
 
     def _persist(self, index: Any, persist_dir: str) -> None:
         """Persist the index to ``persist_dir``; cloud URIs go through ObjectStoragePath."""
@@ -329,13 +347,32 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         self.log.info("Index persisted to %s", persist_dir)
 
 
+# The embedding model settings that change the vectors it returns, read by name:
+# ``to_payload()`` does not exist at the llama-index-core floor and leaves out
+# ``dimensions`` where it does, and ``model_dump()`` includes the API key and the
+# embeddings cache.
+_MODEL_SETTINGS = ("model_name", "dimensions", "api_base", "api_version", "additional_kwargs")
+
+
+def _model_identity(embed_model: BaseEmbedding) -> str:
+    """Describe the embedding model by its class and the settings that change its vectors."""
+    model_class = type(embed_model)
+    return json.dumps(
+        {
+            "class": f"{model_class.__module__}.{model_class.__qualname__}",
+            **{name: getattr(embed_model, name, None) for name in _MODEL_SETTINGS},
+        },
+        sort_keys=True,
+        # A value JSON cannot hold, such as an object in additional_kwargs, rarely has a
+        # stable repr; a changed fingerprint only means the batch is embedded again.
+        default=repr,
+    )
+
+
 def _fingerprint(model: str, texts: list[str]) -> str:
     """Identify a batch by the embedding model and the exact texts, so changed input is embedded again."""
-    digest = hashlib.sha256(model.encode())
-    for text in texts:
-        digest.update(b"\x00")
-        digest.update(text.encode())
-    return digest.hexdigest()
+    # A JSON list keeps where each text ends, so ["a\x00b", "c"] and ["a", "b\x00c"] differ.
+    return hashlib.sha256(json.dumps([model, texts]).encode()).hexdigest()
 
 
 def _encode_batch(vectors: list[list[float]]) -> dict[str, Any]:
@@ -363,5 +400,6 @@ def _decode_batch(entry: dict[str, Any] | None, fingerprint: str, count: int) ->
     if sys.byteorder == "big":
         packed.byteswap()
     dim = entry["dim"]
-    vectors = [packed[i : i + dim].tolist() for i in range(0, len(packed), dim)] if dim else []
-    return vectors if len(vectors) == count else None
+    if not dim or len(packed) != count * dim:
+        return None
+    return [packed[i : i + dim].tolist() for i in range(0, len(packed), dim)]
