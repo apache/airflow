@@ -28,10 +28,10 @@ from sphinx_exts import extra_provider_files_with_substitutions
 PYPI_JSON = {"releases": {"1.0.0": [{"upload_time": "2024-01-02T03:04:05"}], "1.1.0rc1": []}}
 
 
-def _build_pypi_response() -> HTTPResponse:
+def _build_pypi_response(status: int = 200, payload: dict | None = None) -> HTTPResponse:
     return HTTPResponse(
-        body=io.BytesIO(json.dumps(PYPI_JSON).encode()),
-        status=200,
+        body=io.BytesIO(json.dumps(PYPI_JSON if payload is None else payload).encode()),
+        status=status,
         headers={"Content-Type": "application/json"},
         preload_content=False,
     )
@@ -48,3 +48,14 @@ def test_get_all_versions_retries_after_connection_reset(mock_make_request):
 
     assert versions == [("1.0.0", "2024-01-02")]
     assert mock_make_request.call_count == 2
+
+
+@mock.patch.object(HTTPConnectionPool, "_make_request", autospec=True)
+def test_get_all_versions_returns_empty_for_provider_not_on_pypi(mock_make_request):
+    mock_make_request.return_value = _build_pypi_response(status=404, payload={"message": "Not Found"})
+
+    versions = extra_provider_files_with_substitutions._get_all_versions(
+        "apache-airflow-providers-unreleased"
+    )
+
+    assert versions == []
