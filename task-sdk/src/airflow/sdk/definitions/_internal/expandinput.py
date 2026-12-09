@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Union
 import attrs
 
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.exceptions import UnmappableXComTypePushed, XComForMappingNotPushed
 from airflow.sdk.execution_time.executor import raise_stop_iteration_as_runtime_error
 
@@ -308,9 +309,9 @@ class ExpandInput(ABC, ResolveMixin):
         """
         Return the ids of the values in an item's ``kwargs`` that were resolved at run time.
 
-        Rendering skips them, so a value an upstream returned is never taken for a template: what
-        :meth:`resolve` returns next to the kwargs for ``.expand()``, and what ``.iterate()``
-        renders an indexed task with.
+        ``.iterate()`` renders an indexed task without them, so a value an upstream returned is
+        never taken for a template. ``.expand()`` skips resolved values by key instead; see
+        :meth:`resolve`.
         """
         raise NotImplementedError()
 
@@ -338,7 +339,7 @@ class DecoratedExpandInput(ExpandInput):
 
         return Resolved(length, aget_op_kwargs)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         return self.delegate.resolve(context)
 
     def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
@@ -439,7 +440,7 @@ class DictOfListsExpandInput(ExpandInput):
 
         return Resolved(math.prod(lengths.values()), aget)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         map_index: int | None = context["ti"].map_index
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -456,11 +457,30 @@ class DictOfListsExpandInput(ExpandInput):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        return data, self.get_resolved_oids(data)
+        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
+        return _unwrap_literal_values(data, (k for k in data if k not in parse_time_keys))
 
     def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
         literal_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
         return {id(v) for k, v in kwargs.items() if k not in literal_keys}
+
+
+def _unwrap_literal_values(
+    data: Mapping[str, Any], resolved_keys: Iterable[str]
+) -> tuple[dict[str, Any], set[str]]:
+    """
+    Unwrap ``literal()`` values and add their keys to *resolved_keys*.
+
+    A resolved value is used as it is, without rendering. This is the point
+    of ``literal()``, so its value counts as resolved.
+    """
+    unwrapped = dict(data)
+    resolved = set(resolved_keys)
+    for k, v in data.items():
+        if isinstance(v, LiteralValue):
+            unwrapped[k] = v.value
+            resolved.add(k)
+    return unwrapped, resolved
 
 
 def _describe_type(value: Any) -> str:
@@ -522,7 +542,7 @@ class ListOfDictsExpandInput(ExpandInput):
 
         return Resolved(await source.alen(), aget)
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         map_index = context["ti"].map_index
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -538,7 +558,7 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return mapping, set()
+        return _unwrap_literal_values(mapping, ())
 
     def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
         # filter out parse time resolved values from the resolved_oids
