@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-09T05:04:27.942460
+# This constraints file was automatically generated on 2026-12-09T13:21:35.850837
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -319,7 +319,7 @@ exasol-telemetry-client==0.2.1
 executing==2.3.0
 facebook_business==27.0.1
 fastapi-cli==0.0.34
-fastapi==0.165.1
+fastapi==0.165.2
 fastavro==1.14.0
 fastcore==2.3.19
 fasteners==0.20
@@ -346,7 +346,7 @@ google-api-python-client==2.203.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
 google-auth==2.63.3
-google-cloud-aiplatform==1.164.0
+google-cloud-aiplatform==2.11.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
 google-cloud-audit-log==0.6.3
@@ -432,7 +432,7 @@ ijson==3.6.0
 immutabledict==4.3.1
 importlib_metadata==10.2.0
 impyla==0.24.0
-inflection==0.5.1
+inflection==0.6.0
 influxdb-client==1.50.0
 influxdb3-python==0.21.0
 invoke==3.0.3
