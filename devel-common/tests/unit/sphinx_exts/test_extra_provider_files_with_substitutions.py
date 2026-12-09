@@ -20,6 +20,7 @@ import io
 import json
 from unittest import mock
 
+import pytest
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
@@ -37,12 +38,16 @@ def _build_pypi_response(status: int = 200, payload: dict | None = None) -> HTTP
     )
 
 
+@pytest.mark.parametrize(
+    "first_attempt",
+    [
+        pytest.param(ConnectionResetError(104, "Connection reset by peer"), id="connection-reset"),
+        pytest.param(_build_pypi_response(status=503, payload={}), id="service-unavailable"),
+    ],
+)
 @mock.patch.object(HTTPConnectionPool, "_make_request", autospec=True)
-def test_get_all_versions_retries_after_connection_reset(mock_make_request):
-    mock_make_request.side_effect = [
-        ConnectionResetError(104, "Connection reset by peer"),
-        _build_pypi_response(),
-    ]
+def test_get_all_versions_retries_transient_pypi_failure(mock_make_request, first_attempt):
+    mock_make_request.side_effect = [first_attempt, _build_pypi_response()]
 
     versions = extra_provider_files_with_substitutions._get_all_versions("apache-airflow-providers-common-io")
 
