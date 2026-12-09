@@ -3220,7 +3220,7 @@ triggerer:
         Base delay, in seconds, before a failed trigger is re-created. The delay doubles with the
         trigger's consecutive failure count and is capped by ``[triggerer] trigger_failure_backoff_max``.
         Deferred tasks' triggers still fail their task right away; this only delays re-creating the trigger.
-        A jitter of up to 20 percent is added so triggers that fail together do not return together.
+        Up to 20 percent is taken off the wait so triggers that fail together do not return together.
         This must be 0 or more.
       version_added: 3.5.0
       type: float
@@ -3230,7 +3230,8 @@ triggerer:
       description: |
         Maximum delay, in seconds, before a failed trigger is re-created. The delay doubles with the
         trigger's consecutive failure count, starting from ``[triggerer] trigger_failure_backoff_base``.
-        A trigger that stays up for this long is considered recovered, so its next failure starts a new count.
+        A trigger that stays up for this long, or 3 seconds when this is lower, is considered recovered, so
+        its next failure starts a new count.
         This must be 0 or more.
       version_added: 3.5.0
       type: float

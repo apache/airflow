@@ -371,9 +371,13 @@ TRIGGER_ERROR_MAX_LENGTH = 1000
 FAILED_TRIGGER_BACKOFF_BASE = 5.0
 FAILED_TRIGGER_BACKOFF_MAX = 120.0
 
-# Added to each wait so triggers that fail together, such as the watchers of one endpoint, do not come back
+# Taken off each wait so triggers that fail together, such as the watchers of one endpoint, do not come back
 # together and hit it at the same moment.
 FAILED_TRIGGER_BACKOFF_JITTER = 0.2
+
+# The shortest time a trigger must stay up to be considered recovered, so a small backoff cap cannot make
+# every failure count as a recovery before the next failure arrives.
+TRIGGER_RECOVERY_MIN_UPTIME = 3.0
 
 
 def format_trigger_error(exc: list[str] | None) -> str:
@@ -417,12 +421,15 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. The window defaults to the configured backoff cap, so a trigger is not
-    counted as failing ever since its first crash once it has waited out the longest possible backoff.
+    since it was last (re-)created. The window defaults to the configured backoff cap, with a floor of
+    ``TRIGGER_RECOVERY_MIN_UPTIME`` seconds, so a trigger is not counted as failing ever since its first
+    crash once it has waited out the longest possible backoff.
     Only triggers that failed since they last recovered are tracked.
     """
 
-    recovery_uptime: float = attrs.field(factory=lambda: _trigger_failure_backoff()[1])
+    recovery_uptime: float = attrs.field(
+        factory=lambda: max(_trigger_failure_backoff()[1], TRIGGER_RECOVERY_MIN_UPTIME)
+    )
     jitter: Callable[[float, float], float] = attrs.field(default=random.uniform, repr=False)
     failures: dict[int, _TriggerFailures] = attrs.field(factory=dict)
 
@@ -438,9 +445,7 @@ class TriggerFailureTracker:
         """Delay before re-creating a failing trigger; doubles with the count, up to the configured cap."""
         base, cap = _trigger_failure_backoff()
         delay = min(base * 2 ** min(consecutive - 1, 30), cap)
-        return min(
-            delay * self.jitter(1.0 - FAILED_TRIGGER_BACKOFF_JITTER, 1.0 + FAILED_TRIGGER_BACKOFF_JITTER), cap
-        )
+        return delay * self.jitter(1.0 - FAILED_TRIGGER_BACKOFF_JITTER, 1.0)
 
     def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> float | None:
         """

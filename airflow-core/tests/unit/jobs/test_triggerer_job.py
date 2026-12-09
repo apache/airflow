@@ -76,6 +76,7 @@ from airflow.jobs.triggerer_job_runner import (
     _USER_ACTION_CANCEL_MSG,
     FAILED_TRIGGER_BACKOFF_JITTER,
     FAILED_TRIGGER_BACKOFF_MAX,
+    TRIGGER_RECOVERY_MIN_UPTIME,
     ToTriggerRunner,
     ToTriggerSupervisor,
     TriggerCommsDecoder,
@@ -6636,10 +6637,7 @@ class TestTriggerFailureBackoff:
         delays = {tracker._retry_delay(1) for _ in range(20)}
 
         assert len(delays) > 1
-        assert all(
-            5.0 * (1 - FAILED_TRIGGER_BACKOFF_JITTER) <= delay <= 5.0 * (1 + FAILED_TRIGGER_BACKOFF_JITTER)
-            for delay in delays
-        )
+        assert all(5.0 * (1 - FAILED_TRIGGER_BACKOFF_JITTER) <= delay <= 5.0 for delay in delays)
 
     @conf_vars(BACKOFF)
     def test_retry_delay_jitter_stays_under_the_cap(self):
@@ -6652,6 +6650,10 @@ class TestTriggerFailureBackoff:
     @conf_vars({("triggerer", "trigger_failure_backoff_max"): "7"})
     def test_recovery_window_defaults_to_the_backoff_cap(self):
         assert TriggerFailureTracker().recovery_uptime == 7
+
+    @conf_vars({("triggerer", "trigger_failure_backoff_max"): "0"})
+    def test_recovery_window_keeps_a_floor(self):
+        assert TriggerFailureTracker().recovery_uptime == TRIGGER_RECOVERY_MIN_UPTIME
 
     @conf_vars({("triggerer", "trigger_failure_backoff_base"): "-1"})
     def test_retry_delay_rejects_negative_values(self):
