@@ -2871,6 +2871,42 @@ paths:
         schema:
           type: string
           title: Run Id
+      - name: mapped_task_ids
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Also return every try of these mapped tasks' instances, one
+            row per map index.
+          title: Mapped Task Ids
+        description: Also return every try of these mapped tasks' instances, one row
+          per map index.
+      - name: map_index_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Lowest map index returned for `mapped_task_ids`.
+          title: Map Index Gte
+        description: Lowest map index returned for `mapped_task_ids`.
+      - name: map_index_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Highest map index returned for `mapped_task_ids`.
+          title: Map Index Lte
+        description: Highest map index returned for `mapped_task_ids`.
       - name: start_date_gte
         in: query
         required: false
@@ -5686,6 +5722,11 @@ components:
             format: date-time
           - type: 'null'
           title: Retry At
+        mapped_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Mapped Count
       type: object
       required:
       - task_id

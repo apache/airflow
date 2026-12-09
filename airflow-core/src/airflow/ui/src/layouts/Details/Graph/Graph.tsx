@@ -26,6 +26,8 @@ import { useLocalStorage } from "usehooks-ts";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
@@ -36,10 +38,12 @@ import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 import { SHOW_ALL_DEPENDENCIES_KEY, directionKey } from "src/constants/localStorage";
 import { useColorMode } from "src/context/colorMode";
 import { useGroups } from "src/context/groups";
+import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultGraphDirection } from "src/hooks/useUserSettings";
 import { useDependencyGraph } from "src/queries/useDependencyGraph";
 import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
+import { useMappedTaskInstances } from "src/queries/useMappedTaskInstances";
 import { getReactFlowThemeStyle } from "src/theme";
 
 import { FitViewOnLayout } from "./components/FitViewOnLayout";
@@ -116,16 +120,43 @@ export const Graph = () => {
     : graphData.nodes;
   const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
 
+  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+    enabled: Boolean(runId),
+  });
+
+  // A mapped task lists a page of its map indexes in its node, so the node is sized for the page.
+  const { expandedTaskIds, getPage } = useMappedExpansion();
+  // Only tasks whose groups are open have a node to list them in.
+  const shownTaskIds = expandedTaskIds.filter((id) =>
+    findGroupAncestorIds(graphData.nodes, id).every((ancestorId) => openGroupIds.includes(ancestorId)),
+  );
+  const mappedResults = useMappedTaskInstances({
+    dagId,
+    requests: runId
+      ? shownTaskIds.map((id) => ({ page: getPage(id), runId, runState: dagRun?.state, taskId: id }))
+      : [],
+  });
+
+  useClampMappedPages(mappedResults);
+  // One more row for the pager when the map indexes span more than one page. A task with no map
+  // indexes lists nothing, so its node keeps its usual size.
+  const mappedRowCounts = Object.fromEntries(
+    mappedResults
+      .filter((result) => result.data?.total_entries !== 0)
+      .map((result) => [
+        result.taskId,
+        (result.data?.task_instances.length ?? 0) +
+          ((result.data?.total_entries ?? 0) > MAPPED_PAGE_SIZE ? 1 : 0),
+      ]),
+  );
+
   const { data, isPending } = useGraphLayout({
     direction,
     edges: layoutEdges,
+    mappedRowCounts,
     nodes: layoutNodes,
     openGroupIds: layoutOpenGroupIds,
     versionNumber: selectedVersion,
-  });
-
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
-    enabled: Boolean(runId),
   });
 
   const { summariesByRunId } = useGridTiSummariesStream({
@@ -147,6 +178,9 @@ export const Graph = () => {
       data: {
         ...node.data,
         isSelected: isNodeSelected(node.id),
+        mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
+        mappedTotal:
+          mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
         taskInstance,
       },
     };

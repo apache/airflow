@@ -117,6 +117,8 @@
     "downloadImage": "Download graph image",
     "downloadImageError": "Failed to download graph image.",
     "downloadImageErrorTitle": "Download Failed",
+    "mappedCount_one": "{{count, number}} Mapped",
+    "mappedCount_other": "{{count, number}} Mapped",
     "otherDagRuns": "+Other Dag Runs",
     "taskCount_one": "{{count, number}} Task",
     "taskCount_other": "{{count, number}} Tasks",

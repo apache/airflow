@@ -3683,6 +3683,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_id?: string | null;
     latest_region_index?: number | null;
     retry_at?: string | null;
+    mapped_count?: number | null;
 };
 
 /**
@@ -6296,6 +6297,18 @@ export type GetGanttDataData = {
     endDateGte?: string | null;
     endDateLt?: string | null;
     endDateLte?: string | null;
+    /**
+     * Lowest map index returned for `mapped_task_ids`.
+     */
+    mapIndexGte?: number | null;
+    /**
+     * Highest map index returned for `mapped_task_ids`.
+     */
+    mapIndexLte?: number | null;
+    /**
+     * Also return every try of these mapped tasks' instances, one row per map index.
+     */
+    mappedTaskIds?: Array<(string)> | null;
     runId: string;
     startDateGt?: string | null;
     startDateGte?: string | null;

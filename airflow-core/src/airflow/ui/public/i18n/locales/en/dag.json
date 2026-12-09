@@ -94,7 +94,8 @@
       "newerRuns": "Newer runs",
       "olderRuns": "Older runs",
       "resetToLatest": "Reset to latest",
-      "toggleGroup": "Toggle group"
+      "toggleGroup": "Toggle group",
+      "toggleMappedTask": "Toggle mapped task"
     },
     "runTypeLegend": "Run Type Legend"
   },
