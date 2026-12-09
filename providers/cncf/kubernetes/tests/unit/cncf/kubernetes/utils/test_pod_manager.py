@@ -2138,7 +2138,7 @@ class TestAsyncPodManager:
         assert fallback.sent == [bytes([STDIN_CHANNEL]) + f"{_XCOM_KILL_FALLBACK_COMMAND}\n".encode()]
 
     @pytest.mark.asyncio
-    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", return_value=True)
+    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", autospec=True, return_value=True)
     @mock.patch.object(
         AsyncPodManager, "extract_xcom_kill", autospec=True, side_effect=ClientConnectionError("reset")
     )
@@ -2150,7 +2150,7 @@ class TestAsyncPodManager:
         mock_kill.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", return_value=True)
+    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", autospec=True, return_value=True)
     @mock.patch.object(
         AsyncPodManager, "extract_xcom_kill", autospec=True, side_effect=ClientConnectionError("reset")
     )
@@ -2163,7 +2163,7 @@ class TestAsyncPodManager:
         mock_kill.assert_awaited_once()
 
     @pytest.mark.asyncio
-    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", return_value=False)
+    @mock.patch(f"{POD_MANAGER_MODULE}.container_is_running", autospec=True, return_value=False)
     async def test_extract_xcom_sidecar_not_running(self, mock_running, pod):
         with pytest.raises(XComRetrievalError, match="container is not running"):
             await self.async_pod_manager.extract_xcom(pod)

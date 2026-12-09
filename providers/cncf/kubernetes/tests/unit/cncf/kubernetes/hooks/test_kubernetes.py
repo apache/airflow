@@ -1961,8 +1961,8 @@ class TestAsyncKubernetesHook:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(KUBE_API.format("connect_get_namespaced_pod_exec"))
-    @mock.patch(f"{HOOK_MODULE}.WsApiClient")
+    @mock.patch(KUBE_API.format("connect_get_namespaced_pod_exec"), autospec=True)
+    @mock.patch(f"{HOOK_MODULE}.WsApiClient", autospec=True)
     async def test_open_pod_exec(self, mock_ws_api_client, mock_connect_exec, kube_config_loader):
         websocket = mock.MagicMock(spec=ClientWebSocketResponse)
         mock_connect_exec.return_value = self.mock_await_result(websocket)
@@ -1975,6 +1975,7 @@ class TestAsyncKubernetesHook:
             configuration=hook.client_configuration, heartbeat=API_TIMEOUT
         )
         mock_connect_exec.assert_called_once_with(
+            mock.ANY,
             POD_NAME,
             NAMESPACE,
             container="sidecar",
