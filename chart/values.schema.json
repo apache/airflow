@@ -933,7 +933,7 @@
                         "tag": {
                             "description": "The PgBouncer image tag.",
                             "type": "string",
-                            "default": "airflow-pgbouncer-2026.10.13-1.25.2"
+                            "default": "airflow-pgbouncer-2026.11.22-1.26.1"
                         },
                         "pullPolicy": {
                             "description": "The PgBouncer image pull policy.",
@@ -960,7 +960,7 @@
                         "tag": {
                             "description": "The PgBouncer exporter image tag.",
                             "type": "string",
-                            "default": "airflow-pgbouncer-exporter-2026.10.13-0.21.0"
+                            "default": "airflow-pgbouncer-exporter-2026.11.22-0.22.0"
                         },
                         "pullPolicy": {
                             "description": "The PgBouncer exporter image pull policy.",
@@ -4989,12 +4989,6 @@
                     "type": "object",
                     "additionalProperties": false,
                     "properties": {
-                        "enabled": {
-                            "description": "Enable default user creation.",
-                            "type": "boolean",
-                            "x-docsSection": "Common",
-                            "default": true
-                        },
                         "role": {
                             "description": "Default user role.",
                             "type": "string",
@@ -6096,6 +6090,11 @@
                         }
                     ],
                     "$ref": "#/definitions/io.k8s.api.core.v1.ResourceRequirements"
+                },
+                "terminationGracePeriodSeconds": {
+                    "description": "Grace period for API server to finish after SIGTERM is sent from Kubernetes.",
+                    "type": "integer",
+                    "default": 30
                 },
                 "apiServerConfig": {
                     "description": "This string (templated) will be mounted into the Airflow API Server as a custom `webserver_config.py`. You can bake a `webserver_config.py` in to your image instead or specify a configmap containing the webserver_config.py.",
@@ -7763,17 +7762,7 @@
                     "description": "Container Lifecycle Hooks definition for the PgBouncer. If not set, the values from global `containerLifecycleHooks` will be used.",
                     "type": "object",
                     "$ref": "#/definitions/io.k8s.api.core.v1.Lifecycle",
-                    "default": {
-                        "preStop": {
-                            "exec": {
-                                "command": [
-                                    "/bin/sh",
-                                    "-c",
-                                    "killall -INT pgbouncer && sleep 120"
-                                ]
-                            }
-                        }
-                    },
+                    "default": {},
                     "x-docsSection": "Kubernetes",
                     "examples": [
                         {

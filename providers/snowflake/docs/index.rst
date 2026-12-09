@@ -1,4 +1,3 @@
-
  .. Licensed to the Apache Software Foundation (ASF) under one
     or more contributor license agreements.  See the NOTICE file
     distributed with this work for additional information
@@ -79,7 +78,7 @@ apache-airflow-providers-snowflake package
 `Snowflake <https://www.snowflake.com/>`__
 
 
-Release: 6.21.0
+Release: 6.22.0
 
 Provider package
 ----------------
@@ -115,8 +114,11 @@ PIP package                                 Version required
 ``pyarrow``                                 ``>=22.0.0; python_version >= "3.14"``
 ``pyOpenSSL``                               ``>=22.1.0``
 ``snowflake-connector-python``              ``>=3.17.0``
+``snowflake-connector-python``              ``>=5.1.0; python_version >= "3.14"``
 ``snowflake-sqlalchemy``                    ``>=1.7.0``
-``sqlalchemy``                              ``>=1.4.54,<2.1``
+``snowflake-sqlalchemy``                    ``>=2.1.0; python_version >= "3.14"``
+``sqlalchemy``                              ``>=1.4.54,<2.1; python_version < "3.14"``
+``sqlalchemy``                              ``>=2.0.44,!=2.1.0; python_version >= "3.14"``
 ``snowflake-snowpark-python``               ``>=1.17.0,<9999; python_version < "3.12"``
 ``snowflake-snowpark-python``               ``>=1.27.0,<9999; python_version >= "3.12" and python_version < "3.14"``
 ``setuptools``                              ``>=80.0.0,<9999``
@@ -168,5 +170,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-snowflake 6.21.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-snowflake 6.21.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.21.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-snowflake 6.22.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-snowflake 6.22.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_snowflake-6.22.0-py3-none-any.whl.sha512>`__)

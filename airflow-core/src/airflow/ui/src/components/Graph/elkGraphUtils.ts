@@ -51,6 +51,8 @@ export type FormattedNode = {
   loopMaxIterations?: number;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   team?: string | null;
+  triggerId?: number | null;
+  triggerStatus?: NodeResponse["trigger_status"];
   uiColor?: string | null;
   uiFgcolor?: string | null;
 } & ElkShape &
@@ -104,6 +106,19 @@ const formatElkEdge = (edge: EdgeResponse, font: string, node?: NodeResponse): F
   sources: [edge.source_id],
   targets: [edge.target_id],
 });
+
+const areSetsEqual = (left: Set<string>, right: Set<string>) => {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const value of left) {
+    if (!right.has(value)) {
+      return false;
+    }
+  }
+
+  return true;
+};
 
 /**
  * Returns true when every child task with at least one external connection
@@ -183,22 +198,9 @@ export const hasUniformExternalConnectivity = (
     return false;
   }
 
-  const setsEqual = (left: Set<string>, right: Set<string>) => {
-    if (left.size !== right.size) {
-      return false;
-    }
-    for (const value of left) {
-      if (!right.has(value)) {
-        return false;
-      }
-    }
-
-    return true;
-  };
-
   return rest.every(
     (profile) =>
-      setsEqual(profile.sources, reference.sources) && setsEqual(profile.targets, reference.targets),
+      areSetsEqual(profile.sources, reference.sources) && areSetsEqual(profile.targets, reference.targets),
   );
 };
 
@@ -406,6 +408,8 @@ export const generateElkGraph = ({
       setupTeardownType: node.setup_teardown_type,
       team: node.team,
       tooltip: node.tooltip,
+      triggerId: node.trigger_id,
+      triggerStatus: node.trigger_status,
       type: node.type,
       uiColor: node.ui_color,
       uiFgcolor: node.ui_fgcolor,

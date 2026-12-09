@@ -20,6 +20,82 @@
 Changelog
 ---------
 
+3.12.0
+......
+
+.. note::
+    This release includes a database migration that adds a ``token_generation`` column to the
+    ``ab_user`` table. Run ``airflow db migrate`` after upgrading the provider.
+
+    Changing or resetting a password now ends the API tokens and UI sessions issued before the
+    change, and deactivating or deleting a user in the UI, or deleting one through the API, now
+    ends their API tokens. API servers cache users for up to ``[fab] cache_ttl`` seconds, so for a
+    change made from another process, such as ``airflow users reset-password``,
+    ``airflow users delete`` or another API server, the earlier API tokens stop working there once
+    its cached user expires.
+
+Features
+~~~~~~~~
+
+* ``Invalidate a user's existing API tokens and web sessions when their password changes, using a new 'token_generation' column on the user table (#77138)``
+* ``Add 'deserialize_user_async' to 'FabAuthManager' so JWT user lookup no longer blocks the API server event loop (#76748)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Apply the FAB login rate limit to the API login endpoints (#77931)``
+* ``Check permissions in FAB auth manager get_authorized_* methods (#77922)``
+* ``Hide the Required Actions menu from FAB users without Task Instance read (#77876)``
+* ``End the FAB auth manager session on logout (#77619)``
+* ``Reject empty-like passwords in FAB auth manager (#77660)``
+* ``Apply the FAB session settings to the Airflow 2 plugins web app when plugins are enabled (#77620)``
+* ``Keep FAB public user lookup off the API server event loop (#77599)``
+* ``Fix FAB public access in the API server without a Flask app context (#77538)``
+* ``Evict FAB cached users when they are deactivated or deleted (#77559)``
+* ``Fix FAB public user seeing no Dags with per-Dag permissions (#77311)``
+* ``Fix FAB PATCH users rejecting a user's own username (#77234)``
+
+Misc
+~~~~
+
+* ``Bump eslint to 10.16.0 in the FAB web UI (#77903)``
+* ``Check existing Dag permissions with one query instead of one per permission when syncing Dag permissions (#77673)``
+* ``Bump @babel/core to 8.1.3 in the FAB web UI (#77601)``
+* ``Bump stylelint to 18.1.0, webpack to 5.113.0 (#77555)``
+* ``Override 'iconv-lite' to 0.7.3 in the FAB UI JavaScript dependencies (#77470)``
+* ``Bump eslint to 10.15.0 in the FAB web UI (#77251)``
+
+Doc-only
+~~~~~~~~
+
+* ``Document the permissions for reading a trigger's logs by trigger id (#76560)``
+* ``Require task instance read on the HITL detail read routes (#77794)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Test FAB PATCH users against the real database (#77445)``
+
+3.11.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix FAB role rename to an existing name returning 200 (#76972)``
+* ``Fix FAB userinfo page breaking after viewing a user (#76473)``
+* ``Fix FAB user auto-registration failing with a 500 when add_user fails; add_user now returns None instead of raising FabException (#76746)``
+* ``Release the scoped session on the handler thread in the FAB FastAPI routes (#76403)``
+
+Misc
+~~~~
+
+* ``Bump @babel/core, @babel/eslint-parser and @babel/plugin-transform-runtime to 8.1.2, prettier to 3.10.1 (#77170)``
+* ``Bump @babel/core to 8.1.0, eslint to 10.14.0, stylelint to 18.0.0, webpack-cli to 7.3.1, moment-timezone to 0.6.6 (#76764)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 3.11.0
 ......
 

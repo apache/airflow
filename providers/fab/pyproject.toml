@@ -22,17 +22,17 @@
 [build-system]
 requires = [
     "hatchling==1.33.0",
-    "packaging==26.3",
+    "packaging==26.4",
     "pathspec==1.1.1",
     "pluggy==1.7.0",
-    "tomlkit==0.15.2",
+    "tomlkit==0.15.3",
     "trove-classifiers==2026.9.21.13",
 ]
 build-backend = "hatchling.build"
 
 [project]
 name = "apache-airflow-providers-fab"
-version = "3.11.0"
+version = "3.12.0"
 description = "Provider package apache-airflow-providers-fab for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -97,6 +97,8 @@ dependencies = [
     "cachetools>=6.0",
     "marshmallow>=3",
     "flask_limiter>3",
+    # Used directly to count API token logins against [fab] auth_rate_limit in the Flask-Limiter storage.
+    "limits>=3.13",
 ]
 
 # The optional dependencies should be modified in place in the generated file
@@ -152,8 +154,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-fab/3.11.0"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-fab/3.11.0/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-fab/3.12.0"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-fab/3.12.0/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"
