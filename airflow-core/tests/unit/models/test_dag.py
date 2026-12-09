@@ -2700,35 +2700,56 @@ my_postgres_conn:
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.parametrize(
-        ("reference_type", "reference_column"),
+        ("reference_type", "reference_column", "state"),
         [
-            pytest.param(DeadlineReference.DAGRUN_LOGICAL_DATE, "logical_date", id="logical_date"),
-            pytest.param(DeadlineReference.DAGRUN_QUEUED_AT, "queued_at", id="queued_at"),
-            pytest.param(DeadlineReference.FIXED_DATETIME(DEFAULT_DATE), "NONE", id="fixed_deadline"),
+            pytest.param(
+                DeadlineReference.DAGRUN_LOGICAL_DATE,
+                "logical_date",
+                DagRunState.QUEUED,
+                id="logical_date",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_QUEUED_AT,
+                "queued_at",
+                DagRunState.QUEUED,
+                id="queued_at",
+            ),
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                "NONE",
+                DagRunState.QUEUED,
+                id="fixed_deadline",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                "start_date",
+                DagRunState.RUNNING,
+                id="start_date",
+            ),
         ],
     )
-    def test_dagrun_deadline(self, reference_type, reference_column, testing_dag_bundle, session):
+    def test_dagrun_deadline(self, reference_type, reference_column, state, testing_dag_bundle, session):
         interval = datetime.timedelta(hours=1)
         dag = DAG(
             dag_id="test_deadline",
-            schedule=datetime.timedelta(days=1),
+            schedule=timedelta(days=1),
             deadline=DeadlineAlert(
                 reference=reference_type,
                 interval=interval,
                 callback=AsyncCallback(empty_callback_for_deadline),
             ),
         )
-
-        # Sync the DAG to the database to create DeadlineAlert records
         scheduler_dag = sync_dag_to_db(dag, session=session)
 
         dr = scheduler_dag.create_dagrun(
             run_id="test_dagrun_deadline",
             run_type=DagRunType.SCHEDULED,
-            state=State.QUEUED,
+            state=state,
             logical_date=TEST_DATE,
             run_after=TEST_DATE,
+            start_date=TEST_DATE if state == DagRunState.RUNNING else None,
             triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
         )
         session.flush()
         dr = session.merge(dr)
