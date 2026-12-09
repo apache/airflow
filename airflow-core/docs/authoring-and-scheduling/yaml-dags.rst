@@ -478,6 +478,10 @@ The value of ``$expand`` is the source to expand over:
   as its longest source, and ``default`` fills in the missing items.
 * ``{$concat: [a, b, ...]}`` chains several sources, as Python's ``concat()``.
 
+The items of ``$zip`` and ``$concat`` are upstream outputs: each is a
+``{$x: task}``, or another ``$zip`` or ``$concat``. A literal list is not
+allowed there.
+
 Marking more than one argument with ``$expand`` creates one instance for every
 combination of their items, as several ``.expand()`` keywords do.
 
@@ -552,6 +556,8 @@ implemented in a future release.
   be scheduled on an asset (see `Scheduling`_).
 * **Task groups.** Tasks cannot be nested into groups (see `Reserved
   arguments`_).
+* **Arguments of a mapped code task.** A ``run:`` task can be mapped (see
+  `Mapped tasks`_), but its task handler does not receive the arguments yet.
 * **Arguments that must be a Python object.** This particularly affects
   callbacks (which need a Python function). Note that using ``PythonOperator``
   is generally not needed in a YAML Dag; implement a Python task handler to use
