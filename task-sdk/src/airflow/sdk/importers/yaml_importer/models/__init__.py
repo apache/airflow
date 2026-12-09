@@ -31,7 +31,7 @@ import contextlib
 import copy
 import datetime
 import itertools
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple, TypeGuard
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, NamedTuple
 
 from pydantic import (
     AliasChoices,
@@ -909,8 +909,18 @@ def _extract_expand_kwargs(data: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _has_placeholder(args: Any) -> TypeGuard[dict[str, Any]]:
-    return isinstance(args, dict) and any(_get_marker_key(v) == KEYWORD_KEY for v in args.values())
+def _get_placeholder_names(args: dict[str, Any]) -> set[str]:
+    """
+    Get the arguments of a raw ``run:`` that are $expand placeholders.
+
+    This does not check for ``{$: expand}`` exactly, but looks up the key-value
+    pair ("$", "expand"), since the placeholder may contain additional options.
+    """
+    return {
+        name
+        for name, value in args.items()
+        if isinstance(value, dict) and value.get(KEYWORD_KEY) == EXPAND_KEYWORD
+    }
 
 
 class Task(BaseModel):
@@ -1220,12 +1230,21 @@ class DagDocument(BaseModel):
             for name in extends:
                 merged = _merge_task(merged, _expand_template(name, templates))
             merged = _merge_task(merged, {k: v for k, v in task.items() if k != "extends"})
-            if _has_placeholder(run := merged.get("run")) and EXPAND_KEY not in run:
-                sources = [n for n in extends if _has_placeholder(_expand_template(n, templates).get("run"))]
-                raise ValueError(
-                    f"task {task.get('id')!r} inherits {{$: expand}} from template(s) {sources}, "
-                    "but its 'run:' has no $expand key"
-                )
+            if not isinstance(run := merged.get("run"), dict) or EXPAND_KEY in run:
+                resolved.append(merged)
+                continue
+            if placeholders := _get_placeholder_names(run):
+                template_runs = {name: _expand_template(name, templates).get("run") for name in extends}
+                sources = [
+                    name
+                    for name, value in template_runs.items()
+                    if isinstance(value, dict) and placeholders & _get_placeholder_names(value)
+                ]
+                if sources:
+                    raise ValueError(
+                        f"task {task.get('id')!r} inherits {{$: expand}} from template(s) {sources}, "
+                        f"but its 'run:' has no $expand key"
+                    )
             resolved.append(merged)
         return {**data, "tasks": resolved}
 

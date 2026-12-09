@@ -967,6 +967,27 @@ def test_inherited_placeholder_without_expand_key_names_template():
         _one("templates: {sig: {run: {p: {$: expand}}}}\ntasks:\n  - {id: t, extends: sig, run: {b: 1}}")
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(
+            "templates: {sig: {run: {b: 1}}}\ntasks:\n  - {id: t, extends: sig, run: {p: {$: expand}}}",
+            id="placeholder-in-task",
+        ),
+        pytest.param(
+            "templates: {sig: {run: {p: {$: expand}}}}\n"
+            "tasks:\n  - {id: t, extends: sig, run: {p: 1, q: {$: expand}}}",
+            id="template-placeholder-overridden",
+        ),
+    ],
+)
+def test_own_placeholder_without_expand_key_names_no_template(body):
+    with pytest.raises(
+        YamlDagParseError, match=r"\['[pq]'\] are \{\$: expand\}, but 'run:' has no \$expand key"
+    ):
+        _one(body)
+
+
 def test_placeholder_overridden_by_task_is_not_mapped():
     t = _one(
         "templates: {sig: {run: {p: {$: expand}, b: 1}}}\ntasks:\n  - {id: t, extends: sig, run: {p: x}}"
