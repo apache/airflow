@@ -24,6 +24,7 @@ import json
 import logging
 import math
 import os
+import random
 import selectors
 import signal
 import sys
@@ -364,15 +365,15 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name=__name__)
 # traceback stays in the logs.
 TRIGGER_ERROR_MAX_LENGTH = 1000
 
-# A trigger that stays up this long after it was last (re-)created has recovered, so one that crashes after
-# running a while is not counted as failing ever since its first crash.
-TRIGGER_RECOVERY_UPTIME = 120.0
-
 # A trigger that failed waits before it is re-created, so a trigger whose failure is permanent (an expired
 # credential, an unreachable endpoint) is not re-created a few times per second. The delay doubles with the
-# trigger's consecutive failure count and is capped by ``[triggerer] failed_trigger_retry_max_delay``.
-FAILED_TRIGGER_RETRY_DELAY = 5.0
-FAILED_TRIGGER_RETRY_MAX_DELAY = 300.0
+# trigger's consecutive failure count and is capped by ``[triggerer] trigger_failure_backoff_max``.
+FAILED_TRIGGER_BACKOFF_BASE = 5.0
+FAILED_TRIGGER_BACKOFF_MAX = 120.0
+
+# Added to each wait so triggers that fail together, such as the watchers of one endpoint, do not come back
+# together and hit it at the same moment.
+FAILED_TRIGGER_BACKOFF_JITTER = 0.2
 
 
 def format_trigger_error(exc: list[str] | None) -> str:
@@ -399,15 +400,13 @@ class _TriggerFailures:
     next_attempt_at: float | None = None
 
 
-def _failed_trigger_retry_delays() -> tuple[float, float]:
+def _trigger_failure_backoff() -> tuple[float, float]:
     """Return the configured base and maximum delay for re-creating a failed trigger."""
-    base = conf.getfloat("triggerer", "failed_trigger_retry_delay", fallback=FAILED_TRIGGER_RETRY_DELAY)
-    cap = conf.getfloat(
-        "triggerer", "failed_trigger_retry_max_delay", fallback=FAILED_TRIGGER_RETRY_MAX_DELAY
-    )
+    base = conf.getfloat("triggerer", "trigger_failure_backoff_base", fallback=FAILED_TRIGGER_BACKOFF_BASE)
+    cap = conf.getfloat("triggerer", "trigger_failure_backoff_max", fallback=FAILED_TRIGGER_BACKOFF_MAX)
     if base < 0 or cap < 0:
         raise ValueError(
-            "[triggerer] failed_trigger_retry_delay and failed_trigger_retry_max_delay must be at least 0"
+            "[triggerer] trigger_failure_backoff_base and trigger_failure_backoff_max must be at least 0"
         )
     return base, cap
 
@@ -418,25 +417,30 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. Only triggers that failed since they last recovered are tracked.
+    since it was last (re-)created. The window defaults to the configured backoff cap, so a trigger is not
+    counted as failing ever since its first crash once it has waited out the longest possible backoff.
+    Only triggers that failed since they last recovered are tracked.
     """
 
-    recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
+    recovery_uptime: float = attrs.field(factory=lambda: _trigger_failure_backoff()[1])
+    jitter: Callable[[float, float], float] = attrs.field(default=random.uniform, repr=False)
     failures: dict[int, _TriggerFailures] = attrs.field(factory=dict)
 
     def __attrs_post_init__(self) -> None:
         # Checked once when the triggerer starts, so a bad value cannot take the process down later from
         # the failure path.
-        _failed_trigger_retry_delays()
+        _trigger_failure_backoff()
 
     def consecutive(self, trigger_id: int) -> int:
         return state.consecutive if (state := self.failures.get(trigger_id)) is not None else 0
 
-    @staticmethod
-    def _retry_delay(consecutive: int) -> float:
+    def _retry_delay(self, consecutive: int) -> float:
         """Delay before re-creating a failing trigger; doubles with the count, up to the configured cap."""
-        base, cap = _failed_trigger_retry_delays()
-        return min(base * 2 ** min(consecutive - 1, 30), cap)
+        base, cap = _trigger_failure_backoff()
+        delay = min(base * 2 ** min(consecutive - 1, 30), cap)
+        return min(
+            delay * self.jitter(1.0 - FAILED_TRIGGER_BACKOFF_JITTER, 1.0 + FAILED_TRIGGER_BACKOFF_JITTER), cap
+        )
 
     def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> float | None:
         """
@@ -454,7 +458,7 @@ class TriggerFailureTracker:
         return None
 
     def attempt_ready(self, trigger_id: int, now: float) -> bool:
-        """Whether the trigger failed recently; False means it must wait before it may be re-created."""
+        """Whether the trigger may be (re-)created now; False while it waits out its backoff."""
         state = self.failures.get(trigger_id)
         return state is None or state.next_attempt_at is None or now >= state.next_attempt_at
 
@@ -1481,7 +1485,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return Trigger.fetch_assignments(trigger_ids, session=session)
 
     def build_trigger_workloads(self, new_trigger_ids: set[int]) -> list[workloads.RunTrigger]:
-        """Build workloads for new trigger IDs."""
+        """
+        Build workloads for new trigger IDs.
+
+        A subclass that overrides this must call ``failure_tracker.continue_from`` with the trigger row's
+        ``consecutive_failures`` and skip the trigger until ``failure_tracker.attempt_ready`` returns True,
+        or a handed-over trigger is re-created immediately and its count restarts at one.
+        """
         dag_bag = DBDagBag()
         with create_session() as session:
             new_triggers = self.fetch_trigger_details(new_trigger_ids, session=session)

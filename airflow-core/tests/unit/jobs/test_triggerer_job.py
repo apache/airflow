@@ -74,7 +74,8 @@ from airflow.jobs.triggerer_job_runner import (
     _CANCEL_REDELIVERY_DELAY,
     _REASSIGNED_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
-    TRIGGER_RECOVERY_UPTIME,
+    FAILED_TRIGGER_BACKOFF_JITTER,
+    FAILED_TRIGGER_BACKOFF_MAX,
     ToTriggerRunner,
     ToTriggerSupervisor,
     TriggerCommsDecoder,
@@ -6014,6 +6015,7 @@ class TestTriggerFailureRecording:
     @pytest.fixture
     def supervisor(self, jobless_supervisor, mocker, clock):
         mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+        jobless_supervisor.failure_tracker.jitter = _no_jitter
         return jobless_supervisor
 
     @staticmethod
@@ -6110,12 +6112,12 @@ class TestTriggerFailureRecording:
         supervisor.handle_failed_triggers()
         self._start(supervisor, 1, req_id=2)
 
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME - 1
+        clock.return_value = 1000.0 + FAILED_TRIGGER_BACKOFF_MAX - 1
         supervisor.handle_recovered_triggers()
         clear.assert_not_called()
         assert supervisor.failure_tracker.consecutive(1) == 1
 
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME
+        clock.return_value = 1000.0 + FAILED_TRIGGER_BACKOFF_MAX
         supervisor.handle_recovered_triggers()
         clear.assert_called_once_with({1}, triggerer_id=None)
         assert supervisor.failure_tracker.consecutive(1) == 0
@@ -6123,7 +6125,7 @@ class TestTriggerFailureRecording:
 
     def test_a_trigger_that_has_not_been_restarted_yet_does_not_recover(self, supervisor, clock):
         self._fail(supervisor, 1)
-        clock.return_value = 1000.0 + 10 * TRIGGER_RECOVERY_UPTIME
+        clock.return_value = 1000.0 + 10 * FAILED_TRIGGER_BACKOFF_MAX
 
         assert supervisor.failure_tracker.pop_recovered(clock.return_value) == {}
 
@@ -6133,7 +6135,7 @@ class TestTriggerFailureRecording:
         self._start(supervisor, 1)
 
         # Fails before the loop got to notice it had recovered.
-        clock.return_value = 1000.0 + TRIGGER_RECOVERY_UPTIME + 1
+        clock.return_value = 1000.0 + FAILED_TRIGGER_BACKOFF_MAX + 1
         self._fail(supervisor, 1, req_id=2)
         supervisor.handle_failed_triggers()
 
@@ -6169,8 +6171,8 @@ class TestTriggerFailureRecording:
 
         with conf_vars(
             {
-                ("triggerer", "failed_trigger_retry_delay"): "5",
-                ("triggerer", "failed_trigger_retry_max_delay"): "30",
+                ("triggerer", "trigger_failure_backoff_base"): "5",
+                ("triggerer", "trigger_failure_backoff_max"): "30",
             }
         ):
             supervisor.update_triggers({1})
@@ -6235,6 +6237,10 @@ class TestTriggerFailureRecording:
             first_failed_at,
             "ValueError: again",
         )
+
+
+def _no_jitter(low: float, high: float) -> float:
+    return 1.0
 
 
 class TestTriggerFailureTracker:
@@ -6613,30 +6619,53 @@ class TestCreationFailureInFinished:
 
 class TestTriggerFailureBackoff:
     BACKOFF = {
-        ("triggerer", "failed_trigger_retry_delay"): "5",
-        ("triggerer", "failed_trigger_retry_max_delay"): "30",
+        ("triggerer", "trigger_failure_backoff_base"): "5",
+        ("triggerer", "trigger_failure_backoff_max"): "30",
     }
 
     @conf_vars(BACKOFF)
     def test_retry_delay_doubles_with_consecutive_failures(self):
-        tracker = TriggerFailureTracker(recovery_uptime=10)
+        tracker = TriggerFailureTracker(recovery_uptime=10, jitter=_no_jitter)
         assert tracker._retry_delay(1) == 5
         assert tracker._retry_delay(3) == 20
         assert tracker._retry_delay(7) == 30  # capped at the configured cap
 
-    @conf_vars({("triggerer", "failed_trigger_retry_delay"): "-1"})
+    def test_retry_delay_is_jittered(self):
+        tracker = TriggerFailureTracker(recovery_uptime=10)
+
+        delays = {tracker._retry_delay(1) for _ in range(20)}
+
+        assert len(delays) > 1
+        assert all(
+            5.0 * (1 - FAILED_TRIGGER_BACKOFF_JITTER) <= delay <= 5.0 * (1 + FAILED_TRIGGER_BACKOFF_JITTER)
+            for delay in delays
+        )
+
+    @conf_vars(BACKOFF)
+    def test_retry_delay_jitter_stays_under_the_cap(self):
+        tracker = TriggerFailureTracker(recovery_uptime=10)
+
+        delays = [tracker._retry_delay(7) for _ in range(50)]
+
+        assert all(24.0 <= delay <= 30.0 for delay in delays)
+
+    @conf_vars({("triggerer", "trigger_failure_backoff_max"): "7"})
+    def test_recovery_window_defaults_to_the_backoff_cap(self):
+        assert TriggerFailureTracker().recovery_uptime == 7
+
+    @conf_vars({("triggerer", "trigger_failure_backoff_base"): "-1"})
     def test_retry_delay_rejects_negative_values(self):
-        with pytest.raises(ValueError, match="failed_trigger_retry_delay"):
+        with pytest.raises(ValueError, match="trigger_failure_backoff_base"):
             TriggerFailureTracker(recovery_uptime=10)
 
-    @conf_vars({("triggerer", "failed_trigger_retry_max_delay"): "-1"})
+    @conf_vars({("triggerer", "trigger_failure_backoff_max"): "-1"})
     def test_retry_max_delay_rejects_negative_values(self):
-        with pytest.raises(ValueError, match="failed_trigger_retry_max_delay"):
+        with pytest.raises(ValueError, match="trigger_failure_backoff_max"):
             TriggerFailureTracker(recovery_uptime=10)
 
     @conf_vars(BACKOFF)
     def test_record_failure_sets_next_attempt(self):
-        tracker = TriggerFailureTracker(recovery_uptime=10)
+        tracker = TriggerFailureTracker(recovery_uptime=10, jitter=_no_jitter)
         tracker.record_failure(1, now=1000.0)
         assert not tracker.attempt_ready(1, 1004.9)
         assert tracker.attempt_ready(1, 1005.0)
@@ -6649,7 +6678,7 @@ class TestTriggerFailureBackoff:
     @conf_vars(BACKOFF)
     def test_continue_from_backs_off_immediately(self, mocker):
         mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=100.0)
-        tracker = TriggerFailureTracker(recovery_uptime=10)
+        tracker = TriggerFailureTracker(recovery_uptime=10, jitter=_no_jitter)
 
         assert tracker.continue_from(7, 3) == 20.0
         assert not tracker.attempt_ready(7, 100.0)
@@ -6663,6 +6692,7 @@ class TestTriggerFailureBackoff:
     @pytest.fixture
     def supervisored(self, jobless_supervisor, mocker, clock):
         mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+        jobless_supervisor.failure_tracker.jitter = _no_jitter
         return jobless_supervisor
 
     @staticmethod
