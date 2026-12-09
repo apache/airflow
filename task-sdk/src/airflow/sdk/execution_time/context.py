@@ -1507,7 +1507,9 @@ class OutletEventAccessors(
         ):
             try:
                 return self._resolve_asset_ref(outlet)[0]
-            except AirflowRuntimeError:
+            except AirflowRuntimeError as e:
+                if e.error.error != ErrorType.ASSET_NOT_FOUND:
+                    raise
                 return None
         return None
 

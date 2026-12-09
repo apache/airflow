@@ -1000,6 +1000,22 @@ class TestOutletEventAccessors:
             outlet_event_accessors[Asset(name="unknown_ref", uri="s3://bucket/unknown_ref")]
 
     @pytest.mark.parametrize(
+        "lookup",
+        (
+            pytest.param(lambda accessors, key: accessors[key], id="getitem"),
+            pytest.param(lambda accessors, key: accessors.get(key), id="get"),
+            pytest.param(lambda accessors, key: key in accessors, id="contains"),
+        ),
+    )
+    @pytest.mark.parametrize("error", (ErrorType.API_SERVER_ERROR, ErrorType.PERMISSION_DENIED))
+    def test_ref_outlet_resolution_error_raises(self, lookup, error, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=error)
+        outlet_event_accessors = OutletEventAccessors(get_outlets=lambda: [Asset.ref(name="a")])
+        with pytest.raises(AirflowRuntimeError) as exc_info:
+            lookup(outlet_event_accessors, Asset(name="a", uri="s3://bucket/a"))
+        assert exc_info.value.error.error == error
+
+    @pytest.mark.parametrize(
         ("outlets", "access_key"),
         (
             pytest.param([], Asset(name="a", uri="s3://bucket/a"), id="no-outlets"),
