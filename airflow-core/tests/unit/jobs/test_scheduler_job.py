@@ -7746,6 +7746,30 @@ class TestSchedulerJob:
             (changed_run.run_id, "added"): State.SCHEDULED,
         }
 
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_get_latest_dag_versions",
+        autospec=True,
+        side_effect=SchedulerJobRunner._get_latest_dag_versions,
+    )
+    def test_schedule_all_dag_runs_reads_latest_versions_only_for_unversioned_runs(
+        self, mock_get_latest_dag_versions, dag_maker, session
+    ):
+        with dag_maker("batched_versioned", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        versioned_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        versioned_run.bundle_version = "v1-sha"
+        with dag_maker("batched_unversioned", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        unversioned_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with prohibit_commit(session) as guard:
+            self.job_runner._schedule_all_dag_runs(guard, [versioned_run, unversioned_run], session=session)
+
+        mock_get_latest_dag_versions.assert_called_once_with({"batched_unversioned"}, session=session)
+
     def test_get_latest_dag_versions_and_find_runs_on_them(self, dag_maker, session):
         with dag_maker("versions_changed", serialized=False, session=session) as changed_dag:
             task = BashOperator(task_id="task", bash_command="echo 1")

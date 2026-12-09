@@ -4069,7 +4069,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             if dag_ids
             else {}
         )
-        latest_versions = self._get_latest_dag_versions(dag_ids, session=session)
+        # Only runs that DBDagBag._version_from_dag_run resolves to the latest version use it. This includes
+        # the runs with no bundle version, the only ones _verify_integrity_if_dag_changed checks.
+        latest_versions = self._get_latest_dag_versions(
+            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
+            session=session,
+        )
         runs_on_latest = self._find_runs_on_dag_versions(
             [run.id for run in dag_runs if not run.bundle_version],
             latest_versions,
