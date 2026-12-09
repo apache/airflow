@@ -32,8 +32,12 @@ from airflow_breeze.utils.fork_ci_gate import GateConfig
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
     CI_PASSED_PROJECT_DESCRIPTION,
+    CI_PASSED_STALE_DOCS_URL,
+    CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
     CI_RUN_STARTED_CONTEXT,
     CI_RUN_STARTED_DESCRIPTION,
@@ -50,6 +54,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     Marker,
     parse_marker,
     render_marker,
+    stale_ci_passed_description,
     status_description,
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
@@ -62,6 +67,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     MONITOR_INTERVAL,
     RATE_LIMITED_NOTE,
     RATE_LIMITED_RUNS_BEFORE_ALERT,
+    STALE_BEHIND_REASON,
     BaseGateConfigs,
     BypassFinder,
     DraftChange,
@@ -69,11 +75,14 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     ForkRunMerge,
     ForkState,
     GateChangeFinder,
+    HeadCommit,
     JobStatusReporter,
+    PassedRun,
     Plan,
     Projection,
     PullRequestChangedError,
     PullRequestSnapshot,
+    RebaseCutoff,
     _is_bot,
     apply_plan,
     build_job_statuses,
@@ -85,6 +94,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     compute_job_status_budget,
     compute_projection,
     count_jobs,
+    decide_up_to_date_status,
     describe_error,
     discover,
     drop_reported,
@@ -95,9 +105,11 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     find_failed_jobs,
     find_heads_shared_across_bases,
     find_job_counts,
+    find_passed_run,
     find_project_ci_label_heads,
     find_project_ci_passed_url,
     find_project_ci_run_url,
+    find_rebase_cutoff,
     find_state_comment,
     find_tested_merge,
     find_time_since_previous_monitor_run,
@@ -115,12 +127,15 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     read_failed_jobs,
     read_head_status,
     read_job_status_failure_runs,
+    read_passed_run,
     read_project_ci_passed_url,
     read_project_ci_run_url,
     read_tested_merge,
+    report_ci_up_to_date,
     report_project_ci_passed,
     report_project_ci_runs_started,
     run_reconcile,
+    stale_floor_reason,
     status_state,
 )
 from airflow_breeze.utils.path_utils import AIRFLOW_ROOT_PATH
@@ -461,6 +476,16 @@ NEEDS_PROJECT_CI_STATUS = (
     "https://github.com/apache/airflow/pull/42/files",
     "Maintainers' turn: review and add `use project ci`",
 )
+CHANGES_CI_PASSED = (
+    "failure",
+    "https://github.com/apache/airflow/pull/42/files",
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
+)
+NEEDS_PROJECT_CI_PASSED = (
+    "failure",
+    "https://github.com/apache/airflow/pull/42/files",
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+)
 
 
 @pytest.mark.parametrize(
@@ -491,7 +516,7 @@ def test_ci_change_needs_project_ci_whatever_the_fork_does(fork, marker):
     assert plan.add_labels == ["needs project ci"]
     assert plan.remove_labels == ["ready for maintainer review"]
     assert plan.status == NEEDS_PROJECT_CI_STATUS
-    assert plan.ci_passed is None
+    assert plan.ci_passed == CHANGES_CI_PASSED
     assert plan.ci_run_started is None
     assert plan.new_comments == []
     assert plan.close is False
@@ -594,7 +619,21 @@ REBASE_NEEDED = (
         pytest.param(GREEN, False, CURRENT_BASE, None, CI_PASSED, id="green-posts-success"),
         pytest.param(GREEN, False, CURRENT_BASE, CI_PASSED, None, id="green-already-posted"),
         pytest.param(GREEN, False, CURRENT_BASE, CI_PASSED_REVOKED, CI_PASSED, id="green-after-revoke"),
-        pytest.param(GREEN, True, CURRENT_BASE, None, None, id="needs-project-ci-gets-none"),
+        pytest.param(GREEN, True, CURRENT_BASE, None, CHANGES_CI_PASSED, id="needs-project-ci-fails"),
+        pytest.param(
+            GREEN, True, CURRENT_BASE, CHANGES_CI_PASSED, None, id="needs-project-ci-already-failed"
+        ),
+        pytest.param(
+            GREEN, False, CURRENT_BASE, NEEDS_PROJECT_CI_PASSED, CI_PASSED, id="green-replaces-the-failure"
+        ),
+        pytest.param(
+            ForkObservation(suite_status="IN_PROGRESS", run_url=RUN_URL),
+            False,
+            CURRENT_BASE,
+            NEEDS_PROJECT_CI_PASSED,
+            ("pending", RUN_URL, CI_PASSED_WAITING_FORK_CI_DESCRIPTION),
+            id="running-replaces-the-failure",
+        ),
         pytest.param(GREEN, False, OVERLAPPING_BASE, None, REBASE_NEEDED, id="old-base-asks-to-rebase"),
         pytest.param(GREEN, False, OVERLAPPING_BASE, CI_PASSED, REBASE_NEEDED, id="old-base-revokes"),
         pytest.param(GREEN, False, OVERLAPPING_BASE, REBASE_NEEDED, None, id="old-base-already-pending"),
@@ -772,12 +811,12 @@ def test_ci_change_is_decided_once_per_head_commit_and_base(
 @pytest.mark.parametrize(
     ("pr_overrides", "expected_state", "lists_files", "expected_ci_passed"),
     [
-        pytest.param({}, ForkState.NEEDS_PROJECT_CI, True, None, id="no-status"),
+        pytest.param({}, ForkState.NEEDS_PROJECT_CI, True, CHANGES_CI_PASSED, id="no-status"),
         pytest.param(
             {"current_status": ("pending", RUN_URL, "No action needed: CI is running in the fork")},
             ForkState.NEEDS_PROJECT_CI,
             True,
-            None,
+            CHANGES_CI_PASSED,
             id="running-status",
         ),
         pytest.param(
@@ -788,7 +827,7 @@ def test_ci_change_is_decided_once_per_head_commit_and_base(
             },
             ForkState.NEEDS_PROJECT_CI,
             True,
-            None,
+            CHANGES_CI_PASSED,
             id="green-status-from-before-the-retarget",
         ),
         pytest.param(
@@ -939,6 +978,7 @@ def test_a_green_unverified_marker_converges_in_one_run():
     assert (first.add_labels, first.remove_labels, first.draft) == ([], [], None)
     assert (first.unknown, first.attention) == ([], [])
     assert first.status == NEEDS_PROJECT_CI_STATUS
+    assert first.ci_passed == CHANGES_CI_PASSED
     assert calls == ["changes_ci_files"]
     calls.clear()
 
@@ -948,6 +988,8 @@ def test_a_green_unverified_marker_converges_in_one_run():
             marker=parse_marker(first.marker_comment),
             marker_comment_body=first.marker_comment,
             current_status=first.status,
+            ci_passed_state=first.ci_passed[0],
+            ci_passed_description=first.ci_passed[2],
         )
     )
 
@@ -975,7 +1017,7 @@ def test_a_head_shared_across_bases_needs_project_ci_whatever_the_fork_does(fork
     assert plan.state == ForkState.NEEDS_PROJECT_CI
     assert plan.add_labels == ["needs project ci"]
     assert plan.status == NEEDS_PROJECT_CI_STATUS
-    assert plan.ci_passed is None
+    assert plan.ci_passed == NEEDS_PROJECT_CI_PASSED
     assert plan.attention == [
         "another gated pull request to a different base has the same head commit, so its "
         "CI-defining changes cannot be told apart; review and add `use project ci` to verify"
@@ -1416,21 +1458,20 @@ def test_release_with_use_project_ci():
         pytest.param("success", CI_PASSED_PROJECT_DESCRIPTION, False, id="project-success-is-kept"),
         pytest.param("pending", CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION, False, id="pending-is-kept"),
         pytest.param(None, None, False, id="no-status-is-not-created"),
+        pytest.param(
+            "failure", CI_PASSED_CHANGES_CI_DESCRIPTION, True, id="failure-asking-for-the-label-is-replaced"
+        ),
+        pytest.param("failure", "Some other failure", False, id="other-failure-is-kept"),
     ],
 )
-@pytest.mark.parametrize(
-    ("labels", "changes_ci_files"),
-    [
-        pytest.param(("fork ci required", "use project ci"), False, id="released"),
-        pytest.param(("fork ci required",), True, id="needs-project-ci"),
-    ],
-)
-def test_waiting_for_project_ci_revokes_a_fork_success(
-    labels, changes_ci_files, ci_passed_state, ci_passed_description, revoked
-):
-    pr = _pr(labels=labels, ci_passed_state=ci_passed_state, ci_passed_description=ci_passed_description)
+def test_moving_to_project_ci_revokes_a_fork_success(ci_passed_state, ci_passed_description, revoked):
+    pr = _pr(
+        labels=("fork ci required", "use project ci"),
+        ci_passed_state=ci_passed_state,
+        ci_passed_description=ci_passed_description,
+    )
 
-    plan, _, _ = _classify(pr, GREEN, changes_ci_files=changes_ci_files)
+    plan, _, _ = _classify(pr, GREEN)
 
     expected = (
         "pending",
@@ -1438,6 +1479,30 @@ def test_waiting_for_project_ci_revokes_a_fork_success(
         CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
     )
     assert plan.ci_passed == (expected if revoked else None)
+
+
+@pytest.mark.parametrize(
+    ("ci_passed_state", "ci_passed_description", "expected"),
+    [
+        pytest.param(None, None, CHANGES_CI_PASSED, id="no-status-fails"),
+        pytest.param("success", FORK_CI_PASSED_DESCRIPTION, CHANGES_CI_PASSED, id="fork-success-fails"),
+        pytest.param(
+            "pending", CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION, CHANGES_CI_PASSED, id="pending-fails"
+        ),
+        pytest.param("failure", CI_PASSED_CHANGES_CI_DESCRIPTION, None, id="failure-is-not-written-again"),
+        pytest.param("success", CI_PASSED_PROJECT_DESCRIPTION, None, id="project-success-is-kept"),
+    ],
+)
+def test_needs_project_ci_fails_ci_passed_until_the_label(ci_passed_state, ci_passed_description, expected):
+    pr = _pr(
+        labels=("fork ci required",),
+        ci_passed_state=ci_passed_state,
+        ci_passed_description=ci_passed_description,
+    )
+
+    plan, _, _ = _classify(pr, GREEN, changes_ci_files=True)
+
+    assert plan.ci_passed == expected
 
 
 def test_base_branch_without_gate_keeps_the_ci_passed_status():
@@ -1791,6 +1856,24 @@ def client():
     github.calls = {}
     github.rate_limited = 0
     return github
+
+
+@pytest.fixture(autouse=True)
+def up_to_date_in_run_reconcile():
+    """
+    Keep ``run_reconcile`` tests to the searches they list; the up-to-date pass has its own tests.
+
+    The tests of the pass call the functions imported here, which this patch does not replace.
+    """
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.report_ci_up_to_date", autospec=True, return_value=[]
+        ) as report,
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.find_rebase_cutoff", autospec=True, return_value=None
+        ) as find_cutoff,
+    ):
+        yield report, find_cutoff
 
 
 TAMPERED_JOBS = [_job("Fork CI gate", "success"), _job("Build info", "success")]
@@ -3127,13 +3210,21 @@ def test_run_reconcile_lists_the_files_once_for_both_checks(client, tmp_path):
     )
 
     assert listed == [f"repos/{REPO}/pulls/1/files?per_page=100"]
-    assert client.set_status.call_args.args == (
+    written = [c.args for c in client.set_status.call_args_list]
+    assert (
         1,
         "sha1",
         "pending",
         f"https://github.com/{REPO}/pull/1/files",
         NEEDS_PROJECT_CI_STATUS[2],
-    )
+    ) in written
+    assert (
+        1,
+        "sha1",
+        "failure",
+        f"https://github.com/{REPO}/pull/1/files",
+        CI_PASSED_CHANGES_CI_DESCRIPTION,
+    ) in written
     client.add_labels.assert_called_once_with(1, ["needs project ci"])
 
 
@@ -3164,7 +3255,9 @@ def test_run_reconcile_labels_a_ci_change_whose_fork_workflow_is_not_readable(cl
     _reconcile_with_unreadable_fork_workflow(client, tmp_path, changes_ci=True)
 
     client.add_labels.assert_called_once_with(1, ["needs project ci"])
-    assert client.set_status.call_args.args[4] == NEEDS_PROJECT_CI_STATUS[2]
+    written = [c.args[4] for c in client.set_status.call_args_list]
+    assert NEEDS_PROJECT_CI_STATUS[2] in written
+    assert CI_PASSED_CHANGES_CI_DESCRIPTION in written
 
 
 def test_run_reconcile_reports_a_fork_workflow_that_is_not_readable(client, tmp_path):
@@ -5375,6 +5468,32 @@ PASSED = ("success", PROJECT_PASSED_URL, CI_PASSED_PROJECT_DESCRIPTION)
             WAITING,
             id="project-ci-rerun-failed",
         ),
+        pytest.param(
+            _passed_node(state="FAILURE", description=CI_PASSED_CHANGES_CI_DESCRIPTION, suites=[]),
+            WAITING,
+            id="failure-asking-for-the-label-waits-for-project-ci",
+        ),
+        pytest.param(
+            _passed_node(
+                state="FAILURE", description=CI_PASSED_CHANGES_CI_DESCRIPTION, suites=[_passed_suite(5)]
+            ),
+            PASSED,
+            id="failure-asking-for-the-label-then-project-ci-passed",
+        ),
+        pytest.param(
+            _passed_node(state="FAILURE", description="Some other failure", suites=[]),
+            None,
+            id="other-failure-is-kept",
+        ),
+        pytest.param(
+            _passed_node(
+                state="FAILURE",
+                description=stale_ci_passed_description(STALE_BEHIND_REASON),
+                suites=[_passed_suite(5)],
+            ),
+            None,
+            id="rebase-request-is-left-to-the-up-to-date-check",
+        ),
     ],
 )
 def test_report_project_ci_passed(client, node, expected):
@@ -6096,3 +6215,340 @@ def test_run_reconcile_compares_the_merge_the_fork_run_tested(mock_classify, moc
 )
 def test_describe_error(error, expected):
     assert describe_error(error) == expected
+
+
+def _floor_pr(number, merged):
+    return {"number": number, "mergedAt": merged}
+
+
+@pytest.mark.parametrize(
+    ("behind_date", "floor_prs", "expected"),
+    [
+        pytest.param(None, [], None, id="nothing-on-main"),
+        pytest.param(
+            "2026-11-10T12:00:00Z",
+            [_floor_pr(7, "2026-11-09T10:00:00Z")],
+            RebaseCutoff("2026-11-10T12:00:00+00:00", STALE_BEHIND_REASON),
+            id="main-moved-far-since-the-floor",
+        ),
+        pytest.param(
+            "2026-11-10T12:00:00Z",
+            [_floor_pr(7, "2026-11-09T10:00:00Z"), _floor_pr(8, "2026-11-11T08:00:00Z")],
+            RebaseCutoff("2026-11-11T08:00:00+00:00", stale_floor_reason(8)),
+            id="newest-labelled-merge-wins",
+        ),
+        pytest.param(
+            "2026-11-10T12:00:00Z",
+            [_floor_pr(7, "2026-11-10T12:00:00Z")],
+            RebaseCutoff("2026-11-10T12:00:00+00:00", stale_floor_reason(7)),
+            id="floor-reason-wins-a-tie",
+        ),
+        pytest.param(
+            None,
+            [_floor_pr(7, "2026-11-09T10:00:00Z"), _floor_pr(9, None)],
+            RebaseCutoff("2026-11-09T10:00:00+00:00", stale_floor_reason(7)),
+            id="short-main-has-only-a-floor",
+        ),
+    ],
+)
+def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
+    client.rest_get.return_value = (
+        [{"sha": "x", "commit": {"committer": {"date": behind_date}}}] if behind_date else []
+    )
+    client.graphql.return_value = _search_result(*floor_prs)
+
+    assert find_rebase_cutoff(client, REPO) == expected
+    client.rest_get.assert_called_once_with(f"repos/{REPO}/commits?sha=main&per_page=1&page=200")
+    assert client.graphql.call_args.args[1]["q"] == (
+        f'repo:{REPO} is:pr is:merged base:main label:"must rebase"'
+    )
+
+
+@pytest.mark.parametrize(
+    ("suites", "expected"),
+    [
+        pytest.param([], None, id="no-run"),
+        pytest.param(
+            [_passed_suite(5, created="2026-11-10T10:00:00Z")],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="green",
+        ),
+        pytest.param(
+            [
+                _passed_suite(4, created="2026-11-09T10:00:00Z"),
+                _passed_suite(5, created="2026-11-10T10:00:00Z"),
+            ],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-09T10:00:00Z"),
+            id="earliest-green-kept",
+        ),
+        pytest.param(
+            [_passed_suite(5), _passed_suite(6, created="2026-11-10T11:00:00Z", conclusion="FAILURE")],
+            None,
+            id="newer-failure-hides-older-green",
+        ),
+        pytest.param(
+            [_passed_suite(5), _passed_suite(6, created="2026-11-10T11:00:00Z", event="push")],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="push-run-ignored",
+        ),
+        pytest.param(
+            [_passed_suite(6, path=".github/workflows/other.yml")], None, id="other-workflow-ignored"
+        ),
+    ],
+)
+def test_find_passed_run(suites, expected):
+    assert find_passed_run(_passed_node(suites=suites)) == expected
+
+
+def _passed_runs_rest_get(checks, runs):
+    def rest_get(path, paginate=False, items_key=None):
+        if "/check-runs?" in path:
+            return {"check_runs": [{"check_suite": {"id": i}, "conclusion": c} for i, c in checks]}
+        if "/actions/runs?" in path:
+            return {"workflow_runs": runs}
+        raise AssertionError(path)
+
+    return rest_get
+
+
+def _rest_run(suite_id, created, path=".github/workflows/ci-amd.yml"):
+    return {
+        "check_suite_id": suite_id,
+        "created_at": created,
+        "path": path,
+        "html_url": f"https://github.com/apache/airflow/actions/runs/{suite_id}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("checks", "runs", "expected"),
+    [
+        pytest.param([], [_rest_run(5, "2026-11-10T10:00:00Z")], None, id="no-ci-passed-job"),
+        pytest.param(
+            [(5, "success")],
+            [_rest_run(5, "2026-11-10T10:00:00Z")],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="green",
+        ),
+        pytest.param(
+            [(5, "success"), (6, "failure")],
+            [_rest_run(5, "2026-11-10T10:00:00Z"), _rest_run(6, "2026-11-10T11:00:00Z")],
+            None,
+            id="newer-failure-hides-older-green",
+        ),
+        pytest.param(
+            [(5, "success"), (6, "failure")],
+            [
+                _rest_run(5, "2026-11-10T10:00:00Z"),
+                _rest_run(6, "2026-11-10T11:00:00Z", path=".github/workflows/other.yml"),
+            ],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="other-workflow-ignored",
+        ),
+    ],
+)
+def test_read_passed_run(client, checks, runs, expected):
+    client.rest_get.side_effect = _passed_runs_rest_get(checks, runs)
+
+    assert read_passed_run(client, REPO, "sha1") == expected
+
+
+CUTOFF = RebaseCutoff("2026-11-10T12:00:00Z", stale_floor_reason(77463))
+STALE = ("failure", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(stale_floor_reason(77463)))
+OLD_RUN = "2026-11-10T10:00:00Z"
+NEW_RUN = "2026-11-10T13:00:00Z"
+
+
+def _up_node(number=1, *, base="main", created=OLD_RUN, green=True, **kwargs):
+    suites = [_passed_suite(5, created=created)] if green else []
+    node = _passed_node(number, suites=suites, **kwargs)
+    node["baseRefName"] = base
+    return node
+
+
+@pytest.mark.parametrize(
+    ("node", "cutoff", "expected"),
+    [
+        pytest.param(_up_node(green=False), CUTOFF, None, id="no-green-run-is-left-alone"),
+        pytest.param(_up_node(), CUTOFF, STALE, id="stale-is-blocked"),
+        pytest.param(
+            _up_node(state="FAILURE", description=STALE[2]), CUTOFF, None, id="stale-already-blocked"
+        ),
+        pytest.param(_up_node(created=NEW_RUN), CUTOFF, None, id="recent-is-left-alone"),
+        pytest.param(
+            _up_node(created=NEW_RUN, state="FAILURE", description=STALE[2]),
+            CUTOFF,
+            PASSED,
+            id="recent-green-run-unblocks",
+        ),
+        pytest.param(
+            _up_node(base="v3-4-test", state="FAILURE", description=STALE[2]),
+            CUTOFF,
+            PASSED,
+            id="retargeted-away-from-main-unblocks",
+        ),
+        pytest.param(_up_node(base="v3-4-test"), CUTOFF, None, id="other-base-is-not-checked"),
+        pytest.param(_up_node(state="FAILURE", description=STALE[2]), None, PASSED, id="no-cutoff-unblocks"),
+        pytest.param(
+            _up_node(created=NEW_RUN, state="PENDING", description=WAITING[2]),
+            CUTOFF,
+            None,
+            id="other-status-is-left-alone",
+        ),
+    ],
+)
+def test_report_ci_up_to_date(client, node, cutoff, expected):
+    client.graphql.return_value = _search_result(node)
+
+    written = report_ci_up_to_date(client, repo=REPO, attention=[], cutoff=cutoff)
+
+    assert written == ([1] if expected else [])
+    if expected is None:
+        client.set_status.assert_not_called()
+    else:
+        client.set_status.assert_called_once_with(1, "sha1", *expected, context=CI_PASSED_CONTEXT)
+    search = client.graphql.call_args.args[1]["q"]
+    assert "-is:draft" in search
+    assert "review:" not in search
+    assert '-label:"fork ci required"' in search
+
+
+def test_report_ci_up_to_date_reads_an_unlisted_head_from_rest(client):
+    client.graphql.return_value = _search_result(_up_node(oid="older"))
+
+    def rest_get(path, paginate=False, items_key=None):
+        if "/status?" in path:
+            return []
+        return _passed_runs_rest_get([(5, "success")], [_rest_run(5, OLD_RUN)])(path)
+
+    client.rest_get.side_effect = rest_get
+
+    assert report_ci_up_to_date(client, repo=REPO, attention=[], cutoff=CUTOFF) == [1]
+    client.set_status.assert_called_once_with(1, "sha1", *STALE, context=CI_PASSED_CONTEXT)
+    assert all("sha1" in c.args[0] for c in client.rest_get.call_args_list)
+
+
+def _shared(number, base, created=OLD_RUN, **kwargs):
+    node = _up_node(number, base=base, created=created, **kwargs)
+    node["headRefOid"] = "shared"
+    node["commits"]["nodes"][0]["commit"]["oid"] = "shared"
+    return node
+
+
+@pytest.mark.parametrize(
+    ("nodes", "expected"),
+    [
+        pytest.param(
+            [
+                _shared(1, "v3-4-test", state="FAILURE", description=STALE[2]),
+                _shared(2, "main", state="FAILURE", description=STALE[2]),
+            ],
+            None,
+            id="release-pr-does-not-withdraw-the-main-request",
+        ),
+        pytest.param(
+            [_shared(1, "v3-4-test"), _shared(2, "main")],
+            STALE,
+            id="shared-head-blocked-once",
+        ),
+    ],
+)
+def test_report_ci_up_to_date_decides_once_per_head_commit(client, nodes, expected):
+    client.graphql.return_value = _search_result(*nodes)
+
+    written = report_ci_up_to_date(client, repo=REPO, attention=[], cutoff=CUTOFF)
+
+    if expected is None:
+        client.set_status.assert_not_called()
+    else:
+        client.set_status.assert_called_once_with(1, "shared", *expected, context=CI_PASSED_CONTEXT)
+        assert written == [1]
+
+
+def _head(bases, *, started=NEW_RUN, earliest=OLD_RUN, description=None, state=""):
+    return HeadCommit([1], set(bases), PassedRun(PROJECT_PASSED_URL, started, earliest), state, description)
+
+
+@pytest.mark.parametrize(
+    ("head", "expected"),
+    [
+        pytest.param(_head({"main"}), STALE, id="judged-by-earliest-green"),
+        pytest.param(_head({"main"}, earliest=NEW_RUN), None, id="all-green-runs-recent"),
+        pytest.param(_head({"main", "v3-4-test"}), STALE, id="shared-head-judged-by-earliest-green"),
+        pytest.param(
+            _head({"v3-4-test"}, state="failure", description=STALE[2]),
+            PASSED,
+            id="no-main-pull-request-unblocks",
+        ),
+        pytest.param(
+            _head({"main", "v3-4-test"}, earliest=NEW_RUN, state="failure", description=STALE[2]),
+            PASSED,
+            id="shared-head-unblocked-when-all-green-runs-are-recent",
+        ),
+        pytest.param(
+            HeadCommit([1], {"main"}, None, "pending", STALE[2]), None, id="no-green-run-leaves-the-status"
+        ),
+    ],
+)
+def test_decide_up_to_date_status(head, expected):
+    assert decide_up_to_date_status(head, CUTOFF) == expected
+
+
+def test_report_ci_up_to_date_skips_a_head_commit_it_could_not_read(client):
+    unlisted = _shared(1, "main", oid="older")
+    unlisted["commits"]["nodes"][0]["commit"]["oid"] = "older"
+    client.graphql.return_value = _search_result(
+        unlisted, _shared(2, "v3-4-test", state="FAILURE", description=STALE[2])
+    )
+    client.rest_get.side_effect = GitHubError("gh api failed: HTTP 502")
+    attention: list[tuple[int, str]] = []
+
+    assert report_ci_up_to_date(client, repo=REPO, attention=attention, cutoff=CUTOFF) == []
+    client.set_status.assert_not_called()
+    assert attention == [(1, "up-to-date `CI passed` not read: GitHubError: HTTP 502")]
+
+
+def test_report_ci_up_to_date_keeps_going_after_an_error(client):
+    client.graphql.return_value = _search_result(_up_node(1), _up_node(2))
+    client.set_status.side_effect = [GitHubError("gh api failed: HTTP 502"), None]
+    attention: list[tuple[int, str]] = []
+
+    written = report_ci_up_to_date(client, repo=REPO, attention=attention, cutoff=CUTOFF)
+
+    assert written == [2]
+    assert attention == [(1, "up-to-date `CI passed` not updated: GitHubError: HTTP 502")]
+
+
+def test_report_ci_up_to_date_stops_at_the_budget(client):
+    client.graphql.return_value = _search_result(*(_up_node(n) for n in (1, 2, 3)))
+
+    written = report_ci_up_to_date(client, repo=REPO, attention=[], cutoff=CUTOFF, budget=2)
+
+    assert written == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("raises", "has_alerts"),
+    [pytest.param(False, False, id="checked"), pytest.param(True, True, id="failure-is-reported")],
+)
+def test_run_reconcile_checks_that_pull_requests_tested_a_recent_main(
+    client, tmp_path, up_to_date_in_run_reconcile, raises, has_alerts
+):
+    output = tmp_path / "slack-message.json"
+    client.graphql.side_effect = [_search_result(), _search_result(), _search_result(), _search_result()]
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+    report, find_cutoff = up_to_date_in_run_reconcile
+    find_cutoff.return_value = CUTOFF
+    if raises:
+        report.side_effect = GitHubError("gh api failed: HTTP 502")
+
+    assert (
+        run_reconcile(
+            client, CONFIG, now=NOW, run_url="https://run", output_file=output, workflows_dir=tmp_path
+        )
+        is has_alerts
+    )
+    find_cutoff.assert_called_once_with(client, REPO)
+    report.assert_called_once_with(client, repo=REPO, attention=mock.ANY, cutoff=CUTOFF)
+    if has_alerts:
+        assert "checking that pull requests tested a recent main failed" in output.read_text()

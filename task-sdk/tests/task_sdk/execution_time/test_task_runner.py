@@ -1239,6 +1239,7 @@ def test_run_deferred_basic(time_machine, create_runtime_ti, mock_supervisor_com
 
         # Run the task
         ti = create_runtime_ti(dag_id="basic_deferred_run", task=task)
+        ti.queue = task_queue
         run(ti, context=ti.get_template_context(), log=mock.MagicMock())
 
         assert ti.state == TaskInstanceState.DEFERRED
@@ -1275,12 +1276,13 @@ class FakeEventTrigger(BaseEventTrigger):
 def test_defer_task_queue_assignment(
     create_runtime_ti, mock_trigger: BaseTrigger, expected_trigger_queue: str | None
 ) -> None:
-    """Ensure `_defer_task` will only pass along origin task queue information to the trigger message when expected."""
+    """Ensure `_defer_task` will only pass along the task instance's queue to the trigger message when expected."""
     from airflow.providers.standard.operators.empty import EmptyOperator
 
-    mock_task_queue = "task_q_test"
-    task = EmptyOperator(task_id="empty_trig_queue_test", queue=mock_task_queue)
+    task = EmptyOperator(task_id="empty_trig_queue_test", queue="dag_file_q")
     runtime_ti = create_runtime_ti(dag_id="deferred_run", task=task)
+    # A cluster policy can move the task instance off the queue its Dag file sets.
+    runtime_ti.queue = "task_q_test"
     actual_msg, actual_state = _defer_task(
         defer=TaskDeferred(trigger=mock_trigger, method_name="foo"), ti=runtime_ti, log=mock.MagicMock()
     )
@@ -1288,7 +1290,7 @@ def test_defer_task_queue_assignment(
     assert actual_state == TaskInstanceState.DEFERRED
     actual_queue = actual_msg.queue
     assert actual_queue == expected_trigger_queue, (
-        f"Expected DeferTask's queue value to be {mock_task_queue}, but got {actual_queue}"
+        f"Expected DeferTask's queue value to be {expected_trigger_queue}, but got {actual_queue}"
     )
 
 

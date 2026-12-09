@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 from ci.prek import check_yaml_importer_schema_versions as hook
 
+MODELS_FILE = hook.MODELS_DIR.joinpath("__init__.py")
+
 RELEASED = "2026-10-30"
 UNRELEASED = "2027-02-28"
 RELEASE_NOTES = """\
@@ -116,7 +118,7 @@ def repo(tmp_path, monkeypatch):
     repo = Repo(tmp_path)
     repo.write(hook.RELEASE_NOTES_PATH, RELEASE_NOTES)
     repo.write(hook.VERSIONS_INIT_PATH, _versions_init(RELEASED))
-    repo.write(hook.MODELS_PATH, "# models\n")
+    repo.write(MODELS_FILE, "# models\n")
     repo.write(hook.SNAPSHOT_PATH, '{"v": 1}\n')
     repo.commit("Initial")
     repo.push_main()
@@ -135,11 +137,11 @@ def _run(monkeypatch, *files: Path) -> int:
 
 
 def _change_schema(repo: Repo) -> None:
-    repo.write(hook.MODELS_PATH, "# models, changed\n")
+    repo.write(MODELS_FILE, "# models, changed\n")
     repo.write(hook.SNAPSHOT_PATH, '{"v": 2}\n')
 
 
-SCHEMA_FILES = (hook.MODELS_PATH, hook.SNAPSHOT_PATH)
+SCHEMA_FILES = (MODELS_FILE, hook.SNAPSHOT_PATH)
 
 
 class TestReleasedHeadVersion:
@@ -154,6 +156,12 @@ class TestReleasedHeadVersion:
         repo.push_main()
         _change_schema(repo)
         assert _run(monkeypatch, *SCHEMA_FILES) == 1
+
+    def test_any_module_of_the_models_counts(self, repo, monkeypatch):
+        protocols = hook.MODELS_DIR.joinpath("_protocols.py")
+        repo.write(protocols, "# protocols\n")
+        repo.write(hook.SNAPSHOT_PATH, '{"v": 2}\n')
+        assert _run(monkeypatch, protocols, hook.SNAPSHOT_PATH) == 1
 
     def test_release_notes_are_read_from_target(self, repo, monkeypatch):
         repo.write(hook.RELEASE_NOTES_PATH, "Airflow 3.3.2 (2026-09-17)\n")
@@ -198,16 +206,16 @@ class TestPerCommit:
         return repo.commit("Change the schema")
 
     def test_commit_being_made_compares_with_head(self, repo, monkeypatch, snapshot_commit, capsys):
-        repo.write(hook.MODELS_PATH, "# models, changed again\n")
-        _git(repo.path, "add", hook.MODELS_PATH)
-        assert _run(monkeypatch, hook.MODELS_PATH) == 0
+        repo.write(MODELS_FILE, "# models, changed again\n")
+        _git(repo.path, "add", MODELS_FILE)
+        assert _run(monkeypatch, MODELS_FILE) == 0
         assert "Snapshot unchanged since HEAD" in _output(capsys)
 
     def test_from_ref_after_snapshot_change_passes(self, repo, monkeypatch, snapshot_commit):
-        repo.write(hook.MODELS_PATH, "# models, changed again\n")
+        repo.write(MODELS_FILE, "# models, changed again\n")
         repo.commit("Follow-up")
         monkeypatch.setenv("PRE_COMMIT_FROM_REF", snapshot_commit)
-        assert _run(monkeypatch, hook.MODELS_PATH) == 0
+        assert _run(monkeypatch, MODELS_FILE) == 0
 
     def test_from_ref_before_snapshot_change_fails(self, repo, monkeypatch, snapshot_commit):
         monkeypatch.setenv("PRE_COMMIT_FROM_REF", f"{snapshot_commit}^")

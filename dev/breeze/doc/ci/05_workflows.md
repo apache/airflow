@@ -803,13 +803,17 @@ violations. It is run for JavaScript and Python code.
 
 ## Publishing documentation
 
-Documentation from the `main` branch is automatically published on Amazon S3.
+Documentation from the `main` branch is automatically published on Amazon S3
+by the scheduled canary run, in the `upload-docs-to-s3` job of
+`ci-image-checks.yml`.
 
-To make this possible, GitHub Action has secrets set up with credentials
-for an Amazon Web Service account - `DOCS_AWS_ACCESS_KEY_ID` and
-`DOCS_AWS_SECRET_ACCESS_KEY`.
+The job holds no stored AWS keys. It gets short-lived credentials through
+GitHub OIDC by assuming the `airflow-docs-canary-upload` IAM role, which
+trusts only the `docs-canary` environment of `apache/airflow`. That
+environment, configured in `.asf.yaml`, deploys only from `main`, so a run
+of any other branch cannot get the credentials.
 
-This account has permission to write/list/put objects to bucket
+The role can only list, put and delete objects in bucket
 `apache-airflow-docs`. This bucket has public access configured, which
 means it is accessible through the website endpoint. For more
 information, see: [Hosting a static website on Amazon
