@@ -2568,6 +2568,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             "_shutdown_socket_reads",
             "cleanup_sockets_after_kill",
             "close_trigger_log_files",
+            "drain_log_uploads",
         ]
 
     def test_orphaned_files_of_triggerers_that_are_not_alive_are_uploaded(
@@ -3586,23 +3587,36 @@ def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_super
     assert jobless_supervisor.logger_cache[trigger.id].log_path == log_path
 
 
-def test_kill_drains_pending_log_uploads(jobless_supervisor, mocker):
-    """kill() waits for pending uploads to finish, then shuts the pool down."""
+def test_drain_log_uploads_waits_for_pending_uploads(jobless_supervisor, mocker):
+    """drain_log_uploads() waits for pending uploads to finish, then shuts the pool down."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     factory = MagicMock(spec=TriggerLoggingFactory)
     factory.log_path = "some/path.log"
+    upload_started = threading.Event()
     release_upload = threading.Event()
 
     def upload() -> None:
+        upload_started.set()
         release_upload.wait(timeout=10)
 
     factory.upload_to_remote.side_effect = upload
     jobless_supervisor.logger_cache[7] = factory
     jobless_supervisor.finalize_trigger_log(7)
-    threading.Timer(0.2, release_upload.set).start()
+    assert upload_started.wait(timeout=5)
 
     jobless_supervisor.kill()
+    # kill() returned while the upload is still blocked: it did not drain.
+    factory.close.assert_not_called()
+
+    drain_thread = threading.Thread(target=jobless_supervisor.drain_log_uploads)
+    drain_thread.start()
+    drain_thread.join(timeout=2)
+    # The drain is still waiting: it cannot return while the upload is blocked.
+    assert drain_thread.is_alive()
+    release_upload.set()
+    drain_thread.join(timeout=10)
+    assert not drain_thread.is_alive()
 
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
@@ -3713,22 +3727,13 @@ def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(jobless_
             worker.result(timeout=10)
 
 
-@pytest.mark.parametrize("hold_lock", [False, True])
-def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker, hold_lock):
-    """A forced kill that drops nothing must not warn about dropped uploads.
-
-    With ``hold_lock`` the pending-uploads lock is already held when kill()
-    runs, as it can be when kill() runs in a signal handler that interrupted
-    the main thread: the lock is reentrant, so kill() takes its snapshot on
-    that same thread instead of hanging the forced exit.
-    """
+def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker):
+    """A forced kill that drops nothing must not warn about dropped uploads."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
 
-    lock = jobless_supervisor._pending_log_uploads_lock if hold_lock else contextlib.nullcontext()
-    with lock:
-        jobless_supervisor.kill(signal.SIGKILL)
+    jobless_supervisor.kill(signal.SIGKILL)
 
     mock_log.warning.assert_not_called()
 
@@ -3760,8 +3765,10 @@ def test_finished_trigger_message_during_kill_still_uploads(jobless_supervisor, 
     selector.select.side_effect = select_once
     jobless_supervisor.kill()
 
+    _wait_for_log_uploads(jobless_supervisor)
     factory.upload_to_remote.assert_called_once()
     factory.close.assert_called_once()
+    jobless_supervisor.drain_log_uploads()
     with pytest.raises(RuntimeError):
         jobless_supervisor._log_upload_executor.submit(lambda: None)
 

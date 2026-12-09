@@ -201,7 +201,7 @@ _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 
 # Workers for the pool that uploads finished triggers' logs: enough to overlap
 # slow remote uploads without hitting the remote store with an unbounded burst.
-_LOG_UPLOAD_MAX_WORKERS: int = conf.getint("triggerer", "log_upload_workers", fallback=4)
+_LOG_UPLOAD_MAX_WORKERS: int = conf.getint("triggerer", "log_upload_workers")
 
 # Task instance of the trigger whose request the supervisor is handling, sent to the API as
 # ``TRIGGER_TI_ID_HEADER``.
@@ -357,6 +357,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
+                self.trigger_runner.drain_log_uploads()
             self.log.info("Exited trigger loop")
             if _prev_ctx is None:
                 os.environ.pop("_AIRFLOW_PROCESS_CONTEXT", None)
@@ -1035,7 +1036,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         escalation_delay: float = 5.0,
         force: bool = False,
     ) -> None:
-        """Terminate the subprocess, then settle pending log uploads."""
+        """Terminate the subprocess; a forced kill also drops pending log uploads."""
         try:
             super().kill(signal_to_send, escalation_delay, force)
         finally:
@@ -1059,12 +1060,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                         count=len(dropped),
                         log_paths=dropped,
                     )
-            else:
-                # kill() is the last point that services subprocess requests, so a
-                # finished-trigger message can still arrive until it returns. Drain
-                # the pool only once it has, or a late finalize_trigger_log would
-                # submit to a shut-down executor and lose the log.
-                self._log_upload_executor.shutdown(wait=True)
+
+    def drain_log_uploads(self) -> None:
+        """Wait for pending trigger log uploads to finish, then shut the pool down."""
+        self._log_upload_executor.shutdown(wait=True)
 
     def should_stop(self) -> bool:
         """Return True when the run loop should exit."""
