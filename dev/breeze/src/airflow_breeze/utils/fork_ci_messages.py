@@ -66,7 +66,7 @@ CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
 # Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
 # green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
 # behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
-# both a check run and a status of one required name to pass, so the pending status blocks the merge.
+# both a check run and a status of one required name to pass, so the failing status blocks the merge.
 CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
 CI_PASSED_STALE_DOCS_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
