@@ -1524,6 +1524,9 @@ class _InProcessXComBackend:
     def stop(self, error=""):
         pass
 
+    def close(self):
+        pass
+
 
 @attrs.define
 class _DeferredXComBackend:
@@ -1548,6 +1551,9 @@ class _DeferredXComBackend:
         calls, self.calls = self.calls, []
         for _, finish in calls:
             finish(SidecarCallFailed(error=error))
+
+    def close(self):
+        self.stop("The Python sidecar was stopped")
 
 
 @attrs.define
@@ -2134,17 +2140,25 @@ class TestPopenActivitySubprocessXComBackend:
         assert error["detail"]["exception_type"] == "_ProbeError"
         assert "probe refused" in error["detail"]["message"]
 
-    def test_waits_no_longer_for_a_call_than_the_client_lets_it_run(self, make_proc, monkeypatch):
-        """A call with a timeout is given up on once the client would kill the process that runs it."""
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_leaves_the_timeout_of_a_waited_call_to_the_client(self, mock_service, make_proc, monkeypatch):
+        """The client counts a call's timeout from when it is sent, so the sidecar's startup does not count."""
         monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 100.0)
-        monkeypatch.setattr("airflow.sdk.coordinators._sidecar.client._TIMEOUT_MARGIN", 0.0)
-        proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
+        checks: list[int] = []
 
-        with pytest.raises(_ProbeError, match="did not answer in time"):
+        class _StuckBackend(_DeferredXComBackend):
+            def check_deadlines(self):
+                checks.append(len(checks))
+                if len(checks) == 2:
+                    self.stop("_ProbeCall ran past its timeout")
+
+        proc = make_proc(_RefXCom, _FakeApi())
+        proc._sidecar_client = _StuckBackend(_RefXCom)  # type: ignore[assignment]
+
+        with pytest.raises(_ProbeError, match="ran past its timeout"):
             proc._run_sidecar_call(_ProbeCall(seconds=0.0))
 
-        assert backend.calls == []
+        assert len(checks) == 2
 
     def test_stops_a_sidecar_that_does_not_answer_a_waited_call(self, make_proc, monkeypatch):
         """The process is still running the call, so what it does next is unknown."""
@@ -2219,7 +2233,7 @@ class TestPopenActivitySubprocessXComBackend:
         with pytest.raises(RuntimeError, match="boom"):
             proc._monitor_subprocess()
 
-        client.stop.assert_called_once_with()
+        client.close.assert_called_once_with()
 
 
 class TestResolveArtifactBundle:

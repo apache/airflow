@@ -66,6 +66,7 @@ class SidecarClient:
     logger: FilteringBoundLogger
     selector: selectors.BaseSelector
     _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
+    _closed: bool = attrs.field(default=False, init=False)
 
     def call(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
         """
@@ -119,7 +120,16 @@ class SidecarClient:
             self._sidecar = None
             sidecar.stop(error)
 
+    def close(self) -> None:
+        """Stop the sidecar for good, once the task is over, so that a later call fails instead of starting one."""
+        # Set first: stopping services the task's selector, so the task can still send a call meanwhile.
+        self._closed = True
+        self.stop()
+
     def _send(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
+        if self._closed:
+            finish(SidecarCallFailed(error=STOPPED_ERROR))
+            return
         if self._sidecar is not None and not self._sidecar.can_run_a_call:
             self.stop()
         if self._sidecar is None:

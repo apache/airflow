@@ -715,7 +715,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         try:
             super()._monitor_subprocess()
         finally:
-            self._sidecar_client.stop()
+            self._sidecar_client.close()
 
     def kill(
         self,
@@ -775,19 +775,16 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
-        The wait ends after ``_SIDECAR_CALL_TIMEOUT``, or sooner for a call with a ``timeout``, when the
-        sidecar client would give up on its process.
+        The wait ends after ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout`` fails sooner if it gets stuck,
+        when the sidecar client gives up on its process, which counts from when the call is sent.
 
         :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
         answer: list[ReplyT | SidecarCallFailed] = []
         self._sidecar_client.call(call, answer.append)
-        time_limit = SidecarClient.get_time_limit(call)
-        deadline = time.monotonic() + (
-            _SIDECAR_CALL_TIMEOUT if time_limit is None else min(_SIDECAR_CALL_TIMEOUT, time_limit)
-        )
-        # The task has not started, so it has no requests to read.
+        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
+        # The task has not started, so it has no requests to read. Servicing it also checks the call's deadline.
         while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
             self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
             self._send_heartbeat_if_needed()

@@ -41,7 +41,7 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallFailed,
 )
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom
-from airflow.sdk.coordinators._sidecar.process import SIDECAR_CALL_TYPES, PythonSidecar
+from airflow.sdk.coordinators._sidecar.process import SIDECAR_CALL_TYPES, STOPPED_ERROR, PythonSidecar
 from airflow.sdk.execution_time.supervisor import ProcessTracker
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -190,6 +190,29 @@ class TestSidecarClient:
         client.call(LoadXCom(key="second", row=1), MagicMock())
 
         assert len(starter.sidecars) == 2
+
+    def test_a_call_after_close_fails_without_starting_a_sidecar(self, client, starter):
+        on_result = MagicMock()
+        client.close()
+
+        client.call(LoadXCom(key="late", row=1), on_result)
+
+        on_result.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
+        assert starter.sidecars == []
+
+    def test_a_call_sent_while_closing_fails_without_starting_a_sidecar(self, client, starter):
+        """Stopping services the task's selector, so a task that is still alive can send a call meanwhile."""
+        client.call(LoadXCom(key="first", row=1), MagicMock())
+        on_result = MagicMock()
+
+        def stop(sidecar, error):
+            client.call(LoadXCom(key="late", row=1), on_result)
+
+        with patch.object(PythonSidecar, "stop", autospec=True, side_effect=stop):
+            client.close()
+
+        on_result.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
+        assert len(starter.sidecars) == 1
 
     def test_a_call_the_sidecar_does_not_take_is_refused(self, client):
         with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
