@@ -960,9 +960,11 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
 ``setXCom`` and the task-state store encode any other object with Jackson, using every Jackson module
 in the bundle. A Java bean, record or Kotlin data class becomes a JSON object of its properties. Scala
 collections, ``Option`` and case classes need ``jackson-module-scala`` on the classpath (Spark bundles
-already include it); without it, Jackson stores them as their bean properties. A module that fails to
-load or register, such as one built for another Jackson version, is skipped with a warning in the task
-log. An object with no properties to encode fails the call with ``IllegalArgumentException``.
+already include it). Without it, Jackson stores a collection or ``Option`` as its bean properties, such
+as ``empty``, rather than its contents. A case class has no bean properties, so it fails as described
+below. A module that fails to load or register, such as one built for another Jackson version, is
+skipped with a warning in the task log. An object with no properties to encode fails the call with
+``IllegalArgumentException``.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string

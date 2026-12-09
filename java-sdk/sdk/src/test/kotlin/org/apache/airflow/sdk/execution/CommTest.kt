@@ -878,6 +878,23 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setXCom and taskStateStore.set encode a class with a type id as its properties, without the id")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun userValuesOmitTypeIds() {
+    val (xcomBody, xcomFailure) =
+      roundTrip(::emptyResponseFrame, setXComDetails()) { it.setXCom(value = TypedScore("eu")) }
+    Assertions.assertNull(xcomFailure, "setXCom should return normally, got $xcomFailure")
+    Assertions.assertEquals(mapOf("region" to "eu"), xcomBody["value"])
+
+    val (storeBody, storeFailure) =
+      roundTrip(::okResponseFrame, currentTaskInstance()) {
+        it.taskStateStore.set("job_id", TypedScore("eu"), TaskStateStore.NEVER_EXPIRE)
+      }
+    Assertions.assertNull(storeFailure, "taskStateStore.set should return normally, got $storeFailure")
+    Assertions.assertEquals(mapOf("region" to "eu"), storeBody["value"])
+  }
+
+  @Test
   @DisplayName("taskStateStore.set encodes a Java bean as its properties")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun taskStateStoreSetSendsBean() {
@@ -954,6 +971,13 @@ class CommsTest {
   private class Score(
     val region: String,
     val threshold: Double,
+  )
+
+  /** A class Jackson would write with a type id if it were serialized as the root value. */
+  @Suppress("unused")
+  @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
+  private class TypedScore(
+    val region: String,
   )
 
   private enum class Region { EU }

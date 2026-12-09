@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk.execution
 
 import com.fasterxml.jackson.annotation.JsonInclude
+import com.fasterxml.jackson.annotation.JsonProperty
 import com.fasterxml.jackson.core.JsonGenerator
 import com.fasterxml.jackson.databind.BeanDescription
 import com.fasterxml.jackson.databind.DeserializationFeature
@@ -94,6 +95,10 @@ object Frame {
    * Converts a user value into JSON-shaped data (maps, lists, strings, numbers,
    * booleans, null) with [valueMapper].
    *
+   * The value is written as the property of a [UserValue], declared as an
+   * Object, as [SetXCom] declares it. Written as the root value instead,
+   * Jackson would add a type id to a class annotated with `@JsonTypeInfo`.
+   *
    * The tree is read back with [mapper], which has no discovered modules:
    * jackson-module-scala replaces untyped deserialization with Scala
    * collections, which [packAny] cannot send.
@@ -104,7 +109,10 @@ object Frame {
   internal fun encodeUserValue(
     value: Any?,
     valueMapper: ObjectMapper,
-  ): Any? = value?.let { mapper.treeToValue(valueMapper.valueToTree<JsonNode>(it), Any::class.java) }
+  ): Any? =
+    value?.let {
+      mapper.treeToValue(valueMapper.valueToTree<JsonNode>(UserValue(it)).get("value"), Any::class.java)
+    }
 
   fun encodeRequest(
     id: Int,
@@ -186,6 +194,11 @@ object Frame {
     return mapper.convertValue(value, MutableMap::class.java) as MutableMap<String, Any?>
   }
 }
+
+/** Holds a user value in a property declared as an Object. See [Frame.encodeUserValue]. */
+private class UserValue(
+  @get:JsonProperty("value") val value: Any,
+)
 
 private object RejectEmptyBeans : BeanSerializerModifier() {
   override fun modifySerializer(
