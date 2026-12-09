@@ -2843,6 +2843,42 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert json.loads(uploaded_lines[2])["event"] == "rerun-line"
         assert not (tmp_path / rel).parent.exists()
 
+    def test_staged_callback_chunks_preserve_order_with_equal_mtimes(
+        self, session, jobless_supervisor, tmp_path, mocker, request
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        (_dead, alive) = self._add_rows(session, 2, 0)
+        cb_id = uuid.uuid4()
+        rel = get_callback_log_relative_path("d", "r", str(cb_id))
+
+        store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch(
+            "airflow.utils.log.watcher_log.uuid.uuid4",
+            side_effect=[uuid.UUID("f" * 32), uuid.UUID("0" * 32)],
+        )
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            store.quiet_failures = 1
+            self._write(tmp_path, rel, "chunk-1\n")
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id)
+
+            store.quiet_failures = 1
+            self._write(tmp_path, rel, "chunk-2\n")
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id)
+            assert store.objects == {}
+
+            staged = list((tmp_path / rel).parent.glob(".callback.log.orphaned.*"))
+            assert len(staged) == 2
+            # Force identical mtimes; without sequence prefixes, "0000..." would sort before "ffff...".
+            for path in staged:
+                os.utime(path, (1_700_000_000, 1_700_000_000))
+
+            store.quiet_failures = 0
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id)
+
+        assert store.objects == {rel: "chunk-1\nchunk-2\n"}
+
     @pytest.mark.parametrize("to_stdout", [True, False])
     def test_a_full_disk_does_not_stop_the_triggerer(
         self, jobless_supervisor, mocker, tmp_path, cap_structlog, to_stdout
