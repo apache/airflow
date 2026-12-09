@@ -2085,6 +2085,7 @@ class TestGetDagRunAssetTriggerEvents:
         ):
             EmptyOperator(task_id="task", outlets=[asset1])
         dr = dag_maker.create_dagrun(partition_key=partition_key)
+        source_dr = dr
         ti = dr.task_instances[0]
 
         asset1_id = session.scalar(select(AssetModel.id).where(AssetModel.uri == asset1.uri))
@@ -2141,6 +2142,12 @@ class TestGetDagRunAssetTriggerEvents:
                     "source_task_instance_id": None,
                     "source_region_id": None,
                     "source_region_index": None,
+                    "source_dag_run": {
+                        "dag_id": source_dr.dag_id,
+                        "run_id": source_dr.run_id,
+                        "logical_date": from_datetime_to_zulu_without_ms(source_dr.logical_date),
+                        "run_after": from_datetime_to_zulu_without_ms(source_dr.run_after),
+                    },
                     "source_run_id": ti.run_id,
                     "source_task_id": ti.task_id,
                     "created_dagruns": [

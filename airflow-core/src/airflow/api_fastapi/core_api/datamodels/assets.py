@@ -202,6 +202,15 @@ class DagRunAssetReference(BaseModel):
     )
 
 
+class AssetEventSourceDagRun(BaseModel):
+    """The Dag run that produced an asset event."""
+
+    dag_id: str
+    run_id: str
+    logical_date: datetime | None
+    run_after: datetime
+
+
 class AssetEventResponse(BaseModel):
     """Asset event serializer for responses."""
 
@@ -224,6 +233,7 @@ class AssetEventResponse(BaseModel):
     source_region_index: int | None = Field(
         validation_alias=AliasPath("source_task_instance", "region_index"), default=None
     )
+    source_dag_run: AssetEventSourceDagRun | None = None
     created_dagruns: list[DagRunAssetReference]
     timestamp: datetime
     partition_key: str | None = None

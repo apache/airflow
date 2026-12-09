@@ -34,6 +34,9 @@ const baseEvent = {
   timestamp: "2025-01-01T00:00:00Z",
 } satisfies Partial<AssetEventResponse> as AssetEventResponse;
 
+const findSourceRunLink = () =>
+  screen.getAllByRole("link").find((link) => link.getAttribute("href") === "/dags/producer/runs/run_1");
+
 describe("AssetEvent", () => {
   it("does not render a partition key line when partition_key is null", () => {
     render(<AssetEvent assetId={1} event={{ ...baseEvent, partition_key: null }} />, { wrapper: Wrapper });
@@ -78,5 +81,32 @@ describe("AssetEvent", () => {
       "href",
       `/dags/producer/runs/run_1/tasks/body.produce?region_id=${regionId}&region_index=2`,
     );
+  });
+
+  const sourceRun = {
+    dag_id: "producer",
+    logical_date: "2025-01-01T00:00:00Z",
+    run_after: "2025-01-01T01:00:00Z",
+    run_id: "run_1",
+  };
+
+  it("links the source Dag run to its logical date", () => {
+    render(<AssetEvent assetId={1} event={{ ...sourceEvent, source_dag_run: sourceRun }} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(findSourceRunLink()?.querySelector("time")).toHaveAttribute("datetime", "2025-01-01T00:00:00Z");
+  });
+
+  it("falls back to run_after when the source Dag run has no logical date", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{ ...sourceEvent, source_dag_run: { ...sourceRun, logical_date: null } }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(findSourceRunLink()?.querySelector("time")).toHaveAttribute("datetime", "2025-01-01T01:00:00Z");
   });
 });
