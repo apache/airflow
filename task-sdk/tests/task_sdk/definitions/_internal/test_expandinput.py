@@ -501,19 +501,26 @@ class TestCrossProductElementsAreEachIndexedTasksOwn:
         assert own_copy(value) is value
 
     @pytest.mark.parametrize(
-        "value",
-        [[1, [2]], {"rows": [1]}, {1, 2}, collections.defaultdict(list, {"rows": [1]})],
-        ids=["list", "dict", "set", "dict subclass"],
+        ("value", "key"),
+        [([1, [2]], 1), ({"rows": [1]}, "rows"), (collections.defaultdict(list, {"rows": [1]}), "rows")],
+        ids=["list", "dict", "dict subclass"],
     )
-    def test_a_container_is_copied_one_level(self, value):
+    def test_a_container_is_copied_one_level(self, value, key):
         """A deep copy of every element for every indexed task would cost as much as the element is large."""
         copied = own_copy(value)
 
         assert copied == value
         assert copied is not value
         assert type(copied) is type(value)
-        if isinstance(value, dict):
-            assert copied["rows"] is value["rows"]
+        assert copied[key] is value[key]
+
+    def test_a_set_is_copied(self):
+        value = {1, 2}
+
+        copied = own_copy(value)
+
+        assert copied == value
+        assert copied is not value
 
 
 class TestIndexForEachField:
