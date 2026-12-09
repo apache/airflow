@@ -229,8 +229,9 @@ private class EmptyBeanSerializer(
     )
   }
 
-  // Jackson calls this instead of serialize for a type with @JsonTypeInfo; the default fails with
-  // "Type id handling not implemented", which hides the message above.
+  // Jackson calls this instead of serialize when the field holding the value declares a type with
+  // @JsonTypeInfo; the default fails with "Type id handling not implemented", which hides the
+  // message above.
   override fun serializeWithType(
     value: Any,
     gen: JsonGenerator,

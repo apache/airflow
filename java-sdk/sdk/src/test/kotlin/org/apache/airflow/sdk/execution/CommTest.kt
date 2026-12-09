@@ -823,11 +823,11 @@ class CommsTest {
   }
 
   @Test
-  @DisplayName("setXCom rejects an object with no properties and a type id with the same message")
+  @DisplayName("setXCom rejects an object with no properties in a field typed with a type id, with the same message")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun setXComRejectsTypedEmptyBeanBeforeWriting() {
-    val error = assertSetXComRejectedWithoutWriting(TypedNoProperties())
-    Assertions.assertTrue(TypedNoProperties::class.java.name in error.message.orEmpty(), error.message)
+    val error = assertSetXComRejectedWithoutWriting(Outcome(Skipped()))
+    Assertions.assertTrue(Skipped::class.java.name in error.message.orEmpty(), error.message)
     Assertions.assertTrue("would be stored as {}" in error.message.orEmpty(), error.message)
   }
 
@@ -962,9 +962,18 @@ class CommsTest {
   /** A class with no JavaBean properties. */
   private class NoProperties
 
-  /** A class with no JavaBean properties that Jackson writes with a type id. */
+  /** A type that Jackson writes with a type id wherever a field declares it. */
   @JsonTypeInfo(use = JsonTypeInfo.Id.CLASS)
-  private class TypedNoProperties
+  private abstract class Verdict
+
+  /** A [Verdict] with no JavaBean properties. */
+  private class Skipped : Verdict()
+
+  /** Holds a [Verdict] in a field declared as one, so Jackson writes it through serializeWithType. */
+  @Suppress("unused")
+  private class Outcome(
+    val verdict: Verdict,
+  )
 
   /** A class Jackson stores as its bean properties. */
   @Suppress("unused")
