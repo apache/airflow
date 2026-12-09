@@ -39,7 +39,9 @@ from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.trigger_log import get_trigger_log_dir
 from airflow.utils.log.trigger_log_reader import (
+    _get_jobs_no_longer_late,
     _get_last_dead_jobs_on_live_hosts,
+    _get_other_late_jobs,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
     read_trigger_logs,
@@ -150,6 +152,14 @@ def triggerer_job_ends():
 def dead_jobs_on_live_hosts():
     with mock.patch.object(
         trigger_log_reader, "_get_last_dead_jobs_on_live_hosts", autospec=True, return_value={}
+    ) as jobs:
+        yield jobs
+
+
+@pytest.fixture(autouse=True)
+def other_late_jobs():
+    with mock.patch.object(
+        trigger_log_reader, "_get_other_late_jobs", autospec=True, return_value={}
     ) as jobs:
         yield jobs
 
@@ -1682,3 +1692,175 @@ def test_a_remote_file_that_fails_while_read_loses_only_itself(get_remote_task_l
     get_remote_task_log.return_value = remote_io
 
     assert _events(_read(None, 3)) == ["job 9", "Could not read remote logs: 403 GET newest"]
+
+
+def _lost_trigger(kind, task_trigger):
+    """A trigger trig-b (job 4) took from trig-a (job 3), late to heartbeat; and the file each logs it to."""
+    context = {"dag_run": {"dag_run_id": "r"}}
+    callback = mock.Mock(spec=Callback, id="0199", data={"dag_id": "d", "kwargs": {"context": context}})
+    if kind == TriggerKind.TASK:
+        return task_trigger((4, "trig-b")), {job: f"{TRY_LOG}.trigger.{job}.log" for job in (3, 4)}
+    trigger = _trigger(7, (4, "trig-b"), kind, callback=callback)
+    if kind == TriggerKind.CALLBACK:
+        path = trigger_log_reader.get_callback_trigger_log_relative_path(callback)
+        return trigger, {3: path, 4: path}
+    return trigger, {job: f"{_dir(job)}/trigger.log" for job in (3, 4)}
+
+
+@pytest.mark.parametrize("kind", [TriggerKind.ASSET_WATCHER, TriggerKind.TASK, TriggerKind.CALLBACK])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_late_triggerer_that_lost_the_trigger_is_read_live_until_it_uploads(
+    fetch, task_trigger, triggerer_jobs, other_late_jobs, kind
+):
+    trigger, paths = _lost_trigger(kind, task_trigger)
+    triggerer_jobs.return_value = [4, 3]
+    # trig-c is late too, but never ran the trigger.
+    other_late_jobs.return_value = {3: ("trig-a", 2e9), 5: ("trig-c", 2e9)}
+    served = {
+        ("trig-a", paths[3]): _line(1, "before the stall"),
+        ("trig-b", paths[4]): _line(2, "taken over"),
+    }
+
+    def log_server(url, path, **_):
+        host = url.split("//")[1].split(":")[0]
+        return _live(served[host, path]) if (host, path) in served else _response(404, "")
+
+    fetch.side_effect = log_server
+    lines, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
+
+    assert _events(lines) == ["before the stall", "taken over"]
+    assert cursor["path"] == paths[4]
+    assert cursor["offset"] == len(_line(2, "taken over")) + 1
+    assert cursor["lost"] == [[paths[3], "trig-a", 2e9]]
+    late_reads = [c for c in fetch.call_args_list if "//trig-b:" not in c.args[0]]
+    assert {c.kwargs["timeout"] for c in late_reads} == {trigger_log_reader.LATE_OWNER_TIMEOUT}
+
+
+@pytest.mark.parametrize(
+    ("on_trig_a", "until", "reads_on"),
+    [
+        pytest.param("trigger.log", 2e9, True, id="still-on-its-host"),
+        pytest.param("trigger.held.log", 2e9, True, id="held-by-its-release"),
+        pytest.param(None, 2e9, False, id="uploaded"),
+        pytest.param("trigger.log", 1e9, False, id="too-late-to-read"),
+    ],
+)
+def test_a_cursor_asks_a_full_read_once_a_late_triggerer_that_lost_the_trigger_uploaded(
+    fetch, on_trig_a, until, reads_on
+):
+    trigger = _trigger(7, (4, "trig-b"))
+    cursor = {**_cursor(0, job_id=4), "lost": [[f"{_dir(3)}/trigger.log", "trig-a", until]]}
+
+    def log_server(url, path, **_):
+        if "//trig-a:" in url:
+            return _live(_line(1, "old")) if path == f"{_dir(3)}/{on_trig_a}" else _response(404, "")
+        return _response(404, "")
+
+    fetch.side_effect = log_server
+
+    assert read_trigger_logs_since(trigger, cursor) == (([], cursor) if reads_on else None)
+
+
+@pytest.mark.parametrize("kind", [TriggerKind.ASSET_WATCHER, TriggerKind.TASK, TriggerKind.CALLBACK])
+@pytest.mark.usefixtures("no_remote", "base_log_folder")
+def test_a_late_triggerer_that_lost_the_trigger_and_does_not_answer_is_named_with_its_job(
+    fetch, task_trigger, triggerer_jobs, other_late_jobs, kind
+):
+    trigger, paths = _lost_trigger(kind, task_trigger)
+    triggerer_jobs.return_value = [4, 3]
+    other_late_jobs.return_value = {3: ("trig-a", 2e9)}
+
+    def log_server(url, path, **_):
+        if "//trig-a:" in url:
+            raise requests.exceptions.ReadTimeout("Read timed out.")
+        return _live(_line(2, "taken over")) if path == paths[4] else _response(404, "")
+
+    fetch.side_effect = log_server
+    lines, cursor = _read(trigger=trigger, read=read_trigger_logs_with_cursor)
+
+    assert "taken over" in _events(lines)
+    assert any(event.startswith("Could not read http://trig-a:") for event in _events(lines))
+    assert cursor["lost"] == [[paths[3], "trig-a", 2e9, 3]]
+
+
+@pytest.mark.parametrize(
+    ("back", "on_trig_a", "until", "reads_on", "asks_trig_a"),
+    [
+        pytest.param(set(), "trigger.log", 2e9, True, False, id="still-late"),
+        pytest.param({3}, "trigger.log", 2e9, True, True, id="back-not-uploaded-yet"),
+        pytest.param({3}, None, 2e9, False, True, id="back-and-uploaded"),
+        pytest.param(set(), "trigger.log", 1e9, False, False, id="too-late-to-read"),
+    ],
+)
+def test_a_cursor_asks_a_late_triggerer_that_did_not_answer_only_once_it_is_back(
+    fetch, back, on_trig_a, until, reads_on, asks_trig_a
+):
+    trigger = _trigger(7, (4, "trig-b"))
+    cursor = {**_cursor(0, job_id=4), "lost": [[f"{_dir(3)}/trigger.log", "trig-a", until, 3]]}
+
+    def log_server(url, path, **_):
+        if "//trig-a:" in url:
+            return _live(_line(1, "old")) if path == f"{_dir(3)}/{on_trig_a}" else _response(404, "")
+        return _response(404, "")
+
+    fetch.side_effect = log_server
+    session = mock.Mock(spec=Session)
+    with mock.patch.object(
+        trigger_log_reader, "_get_jobs_no_longer_late", autospec=True, return_value=back
+    ) as no_longer_late:
+        assert read_trigger_logs_since(trigger, cursor, session=session) == (
+            ([], cursor) if reads_on else None
+        )
+
+    no_longer_late.assert_called_once_with([3], session=session)
+    assert any("//trig-a:" in c.args[0] for c in fetch.call_args_list) == asks_trig_a
+
+
+@pytest.mark.db_test
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_the_jobs_no_longer_late_are_the_ones_that_heartbeat_again_or_stopped(session):
+    now = timezone.utcnow()
+
+    def add_job(seconds_ago, end_date=None):
+        job = Job(job_type="TriggererJob", hostname="trig-a", state=JobState.RUNNING)
+        job.latest_heartbeat, job.end_date = now - datetime.timedelta(seconds=seconds_ago), end_date
+        session.add(job)
+        session.flush()
+        return job
+
+    late, back, stopped = add_job(60), add_job(0), add_job(60, end_date=now)
+
+    assert _get_jobs_no_longer_late([late.id, back.id, stopped.id], session=session) == {back.id, stopped.id}
+    session.rollback()
+
+
+@pytest.mark.db_test
+@conf_vars({("triggerer", "triggerer_health_check_threshold"): "30"})
+def test_the_other_late_triggerers_are_the_ones_not_stopped_late_up_to_ten_thresholds(session):
+    now = timezone.utcnow()
+    created = now - datetime.timedelta(seconds=600)
+
+    def add_job(seconds_ago, hostname="trig-a", job_type="TriggererJob", end_date=None):
+        job = Job(job_type=job_type, hostname=hostname, state=JobState.RUNNING)
+        job.latest_heartbeat, job.end_date = now - datetime.timedelta(seconds=seconds_ago), end_date
+        session.add(job)
+        session.flush()
+        return job
+
+    late, owner = add_job(60), add_job(60, hostname="trig-b")
+    not_ours = [
+        add_job(0),
+        add_job(60, end_date=now),
+        add_job(301),
+        add_job(60, hostname=None),
+        add_job(60, job_type="SchedulerJob"),
+    ]
+    trigger = mock.Mock(spec=Trigger, created_date=created, triggerer_id=owner.id)
+
+    found = _get_other_late_jobs(trigger, session=session)
+
+    ours = {job.id for job in (late, owner, *not_ours)}
+    assert {job_id: value for job_id, value in found.items() if job_id in ours} == {
+        late.id: ("trig-a", late.latest_heartbeat.timestamp() + 300)
+    }
+    session.rollback()

@@ -34,7 +34,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import not_, select
+from sqlalchemy import not_, or_, select
 
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
@@ -63,6 +63,7 @@ from airflow.utils.log.trigger_log import (
     list_trigger_log_files,
     parse_trigger_log_dir_id,
 )
+from airflow.utils.session import create_session
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Sequence
@@ -121,6 +122,9 @@ CURSOR_BIG_READ_BYTES = 16 * 1024 * 1024
 _big_cursor_read = threading.Lock()
 # While a read runs: its database session, and when its remote reads stop.
 _reading: ContextVar[tuple[Session | None, float] | None] = ContextVar("_reading", default=None)
+# While set, the files read live of late triggerers that lost the trigger: [path, hostname, read until], and
+# the job's id when its host did not answer.
+_lost_files: ContextVar[list[list] | None] = ContextVar("_lost_files", default=None)
 
 
 class TriggerLogsBusyError(Exception):
@@ -143,6 +147,7 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
     job = trigger.triggerer_job
     stale = not trigger.is_owner_alive()
     owner = (job.id, job.hostname) if job is not None and (not stale or _is_a_little_late(job)) else None
+    lost = _get_other_late_jobs(trigger, session=session)
     kind = trigger.kind
     if kind == TriggerKind.TASK and (ti := trigger.task_instance) is not None:
         context = prepare_task_log_contexts([ti], session=session)[ti.id]
@@ -164,7 +169,16 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 session=session,
             )
         return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=prefix,
+            local=[prefix],
+            live=live,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            lost=[
+                (FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id), job_id, late)
+                for job_id, late in lost.items()
+            ],
         )
     if kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
         path = get_callback_trigger_log_relative_path(callback)
@@ -174,9 +188,15 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
         except ValueError:
             return [StructuredLogMessage(event=f"Not reading a log outside the log folder: {path}")]
         return _read_tail(
-            stored=path, local=[path], live=path, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=path,
+            local=[path],
+            live=path,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            lost=[(path, job_id, late) for job_id, late in lost.items()],
         )
-    return _read_watcher_tail(trigger, owner=owner, tail_lines=tail_lines, session=session)
+    return _read_watcher_tail(trigger, owner=owner, lost=lost, tail_lines=tail_lines, session=session)
 
 
 def read_trigger_logs_with_cursor(
@@ -190,12 +210,15 @@ def read_trigger_logs_with_cursor(
     unless the session has changes not flushed yet when called; changes already flushed are committed.
     """
     ends: dict[str, tuple[int, list]] = {}
+    lost: list[list] = []
     reset = _live_ends.set(ends)
+    reset_lost = _lost_files.set(lost)
     reset_read = _reading.set((_releasable(session), time.monotonic() + REMOTE_READ_MAX_SECONDS))
     try:
         lines = read_trigger_logs(trigger, tail_lines=tail_lines, session=session)
     finally:
         _live_ends.reset(reset)
+        _lost_files.reset(reset_lost)
         _reading.reset(reset_read)
     job = trigger.triggerer_job
     if not ends or job is None or not job.hostname or not trigger.is_owner_alive():
@@ -204,7 +227,8 @@ def read_trigger_logs_with_cursor(
     if path is None or path not in ends:
         return lines, None
     offset, mark = ends[path]
-    return lines, {"trigger_id": trigger.id, "job_id": job.id, "path": path, "offset": offset, "mark": mark}
+    cursor = {"trigger_id": trigger.id, "job_id": job.id, "path": path, "offset": offset, "mark": mark}
+    return lines, {**cursor, "lost": lost} if lost else cursor
 
 
 def read_trigger_logs_since(
@@ -214,7 +238,8 @@ def read_trigger_logs_since(
     Return the lines the trigger's triggerer logged since ``cursor``, and the cursor to read on from.
 
     Only the live file is read, never remote logging. None when the lines can't be read this way: the trigger
-    moved to another triggerer, its file shrank as when it was rotated or uploaded, or the read failed. Raises
+    moved to another triggerer, its file shrank as when it was rotated or uploaded, the read failed, or a late
+    triggerer that lost the trigger uploaded the lines a full read showed live or could not read. Raises
     ``TriggerLogsBusyError`` for more than ``CURSOR_BIG_READ_BYTES`` while another such read runs. Commits the
     session before the read, as ``read_trigger_logs_with_cursor`` does.
     """
@@ -227,7 +252,19 @@ def read_trigger_logs_since(
     path, offset = cursor["path"], cursor["offset"]
     # The line before the offset is read again: if it is not the same, the file was replaced, as by a rotation.
     marked, digest = cursor.get("mark") or [0, ""]
+    lost = cursor.get("lost") or []
+    unread = [entry[3] for entry in lost if len(entry) > 3]
+    back = _get_jobs_no_longer_late(unread, session=session) if unread else set()
     _release_connection(releasable)
+    for lost_path, hostname, until, *job_id in lost:
+        if job_id and job_id[0] not in back and time.time() <= until:
+            # Its host did not answer: not asked again until its triggerer heartbeats again or stops.
+            continue
+        # A full read shows their lines from the store once they left its host, and stops reading it when too late.
+        if time.time() > until or not _has_lines_on(
+            lost_path, hostname, watcher=trigger.kind == TriggerKind.ASSET_WATCHER
+        ):
+            return None
     big = False
     try:
         response = fetch_logs_from_service(
@@ -289,8 +326,24 @@ def _get_live_path(trigger: Trigger, job_id: int, *, session: Session) -> str | 
     return None
 
 
-def _read_tail(*, tail_lines: int, **read: Any) -> list[StructuredLogMessage]:
+def _read_tail(
+    *, tail_lines: int, lost: Sequence[tuple[str, int, tuple[str, float]]] = (), **read: Any
+) -> list[StructuredLogMessage]:
     sources, lines, size = _read_sources(tail_lines=tail_lines, max_bytes=READ_MAX_BYTES, **read)
+    for path, job_id, (hostname, until) in lost:
+        lost_sources, lost_lines, lost_size = _read_lost(
+            until,
+            stored=path,
+            local=[],
+            live=path,
+            owner=(job_id, hostname),
+            remote=False,
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES,
+        )
+        sources.extend(lost_sources)
+        lines.extend(lost_lines)
+        size += lost_size
     if size > READ_MAX_BYTES:
         sources.append(_NOT_READ_PAST_CAP)
     return _build_tail(sources, lines, tail_lines=tail_lines)
@@ -360,7 +413,12 @@ def _read_task_trigger_streams(
 
 
 def _read_watcher_tail(
-    trigger: Trigger, *, owner: tuple[int, str | None] | None, tail_lines: int, session: Session
+    trigger: Trigger,
+    *,
+    owner: tuple[int, str | None] | None,
+    lost: dict[int, tuple[str, float]],
+    tail_lines: int,
+    session: Session,
 ) -> list[StructuredLogMessage]:
     """
     Read an asset watcher's files newest triggerer first, and stop once enough lines are read.
@@ -434,10 +492,13 @@ def _read_watcher_tail(
         is_owner = owner is not None and owner[0] == job_id
         if is_owner:
             live_on = owner
+        elif job_id in lost:
+            live_on = (job_id, lost[job_id][0])
         else:
             live_on = (job_id, dead_on_live_host[job_id]) if job_id in dead_on_live_host else None
         live = get_trigger_log_relative_path(trigger.id, job_id) if live_on else None
-        job_sources, job_lines, size = _read_sources(
+        read_job = functools.partial(_read_lost, lost[job_id][1]) if job_id in lost else _read_sources
+        job_sources, job_lines, size = read_job(
             # A streaming handler keeps one stream per job, named after the live file: read it by name.
             stored=get_trigger_log_relative_path(trigger.id, job_id)
             if streaming
@@ -473,6 +534,43 @@ def _read_watcher_tail(
     return _build_tail(sources, [*jobless_lines, *lines], tail_lines=tail_lines)
 
 
+def _read_lost(until: float, **read: Any) -> tuple[list[str], list[list[str]], int]:
+    """
+    Read a late triggerer that lost the trigger to another as ``_read_sources`` reads a late owner.
+
+    Its lines are on its host until it is back and uploads them. While ``_lost_files`` is set, its file is
+    named there if it has lines, or with its job if its host did not answer, for a cursor to ask a full read
+    once they are in the store.
+    """
+    ends: dict[str, tuple[int, list]] = {}
+    # Not where a cursor reads on, though a callback's file has the same name on every triggerer.
+    reset = _live_ends.set(ends)
+    try:
+        found = _read_sources(**{**read, "live_late": True})
+    finally:
+        _live_ends.reset(reset)
+    if (files := _lost_files.get()) is not None:
+        job_id, hostname = read["owner"]
+        if read["live"] not in ends:
+            files.append([read["live"], hostname, until, job_id])
+        elif any(offset for offset, _ in ends.values()):
+            files.append([read["live"], hostname, until])
+    return found
+
+
+def _has_lines_on(path: str, hostname: str, *, watcher: bool) -> bool:
+    """Whether a late triggerer that lost the trigger still has lines of it, as it has not uploaded them yet."""
+    paths = [path]
+    if watcher:
+        paths += [get_trigger_log_held_path(path), get_trigger_log_rotated_path(path)]
+    return any(
+        _read_late_live_tail_lines(one, hostname, tail_lines=1, missing_ok=True, timeout=LATE_OWNER_TIMEOUT)[
+            0
+        ]
+        for one in paths
+    )
+
+
 def _is_a_little_late(job: Job) -> bool:
     late_for = conf.getfloat("triggerer", "triggerer_health_check_threshold") * LATE_OWNER_READ_THRESHOLDS
     since = timezone.utcnow() - datetime.timedelta(seconds=late_for)
@@ -489,6 +587,42 @@ def _get_triggerer_job_ids(trigger: Trigger, *, session: Session, limit: int | N
             .limit(limit)
         )
     )
+
+
+def _get_other_late_jobs(trigger: Trigger, *, session: Session) -> dict[int, tuple[str, float]]:
+    """
+    Return the triggerer jobs, but the trigger's, that ran since it was created and are late to heartbeat.
+
+    A triggerer that stalls loses its triggers to another, and the lines it logged stay on its host until it is
+    back and uploads them. Each is returned with its host and until when it is read live, as a late owner is.
+    Stopped jobs are not: they uploaded at their stop.
+    """
+    late_for = datetime.timedelta(
+        seconds=conf.getfloat("triggerer", "triggerer_health_check_threshold") * LATE_OWNER_READ_THRESHOLDS
+    )
+    rows = session.execute(
+        select(Job.id, Job.hostname, Job.latest_heartbeat).where(
+            Job.job_type == "TriggererJob",
+            Job.end_date.is_(None),
+            Job.hostname.is_not(None),
+            Job.latest_heartbeat >= trigger.created_date,
+            Job.latest_heartbeat > timezone.utcnow() - late_for,
+            not_(Job.is_alive_clause(["TriggererJob"])),
+            *([Job.id != trigger.triggerer_id] if trigger.triggerer_id is not None else []),
+        )
+    )
+    return {job_id: (hostname, (heartbeat + late_for).timestamp()) for job_id, hostname, heartbeat in rows}
+
+
+def _get_jobs_no_longer_late(job_ids: list[int], *, session: Session | None) -> set[int]:
+    """Return those of these triggerer jobs that heartbeat again or stopped."""
+    query = select(Job.id).where(
+        Job.id.in_(job_ids), or_(Job.end_date.is_not(None), Job.is_alive_clause(["TriggererJob"]))
+    )
+    if session is not None:
+        return set(session.scalars(query))
+    with create_session() as own:
+        return set(own.scalars(query))
 
 
 def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -> dict[int, str]:
