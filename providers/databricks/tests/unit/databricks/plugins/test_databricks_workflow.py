@@ -455,7 +455,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         metadata = WorkflowRunMetadata(
             conn_id="c", job_id=1, run_id=999, task_key_map={"grp.nb": "EXPLICIT_KEY"}
         )
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
@@ -491,7 +491,7 @@ class TestDatabricksWorkflowPluginAirflow3:
 
         m.repair_app.dependency_overrides[m._require_dag_run_edit] = lambda: None
         dag = sentinel.dag
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
@@ -529,7 +529,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         metadata = WorkflowRunMetadata(
             conn_id="c", job_id=1, run_id=42, task_key_map={"grp.nb": "EXPLICIT_KEY"}
         )
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
@@ -562,7 +562,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         dag = sentinel.dag
         metadata = WorkflowRunMetadata(conn_id="c", job_id=1, run_id=42, task_key_map={})
         expected = hashlib.md5(b"my_dag__grp.nb").hexdigest()
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
@@ -589,7 +589,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         from airflow.providers.databricks.plugins import databricks_workflow as m
 
         m.repair_app.dependency_overrides[m._require_dag_run_edit] = lambda: None
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", autospec=True) as mock_get_dag,
@@ -697,7 +697,7 @@ class TestDatabricksWorkflowPluginAirflow3:
         metadata = WorkflowRunMetadata(
             conn_id="c", job_id=1, run_id=999, task_key_map={"grp.nb": "KNOWN_KEY"}
         )
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         try:
             with (
                 patch("airflow.models.dagbag.DBDagBag.get_dag_for_run", return_value=dag, autospec=True),
@@ -733,7 +733,7 @@ class TestDatabricksWorkflowPluginAirflow3:
 
         m.repair_app.dependency_overrides[m._require_dag_run_edit] = lambda: None
         dag = sentinel.dag
-        dag_run = Mock(spec=DagRun, dag_id="my_dag", run_id="run1")
+        dag_run = Mock(spec=["dag_id", "run_id"], dag_id="my_dag", run_id="run1")
         metadata = WorkflowRunMetadata(conn_id="c", job_id=1, run_id=1, task_key_map={})
         try:
             with (
