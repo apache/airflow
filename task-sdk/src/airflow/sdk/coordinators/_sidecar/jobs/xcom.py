@@ -24,18 +24,21 @@ so the long-lived supervisor process keeps none of the backend's state.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
 from uuid import UUID
 
 import attrs
 from pydantic import BaseModel, Field, JsonValue
 
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
-from airflow.sdk.coordinators._sidecar_comms import SidecarCall, SidecarCallError
+from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import XComResult
 
 if TYPE_CHECKING:
     from typing import Self
+
+    from airflow.sdk.coordinators._sidecar.context import SidecarCallHandler, SidecarContext
 
 
 class _Coordinate(BaseModel):
@@ -65,6 +68,7 @@ class XComBackendError(SidecarCallError):
 
 class _XComCall:
     error_type: ClassVar[type[SidecarCallError]] = XComBackendError
+    error_code: ClassVar[ErrorType] = ErrorType.XCOM_BACKEND_ERROR
 
 
 class StoreXCom(_XComCall, SidecarCall[XComValue]):
@@ -112,6 +116,8 @@ class PurgeXCom(_XComCall, SidecarCall[XComValue]):
 
 XComBackendCall = StoreXCom | LoadXCom | LoadManyXCom | PurgeXCom
 
+CALL_TYPES: tuple[type[SidecarCall[Any]], ...] = get_args(XComBackendCall)
+
 
 def runs_in_sidecar(xcom: type[BaseXCom]) -> bool:
     """Whether task XComs go through the Python sidecar, which runs every backend but the default one."""
@@ -148,3 +154,14 @@ class XComBackend:
 
         # No fallback to the raw row, which would hide that the backend is unusable.
         return serialize(self.xcom._load(XComResult(key=key, value=row)))  # type: ignore[return-value]
+
+
+def build_handlers(ctx: SidecarContext) -> dict[type[SidecarCall[Any]], SidecarCallHandler]:
+    """Map each XCom call to the function that runs it, with the XCom backend of ``ctx``."""
+    backend = XComBackend(ctx.xcom)
+    return {
+        StoreXCom: backend.store,
+        LoadXCom: backend.load,
+        LoadManyXCom: backend.load_many,
+        PurgeXCom: backend.purge,
+    }

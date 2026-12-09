@@ -16,13 +16,13 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-The Python sidecar of the tasks of a language SDK runtime.
+The Python sidecar process of the tasks of a language SDK runtime, and the supervisor's handle on it.
 
 Some jobs of a language SDK task need Python code that the runtime cannot run, such as the configured XCom
 backend. The supervisor runs them in a sidecar process of the task, so the long-lived supervisor process
-keeps none of their state. Each job is a set of calls, listed in ``SIDECAR_CALL_TYPES``, and the sidecar runs
-each call with the function that ``_build_call_handlers`` maps it to. The supervisor services the sidecar from
-the task's selector, so a sidecar call never blocks the task's request loop.
+keeps none of their state. Each job is a module of ``jobs``, listed in ``_JOBS``, that names its calls and
+the functions that run them. The supervisor services the sidecar from the task's selector, so a sidecar call
+never blocks the task's request loop.
 """
 
 from __future__ import annotations
@@ -33,14 +33,14 @@ import signal
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, cast, get_args
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Generic, Protocol, cast
 from uuid import UUID
 
 import attrs
 import structlog
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from airflow.sdk.coordinators._sidecar_comms import (
+from airflow.sdk.coordinators._sidecar.comms import (
     AwaitSidecarCall,
     ReplyT,
     SidecarCall,
@@ -48,14 +48,9 @@ from airflow.sdk.coordinators._sidecar_comms import (
     SidecarCallFailed,
     SidecarExit,
 )
-from airflow.sdk.coordinators._xcom_backend import (
-    LoadManyXCom,
-    LoadXCom,
-    PurgeXCom,
-    StoreXCom,
-    XComBackend,
-    XComBackendCall,
-)
+from airflow.sdk.coordinators._sidecar.context import SidecarCallHandler, SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs import xcom
+from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
@@ -71,6 +66,7 @@ from airflow.sdk.execution_time.supervisor import (
     register_request_method,
     task_process_uses_exec,
 )
+from airflow.sdk.execution_time.timeout import timeout
 
 if TYPE_CHECKING:
     from socket import socket
@@ -79,30 +75,41 @@ if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger
 
     from airflow.sdk.api.client import Client
-    from airflow.sdk.bases.xcom import BaseXCom
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="python_sidecar")
 
 _EXIT_TIMEOUT = 10.0
+STOPPED_ERROR = "The Python sidecar was stopped"
 
 
-SIDECAR_CALL_TYPES: tuple[type[SidecarCall[Any]], ...] = get_args(XComBackendCall)
-"""The calls that the sidecar takes."""
+class SidecarJob(Protocol):
+    """What a module of ``jobs`` provides."""
+
+    CALL_TYPES: tuple[type[SidecarCall[Any]], ...]
+
+    def build_handlers(self, ctx: SidecarContext) -> dict[type[SidecarCall[Any]], SidecarCallHandler]:
+        """Map each call of the job to the function that runs it."""
+
+
+_JOBS: tuple[SidecarJob, ...] = (xcom,)
+
+SIDECAR_CALL_TYPES: tuple[type[SidecarCall[Any]], ...] = tuple(
+    call_type for job in _JOBS for call_type in job.CALL_TYPES
+)
+"""The calls that the sidecar takes, which are the calls of all its jobs."""
 
 SIDECAR_REQUESTS: tuple[type[BaseModel], ...] = (GetConnection, GetVariable, MaskSecret)
 """The requests that the sidecar sends the supervisor while it runs a call, such as secrets lookups."""
 
 # Written out, since mypy cannot read a union built at run time. A test checks them against the tuples above.
 _ToSidecar = Annotated[
-    XComBackendCall | SidecarExit | ConnectionResult | VariableResult | ErrorResponse,
+    xcom.XComBackendCall | SidecarExit | ConnectionResult | VariableResult | ErrorResponse,
     Field(discriminator="type"),
 ]
 _FromSidecar = Annotated[
     AwaitSidecarCall | SidecarCallDone | SidecarCallFailed | GetConnection | GetVariable | MaskSecret,
     Field(discriminator="type"),
 ]
-
-SidecarCallHandler = Callable[[Any], BaseModel]
 
 
 def send_unless_exited(
@@ -125,7 +132,7 @@ def send_unless_exited(
 def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | SidecarCallFailed:
     """Return the reply in ``done`` as the reply type of ``call``, or a failure if it is not one."""
     try:
-        return cast("ReplyT", call.reply_type.model_validate(done.reply))
+        return cast("ReplyT", call.get_reply_adapter().validate_python(done.reply))
     except ValidationError as e:
         # Leave out the input, which may hold an XCom value.
         errors = e.errors(include_url=False, include_input=False)
@@ -135,7 +142,9 @@ def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | Sid
 
 
 @attrs.frozen
-class _PendingCall(Generic[ReplyT]):
+class PendingCall(Generic[ReplyT]):
+    """A call that the process has not answered, and what to do with its outcome."""
+
     call: SidecarCall[ReplyT]
     finish: Callable[[ReplyT | SidecarCallFailed], None]
 
@@ -156,8 +165,9 @@ class PythonSidecar(WatchedSubprocess):
     decoder: ClassVar[TypeAdapter[_FromSidecar]] = TypeAdapter(_FromSidecar)
 
     _call_request_id: int | None = attrs.field(default=None, init=False)
-    _queued_calls: deque[_PendingCall[Any]] = attrs.field(factory=deque, init=False)
-    _running_call: _PendingCall[Any] | None = attrs.field(default=None, init=False)
+    _queued_calls: deque[PendingCall[Any]] = attrs.field(factory=deque, init=False)
+    _running_call: PendingCall[Any] | None = attrs.field(default=None, init=False)
+    _running_since: float | None = attrs.field(default=None, init=False)
     _stopping: bool = attrs.field(default=False, init=False)
 
     @classmethod
@@ -184,6 +194,16 @@ class PythonSidecar(WatchedSubprocess):
         """Whether the process can still be sent a call, which a process that has exited cannot."""
         return self.stdin in self._open_sockets
 
+    @property
+    def running_call(self) -> SidecarCall[Any] | None:
+        """The call that the process has been sent and has not answered."""
+        return None if self._running_call is None else self._running_call.call
+
+    @property
+    def running_since(self) -> float | None:
+        """The ``time.monotonic()`` at which the running call was sent."""
+        return self._running_since
+
     def send_call(
         self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]
     ) -> None:
@@ -197,7 +217,7 @@ class PythonSidecar(WatchedSubprocess):
         """
         if type(call) not in SIDECAR_CALL_TYPES:
             raise ValueError(f"The Python sidecar takes no {type(call).__name__}")
-        self._queued_calls.append(_PendingCall(call, finish))
+        self._queued_calls.append(PendingCall(call, finish))
         self._send_next_call()
 
     def _send_next_call(self) -> None:
@@ -211,29 +231,64 @@ class PythonSidecar(WatchedSubprocess):
         if not self._queued_calls:
             return
         self._running_call = self._queued_calls.popleft()
+        self._running_since = time.monotonic()
         request_id, self._call_request_id = self._call_request_id, None
         if not send_unless_exited(self, self._running_call.call, request_id):
             self._fail_waiting_calls("The Python sidecar exited before it was sent a call")
 
     def _fail_waiting_calls(self, error: str) -> None:
         """Answer every call the process has not answered with ``error``."""
-        running, self._running_call = self._running_call, None
+        running = self._take_running()
         if running is not None:
             running.fail(error)
         self._fail_queued_calls(error)
 
+    def _take_running(self) -> PendingCall[Any] | None:
+        running, self._running_call = self._running_call, None
+        self._running_since = None
+        return running
+
     def _fail_queued_calls(self, error: str) -> None:
         """Answer every call that has not been sent to the process with ``error``."""
-        queued = list(self._queued_calls)
-        self._queued_calls.clear()
-        for pending in queued:
+        for pending in self.take_queued_calls():
             pending.fail(error)
 
-    def stop(self) -> None:
-        """Let the sidecar exit, and kill it if it does not exit in time."""
+    def take_queued_calls(self) -> list[PendingCall[Any]]:
+        """
+        Take the calls that were not sent to the process, which stay unanswered.
+
+        The caller must answer each, or send it to another process. It was never sent here, so it cannot run twice.
+        """
+        queued = list(self._queued_calls)
+        self._queued_calls.clear()
+        return queued
+
+    def kill_now(self) -> PendingCall[Any] | None:
+        """
+        Kill the process without letting it finish, for a call that does not return.
+
+        Returns the call that the process was running, which stays unanswered for the caller to answer.
+        The calls still queued fail, so take them first to keep them.
+        """
+        self._stopping = True
+        running = self._take_running()
+        try:
+            self._signal_subprocess(signal.SIGKILL)
+        except self._process.ProcessNotFound:
+            self._exit_code = -1
+        else:
+            # Not serviced through the selector, which is shared with the task and so with its requests.
+            with contextlib.suppress(self._process.TimeoutExpired):
+                self._exit_code = self._process.wait(timeout=_EXIT_TIMEOUT)
+        self._close_sockets()
+        self._fail_queued_calls(STOPPED_ERROR)
+        return running
+
+    def stop(self, error: str = STOPPED_ERROR) -> None:
+        """Let the sidecar exit, and kill it if it does not exit in time, failing the calls it did not answer with ``error``."""
         self._stopping = True
         # A queued call must not run after its task is over.
-        self._fail_queued_calls("The Python sidecar was stopped")
+        self._fail_queued_calls(error)
         deadline = time.monotonic() + _EXIT_TIMEOUT
         if self.can_run_a_call:
             if self._exit_code is None:
@@ -246,11 +301,14 @@ class PythonSidecar(WatchedSubprocess):
                 self._exit_code = self._process.wait(timeout=max(0.0, deadline - time.monotonic()))
         if self._exit_code is None:
             self.kill(signal.SIGTERM, force=True)
+        self._close_sockets()
+        self._fail_waiting_calls(error)
+
+    def _close_sockets(self) -> None:
         # The selector belongs to the task.
         for sock in list(self._open_sockets):
             self._on_socket_closed(sock)
             sock.close()
-        self._fail_waiting_calls("The Python sidecar was stopped")
 
     def _on_socket_closed(self, sock: socket) -> None:
         super()._on_socket_closed(sock)
@@ -258,10 +316,10 @@ class PythonSidecar(WatchedSubprocess):
             # The process has exited, or is exiting.
             self._fail_waiting_calls("The Python sidecar exited before it answered")
 
-    def _take_running_call(self, req_id: int) -> _PendingCall[Any] | None:
+    def _take_running_call(self, req_id: int) -> PendingCall[Any] | None:
         """Take the call that request ``req_id`` answers, which also asks for the next call."""
         self._call_request_id = req_id
-        running, self._running_call = self._running_call, None
+        running = self._take_running()
         self._send_next_call()
         return running
 
@@ -296,15 +354,15 @@ class PythonSidecar(WatchedSubprocess):
     }
 
 
-def _build_call_handlers(xcom: type[BaseXCom]) -> dict[type[BaseModel], SidecarCallHandler]:
-    """Map each call that the sidecar takes to the function that runs it, with ``xcom`` as the XCom backend."""
-    backend = XComBackend(xcom)
-    return {
-        StoreXCom: backend.store,
-        LoadXCom: backend.load,
-        LoadManyXCom: backend.load_many,
-        PurgeXCom: backend.purge,
-    }
+def _build_call_handlers(ctx: SidecarContext) -> dict[type[SidecarCall[Any]], SidecarCallHandler]:
+    """Map each call that the sidecar takes to the function that runs it, as its job builds it with ``ctx``."""
+    handlers: dict[type[SidecarCall[Any]], SidecarCallHandler] = {}
+    for job in _JOBS:
+        for call_type, handler in job.build_handlers(ctx).items():
+            if call_type in handlers:
+                raise ValueError(f"Two Python sidecar jobs take {call_type.__name__}")
+            handlers[call_type] = handler
+    return handlers
 
 
 def run_sidecar() -> None:
@@ -315,20 +373,33 @@ def run_sidecar() -> None:
     comms = CommsDecoder[_ToSidecar, _FromSidecar](log=log, body_decoder=TypeAdapter(_ToSidecar))
     # The secrets backends of a task process look up Connections and Variables through SUPERVISOR_COMMS.
     task_runner.SUPERVISOR_COMMS = comms  # type: ignore[assignment]
-    _serve_calls(comms, _build_call_handlers(XCom))
+    _serve_calls(comms, _build_call_handlers(SidecarContext(xcom=XCom)))
 
 
-def answer_call(handle: SidecarCallHandler, call: BaseModel) -> SidecarCallDone | SidecarCallFailed:
-    """Run ``call`` with ``handle``, and return its reply, or its failure if it raises."""
+def answer_call(handle: SidecarCallHandler, call: SidecarCall[Any]) -> SidecarCallDone | SidecarCallFailed:
+    """
+    Run ``call`` with ``handle``, and return its reply, or its failure if it raises or runs past its timeout.
+
+    A call that times out fails, and the process keeps serving, with the state of its jobs.
+    """
+    limit = call.timeout
     try:
-        return SidecarCallDone(reply=handle(call).model_dump(mode="json"))
+        if limit is None:
+            reply = handle(call)
+        else:
+            with timeout(limit, f"{type(call).__name__} timed out"):
+                reply = handle(call)
+        return SidecarCallDone(reply=call.get_reply_adapter().dump_python(reply, mode="json"))
+    except AirflowTaskTimeout:
+        log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
+        return SidecarCallFailed(error=f"{type(call).__name__} did not finish within its timeout of {limit}s")
     except Exception as e:
         log.exception("Python sidecar call failed", call=repr(call))
         return SidecarCallFailed(error=f"{type(e).__name__}: {e}")
 
 
 def _serve_calls(
-    comms: CommsDecoder[Any, Any], handlers: Mapping[type[BaseModel], SidecarCallHandler]
+    comms: CommsDecoder[Any, Any], handlers: Mapping[type[SidecarCall[Any]], SidecarCallHandler]
 ) -> None:
     call = comms.send(AwaitSidecarCall())
     while isinstance(call, SidecarCall):

@@ -25,11 +25,19 @@ the supervisor answers with the next call once it has one. The sidecar answers a
 
 from __future__ import annotations
 
+from functools import cache
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter
+
+from airflow.sdk.exceptions import ErrorType
 
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
+
+
+@cache
+def _get_reply_adapter(reply_type: Any) -> TypeAdapter[Any]:
+    return TypeAdapter(reply_type)
 
 
 class SidecarCallError(RuntimeError):
@@ -46,12 +54,37 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     A call that the supervisor sends the Python sidecar, which answers it with a ``ReplyT``.
 
     A call class names its reply as ``class LoadXCom(SidecarCall[XComValue])``, which also sets
-    ``reply_type``. The supervisor raises ``error_type`` when the call fails. Payload fields set
-    ``Field(repr=False)``, so that logging the call leaves them out.
+    ``reply_type``. A call with more than one outcome names a union, as ``SidecarCall[Found | Missing]``,
+    whose members tell themselves apart by a field such as a ``type`` literal. An outcome that the job
+    expects belongs in the reply type, since ``SidecarCallFailed`` means the call did not complete.
+    Payload fields set ``Field(repr=False)``, so that logging the call leaves them out.
+
+    A call class sets its policy by overriding these:
+
+    - ``error_type`` is what the supervisor raises when the call fails.
+    - ``error_code`` is what the runtime is told when that failure fails its request.
+    - ``timeout`` is how many seconds the sidecar lets the call run. It has no limit by default.
+    - ``fallback`` is the reply that the supervisor uses when the call fails, instead of failing it.
     """
 
-    reply_type: ClassVar[type[BaseModel]]
+    reply_type: ClassVar[Any]
     error_type: ClassVar[type[SidecarCallError]] = SidecarCallError
+    error_code: ClassVar[ErrorType] = ErrorType.GENERIC_ERROR
+
+    @property
+    def timeout(self) -> float | None:
+        """Seconds the sidecar lets the call run before it fails the call, or None for no limit."""
+        return None
+
+    @property
+    def fallback(self) -> ReplyT | None:
+        """The reply to use when the call fails, or None to fail the call with ``error_type``."""
+        return None
+
+    @classmethod
+    def get_reply_adapter(cls) -> TypeAdapter[Any]:
+        """Return the adapter that validates and dumps the reply of this call."""
+        return _get_reply_adapter(cls.reply_type)
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
@@ -78,7 +111,12 @@ class SidecarCallDone(BaseModel):
 
 
 class SidecarCallFailed(BaseModel):
-    """The failure of a call: sent by the sidecar when the call raises, or built by the supervisor."""
+    """
+    The failure of a call, which did not complete.
+
+    A call fails when it raises or times out, when its reply is invalid, or when the sidecar crashes. The
+    sidecar sends this for a call that raises or times out, and the supervisor builds it for the rest.
+    """
 
     error: str
     type: Literal["SidecarCallFailed"] = "SidecarCallFailed"

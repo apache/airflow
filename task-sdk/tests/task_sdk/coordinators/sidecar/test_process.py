@@ -22,11 +22,13 @@ import selectors
 import signal
 import socket
 import time
+from types import SimpleNamespace
 from typing import Any, Literal, cast, get_args
 from unittest.mock import MagicMock, call, create_autospec, patch
 
 import httpx2
 import msgspec
+import psutil
 import pytest
 import structlog
 from pydantic import BaseModel
@@ -36,7 +38,23 @@ from uuid6 import uuid7
 from airflow.sdk import Connection
 from airflow.sdk.api.client import Client
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
-from airflow.sdk.coordinators._sidecar import (
+from airflow.sdk.coordinators._sidecar.comms import (
+    AwaitSidecarCall,
+    SidecarCall,
+    SidecarCallDone,
+    SidecarCallFailed,
+    SidecarExit,
+)
+from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs import xcom as xcom_job
+from airflow.sdk.coordinators._sidecar.jobs.xcom import (
+    LoadXCom,
+    PurgeXCom,
+    StoreXCom,
+    XComBackend,
+    XComValue,
+)
+from airflow.sdk.coordinators._sidecar.process import (
     SIDECAR_CALL_TYPES,
     SIDECAR_REQUESTS,
     PythonSidecar,
@@ -47,21 +65,6 @@ from airflow.sdk.coordinators._sidecar import (
     answer_call,
     read_reply,
     run_sidecar,
-)
-from airflow.sdk.coordinators._sidecar_comms import (
-    AwaitSidecarCall,
-    SidecarCall,
-    SidecarCallDone,
-    SidecarCallFailed,
-    SidecarExit,
-)
-from airflow.sdk.coordinators._xcom_backend import (
-    LoadXCom,
-    PurgeXCom,
-    StoreXCom,
-    XComBackend,
-    XComValue,
-    XComValues,
 )
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
@@ -93,6 +96,8 @@ class _ConnectionXCom(BaseXCom):
 
     @classmethod
     def purge(cls, xcom, *args):
+        if xcom.value == "stuck":
+            time.sleep(60)
         raise PermissionError("purge refused")
 
 
@@ -109,10 +114,46 @@ class _OtherCall(SidecarCall[_EchoReply]):
     type: Literal["OtherCall"] = "OtherCall"
 
 
+class _TimedCall(SidecarCall[_EchoReply]):
+    seconds: float
+    type: Literal["TimedCall"] = "TimedCall"
+
+    @property
+    def timeout(self) -> float | None:
+        return self.seconds
+
+
+class _Found(BaseModel):
+    value: int
+    type: Literal["Found"] = "Found"
+
+
+class _Missing(BaseModel):
+    reason: str
+    type: Literal["Missing"] = "Missing"
+
+
+class _LookupCall(SidecarCall[_Found | _Missing]):
+    type: Literal["LookupCall"] = "LookupCall"
+
+
 def _echo(call: _EchoCall) -> _EchoReply:
     if call.value < 0:
         raise RuntimeError("negative")
     return _EchoReply(value=call.value)
+
+
+def _hang(call: _TimedCall) -> _EchoReply:
+    time.sleep(30)
+    return _EchoReply(value=1)
+
+
+@pytest.fixture
+def restore_sigalrm():
+    """Restore the SIGALRM handler, which a call with a timeout replaces."""
+    previous = signal.getsignal(signal.SIGALRM)
+    yield
+    signal.signal(signal.SIGALRM, previous)
 
 
 def _get_union_members(annotated: Any) -> set[type]:
@@ -140,13 +181,32 @@ def test_decoder_unions_match_the_calls_and_requests():
 
 
 def test_every_call_type_has_a_handler():
-    assert set(_build_call_handlers(BaseXCom)) == set(SIDECAR_CALL_TYPES)
+    assert set(_build_call_handlers(SidecarContext(xcom=BaseXCom))) == set(SIDECAR_CALL_TYPES)
 
 
-def test_a_call_names_its_reply_type():
-    assert _EchoCall.reply_type is _EchoReply
-    assert {call_type.reply_type for call_type in SIDECAR_CALL_TYPES} == {XComValue, XComValues}
-    assert "reply_type" not in _EchoCall(value=1).model_dump()
+def test_a_call_type_taken_by_two_jobs_is_refused(monkeypatch):
+    other_job = SimpleNamespace(
+        CALL_TYPES=(LoadXCom,), build_handlers=lambda ctx: {LoadXCom: lambda call: XComValue()}
+    )
+    monkeypatch.setattr("airflow.sdk.coordinators._sidecar.process._JOBS", (xcom_job, other_job))
+
+    with pytest.raises(ValueError, match="Two Python sidecar jobs take LoadXCom"):
+        _build_call_handlers(SidecarContext(xcom=BaseXCom))
+
+
+def test_the_handlers_of_every_job_are_built_from_the_context(monkeypatch):
+    ctx = SidecarContext(xcom=BaseXCom)
+    echo_job = SimpleNamespace(
+        CALL_TYPES=(_EchoCall,), build_handlers=create_autospec(xcom_job.build_handlers)
+    )
+    echo_job.build_handlers.return_value = {_EchoCall: _echo}
+    monkeypatch.setattr("airflow.sdk.coordinators._sidecar.process._JOBS", (xcom_job, echo_job))
+
+    handlers = _build_call_handlers(ctx)
+
+    assert handlers[_EchoCall] is _echo
+    assert set(handlers) == {*xcom_job.CALL_TYPES, _EchoCall}
+    echo_job.build_handlers.assert_called_once_with(ctx)
 
 
 @pytest.mark.parametrize(
@@ -191,19 +251,64 @@ def test_serve_calls_exits_on_a_message_that_is_not_a_call():
     assert comms.send.call_args_list == [call(AwaitSidecarCall())]
 
 
-def test_a_call_must_name_its_reply_type():
-    with pytest.raises(TypeError, match="must name its reply type"):
-
-        class _NoReplyCall(SidecarCall):  # type: ignore[type-arg]
-            pass
-
-
 def test_failed_call_reports_the_error():
     purge = PurgeXCom(key="return_value", row={})
 
     outcome = answer_call(XComBackend(_ConnectionXCom).purge, purge)
 
     assert outcome == SidecarCallFailed(error="PermissionError: purge refused")
+
+
+@pytest.mark.usefixtures("restore_sigalrm")
+class TestCallTimeout:
+    def test_a_call_that_runs_past_its_timeout_fails(self):
+        started = time.monotonic()
+
+        outcome = answer_call(_hang, _TimedCall(seconds=0.1))
+
+        assert outcome == SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")
+        assert time.monotonic() - started < 10
+
+    def test_a_call_that_finishes_within_its_timeout_is_answered(self):
+        outcome = answer_call(lambda call: _EchoReply(value=7), _TimedCall(seconds=5))
+
+        assert outcome == SidecarCallDone(reply={"value": 7})
+
+    def test_the_process_serves_the_next_call_after_a_timeout(self):
+        comms = create_autospec(CommsDecoder, instance=True)
+        comms.send.side_effect = [_TimedCall(seconds=0.1), _EchoCall(value=3), SidecarExit()]
+
+        _serve_calls(comms, {_TimedCall: _hang, _EchoCall: _echo})
+
+        assert comms.send.call_args_list == [
+            call(AwaitSidecarCall()),
+            call(SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")),
+            call(SidecarCallDone(reply={"value": 3})),
+        ]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(_Found(value=2), id="first-member"),
+        pytest.param(_Missing(reason="gone"), id="second-member"),
+    ],
+)
+def test_a_reply_can_be_either_member_of_a_union(reply):
+    lookup = _LookupCall()
+
+    outcome = answer_call(lambda call: reply, lookup)
+
+    assert outcome == SidecarCallDone(reply=reply.model_dump(mode="json"))
+    assert read_reply(lookup, cast("SidecarCallDone", outcome)) == reply
+
+
+def test_a_union_reply_that_fits_no_member_is_invalid():
+    outcome = read_reply(_LookupCall(), SidecarCallDone(reply={"type": "Found", "value": "two"}))
+
+    assert isinstance(outcome, SidecarCallFailed)
+    assert outcome.error.startswith("The Python sidecar answered _LookupCall with an invalid reply: ")
+    assert "two" not in outcome.error
 
 
 def test_read_reply_reads_the_reply_as_the_calls_reply_type():
@@ -228,7 +333,9 @@ def test_starts_like_a_task_process(mock_start, uses_exec):
     logger = structlog.get_logger(logger_name="task")
     selector = selectors.DefaultSelector()
     with patch(
-        "airflow.sdk.coordinators._sidecar.task_process_uses_exec", autospec=True, return_value=uses_exec
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec",
+        autospec=True,
+        return_value=uses_exec,
     ):
         PythonSidecar.start(id=task_id, client=client, logger=logger, selector=selector)
     selector.close()
@@ -285,7 +392,7 @@ class TestPythonSidecar:
         with (
             patch("airflow.sdk.execution_time.xcom.XCom", _ConnectionXCom),
             patch(
-                "airflow.sdk.coordinators._sidecar.task_process_uses_exec",
+                "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec",
                 autospec=True,
                 return_value=False,
             ),
@@ -329,6 +436,22 @@ class TestPythonSidecar:
         sidecar_process.stop()
 
         assert sidecar_process._exit_code == -signal.SIGKILL
+
+    def test_kills_a_process_that_is_stuck_in_a_call(self, sidecar_process, results):
+        stuck = PurgeXCom(key="return_value", row="stuck")
+        sidecar_process.send_call(stuck, results.append)
+        deadline = time.monotonic() + 10
+        while sidecar_process.running_call is None:
+            assert time.monotonic() < deadline, "The Python sidecar was not sent the call"
+            sidecar_process._service_subprocess(max_wait_time=0.1)
+
+        running = sidecar_process.kill_now()
+
+        assert running is not None
+        assert running.call == stuck
+        assert sidecar_process._exit_code == -signal.SIGKILL
+        assert not sidecar_process.can_run_a_call
+        assert results == []
 
     def test_reports_an_error_when_the_process_exits_before_it_answers(self, sidecar_process, results):
         os.kill(sidecar_process.pid, signal.SIGKILL)
@@ -423,6 +546,91 @@ class TestPythonSidecarSendCall:
 
         exited = SidecarCallFailed(error="The Python sidecar exited before it answered")
         assert on_result.call_args_list == [call(exited), call(exited)]
+
+    def test_the_running_call_is_known_from_when_it_is_sent_until_it_is_answered(
+        self, live_sidecar, on_result
+    ):
+        sidecar = live_sidecar
+        log = structlog.get_logger(logger_name="task")
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+
+        assert sidecar.running_call is None
+        assert sidecar.running_since is None
+
+        sent = time.monotonic()
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+
+        assert sidecar.running_call == LoadXCom(key="first", row={})
+        assert sidecar.running_since is not None
+        assert sent <= sidecar.running_since <= time.monotonic()
+
+        sidecar._handle_call_done(SidecarCallDone(reply={"value": 1}), log, req_id=2)
+
+        assert sidecar.running_call is None
+        assert sidecar.running_since is None
+
+    def test_queued_calls_can_be_taken_without_failing_them(self, live_sidecar, on_result):
+        sidecar = live_sidecar
+        log = structlog.get_logger(logger_name="task")
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        for key in ("first", "second", "third"):
+            sidecar.send_call(LoadXCom(key=key, row={}), on_result)
+
+        queued = sidecar.take_queued_calls()
+
+        assert [pending.call.key for pending in queued] == ["second", "third"]
+        assert {pending.finish for pending in queued} == {on_result}
+        on_result.assert_not_called()
+
+        sidecar._handle_call_done(SidecarCallDone(reply={"value": 1}), log, req_id=2)
+
+        assert cast("MagicMock", sidecar.stdin).sendall.call_count == 1
+
+    def test_a_killed_process_hands_back_the_call_it_ran_and_fails_those_it_never_sent(
+        self, live_sidecar, on_result
+    ):
+        sidecar = live_sidecar
+        process = cast("MagicMock", sidecar._process)
+        process.ProcessNotFound = psutil.NoSuchProcess
+        process.TimeoutExpired = psutil.TimeoutExpired
+        process.wait.return_value = -signal.SIGKILL
+        sidecar._handle_await_call(AwaitSidecarCall(), structlog.get_logger(logger_name="task"), req_id=1)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar.send_call(LoadXCom(key="second", row={}), on_result)
+        stdin = cast("MagicMock", sidecar.stdin)
+
+        running = sidecar.kill_now()
+
+        process.send_signal.assert_called_once_with(signal.SIGKILL)
+        assert running is not None
+        assert running.call == LoadXCom(key="first", row={})
+        assert sidecar._exit_code == -signal.SIGKILL
+        stdin.close.assert_called_once_with()
+        assert sidecar.running_call is None
+        assert on_result.call_args_list == [
+            call(SidecarCallFailed(error="The Python sidecar exited before it answered"))
+        ]
+
+    def test_a_process_that_is_already_gone_is_not_waited_for(self, live_sidecar):
+        sidecar = live_sidecar
+        process = cast("MagicMock", sidecar._process)
+        process.ProcessNotFound = psutil.NoSuchProcess
+        process.send_signal.side_effect = psutil.NoSuchProcess(12345)
+
+        assert sidecar.kill_now() is None
+
+        process.wait.assert_not_called()
+        assert sidecar._exit_code == -1
+
+    def test_a_stopped_process_fails_its_calls_with_the_given_error(self, sidecar, on_result):
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+        sidecar._exit_code = 0
+
+        sidecar.stop("The Python sidecar did not answer in time")
+
+        on_result.assert_called_once_with(
+            SidecarCallFailed(error="The Python sidecar did not answer in time")
+        )
 
     def test_a_stopped_process_fails_the_calls_it_never_answered(self, sidecar, on_result):
         """A caller is told the call will not be answered rather than waiting for it forever."""

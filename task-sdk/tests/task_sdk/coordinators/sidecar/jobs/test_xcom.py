@@ -17,27 +17,29 @@
 # under the License.
 from __future__ import annotations
 
-from typing import get_args
 from unittest import mock
 
 import pytest
 from uuid6 import uuid7
 
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
-from airflow.sdk.coordinators._sidecar import answer_call
-from airflow.sdk.coordinators._sidecar_comms import SidecarCallFailed
-from airflow.sdk.coordinators._xcom_backend import (
+from airflow.sdk.coordinators._sidecar.comms import SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.xcom import (
+    CALL_TYPES,
     LoadManyXCom,
     LoadXCom,
     PurgeXCom,
     StoreXCom,
     XComBackend,
-    XComBackendCall,
     XComBackendError,
     XComValue,
     XComValues,
+    build_handlers,
     runs_in_sidecar,
 )
+from airflow.sdk.coordinators._sidecar.process import answer_call
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import XComResult
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -143,21 +145,32 @@ def test_load_call_fails_when_the_value_cannot_be_sent(xcom, loaded, row, expect
     assert outcome.error.startswith(expected)
 
 
-@pytest.mark.parametrize("call_type", get_args(XComBackendCall))
+def test_the_job_has_a_handler_for_each_of_its_calls():
+    assert set(build_handlers(SidecarContext(xcom=BaseXCom))) == set(CALL_TYPES)
+
+
+@pytest.mark.parametrize("call_type", CALL_TYPES)
 def test_an_xcom_call_fails_with_an_xcom_backend_error(call_type):
     assert call_type.error_type is XComBackendError
+    assert call_type.error_code is ErrorType.XCOM_BACKEND_ERROR
 
 
-@pytest.mark.parametrize(
-    "call",
-    [
-        StoreXCom.build(XComCoordinate("dag", "run", "task", uuid7()), -1, "summary", "secret"),
-        LoadXCom(key="summary", row="secret"),
-        LoadManyXCom(key="summary", rows=["secret"]),
-        PurgeXCom(key="summary", row="secret"),
-    ],
-    ids=lambda call: type(call).__name__,
-)
+_XCOM_CALLS = [
+    StoreXCom.build(XComCoordinate("dag", "run", "task", uuid7()), -1, "summary", "secret"),
+    LoadXCom(key="summary", row="secret"),
+    LoadManyXCom(key="summary", rows=["secret"]),
+    PurgeXCom(key="summary", row="secret"),
+]
+
+
+@pytest.mark.parametrize("call", _XCOM_CALLS, ids=lambda call: type(call).__name__)
+def test_an_xcom_call_has_no_timeout_and_no_fallback(call):
+    """An XCom upload can take as long as the task may, so it has no limit of its own."""
+    assert call.timeout is None
+    assert call.fallback is None
+
+
+@pytest.mark.parametrize("call", _XCOM_CALLS, ids=lambda call: type(call).__name__)
 def test_an_xcom_call_leaves_its_payload_out_of_its_repr(call):
     """The sidecar logs a failed call by its repr, which must not hold XCom values."""
     assert "secret" not in repr(call)
