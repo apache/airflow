@@ -57,6 +57,36 @@ def example_llamaindex_embed():
 example_llamaindex_embed()
 
 
+# [START howto_hook_llamaindex_embed_durable]
+@dag(schedule=None, tags=["example"])
+def example_llamaindex_embed_durable():
+    """Embed in batches that a retry reuses instead of embedding them again."""
+
+    load = DocumentLoaderOperator(
+        task_id="load",
+        source_path="/opt/airflow/data/library/**/*",
+        file_extensions=[".pdf", ".md", ".txt"],
+    )
+
+    embed = LlamaIndexEmbeddingOperator(
+        task_id="embed",
+        documents=load.output,
+        embed_model="text-embedding-3-small",
+        llm_conn_id="llamaindex_default",
+        persist_dir="/opt/airflow/data/library_index",
+        durable=True,
+        durable_batch_size=100,
+        retries=3,
+    )
+
+    load >> embed
+
+
+# [END howto_hook_llamaindex_embed_durable]
+
+example_llamaindex_embed_durable()
+
+
 # [START howto_hook_llamaindex_retrieve]
 @dag(schedule=None, tags=["example"])
 def example_llamaindex_retrieve():

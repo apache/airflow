@@ -82,12 +82,26 @@ Resuming after a failure
 
 With ``durable=True``, the operator embeds in batches of ``durable_batch_size`` and
 keeps each finished batch, so a retry embeds only what an earlier attempt did not
-finish. A kept batch is reused only for the exact same chunk texts and the same
+finish:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_hook.py
+    :language: python
+    :start-after: [START howto_hook_llamaindex_embed_durable]
+    :end-before: [END howto_hook_llamaindex_embed_durable]
+
+A retry says in the task log how many batches it reused:
+
+.. code-block:: text
+
+    Durable: reused 2 of 3 batches from an earlier attempt
+
+A kept batch is reused only for the exact same chunk texts and the same
 embedding model: its class, ``model_name``, ``dimensions``, ``api_base``,
 ``api_version`` and ``additional_kwargs``. Other settings of a pre-built model are not
 compared, but kept vectors of a different size from the ones the retry embeds are
-embedded again. The kept batches are deleted once the task succeeds. On Airflow 3.3+
-they are kept in the task state store; before that, in a file under
+embedded again. The kept batches are deleted once the task succeeds.
+
+On Airflow 3.3+ they are kept in the task state store; before that, in a file under
 ``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`). When there is
 nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``, the
 task log says so and the task embeds every batch, as it does with ``durable=False``.
@@ -95,6 +109,20 @@ So ``default_args={"durable": True}``, which also reaches resumable operators su
 ``KubernetesPodOperator``, never fails an embedding task. Nor do kept batches that
 cannot be read, such as a corrupt journal file: the task logs a warning and embeds the
 rest without keeping them, since embedding again is always safe.
+
+Kept batches are large. A batch of 100 ``text-embedding-3-small`` vectors (1,536
+values each) takes about 1.6 MB, about 25 times the task state store's default
+``[state_store] max_value_storage_bytes`` of 64 KB. A larger value is still written to
+the metadata database, with a warning in the task log, unless
+``[workers] state_store_backend`` offloads it to external storage, so set that before
+turning on ``durable`` for a large corpus. The kept batches have no expiry: a task that
+fails on its last retry keeps them until its Dag run is deleted, or until someone
+deletes them through the REST API (:ref:`durable-journal-storage`).
+
+Before Airflow 3.3, every kept batch rewrites the whole journal file, so the bytes
+written grow with the square of the number of batches: 100 batches of about 1.6 MB
+write about 8 GB in all. A larger ``durable_batch_size`` means fewer rewrites, at the
+cost of more work redone on a retry.
 
 Parameters
 ----------
