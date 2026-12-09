@@ -46,6 +46,8 @@ if TYPE_CHECKING:
 # One journal entry per batch, keyed by the batch's position; the entry's fingerprint decides
 # whether a later attempt can reuse it.
 _BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
+# The most batches any attempt planned, so cleanup reaches every batch an attempt kept.
+_BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -288,7 +290,11 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     def _embed_durably(
         self, texts: list[str], embed_model: BaseEmbedding, storage: DurableStorageProtocol
     ) -> tuple[list[list[float]], list[str]]:
-        """Embed ``texts`` in batches, reusing each batch an earlier attempt kept for the same input."""
+        """
+        Embed ``texts`` in batches, reusing each batch an earlier attempt kept for the same input.
+
+        Return the vectors and the keys to delete once the task succeeds.
+        """
         model = _model_identity(embed_model)
         batches = [
             texts[start : start + self.durable_batch_size]
@@ -296,6 +302,16 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         ]
         keys = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(len(batches))]
         fingerprints = [_fingerprint(model, batch) for batch in batches]
+
+        # Record how many batches this attempt may keep before it keeps any. An earlier
+        # attempt may have kept more (more chunks, a smaller durable_batch_size, or a clear
+        # that kept task state), and a refused save leaves gaps, so cleanup deletes every
+        # position up to the highest count recorded instead of probing for the last key.
+        recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
+        planned = max(recorded, len(batches))
+        if planned > recorded:
+            storage.save_step(_BATCH_COUNT_KEY, {"count": planned})
+        cleanup = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(planned)] + [_BATCH_COUNT_KEY]
 
         def embed_and_keep(position: int) -> list[list[float]]:
             embedded = embed_model.get_text_embedding_batch(batches[position], show_progress=False)
@@ -327,7 +343,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             reused = []
 
         self.log.info("Durable: reused %d of %d batches from an earlier attempt", len(reused), len(keys))
-        return [vector for vectors in results for vector in vectors], keys
+        return [vector for vectors in results for vector in vectors], cleanup
 
     def _persist(self, index: Any, persist_dir: str) -> None:
         """Persist the index to ``persist_dir``; cloud URIs go through ObjectStoragePath."""
@@ -373,6 +389,12 @@ def _fingerprint(model: str, texts: list[str]) -> str:
     """Identify a batch by the embedding model and the exact texts, so changed input is embedded again."""
     # A JSON list keeps where each text ends, so ["a\x00b", "c"] and ["a", "b\x00c"] differ.
     return hashlib.sha256(json.dumps([model, texts]).encode()).hexdigest()
+
+
+def _recorded_count(entry: dict[str, Any] | None) -> int:
+    """Return the batch count an earlier attempt recorded, or 0 when there is none."""
+    count = entry.get("count") if entry else None
+    return count if isinstance(count, int) and count > 0 else 0
 
 
 def _encode_batch(vectors: list[list[float]]) -> dict[str, Any]:

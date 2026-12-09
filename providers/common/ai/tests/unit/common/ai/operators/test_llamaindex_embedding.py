@@ -379,7 +379,12 @@ class TestEmbeddingOperatorDurable:
     def test_retry_embeds_only_the_batches_an_earlier_attempt_did_not_finish(self, storage):
         with pytest.raises(ConnectionError):
             self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
-        assert len(storage.entries) == 2
+        assert sorted(storage.entries) == [
+            "__commonai_durable__embed_batch_0",
+            "__commonai_durable__embed_batch_1",
+            "__commonai_durable__embed_batch_count",
+        ]
+        assert storage.entries["__commonai_durable__embed_batch_count"] == {"count": 3}
 
         retry_embedding = _embedding_by_text()
         result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
@@ -393,7 +398,10 @@ class TestEmbeddingOperatorDurable:
         storage.refuse.add("__commonai_durable__embed_batch_1")
         with pytest.raises(ConnectionError):
             self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
-        assert list(storage.entries) == ["__commonai_durable__embed_batch_0"]
+        assert sorted(storage.entries) == [
+            "__commonai_durable__embed_batch_0",
+            "__commonai_durable__embed_batch_count",
+        ]
 
         caplog.clear()
         retry_embedding = _embedding_by_text()
@@ -408,6 +416,50 @@ class TestEmbeddingOperatorDurable:
             "Split 1 documents into 5 chunks",
             "Durable: reused 1 of 3 batches from an earlier attempt",
         ]
+        assert storage.entries == {}
+
+    @pytest.mark.parametrize(
+        ("chunks", "batch_size"),
+        [
+            pytest.param(2, 2, id="fewer-chunks"),
+            pytest.param(5, 5, id="larger-batch-size"),
+        ],
+    )
+    def test_success_deletes_every_batch_an_earlier_attempt_kept(self, storage, _li, chunks, batch_size):
+        # The first attempt keeps batches 0 and 1 of 3, then fails.
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        _li["SentenceSplitter"].return_value.get_nodes_from_documents.return_value = [
+            _node(text=f"chunk {i}") for i in range(chunks)
+        ]
+
+        # The retry has a single batch, so it never uses position 1 itself.
+        LlamaIndexEmbeddingOperator(
+            task_id="test",
+            documents=[{"text": "doc"}],
+            embed_model=_embedding_by_text(),
+            durable=True,
+            durable_batch_size=batch_size,
+        ).execute(context=_CONTEXT)
+
+        assert storage.entries == {}
+
+    def test_success_deletes_batches_past_a_gap(self, storage):
+        # What an earlier attempt can leave: a refused save at position 1, a batch kept at 2.
+        storage.entries = {
+            "__commonai_durable__embed_batch_count": {"count": 3},
+            "__commonai_durable__embed_batch_0": {"fingerprint": "stale", "dim": 0, "data": ""},
+            "__commonai_durable__embed_batch_2": {"fingerprint": "stale", "dim": 0, "data": ""},
+        }
+
+        LlamaIndexEmbeddingOperator(
+            task_id="test",
+            documents=[{"text": "doc"}],
+            embed_model=_embedding_by_text(),
+            durable=True,
+            durable_batch_size=5,
+        ).execute(context=_CONTEXT)
+
         assert storage.entries == {}
 
     def test_retry_embeds_again_a_batch_whose_text_changed(self, storage, _li):
