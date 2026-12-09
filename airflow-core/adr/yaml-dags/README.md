@@ -1,0 +1,31 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+# Architectural Decision Records — YAML Dags
+
+These ADRs record decisions about the YAML Dag format: its syntax, how the importer builds a Dag
+from a document, and how a document references code. The format's user documentation is
+[Writing Dags in YAML](../../docs/authoring-and-scheduling/yaml-dags.rst). Decisions that apply to
+every Language SDK, including how YAML `run:` tasks reach a task handler, are in
+[`lang-sdk/`](../lang-sdk).
+
+- [ADR-0001](0001-task-mapping-authoring-interface.md): task mapping — the YAML authoring interface for `$expand`, `$zip`, and `$concat`.
+- [ADR-0002](0002-python-values-and-callables.md): Python values and callables — the `$import` marker for callbacks and operator arguments.
+- [ADR-0003](0003-references-in-other-languages.md) (draft): references in other languages — the direction ADR-0002 leaves room for.
+- [ADR-0004](0004-templated-objects.md): templated objects — how a `$t` renders in a notifier constructed with `$import`.

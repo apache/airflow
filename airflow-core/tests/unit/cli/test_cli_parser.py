@@ -444,6 +444,27 @@ class TestCli:
         args = parser.parse_args([])
         assert args.test == 0
 
+    @pytest.mark.parametrize(
+        ("argv", "expected"),
+        [
+            # None, not a bool: the parser must not bake ``[scheduler] only_idle`` in at import time.
+            ([], None),
+            (["--only-idle"], True),
+            (["--no-only-idle"], False),
+        ],
+    )
+    def test_only_idle_flag_is_tri_state(self, argv, expected):
+        args = cli_parser.get_parser().parse_args(["scheduler", *argv])
+        assert args.only_idle is expected
+
+    def test_only_idle_help_survives_rich_markup_rendering(self):
+        """The help formatter renders Rich markup, which silently swallows ``[section]`` text."""
+        stdout = StringIO()
+        with contextlib.redirect_stdout(stdout), pytest.raises(SystemExit):
+            cli_parser.get_parser().parse_args(["scheduler", "--help"])
+
+        assert "scheduler.only_idle" in stdout.getvalue()
+
     def test_commands_and_command_group_sections(self):
         parser = cli_parser.get_parser()
 
@@ -537,6 +558,32 @@ class TestCli:
             cli_config.positive_int(allow_zero=False)("0")
         with pytest.raises(argparse.ArgumentTypeError):
             cli_config.positive_int(allow_zero=True)("-1")
+
+    def test_writable_text_file_dash_returns_stdout(self):
+        assert cli_config.writable_text_file("-") is sys.stdout
+
+    def test_writable_text_file_opens_path_as_utf8(self, tmp_path):
+        path = tmp_path / "out.json"
+        with cli_config.writable_text_file(str(path)) as file:
+            assert file.encoding == "UTF-8"
+            file.write("héllo")
+        assert path.read_text(encoding="utf-8") == "héllo"
+
+    @pytest.mark.parametrize("name", ["missing/out.json", ""], ids=["missing-parent", "directory"])
+    def test_writable_text_file_rejects_unopenable_path(self, tmp_path, name):
+        with pytest.raises(argparse.ArgumentTypeError, match="can't open"):
+            cli_config.writable_text_file(str(tmp_path / name))
+
+    @pytest.mark.parametrize(
+        "arg",
+        [
+            pytest.param(cli_config.ARG_VAR_EXPORT, id="variables-export"),
+            pytest.param(cli_config.ARG_CONN_EXPORT, id="connections-export"),
+        ],
+    )
+    def test_export_file_args_avoid_deprecated_file_type(self, arg):
+        # argparse.FileType warns when constructed on Python 3.14+, so every CLI command printed it.
+        assert arg.kwargs["type"] is cli_config.writable_text_file
 
     def test_variables_import_help_message_consistency(self):
         """

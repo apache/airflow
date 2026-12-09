@@ -19,9 +19,6 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-pytest.importorskip("llama_index.core")
-
 from llama_index.core import MockEmbedding
 from llama_index.core.schema import MetadataMode
 
@@ -30,12 +27,7 @@ from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaInde
 
 @pytest.fixture
 def _li(monkeypatch):
-    """Patch the two LlamaIndex constructors the operator uses inside execute().
-
-    ``llama_index`` (core + openai embeddings) is a real test dependency
-    declared in ``providers/common/ai/pyproject.toml``'s dev group, so
-    ``@patch("llama_index.core.X")`` resolves against the real module.
-    """
+    """Patch the two LlamaIndex constructors the operator uses inside execute()."""
     VectorStoreIndex = MagicMock(name="VectorStoreIndex")
     SentenceSplitter = MagicMock(name="SentenceSplitter")
     monkeypatch.setattr("llama_index.core.VectorStoreIndex", VectorStoreIndex)

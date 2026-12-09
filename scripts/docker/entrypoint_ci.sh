@@ -466,6 +466,8 @@ function check_force_lowest_dependencies() {
         local provider_id
         # shellcheck disable=SC2001
         provider_id=$(echo "${TEST_TYPE}" | sed 's/Providers\[\(.*\)\]/\1/')
+        # A split provider's test type names one part of its tests: Providers[<id>:<part>]
+        provider_id=${provider_id%%:*}
         echo
         echo "${COLOR_BLUE}Forcing dependencies to lowest versions for provider: ${provider_id}${COLOR_RESET}"
         echo
@@ -549,7 +551,9 @@ function start_api_server_with_examples(){
     export AIRFLOW__API__EXPOSE_CONFIG=True
     airflow dags reserialize
     echo "Example dags parsing finished"
-    if airflow config get-value core auth_manager | grep -q "FabAuthManager"; then
+    # Not grep -q: at DEBUG level the command still logs to stdout after the match, and with pipefail
+    # its broken pipe would fail the check.
+    if airflow config get-value core auth_manager | grep "FabAuthManager" >/dev/null; then
         echo "Create admin user"
         airflow users create -u admin -p admin -f Thor -l Administrator -r Admin -e admin@email.domain || true
         echo "Admin user created"

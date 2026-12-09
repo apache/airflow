@@ -55,9 +55,9 @@ Parameters
   connection runs its ``Extra.command`` on the worker, so whoever picks the
   connection picks the command. A ``token_provider`` or ``env_provider`` is
   shared by every connection the template renders to.
-- ``tool_prefix``: Optional prefix prepended to tool names to avoid
+- ``tool_prefix``: Optional prefix joined to each tool name with an underscore to avoid
   collisions when using multiple MCP servers (e.g. ``"weather"`` produces
-  ``"weather_get_forecast"``).
+  ``"weather_get_forecast"``). Default ``""`` (no prefix).
 - ``token_provider``: Optional zero-argument callable returning a bearer token.
   When set, it overrides the connection's static ``password`` for the
   ``Authorization`` header. Called once, the first time this toolset
@@ -84,11 +84,13 @@ cannot be stored as a static connection ``password``. The same applies to OAuth 
 refresh tokens, Workload Identity Federation, and GitHub App installation tokens.
 
 For these, pass a ``token_provider`` callable to ``MCPHook`` or ``MCPToolset``
-instead of a static token. It is called once, the first time a given hook or
-toolset instance establishes a connection (the result is then cached for that
-instance's lifetime), and its return value is used as the bearer token, so a
-fresh token is minted (and registered with secret masking so it does not leak
-into task logs) without ever being written to the connection:
+instead of a static token. A toolset, or a hook's ``get_conn()``, calls it once,
+the first time it builds its toolset (the result is then cached for that
+instance's lifetime). A hook's ``get_client()`` and ``call_tool()`` build a new
+client each time, so they call it again on every call. Its return value is used
+as the bearer token, so a fresh token is minted (and registered with secret
+masking so it does not leak into task logs) without ever being written to the
+connection:
 
 .. code-block:: python
 
@@ -131,9 +133,10 @@ HTTP/SSE:
   STS-assumed role -- so there is no fixed value to store anywhere, on the MCP
   connection or any other.
 
-``env_provider`` is called once, the first time a given hook or toolset instance
-establishes a connection (the result is then cached for that instance's
-lifetime). Its return value is merged over ``Extra.env`` (``env_provider`` keys
+``env_provider`` is called once, the first time a given toolset instance or a
+hook's ``get_conn()`` builds its toolset (the result is then cached for that
+instance's lifetime), and again on every ``get_client()`` or ``call_tool()`` call
+on a hook. Its return value is merged over ``Extra.env`` (``env_provider`` keys
 win on conflicts), and -- as a secondary benefit -- every value it returns is
 explicitly registered with secret masking regardless of key name, unlike
 ``Extra.env``, which is only masked in the Connections UI/API and task logs if

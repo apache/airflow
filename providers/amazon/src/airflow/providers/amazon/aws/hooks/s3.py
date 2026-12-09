@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from airflow.providers.common.compat.connection import get_async_connection
+from airflow.providers.common.compat.connection import get_async_connection, get_async_extra_dejson
 
 if TYPE_CHECKING:
     from aiobotocore.client import AioBaseClient
@@ -92,8 +92,11 @@ def provide_bucket_name(func: Callable) -> Callable:
             self = args[0]
             if self.aws_conn_id:
                 connection = await get_async_connection(self.aws_conn_id)
-                if connection.schema:
-                    bound_args.arguments["bucket_name"] = connection.schema
+                extra = await get_async_extra_dejson(connection)
+                service_config = extra.get("service_config", {}).get("s3", {})
+                bucket_name = service_config.get("bucket_name") or connection.schema
+                if bucket_name:
+                    bound_args.arguments["bucket_name"] = bucket_name
         return bound_args
 
     if inspect.iscoroutinefunction(func):
@@ -101,7 +104,6 @@ def provide_bucket_name(func: Callable) -> Callable:
         @wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
             bound_args = await maybe_add_bucket_name(*args, **kwargs)
-            print(f"invoking async function {func=}")
             return await func(*bound_args.args, **bound_args.kwargs)
 
     elif inspect.isasyncgenfunction(func):
@@ -1877,11 +1879,13 @@ class S3Hook(AwsBaseHook):
             obj_path = Path(obj.key)
             local_target_path = local_dir.joinpath(obj_path.relative_to(s3_prefix))
             try:
-                local_target_path.resolve().relative_to(local_dir_resolved)
+                resolved_relative_path = local_target_path.resolve().relative_to(local_dir_resolved)
             except ValueError:
                 raise S3HookPathTraversalError(
                     f"S3 object key {obj.key!r} resolves outside local directory {local_dir}"
                 ) from None
+            if resolved_relative_path == Path(".") or obj.key.endswith(("/.", "/..")):
+                continue
             if not local_target_path.parent.exists():
                 local_target_path.parent.mkdir(parents=True, exist_ok=True)
                 self.log.debug("Created local directory: %s", local_target_path.parent)

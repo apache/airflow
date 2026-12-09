@@ -156,6 +156,7 @@ describe("serializeDag", () => {
       language: "typescript",
       template_fields: [],
       is_stub: true,
+      _needs_expansion: false,
     });
   });
 
@@ -180,6 +181,14 @@ describe("serializeDag", () => {
       const tasks = taskMap(serializeDag(dag, "", ".") as Json);
       expect(tasks.get("light")?.["queue"]).toBe("typescript");
       expect(tasks.get("heavy")?.["queue"]).toBe("typescript_large");
+    });
+
+    it("inherits the Dag's queue when a task passes an undefined queue", () => {
+      const dag = new Dag("d", { queue: "typescript" });
+      place(dag, "one", [], { queue: undefined });
+
+      const tasks = taskMap(serializeDag(dag, "", ".") as Json);
+      expect(tasks.get("one")?.["queue"]).toBe("typescript");
     });
 
     it("writes no queue when neither the Dag nor the task names one", () => {
@@ -256,7 +265,7 @@ describe("serializeDag", () => {
       transform({ options: { items: [value] } } as never);
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
-        `Input "options" of task "transform" of Dag "d" holds ${description}, which JSON cannot carry`,
+        `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
       );
     });
 

@@ -21,19 +21,19 @@
 //
 // The two Dags in `dags/` are declared in Python with `@task.stub` tasks routed to the Node
 // coordinator, so this side only supplies their task bodies. The third, in `native.ts`, is
-// declared in TypeScript outright — graph, schedule and all.
+// declared in TypeScript outright — graph, schedule and all. `dynamic.ts` adds a native Dag for
+// each entry of a YAML file next to the bundle.
 
-import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "apache-airflow-ts-sdk";
+import { Bundle, getClient, getContext, NEVER_EXPIRE, TaskHandler } from "@apache-airflow/ts-sdk";
 
+import { loadDynamicDags } from "./dynamic.js";
+import { dag as loopDag } from "./loop.js";
 import { dag as nativeDag } from "./native.js";
 import { buildSummaryMessage, report, summarize } from "./taskflow.js";
 
 export async function buildMessage() {
   const client = getClient();
-  const upstream = await client.getXCom<string>({
-    key: "return_value",
-    taskId: "python_start",
-  });
+  const upstream = await client.getXCom<string>({ taskId: "python_start" });
   const greeting = await client.getVariable("typescript_example_greeting");
   const message = `${greeting ?? "hello from TypeScript"}; upstream=${upstream ?? "missing"}`;
 
@@ -66,7 +66,7 @@ export async function writeAndReadTaskState() {
   const store = getClient().taskStateStore;
   const { runId, tryNumber } = getContext();
 
-  await store.set(JOB_ID_KEY, runId, { retentionMs: NEVER_EXPIRE });
+  await store.set(JOB_ID_KEY, runId, { retention: NEVER_EXPIRE });
   await store.set(STATE_SCRATCH_KEY, { attempt: tryNumber });
 
   const jobId = await store.get<string>(JOB_ID_KEY);
@@ -108,10 +108,14 @@ export async function readConnection() {
 // is bound to and never by the task_id alone.
 //
 // One bundle serves both authoring modes: handlers for the Dags a Python file declares, and the
-// natively declared Dag from `native.ts`, whose graph this side owns outright.
+// natively declared Dags from `native.ts` and `loop.ts`, whose graphs this side owns outright. It
+// also serves the native Dags `dynamic.ts` generates from a YAML file next to the bundle, when there
+// is one.
 const bundle = new Bundle();
 bundle.register(
   nativeDag,
+  loopDag,
+  ...loadDynamicDags(),
   new TaskHandler("typescript_example", "build_message", buildMessage),
   new TaskHandler("typescript_example", "read_connection", readConnection),
   new TaskHandler("typescript_example", "write_and_delete_variable", writeAndDeleteVariable),

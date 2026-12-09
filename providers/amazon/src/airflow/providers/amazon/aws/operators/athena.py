@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 
 class AthenaOperator(AwsBaseOperator[AthenaHook]):
     """
-    An operator that submits a Trino/Presto query to Amazon Athena.
+    An operator that submits a query to Amazon Athena.
 
     .. note:: if the task is killed while it runs, it'll cancel the athena query that was launched,
         EXCEPT if running in deferrable mode.
@@ -46,18 +46,29 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
         For more information on how to use this operator, take a look at the guide:
         :ref:`howto/operator:AthenaOperator`
 
-    :param query: Trino/Presto query to be run on Amazon Athena. (templated)
+    :param query: Query to be run on Amazon Athena. (templated)
     :param database: Default database for query execution. (templated)
         This argument is optional when the query does not require a default database,
         such as when all referenced table names are fully qualified.
         If omitted or set to ``None``, any ``Database`` value set in
         the ``query_execution_context`` will be used instead.
     :param catalog: Catalog to select. (templated)
+    :param engine_version: Athena engine version to run this query on, instead of the engine
+        version of the workgroup, for example ``DuckDB``. ``AUTO`` is not supported, and a
+        workgroup that enforces its configuration rejects any engine version other than its own.
+        Pass ``None`` to use the workgroup's engine version. A blank value is invalid.
+        To render a template result of ``None`` as Python ``None``, set
+        ``render_template_as_native_obj=True`` on the Dag. Default string rendering produces
+        the string ``"None"``, which Athena rejects as an engine version.
+        Requires a loaded Athena model that supports ``EngineVersion`` in ``StartQueryExecution``.
+        (templated)
     :param output_location: s3 path to write the query results into. (templated)
-        To run the query, you must specify the query results location using one of the ways:
-        either for individual queries using either this setting (client-side),
-        or in the workgroup, using WorkGroupConfiguration.
-        If none of them is set, Athena issues an error that no output location is provided
+        The query results location comes from one of three places: this setting
+        (client-side), the workgroup, using WorkGroupConfiguration, or Athena itself
+        for a workgroup with managed query results. Leave this setting unset for such
+        a workgroup, since Athena rejects a query that also sets an output location.
+        If none of the three applies, Athena issues an error that no output location
+        is provided.
     :param client_request_token: Unique token created by user to avoid multiple executions of same query
     :param workgroup: Athena workgroup in which query will be run. (templated)
     :param query_execution_context: Context in which query need to be run
@@ -82,7 +93,7 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
     aws_hook_class = AthenaHook
     ui_color = "#44b5e2"
     template_fields: Sequence[str] = aws_template_fields(
-        "query", "database", "output_location", "workgroup", "catalog"
+        "query", "database", "output_location", "workgroup", "catalog", "engine_version"
     )
     template_ext: Sequence[str] = (".sql",)
     template_fields_renderers = {"query": "sql"}
@@ -103,6 +114,7 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
         log_query: bool = True,
         deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         catalog: str = "AwsDataCatalog",
+        engine_version: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -119,24 +131,31 @@ class AthenaOperator(AwsBaseOperator[AthenaHook]):
         self.log_query: bool = log_query
         self.deferrable = deferrable
         self.catalog: str = catalog
+        self.engine_version = engine_version
 
     @property
     def _hook_parameters(self) -> dict[str, Any]:
         return {**super()._hook_parameters, "log_query": self.log_query}
 
     def execute(self, context: Context) -> str | None:
-        """Run Trino/Presto Query on Amazon Athena."""
+        """Run a query on Amazon Athena."""
         if self.database:
             self.query_execution_context["Database"] = self.database
         self.query_execution_context["Catalog"] = self.catalog
         if self.output_location:
             self.result_configuration["OutputLocation"] = self.output_location
+        # Pass engine_version only when it is set, so that hooks overriding run_query with the
+        # signature from before engine_version existed keep working.
+        engine_version_kwargs = (
+            {"engine_version": self.engine_version} if self.engine_version is not None else {}
+        )
         self.query_execution_id = self.hook.run_query(
             self.query,
             self.query_execution_context,
             self.result_configuration,
             self.client_request_token,
             self.workgroup,
+            **engine_version_kwargs,
         )
         AthenaQueryResultsLink.persist(
             context=context,

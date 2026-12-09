@@ -19,12 +19,19 @@
 
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
+import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
 import type {
   ArgNameMap,
   ConnectionResult,
+  DagRun,
+  DagRunType,
   DagSpec,
   GetXComOpts,
   JsonValue,
+  LoopContext,
+  LoopDecision,
+  LoopOptions,
+  LoopRef,
   Node,
   SetXComOpts,
   TaskClient,
@@ -41,6 +48,7 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
 import {
@@ -49,10 +57,12 @@ import {
   Dag,
   getClient,
   getContext,
+  getLoop,
   Label,
   NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
   TaskHandler,
+  TaskTimeoutError,
   VariableNotFoundError,
   withArgNames,
 } from "../src/index.js";
@@ -107,7 +117,7 @@ describe("public API", () => {
     Object.defineProperty(foreign, Symbol.for("airflow.ts-sdk.Bundle"), { value: true });
     const detached = Bundle.prototype.serve;
     await expect(detached.call(foreign as unknown as Bundle)).rejects.toThrow(
-      /different copy of apache-airflow-ts-sdk/,
+      /different copy of @apache-airflow\/ts-sdk/,
     );
   });
 
@@ -270,13 +280,55 @@ describe("public API", () => {
       expectTypeOf<TaskFunction<{ regionCode: string }, number>>().toEqualTypeOf<
         (args: { regionCode: string }) => number | Promise<number>
       >();
-      expectTypeOf<typeof getContext>().toEqualTypeOf<() => TaskContext>();
+      expectTypeOf<typeof getContext>().toEqualTypeOf<
+        <TConf = Readonly<Record<string, JsonValue>>>() => TaskContext<TConf>
+      >();
       expectTypeOf<typeof getClient>().toEqualTypeOf<() => TaskClient>();
       for (const name of ["TaskHandlerArgs", "runInTaskScope", "TaskScope"]) {
         expect(name in sdk).toBe(false);
       }
       expectTypeOf<typeof sdk>().not.toHaveProperty("runInTaskScope");
     });
+  });
+
+  it("exports the task loop surface of ADR-0003", async () => {
+    await expect(getLoop()).rejects.toThrow(/^getLoop\(\) is only available inside a task handler/);
+    expectTypeOf<typeof getLoop>().toEqualTypeOf<() => Promise<LoopContext>>();
+    expectTypeOf<LoopDecision>().toEqualTypeOf<{
+      readonly stop: boolean;
+      readonly reason?: string;
+    }>();
+    expectTypeOf<LoopOptions>().toMatchTypeOf<TaskSpec>();
+    expectTypeOf<LoopOptions["maxIterations"]>().toEqualTypeOf<number>();
+    expectTypeOf<LoopRef>().toMatchTypeOf<Node>();
+    expectTypeOf<Extract<keyof LoopContext, string>>().toEqualTypeOf<
+      "index" | "maxIterations" | "getPrevious"
+    >();
+    expectTypeOf<Extract<keyof XComSequence<number>, string>>().toEqualTypeOf<
+      "length" | "at" | "slice"
+    >();
+
+    type Metrics = { error: number };
+    const dag = new Dag("public_api_loop");
+    const refine = dag.taskGroup("refine");
+    const evaluated = refine.task("evaluate", async (): Promise<Metrics> => ({ error: 0 }))();
+    const loop = refine.loop(
+      async ({ result }: { result: Metrics }) => ({ stop: result.error < 1 }),
+      { result: evaluated },
+      { maxIterations: 3 },
+    );
+    // Inside the loop the reference reads one iteration's value; outside, the loop's all() reads
+    // every one.
+    expectTypeOf(evaluated).toEqualTypeOf<TaskRef<Metrics>>();
+    expectTypeOf(loop.all(evaluated)).toEqualTypeOf<TaskRef<XComSequence<Metrics>>>();
+    dag.task(
+      "report",
+      async (_: { history: XComSequence<Metrics> }) => undefined,
+    )({
+      history: loop.all(evaluated),
+    });
+    expect(loop).toMatchObject({ dagId: "public_api_loop", groupId: "refine" });
+    expectTypeOf<LoopRef["before"]>().toEqualTypeOf<(...downstream: readonly Node[]) => LoopRef>();
   });
 
   it("exports public error classes", () => {
@@ -289,6 +341,11 @@ describe("public API", () => {
     expect(connErr).toBeInstanceOf(Error);
     expect(connErr.name).toBe("ConnectionNotFoundError");
     expect(connErr.connId).toBe("missing_conn");
+
+    const timeoutErr = new TaskTimeoutError(30);
+    expect(timeoutErr).toBeInstanceOf(Error);
+    expect(timeoutErr.name).toBe("TaskTimeoutError");
+    expect(timeoutErr.timeoutSeconds).toBe(30);
   });
 
   it("reaches the runtime only through bundle.serve(), which takes nothing", () => {
@@ -331,7 +388,7 @@ describe("public API", () => {
     // A group is a scope and an edge endpoint, and nests the same way at
     // every depth.
     expectTypeOf<Extract<keyof TaskGroupRef, string>>().toEqualTypeOf<
-      "dagId" | "groupId" | "task" | "taskGroup" | "before" | "after"
+      "dagId" | "groupId" | "task" | "taskGroup" | "if" | "switch" | "loop" | "before" | "after"
     >();
     expectTypeOf<TaskGroupRef["groupId"]>().toEqualTypeOf<string>();
     expectTypeOf<TaskGroupRef["taskGroup"]>().toEqualTypeOf<
@@ -348,6 +405,9 @@ describe("public API", () => {
     // Both satisfy Node, which is what lets an edge join either kind.
     expectTypeOf<TaskRef>().toExtend<Node>();
     expectTypeOf<TaskGroupRef>().toExtend<Node>();
+    // A helper can declare a task in either scope: both task() methods return the same factory.
+    const declareIn = (scope: Dag | TaskGroupRef) => scope.task("t", async () => 1)();
+    expectTypeOf(declareIn).returns.toEqualTypeOf<TaskRef<number>>();
     // Wiring moved to the factory call, and the spec is the trailing argument
     // itself.
     expectTypeOf<TaskOptions>().toEqualTypeOf<TaskSpec>();
@@ -407,22 +467,42 @@ describe("public API", () => {
       readonly runId: string;
       readonly tryNumber: number;
       readonly mapIndex: number;
+      readonly dagRun: DagRun;
       readonly signal: AbortSignal;
     }>();
+    expectTypeOf<DagRun>().toEqualTypeOf<{
+      readonly dagId: string;
+      readonly runId: string;
+      readonly logicalDate: Date | null;
+      readonly dataIntervalStart: Date | null;
+      readonly dataIntervalEnd: Date | null;
+      readonly runAfter: Date;
+      readonly runType: DagRunType;
+      readonly conf: Readonly<Record<string, JsonValue>>;
+    }>();
+    expectTypeOf<DagRunType>().toEqualTypeOf<
+      | "backfill"
+      | "scheduled"
+      | "manual"
+      | "operator_triggered"
+      | "asset_triggered"
+      | "asset_materialization"
+    >();
+    expectTypeOf<DagRunType>().toEqualTypeOf<SupervisorDagRunType>();
     expectTypeOf<GetXComOpts>().toEqualTypeOf<{
-      key: string;
-      dagId?: string;
-      runId?: string;
-      taskId?: string;
+      key?: string;
+      dagId?: string | null;
+      runId?: string | null;
+      taskId: string;
       mapIndex?: number | null;
       includePriorDates?: boolean;
     }>();
     expectTypeOf<SetXComOpts>().toEqualTypeOf<{
-      key: string;
+      key?: string;
       value: SetXComOpts["value"];
-      dagId?: string;
-      runId?: string;
-      taskId?: string;
+      dagId?: string | null;
+      runId?: string | null;
+      taskId?: string | null;
       mapIndex?: number | null;
     }>();
     expectTypeOf<ConnectionResult>().toEqualTypeOf<{
@@ -449,7 +529,7 @@ describe("public API", () => {
     >();
     expectTypeOf<TaskClient["deleteVariable"]>().toEqualTypeOf<(key: string) => Promise<void>>();
     expectTypeOf<TaskStateStoreSetOpts>().toEqualTypeOf<{
-      retentionMs?: number | typeof NEVER_EXPIRE;
+      retention?: number | typeof NEVER_EXPIRE;
     }>();
     expectTypeOf<TaskClient["taskStateStore"]>().toEqualTypeOf<TaskStateStore>();
     expectTypeOf<TaskStateStore["get"]>().toEqualTypeOf<

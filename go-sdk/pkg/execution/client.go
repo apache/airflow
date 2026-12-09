@@ -31,6 +31,7 @@ import (
 
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/apache/airflow/go-sdk/internal/jsonvalue"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -88,7 +89,7 @@ func NewCoordinatorClient(comm *CoordinatorComm, tiID string) *CoordinatorClient
 // supervisor always passes the setting, so an absent or malformed value is a
 // misconfiguration and fails the write rather than silently retaining the key
 // for a period nobody configured.
-func resolveDefaultExpiry(now time.Time) (any, error) {
+func resolveDefaultExpiry(now time.Time) (*genmodels.Time, error) {
 	raw, ok := os.LookupEnv(defaultRetentionDaysEnv)
 	if !ok {
 		return nil, fmt.Errorf(
@@ -117,7 +118,7 @@ func resolveDefaultExpiry(now time.Time) (any, error) {
 			"state_store",
 		)
 	}
-	return expiry, nil
+	return genmodels.TimePtr(expiry), nil
 }
 
 // parseRetentionDays accepts "7.0" because Python's getint does.
@@ -125,10 +126,11 @@ func parseRetentionDays(raw string) (int, error) {
 	days, err := strconv.Atoi(raw)
 	if err != nil {
 		f, floatErr := strconv.ParseFloat(raw, 64)
-		// A float outside int64 range (an infinity included) converts with an
+		// A float outside int range (an infinity included) converts with an
 		// implementation-defined result, so it is rejected rather than turned
-		// into whatever day count this platform happens to produce.
-		if floatErr != nil || f != math.Trunc(f) || f >= math.MaxInt64 || f <= math.MinInt64 {
+		// into whatever day count this platform happens to produce. int is
+		// 32 bits on 386 and arm, so the bound is not int64's.
+		if floatErr != nil || f != math.Trunc(f) || f >= math.MaxInt || f <= math.MinInt {
 			return 0, fmt.Errorf(
 				"failed to convert value to int. Please check %q key in %q section. Current value: %q",
 				"default_retention_days",
@@ -167,29 +169,11 @@ func (c *CoordinatorClient) GetVariable(ctx context.Context, key string) (string
 		return "", fmt.Errorf("decoding variable result: %w", err)
 	}
 
-	if result.Value == nil {
-		return "", fmt.Errorf("%w: %q", sdk.VariableNotFound, key)
-	}
-
 	// TODO: register secret-named variables with a SecretsMasker so the
 	// returned value is automatically redacted from subsequent task logs,
 	// matching Python's airflow.models.variable.Variable.get behaviour.
 
-	switch v := result.Value.(type) {
-	case string:
-		return v, nil
-	default:
-		// Airflow Variables are stored as strings, but the supervisor
-		// decodes msgpack into native Go types — a supervisor that
-		// returns a list/map/number means the caller stored JSON.
-		// Re-encode it so UnmarshalJSONVariable still works uniformly
-		// across HTTP and coordinator modes.
-		b, err := json.Marshal(v)
-		if err != nil {
-			return "", fmt.Errorf("marshaling variable value: %w", err)
-		}
-		return string(b), nil
-	}
+	return result.Value, nil
 }
 
 // UnmarshalJSONVariable gets a variable and unmarshals its JSON value.
@@ -315,16 +299,22 @@ func (c *CoordinatorClient) PushXCom(
 	key string,
 	value any,
 ) error {
+	// Unlike a task state value, nil is allowed: it is pushed as JSON null.
+	encoded, _, err := encodeJSONValue(value)
+	if err != nil {
+		return fmt.Errorf("cannot push XCom %q: %w", key, err)
+	}
+
 	msg := genmodels.SetXCom{
 		Key:    key,
-		Value:  value,
+		Value:  encoded,
 		DagID:  ti.DagID,
 		TaskID: ti.TaskID,
 		RunID:  ti.RunID,
 	}
 	msg.MapIndex = omittedMapIndex(ti.MapIndex)
 
-	_, err := c.comm.Communicate(ctx, msg)
+	_, err = c.comm.Communicate(ctx, msg)
 	return err
 }
 
@@ -468,8 +458,14 @@ func (s taskStateStore) Set(
 
 	// The caller's value is checked first so a misconfigured deployment cannot
 	// mask a programming error in the task.
-	if err := validateJSONRepresentable(value); err != nil {
+	encoded, isNull, err := encodeJSONValue(value)
+	if err != nil {
 		return fmt.Errorf("cannot set task state key %q: %w", key, err)
+	}
+	// Checked after encoding: a typed nil such as a nil *string is not == nil,
+	// yet it still encodes to null, which the Execution API rejects.
+	if isNull {
+		return fmt.Errorf("cannot set task state key %q: value must not be nil", key)
 	}
 
 	expiry, err := resolveExpiry(options.Retention, time.Now())
@@ -480,7 +476,7 @@ func (s taskStateStore) Set(
 	_, err = s.client.comm.Communicate(ctx, genmodels.SetTaskStateStore{
 		TIID:      s.client.tiID,
 		Key:       key,
-		Value:     value,
+		Value:     encoded,
 		ExpiresAt: expiry,
 	})
 	return err
@@ -507,7 +503,7 @@ func (s taskStateStore) Clear(ctx context.Context) error {
 
 // resolveExpiry turns a retention into the wire expires_at. A nil retention -
 // no sdk.WithRetention - follows the deployment default.
-func resolveExpiry(retention *time.Duration, now time.Time) (any, error) {
+func resolveExpiry(retention *time.Duration, now time.Time) (*genmodels.Time, error) {
 	if retention == nil {
 		return resolveDefaultExpiry(now)
 	}
@@ -522,79 +518,44 @@ func resolveExpiry(retention *time.Duration, now time.Time) (any, error) {
 			r,
 		)
 	default:
-		return now.UTC().Add(r), nil
+		return genmodels.TimePtr(now.UTC().Add(r)), nil
 	}
 }
 
-// validateJSONRepresentable checks what the frame encoder actually emits, not
-// the Go value: a reflection walk has to mirror the encoder's field rules (tags,
-// "-", omitempty, embedding, marshalers) and misjudges values wherever it drifts.
-func validateJSONRepresentable(value any) error {
-	var buf bytes.Buffer
-	if err := newFrameEncoder(&buf).Encode(value); err != nil {
-		return fmt.Errorf("%T is not JSON representable: %w", value, err)
-	}
-	dec := msgpack.NewDecoder(&buf)
-	// The default map decoder fails opaquely on non-string keys.
-	dec.SetMapDecoder(func(d *msgpack.Decoder) (any, error) {
-		return d.DecodeUntypedMap()
-	})
-	decoded, err := dec.DecodeInterface()
+// encodeJSONValue returns the msgpack form of value as encoding/json writes it,
+// and whether that is null. The value must take encoding/json's shape, not only
+// its field names: argument binding and UnmarshalJSONValue decode it with
+// encoding/json, and a ",string" field or an UnmarshalJSON method rejects a
+// value that was written any other way. Only a Go float differs: it stays a
+// float, although encoding/json writes 5.0 as 5.
+func encodeJSONValue(value any) (encoded msgpack.RawMessage, isNull bool, err error) {
+	blob, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("%T is not JSON representable: %w", value, err)
+		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
-	// Checked after decoding: a typed nil such as a nil *string is not == nil,
-	// yet it still encodes to null, which the Execution API rejects.
-	if decoded == nil {
-		return errors.New("value must not be nil")
+	dec := json.NewDecoder(bytes.NewReader(blob))
+	dec.UseNumber()
+	var decoded any
+	if err := dec.Decode(&decoded); err != nil {
+		// The v1 encoding/json writes a value of any depth but reads back at most 10000
+		// levels, so a value nested deeper fails here instead of in json.Marshal.
+		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
 	}
-	return validateDecodedValue(decoded)
-}
-
-func validateDecodedValue(v any) error {
-	switch v := v.(type) {
-	case nil, string, bool,
-		int, int8, int16, int32, int64,
-		uint, uint8, uint16, uint32, uint64:
-		return nil
-	case float32:
-		return checkFinite(float64(v))
-	case float64:
-		return checkFinite(v)
-	case time.Time:
-		return fmt.Errorf(
-			"time.Time is not JSON representable; store value.Format(time.RFC3339) " +
-				"and parse it back with time.Parse",
+	if decoded, err = jsonvalue.ResolveNumbersOf(decoded, value, "value"); err != nil {
+		return nil, false, fmt.Errorf("%T is not JSON representable: %w", value, err)
+	}
+	var buf bytes.Buffer
+	enc := newFrameEncoder(&buf)
+	// Go iterates a map in random order. Sorting makes the same value encode
+	// to the same bytes, so a store that keeps the value as text stores it the
+	// same way on each write.
+	enc.SetSortMapKeys(true)
+	if err := enc.Encode(decoded); err != nil {
+		return nil, false, fmt.Errorf(
+			"internal error: packing the decoded JSON of %T as msgpack: %w",
+			value,
+			err,
 		)
-	case []byte:
-		return fmt.Errorf(
-			"[]byte is not JSON representable; encode it, for example with base64.StdEncoding.EncodeToString",
-		)
-	case []any:
-		for _, elem := range v {
-			if err := validateDecodedValue(elem); err != nil {
-				return err
-			}
-		}
-		return nil
-	case map[any]any:
-		for k, elem := range v {
-			if _, ok := k.(string); !ok {
-				return fmt.Errorf("map keys must be strings, got %T", k)
-			}
-			if err := validateDecodedValue(elem); err != nil {
-				return err
-			}
-		}
-		return nil
-	default:
-		return fmt.Errorf("%T is not JSON representable", v)
 	}
-}
-
-func checkFinite(f float64) error {
-	if math.IsNaN(f) || math.IsInf(f, 0) {
-		return fmt.Errorf("value must be a finite number; NaN and Inf are not JSON representable")
-	}
-	return nil
+	return buf.Bytes(), decoded == nil, nil
 }

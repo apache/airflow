@@ -165,6 +165,8 @@ code import Airflow components correctly in Airflow 3. The older paths are depre
      - ``airflow.sdk.TaskGroup``
    * - ``airflow.utils.context.Context``
      - ``airflow.sdk.Context``
+   * - ``airflow.utils.trigger_rule.TriggerRule``
+     - ``airflow.sdk.TriggerRule``
    * - ``airflow.datasets.Dataset``
      - ``airflow.sdk.Asset``
    * - ``airflow.datasets.DatasetAlias``
@@ -348,7 +350,7 @@ Please consider checking the following things after upgrading your Airflow insta
 .. _breaking-changes:
 
 Breaking Changes
-================
+----------------
 
 Some capabilities which were deprecated in Airflow 2.x are not available in Airflow 3.
 These include:
@@ -411,7 +413,7 @@ These include:
 .. _data-interval-manual-triggering:
 
 Manual Dag Runs and ``logical_date``
-====================================
+------------------------------------
 
 For scheduled runs, ``logical_date`` and ``data_interval`` are both derived from
 the Dag's timetable.
@@ -430,7 +432,7 @@ This matters most for Dags that:
   manual run date
 
 Migration guidance
-------------------
+^^^^^^^^^^^^^^^^^^
 
 If your Dag logic needs the user-specified date for a manual run, use
 ``logical_date`` explicitly.
