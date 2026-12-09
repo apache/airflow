@@ -81,7 +81,7 @@ def test_falls_back_to_a_query_when_dag_model_is_not_loaded(dag_maker, session):
     dag_model.is_paused = True
     session.flush()
 
-    ti = mock.MagicMock(dag_id="paused-dag", dag_model=None)
+    ti = mock.MagicMock(spec=TaskInstance, dag_id="paused-dag", dag_model=None)
 
     with assert_queries_count(1):
         assert DagUnpausedDep._is_dag_paused(ti, session)
