@@ -45,7 +45,7 @@ class DagUnpausedDep(BaseTIDep):
 
         from airflow.models.dag import DagModel
 
-        return session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == ti.dag_id))
+        return bool(session.scalar(select(DagModel.is_paused).where(DagModel.dag_id == ti.dag_id)))
 
     @provide_session
     def _get_dep_statuses(self, ti, dep_context, *, session):
