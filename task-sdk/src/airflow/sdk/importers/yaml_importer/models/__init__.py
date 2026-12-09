@@ -87,6 +87,14 @@ _MISPLACED_MARKER_ERRORS = {
     **{key: f"{key} is not supported in a 'run:' task" for key in TEMPLATE_KEYS},
 }
 
+# Every reserved marker key; each marker class adds its own when it is defined.
+_registered_marker_keys: set[str] = set(_MISPLACED_MARKER_ERRORS)
+
+
+def is_marker_key(key: object) -> bool:
+    return key in _registered_marker_keys
+
+
 # Keys deferred to a later edition...
 DAG_CALLBACK_KEYS = {"on_success_callback", "on_failure_callback"}
 TASK_CALLBACK_KEYS = {
@@ -146,6 +154,11 @@ class _MarkerRef(BaseModel):
 
     _source_key: str = PrivateAttr()
     """Which of ``_marker_keys`` the source document used, for the error message."""
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        _registered_marker_keys.update(cls._marker_keys)
 
     @model_validator(mode="wrap")
     @classmethod

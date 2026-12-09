@@ -50,13 +50,10 @@ from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS
 from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg
 from airflow.sdk.importers.yaml_importer.coercion import FieldCoercer, coerce_temporal
 from airflow.sdk.importers.yaml_importer.models import (
-    CONST_KEY,
-    FILE_KEYS,
-    TEMPLATE_KEYS,
-    XCOM_KEYS,
     ExpandPlaceholder,
     ExpandRef,
     TimetableSchedule,
+    is_marker_key,
 )
 
 if TYPE_CHECKING:
@@ -85,7 +82,6 @@ class YamlDagBuildError(ValueError):
 
 _BASE_TASK_ARGS = frozenset(BaseOperator.__init__._BaseOperatorMeta__param_names)  # type: ignore[attr-defined]
 _UNSUPPORTED_TASK_ARGS = frozenset({"task_id", "dag", "task_group", "default_args"})
-_MARKER_KEYS = frozenset({*XCOM_KEYS, *TEMPLATE_KEYS, *FILE_KEYS, CONST_KEY})
 
 log = structlog.get_logger(__name__)
 
@@ -485,7 +481,7 @@ def _check_task_level_args(task: Task) -> None:
 
 def _reject_reserved_extra_keys(extras: Any) -> None:
     """
-    Reject a marker key ($x/$t/$f/$const) nested in Dag- or task-level arguments.
+    Reject a marker key (``$x``, ``$expand``, ...) nested in Dag- or task-level arguments.
 
     These arguments pass straight to ``DAG`` or the operator, never through the
     value grammar, so a marker written there (e.g. ``params: {p: {$f: x}}``)
@@ -495,7 +491,7 @@ def _reject_reserved_extra_keys(extras: Any) -> None:
     """
     if isinstance(extras, dict):
         for key, val in extras.items():
-            if key in _MARKER_KEYS:
+            if is_marker_key(key):
                 raise YamlDagBuildError(f"marker key {key!r} may only be used in 'with:' or 'run:'")
             _reject_reserved_extra_keys(val)
     elif isinstance(extras, list):
