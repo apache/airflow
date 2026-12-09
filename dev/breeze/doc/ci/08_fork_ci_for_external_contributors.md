@@ -122,9 +122,10 @@ and exempted organisations are not gated and follow the usual project CI flow.
   maintainer to review the CI change and add `use project ci`
   ([Trusting a green fork run](#trusting-a-green-fork-run)).
 - **`use project ci`** moves a single pull request to project CI at any point; `use fork ci` moves
-  it back ([Override labels](#override-labels)). Adding the label does not start project CI: it
-  runs on the next push, or when a maintainer closes and reopens the pull request, and waits for a
-  maintainer's approval when the repository's approval setting covers the author.
+  it back ([Override labels](#override-labels)). When a user with write permission or higher adds the label, the reconciler
+  can request a rerun of the eligible original gated workflow. If no eligible run
+  is available, project CI starts on the next push or when a maintainer closes
+  and reopens the pull request. Repository workflow approval requirements still apply.
 
 
 ## Configuration
@@ -657,9 +658,9 @@ since the draft-state job runs after the close and GitHub refuses to draft a clo
 | **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
 | **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a failure that does not come from the change; for a startup failure the text says no job ran and points to the fork's Actions settings |
 | **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
-| **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
+| **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`; the reconciler requests an eligible rerun when authorized, otherwise a new push or close and reopen is needed; on the author's draft: the author marks it ready for review first |
 | **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
-| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: the label alone starts nothing, so a maintainer closes and reopens unless a push has started project CI; `fork ci required` is removed |
+| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: the reconciler requests an eligible gated rerun when authorized; otherwise a new push or maintainer close and reopen is required; `fork ci required` is removed |
 | **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use and starts on the next push, or when a maintainer closes and reopens; `fork ci required` is removed |
 | **gate_modified**: the pull request changes the fork CI gate (see "Gate protection") | `error` (red), link to the pull request's changed files | post a **new** comment, "Author's turn: remove the change to the fork CI gate, then reopen", explaining why, then close; checked after gate tampering, before the fork state |
 | **gate_bypassed**: a recorded project CI run of the pull request's branch bypassed the gate (see "Gate tampering") | `error` (red), link to the project CI run that should not have happened | post a **new** comment, "Maintainers' turn: check the project CI run that should not have run", explaining why, then close; takes precedence over every row above |

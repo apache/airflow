@@ -1114,12 +1114,11 @@ fragment PassTwoFields on PullRequest {
       labels(first: 50) { nodes { name } }
       timelineItems(
         last: 100,
-        itemTypes: [CONVERT_TO_DRAFT_EVENT, LABELED_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
+        itemTypes: [CONVERT_TO_DRAFT_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
       ) {
         nodes {
           __typename
           ... on ConvertToDraftEvent { createdAt actor { login } }
-          ... on LabeledEvent { createdAt label { name } actor { login } }
           ... on UnlabeledEvent { createdAt label { name } }
           ... on ReopenedEvent { createdAt actor { login } }
           ... on BaseRefChangedEvent { createdAt previousRefName currentRefName }
@@ -1342,6 +1341,9 @@ query($q: String!, $cursor: String) {
         checkSuites(first: 30, filterBy: {appId: %(app_id)d}) { nodes {
           createdAt conclusion
           workflowRun { url event workflow { resourcePath } }
+          checkRuns(first: 100) {
+            nodes { name conclusion status }
+          }
         } }
       } } }
     } }
@@ -1375,7 +1377,30 @@ def find_project_ci_run_url(node: dict[str, Any]) -> str | None:
     latest = max(runs, key=lambda suite: suite["createdAt"])
     if latest.get("conclusion") == "ACTION_REQUIRED":
         return None
-    return latest["workflowRun"]["url"]
+
+    workflow = latest["workflowRun"]
+    workflow_file = _workflow_file((workflow.get("workflow") or {}).get("resourcePath"))
+
+    if workflow_file == CI_WORKFLOW_FILE:
+        checks = (latest.get("checkRuns") or {}).get("nodes")
+
+        if checks is None:
+            return None
+
+        project_jobs = [
+            check
+            for check in checks
+            if check.get("name") not in GATED_RUN_JOB_NAMES
+            and check.get("name") != GATE_JOB_NAME
+            and check.get("conclusion") not in ("SKIPPED", "ACTION_REQUIRED")
+            and check.get("status") in ("IN_PROGRESS", "COMPLETED")
+            and check.get("conclusion") not in ("CANCELLED", "STALE")
+        ]
+
+        if not project_jobs:
+            return None
+
+    return workflow["url"]
 
 
 def is_head_listed(node: dict[str, Any]) -> bool:
@@ -1402,7 +1427,18 @@ def read_project_ci_run_url(client: GitHubClient, repo: str, head_sha: str) -> s
     ]
     if not runs or runs[0].get("conclusion") == "action_required":
         return None
-    return runs[0]["html_url"]
+
+    latest = runs[0]
+    if _workflow_file(latest.get("path")) == CI_WORKFLOW_FILE:
+        jobs = client.get_run_jobs(repo, latest["id"])
+        expected_names = GATED_RUN_JOB_NAMES | {GATE_JOB_NAME}
+        if not any(
+            job["name"] not in expected_names and has_job_started(job) and job.get("conclusion") != "skipped"
+            for job in jobs
+        ):
+            return None
+
+    return latest["html_url"]
 
 
 def report_project_ci_runs_started(
@@ -1611,7 +1647,12 @@ def is_project_ci_rerun_authorized(
     if expected_actor is not None and actor.casefold() != expected_actor.casefold():
         return False
 
-    permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
+    try:
+        permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
+    except GitHubError as error:
+        if not error.is_transient:
+            return False
+        raise
     return permission.get("permission") in ("write", "maintain", "admin")
 
 
@@ -3438,21 +3479,12 @@ def run_reconcile(
                 plan.ci_passed = None
             # A newly authorized PR gets project CI from the original gated run. The lookup
             # checks the latest run's attempt, so the next reconciliation does not request it again.
-            release_run = (
-                bypass_finder.find_latest_gated_run(pr, defer_active=True)
-                if plan.state == ForkState.RELEASED
+            release_run = None
+            if (
+                plan.state == ForkState.RELEASED
                 and LABEL_USE_PROJECT_CI in pr.labels
                 and LABEL_FORK_CI_REQUIRED in pr.labels
-                and pr.last_project_ci_label_actor
-                and is_project_ci_rerun_authorized(
-                    client,
-                    repo,
-                    pr.number,
-                    expected_actor=pr.last_project_ci_label_actor,
-                )
-                else None
-            )
-            if release_run is not None:
+            ):
                 live = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
                 if live["head"]["sha"] != pr.head_sha:
                     raise PullRequestChangedError("head changed before the project CI rerun")
@@ -3460,14 +3492,10 @@ def run_reconcile(
                     raise PullRequestChangedError("base changed before the project CI rerun")
                 if LABEL_USE_PROJECT_CI not in {label["name"] for label in live["labels"]}:
                     raise PullRequestChangedError("use project ci was removed before the rerun")
-            if release_run is not None and not is_project_ci_rerun_authorized(
-                client,
-                repo,
-                pr.number,
-                expected_actor=pr.last_project_ci_label_actor,
-            ):
-                plan.attention.append("Project CI rerun requires a label actor with write permission")
-                release_run = None
+                if is_project_ci_rerun_authorized(client, repo, pr.number):
+                    release_run = bypass_finder.find_latest_gated_run(pr, defer_active=True)
+                else:
+                    plan.attention.append("Project CI rerun requires a label actor with write permission")
 
             draft_change = apply_plan(
                 client, pr, plan, rerun_run_id=release_run.id if release_run is not None else None
@@ -3479,6 +3507,10 @@ def run_reconcile(
             # request. Runs with any project CI work stay for the tampering check.
             if plan.state != ForkState.GATE_BYPASSED:
                 gated_runs = bypass_finder.find_gated_runs(pr)
+                if plan.state == ForkState.RELEASED and release_run is None:
+                    original = bypass_finder.find_latest_gated_run(pr)
+                    if original is not None and all(run.id != original.id for run in gated_runs):
+                        gated_runs.append(original)
                 # Keep the newest original gated run of this head until release. Historical
                 # gate-only runs are still removed to avoid cluttering the check list.
                 retained = (
@@ -3496,8 +3528,20 @@ def run_reconcile(
                     else release_run
                 )
                 for run in gated_runs:
-                    if retained is None or run.id != retained.id:
-                        client.delete_run(pr.number, run.id)
+                    if retained is not None and run.id == retained.id:
+                        continue
+
+                    # The cached run may have been rerun since discovery.
+                    # Deleting it would delete every attempt.
+                    live_run = client.rest_get(f"repos/{repo}/actions/runs/{run.id}")
+                    if (
+                        live_run.get("run_attempt") != 1
+                        or live_run.get("status") != "completed"
+                        or live_run.get("head_sha") != run.head_sha
+                    ):
+                        continue
+
+                    client.delete_run(pr.number, run.id)
             unknown.extend((pr.number, reason) for reason in plan.unknown)
             attention.extend((pr.number, item) for item in plan.attention)
         except PullRequestChangedError as e:

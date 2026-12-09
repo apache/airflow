@@ -66,25 +66,23 @@ class GitHubError(RuntimeError):
         return int(match.group(1)) if match else None
 
     @property
+    def is_transient(self) -> bool:
+        """Whether a failed GitHub request may succeed on a later attempt."""
+        message = str(self)
+        return (
+            "timed out" in message.lower()
+            or self.http_status == 429
+            or any(marker in message.lower() for marker in RATE_LIMIT_MARKERS)
+            or bool(SERVER_ERROR.search(message))
+            or bool(CONNECTION_ERROR.search(message))
+        )
+
+    @property
     def is_permanent_rerun_refusal(self) -> bool:
         """Whether a refused rerun should fall back to a new workflow run."""
-        message = str(self).lower()
-        if any(marker in message for marker in RATE_LIMIT_MARKERS):
+        if self.is_transient:
             return False
-        if self.http_status in (403, 404, 410):
-            return True
-        if self.http_status == 422:
-            return any(
-                marker in message
-                for marker in (
-                    "30 days",
-                    "too old",
-                    "expired",
-                    "rerun window",
-                    "re-run window",
-                )
-            )
-        return False
+        return self.http_status in (400, 401, 403, 404, 410, 422)
 
 
 class GitHubClient:

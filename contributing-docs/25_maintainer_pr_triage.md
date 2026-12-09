@@ -277,10 +277,10 @@ usual. To move a single pull request to project CI:
 
 - Add `use project ci`. Removing `fork ci required` by hand is not enough: the next monitor run
   labels a gated pull request again.
-- Right after adding the label, rebase the pull request (or ask the author to push), or close and
-  reopen it (`gh pr close <n> -R apache/airflow && gh pr reopen <n> -R apache/airflow`). Adding the
-  label does not start project CI, and the gated `Tests (AMD)` runs are deleted, so there is
-  nothing to re-run. A rebase also moves the head to a commit that has no fork result.
+- Wait for the reconciler to request a rerun of the eligible original gated workflow.
+  Automatic reruns require the label actor to have write permission or higher.
+  If no eligible run is available, rebase the pull request, ask the author to push,
+  or close and reopen it. Repository workflow approval requirements still apply.
 - After a close and reopen, wait for the `CI passed` status to turn `pending` before merging or
   enabling auto-merge: until the next monitor run, a green fork result on the head commit still
   counts. To shorten the wait, start the monitor by hand
