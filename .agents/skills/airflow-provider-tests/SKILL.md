@@ -20,11 +20,15 @@ description: >-
 - Run service-free integration cases in the ordinary provider suite as in
   [Airflow #75642](https://github.com/apache/airflow/pull/75642). Use
   [`skip_if_not_installed`](../../../devel-common/src/tests_common/test_utils/markers.py)
-  on the specific test, class, or parameter that needs the optional provider. Check the provider's
-  package and defer its imports and patches until the guarded case runs. Missing required
-  dependencies and broken imports in installed providers should surface as failures.
+  on the specific test, class, or parameter that needs the optional provider, for example
+  `@skip_if_not_installed("airflow.providers.google")`. Defer imports and patches that run during
+  collection or in fixtures used by unguarded cases. A `@mock.patch` decorator can stay on a guarded
+  test because pytest evaluates the skip before calling the test. Missing required dependencies and
+  broken imports in installed providers should surface as failures.
 - Put cases that require a Breeze-managed service in the provider's `tests/integration/` suite and
   use its existing `pytest.mark.integration` service marker.
 - Verify with and without the optional provider where practical. Use the reduced CI environment that
-  exposed the issue, such as a lowest-dependency run or a Python version with provider exclusions.
+  exposed the issue, including the Python version if it determines which providers are installed.
+  For lowest dependencies, run [the script](../../../scripts/tools/run-lowest-dependency-tests.sh)
+  from the checkout root with the provider ID, for example `apache.kafka`.
   Check that the integration cases skip when the dependency is absent and the unit cases still run.
