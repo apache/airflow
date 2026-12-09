@@ -310,29 +310,31 @@ class TestGetRecentRuns:
 class TestGetRunJobs:
     def test_parses_successful_jobs(self, durations_module):
         payload = json.dumps(
-            {
-                "jobs": [
-                    {
-                        "name": "Tests",
-                        "conclusion": "success",
-                        "startedAt": "2026-06-10T13:00:00Z",
-                        "completedAt": "2026-06-10T13:20:00Z",
-                        "steps": [
-                            {
-                                "name": "Prepare breeze & CI image: 3.11",
-                                "startedAt": "2026-06-10T13:00:00Z",
-                                "completedAt": "2026-06-10T13:05:00Z",
-                            }
-                        ],
-                    },
-                    {
-                        "name": "Skipped job",
-                        "conclusion": "skipped",
-                        "startedAt": "2026-06-10T13:00:00Z",
-                        "completedAt": "2026-06-10T13:00:00Z",
-                    },
-                ]
-            }
+            [
+                {
+                    "jobs": [
+                        {
+                            "name": "Tests",
+                            "conclusion": "success",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:20:00Z",
+                            "steps": [
+                                {
+                                    "name": "Prepare breeze & CI image: 3.11",
+                                    "started_at": "2026-06-10T13:00:00Z",
+                                    "completed_at": "2026-06-10T13:05:00Z",
+                                }
+                            ],
+                        },
+                        {
+                            "name": "Skipped job",
+                            "conclusion": "skipped",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:00:00Z",
+                        },
+                    ]
+                }
+            ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
         with patch.object(subprocess, "run", return_value=completed):
@@ -341,17 +343,19 @@ class TestGetRunJobs:
 
     def test_omits_image_work_duration_when_no_image_step(self, durations_module):
         payload = json.dumps(
-            {
-                "jobs": [
-                    {
-                        "name": "Tests",
-                        "conclusion": "success",
-                        "startedAt": "2026-06-10T13:00:00Z",
-                        "completedAt": "2026-06-10T13:20:00Z",
-                        "steps": [],
-                    }
-                ]
-            }
+            [
+                {
+                    "jobs": [
+                        {
+                            "name": "Tests",
+                            "conclusion": "success",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:20:00Z",
+                            "steps": [],
+                        }
+                    ]
+                }
+            ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
         with patch.object(subprocess, "run", return_value=completed):
@@ -360,45 +364,109 @@ class TestGetRunJobs:
 
     def test_keeps_longest_duplicate_job_name(self, durations_module):
         payload = json.dumps(
-            {
-                "jobs": [
-                    {
-                        "name": "Tests",
-                        "conclusion": "success",
-                        "startedAt": "2026-06-10T13:00:00Z",
-                        "completedAt": "2026-06-10T13:10:00Z",
-                        "steps": [],
-                    },
-                    {
-                        "name": "Tests",
-                        "conclusion": "success",
-                        "startedAt": "2026-06-10T13:00:00Z",
-                        "completedAt": "2026-06-10T13:20:00Z",
-                        "steps": [
-                            {
-                                "name": "Prepare breeze & CI image: 3.11",
-                                "startedAt": "2026-06-10T13:00:00Z",
-                                "completedAt": "2026-06-10T13:05:00Z",
-                            }
-                        ],
-                    },
-                ]
-            }
+            [
+                {
+                    "jobs": [
+                        {
+                            "name": "Tests",
+                            "conclusion": "success",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:10:00Z",
+                            "steps": [],
+                        },
+                        {
+                            "name": "Tests",
+                            "conclusion": "success",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:20:00Z",
+                            "steps": [
+                                {
+                                    "name": "Prepare breeze & CI image: 3.11",
+                                    "started_at": "2026-06-10T13:00:00Z",
+                                    "completed_at": "2026-06-10T13:05:00Z",
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
         with patch.object(subprocess, "run", return_value=completed):
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
         assert jobs == {"Tests": {"duration": 20 * 60, "image_work_duration": 5 * 60}}
 
-    def test_empty_on_command_failure(self, durations_module):
-        completed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="boom")
-        with patch.object(subprocess, "run", return_value=completed):
-            assert durations_module.get_run_jobs("apache/airflow", 2) == {}
+    def test_none_when_every_attempt_fails(self, durations_module):
+        completed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="HTTP 502")
+        with (
+            patch.object(subprocess, "run", return_value=completed) as mock_run,
+            patch.object(durations_module.time, "sleep", autospec=True),
+        ):
+            assert durations_module.get_run_jobs("apache/airflow", 2) is None
+        assert mock_run.call_count == durations_module.JOBS_FETCH_ATTEMPTS
+
+    def test_retries_after_a_server_error(self, durations_module):
+        payload = json.dumps(
+            [
+                {
+                    "jobs": [
+                        {
+                            "name": "Tests",
+                            "conclusion": "success",
+                            "started_at": "2026-06-10T13:00:00Z",
+                            "completed_at": "2026-06-10T13:20:00Z",
+                            "steps": [],
+                        }
+                    ]
+                }
+            ]
+        )
+        failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="HTTP 502")
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
+        with (
+            patch.object(subprocess, "run", side_effect=[failed, completed]),
+            patch.object(durations_module.time, "sleep", autospec=True) as mock_sleep,
+        ):
+            jobs = durations_module.get_run_jobs("apache/airflow", 2)
+        assert jobs == {"Tests": {"duration": 20 * 60, "image_work_duration": None}}
+        mock_sleep.assert_called_once()
+
+    def test_reads_every_page_in_small_pages(self, durations_module):
+        pages = [
+            {
+                "jobs": [
+                    {
+                        "name": f"Job {i}",
+                        "conclusion": "success",
+                        "started_at": "2026-06-10T13:00:00Z",
+                        "completed_at": "2026-06-10T13:10:00Z",
+                        "steps": [],
+                    }
+                ]
+            }
+            for i in range(2)
+        ]
+        completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(pages), stderr="")
+        with patch.object(subprocess, "run", return_value=completed) as mock_run:
+            jobs = durations_module.get_run_jobs("apache/airflow", 2)
+        assert set(jobs) == {"Job 0", "Job 1"}
+        args = mock_run.call_args[0][0]
+        assert "--paginate" in args
+        assert "--slurp" in args
+        assert "repos/apache/airflow/actions/runs/2/jobs?per_page=30" in args
+
+
+class TestFetchRunJobsMap:
+    def test_leaves_out_runs_whose_jobs_could_not_be_read(self, durations_module):
+        jobs = {"Tests": {"duration": 600, "image_work_duration": None}}
+        with patch.object(durations_module, "get_run_jobs", autospec=True, side_effect=[jobs, None]):
+            jobs_by_run_id = durations_module.fetch_run_jobs_map("apache/airflow", [{"id": 1}, {"id": 2}])
+        assert jobs_by_run_id == {1: jobs}
 
 
 class TestGetImageWorkSeconds:
     def _job(self, *steps):
-        return {"steps": [{"name": n, "startedAt": s, "completedAt": c} for n, s, c in steps]}
+        return {"steps": [{"name": n, "started_at": s, "completed_at": c} for n, s, c in steps]}
 
     def test_sums_every_image_step_of_a_cache_push_job(self, durations_module):
         # The real shape of "Push CI Regular AMD:3.12 image cache": the build+push step and
@@ -507,6 +575,32 @@ class TestAnalyzeJobs:
         assert names == ["slow-job"]
         # Job regressions no longer carry image-work detail; that is reported separately.
         assert "image_work" not in regressions[0]
+
+    @pytest.mark.parametrize("require_sustained", [True, False])
+    def test_a_job_missing_from_a_latest_run_is_not_called_sustained(
+        self, durations_module, require_sustained
+    ):
+        """One slow run must not pass as "slow on every run" when the others have no value."""
+        latest_runs = [{"id": 100}, {"id": 101}, {"id": 102}]
+        baseline_runs = [{"id": i} for i in range(5)]
+        # Run 101's jobs could not be read and run 102 did not run the job.
+        jobs_by_run_id = {
+            100: {"job": {"duration": 2400, "image_work_duration": None}},
+            102: {},
+        }
+        for i in range(5):
+            jobs_by_run_id[i] = {"job": {"duration": 1500, "image_work_duration": None}}
+
+        regressions = durations_module.analyze_jobs(
+            jobs_by_run_id,
+            latest_runs,
+            baseline_runs,
+            min_baseline_runs=5,
+            rel_threshold=0.25,
+            min_abs_increase_seconds=180,
+            require_sustained=require_sustained,
+        )
+        assert [r["job"] for r in regressions] == ([] if require_sustained else ["job"])
 
     def test_image_build_spike_alone_does_not_flag_a_job(self, durations_module):
         """A job whose total ballooned only because the image build spiked is not flagged."""
