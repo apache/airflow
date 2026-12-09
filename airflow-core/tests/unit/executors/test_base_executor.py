@@ -45,8 +45,8 @@ from airflow.executors.workloads import WorkloadType
 from airflow.executors.workloads.base import BundleInfo
 from airflow.executors.workloads.callback import CallbackDTO
 from airflow.executors.workloads.types import TaskInstanceUuid
-from airflow.models.callback import CallbackFetchMethod, CallbackKey
-from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
+from airflow.models.callback import CallbackFetchMethod, CallbackKey, ExecutorCallback
+from airflow.models.connection_test import ConnectionTestKey, ConnectionTestRequest, ConnectionTestState
 from airflow.models.taskinstance import TaskInstance, TaskInstanceKey
 from airflow.sdk import BaseOperator
 from airflow.sdk.execution_time.callback_supervisor import execute_callback
@@ -1694,3 +1694,31 @@ class TestExecuteCallbackWorkload:
 
         assert success is False
         assert expected_error in error
+
+
+class TestRevokeWorkload:
+    @mock.patch.object(BaseExecutor, "revoke_task", autospec=True)
+    def test_task_goes_to_revoke_task(self, mock_revoke_task):
+        executor = BaseExecutor()
+        ti = TaskInstance.__new__(TaskInstance)
+
+        executor.revoke_workload(ti)
+
+        mock_revoke_task.assert_called_once_with(executor, ti=ti)
+
+    @mock.patch.object(BaseExecutor, "revoke_callback", autospec=True)
+    def test_callback_goes_to_revoke_callback(self, mock_revoke_callback):
+        executor = BaseExecutor()
+        callback = ExecutorCallback.__new__(ExecutorCallback)
+
+        executor.revoke_workload(callback)
+
+        mock_revoke_callback.assert_called_once_with(executor, callback=callback)
+
+    def test_other_workload_is_rejected(self):
+        with pytest.raises(NotImplementedError, match="ConnectionTestRequest"):
+            BaseExecutor().revoke_workload(ConnectionTestRequest.__new__(ConnectionTestRequest))
+
+    def test_revoke_callback_is_opt_in(self):
+        with pytest.raises(NotImplementedError):
+            BaseExecutor().revoke_callback(callback=ExecutorCallback.__new__(ExecutorCallback))

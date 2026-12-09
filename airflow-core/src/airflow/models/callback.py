@@ -160,6 +160,10 @@ class Callback(Base, BaseWorkload):
     # Creation time of the callback
     created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
 
+    # When an executor callback was queued, and the id of the scheduler job that queued it.
+    queued_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    queued_by_job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # Used for callbacks of type CallbackType.TRIGGERER
     trigger_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("trigger.id"), nullable=True)
     trigger = relationship("Trigger", back_populates="callback", uselist=False)
@@ -339,6 +343,11 @@ class ExecutorCallback(Callback):
         # to tell them apart from the already-decoded kwargs of callbacks stored before it.
         self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
         self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
+
+    @property
+    def key(self) -> CallbackKey:
+        """Return the key that executors use to identify this callback."""
+        return CallbackKey(id=str(self.id))
 
     def __repr__(self):
         return (

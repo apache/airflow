@@ -2369,6 +2369,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
                 executor.queue_workload(workload, session=session)
                 callback.state = CallbackState.QUEUED
+                callback.queued_at = timezone.utcnow()
+                callback.queued_by_job_id = self.job.id
                 session.add(callback)
 
     @staticmethod
@@ -3052,6 +3054,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         timers.call_regular_interval(
             conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
             self._handle_tasks_stuck_in_queued,
+        )
+        timers.call_regular_interval(
+            conf.getfloat("scheduler", "task_queued_timeout_check_interval"),
+            self._handle_callbacks_stuck_in_queued,
+            non_fatal=True,
         )
 
         timers.call_regular_interval(
@@ -4717,13 +4724,48 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         for executor, stuck_tis in self._executor_to_workloads(tasks_stuck_in_queued, session).items():
             try:
                 for ti in stuck_tis:
-                    executor.revoke_task(ti=ti)
+                    executor.revoke_workload(ti)
                     self._maybe_requeue_stuck_ti(
                         ti=ti,
                         session=session,
                         executor=executor,
                     )
                     session.commit()
+            except NotImplementedError:
+                continue
+
+    @provide_session
+    def _handle_callbacks_stuck_in_queued(self, *, session: Session = NEW_SESSION) -> None:
+        """
+        Handle executor callbacks queued for longer than `task_queued_timeout`.
+
+        Each callback is revoked from its executor and failed. Unlike tasks they are not requeued.
+        """
+        callbacks_stuck_in_queued = self._get_callbacks_stuck_in_queued(session)
+        for executor, stuck_callbacks in self._executor_to_workloads(
+            callbacks_stuck_in_queued, session
+        ).items():
+            try:
+                for callback in stuck_callbacks:
+                    callback_id = callback.id
+                    executor.revoke_workload(callback)
+                    output = (
+                        f"Callback was in queued state for longer than {self._task_queued_timeout} seconds"
+                    )
+                    # Only fail it if it is still QUEUED: the supervisor can move it to RUNNING after it
+                    # was selected.
+                    updated = cast(
+                        "CursorResult",
+                        session.execute(
+                            update(Callback)
+                            .where(Callback.id == callback_id, Callback.state == CallbackState.QUEUED)
+                            .values(state=CallbackState.FAILED, output=output)
+                            .execution_options(synchronize_session=False)
+                        ),
+                    )
+                    session.expire(callback)
+                    if updated.rowcount:
+                        self.log.info("Callback stuck in queued; marked failed. callback_id=%s", callback_id)
             except NotImplementedError:
                 continue
 
@@ -4734,6 +4776,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TI.state == TaskInstanceState.QUEUED,
                 TI.queued_dttm < (timezone.utcnow() - timedelta(seconds=self._task_queued_timeout)),
                 TI.queued_by_job_id == self.job.id,
+            )
+        )
+
+    def _get_callbacks_stuck_in_queued(self, session) -> Iterable[ExecutorCallback]:
+        """Query db for executor callbacks that are stuck in queued."""
+        return session.scalars(
+            select(ExecutorCallback).where(
+                ExecutorCallback.state == CallbackState.QUEUED,
+                ExecutorCallback.queued_at
+                < (timezone.utcnow() - timedelta(seconds=self._task_queued_timeout)),
+                ExecutorCallback.queued_by_job_id == self.job.id,
             )
         )
 
