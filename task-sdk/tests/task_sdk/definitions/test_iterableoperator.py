@@ -1530,6 +1530,8 @@ class TestIterableOperator:
         assert seen == {0: {"d": "dag", "p": 2}, 1: {"d": "dag", "p": 1}}
         assert seen[1] is not context["params"]
         assert context["params"] == {"d": "dag", "p": 1}
+        # Index 0's params were merged into a copy of its own, not into the partial's Param.
+        assert mapped_op.params["p"] == 1
 
     def test_params_an_operator_sets_in_its_init_are_its_own(self):
         """

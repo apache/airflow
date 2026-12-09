@@ -1589,10 +1589,30 @@ class IndexedTaskUnmapper:
         #: ``partial()``. The same for every indexed task; True until one is built.
         self.do_xcom_push = True
 
+    def _with_own_params(self, mapped_kwargs: Mapping[str, Any]) -> Mapping[str, Any]:
+        """
+        Return ``mapped_kwargs`` with params of the indexed task's own, copied deeply from the partial ones.
+
+        ``MappedOperator.unmap`` shares the partial params' ``Param`` objects with the operator it
+        builds, and setting a value resolves it into that ``Param``. A mapped task instance is the
+        only operator built in its process, but every indexed task is built in the iterated task's,
+        so a param one indexed operator sets, in its ``__init__`` or while it runs, would reach the
+        others. Handed to ``unmap`` as the mapped params, the copies replace every ``Param`` it
+        shares, with the index's own mapped params merged in. Without partial params there is
+        nothing to share.
+        """
+        partial_params = self._mapped_operator.params
+        if not partial_params:
+            return mapped_kwargs
+        params = copy.deepcopy(partial_params)
+        if "params" in mapped_kwargs:
+            params.update(mapped_kwargs["params"])
+        return {**mapped_kwargs, "params": params}
+
     def unmap(self, index: int, mapped_kwargs: Mapping[str, Any]) -> IndexedTaskInstance:
         """Build the indexed task of ``index`` from its ``mapped_kwargs``, rendered and fingerprinted."""
         context = self._context
-        unmapped_task = self._mapped_operator.unmap(mapped_kwargs)
+        unmapped_task = self._mapped_operator.unmap(self._with_own_params(mapped_kwargs))
         self._partial_object_copies.copy_into(unmapped_task, mapped_kwargs)
         self.do_xcom_push = unmapped_task.do_xcom_push
         # Make sure deferred operators will always raise a DeferredTask exception when executed

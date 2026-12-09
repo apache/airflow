@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import contextlib
 import copy
 import warnings
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -857,12 +858,9 @@ class MappedOperator(AbstractOperator):
             )
 
         # If params appears in the mapped kwargs, we need to merge it into the
-        # partial params, overriding existing keys. Always a deep copy: setting a value resolves it
-        # into the existing Param, which a shallow copy shares with this operator, and iterate()
-        # unmaps every index in one process, so a param one index's operator sets, in its __init__
-        # or its execute, would otherwise reach this operator and every other index.
-        params = copy.deepcopy(self.params)
-        if "params" in mapped_kwargs:
+        # partial params, overriding existing keys.
+        params = copy.copy(self.params)
+        with contextlib.suppress(KeyError):
             params.update(mapped_kwargs["params"])
 
         # Ordering is significant; mapped kwargs should override partial ones,

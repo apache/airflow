@@ -228,20 +228,26 @@ def test_partial_on_class_invalid_ctor_args() -> None:
         MockOperator.partial(task_id="a", foo="bar", bar=2)
 
 
-def test_unmap_with_mapped_params_leaves_the_partial_params_alone() -> None:
-    """Unmapping with ``params`` of its own must not resolve them into the mapped operator's ``Param`` objects.
+class _RefusesDeepcopy(str):
+    """A JSON-serializable param value, as every param value must be, that ``copy.deepcopy`` refuses."""
 
-    ``.iterate()`` unmaps every index in one process, so one index's params would otherwise become the next one's.
+    def __deepcopy__(self, memo):
+        raise TypeError("cannot be deep-copied")
+
+
+def test_unmap_shares_the_partial_params_values() -> None:
     """
+    A mapped task instance is the only operator built in its process, so unmapping copies the params
+    shallowly: a param value that refuses ``copy.deepcopy`` still unmaps. ``.iterate()``, which builds
+    every indexed task in one process, gives each its own deep copy itself.
+    """
+    value = _RefusesDeepcopy("shared")
     with DAG("test_dag", schedule=None, start_date=DEFAULT_DATE):
-        mapped = MockOperator.partial(task_id="a", params={"p": 1}).expand(arg1=["x", "y"])
+        mapped = MockOperator.partial(task_id="a", params={"client": value}).expand(arg1=["x", "y"])
 
-    first = mapped.unmap({"arg1": "x", "params": {"p": 2}})
-    second = mapped.unmap({"arg1": "y"})
+    unmapped = mapped.unmap({"arg1": "x"})
 
-    assert first.params["p"] == 2
-    assert second.params["p"] == 1
-    assert mapped.params["p"] == 1
+    assert unmapped.params["client"] is value
 
 
 def test_partial_on_invalid_pool_slots_raises() -> None:
