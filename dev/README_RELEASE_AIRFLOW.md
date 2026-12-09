@@ -854,13 +854,16 @@ The command does the following:
 3. Triggers S3 to GitHub Sync
 
 ```shell script
-breeze workflow-run publish-docs --ref <tag> --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref <tag> --workflow-branch main --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
 
 # Example for RC
-breeze workflow-run publish-docs --ref ${VERSION_RC} --site-env staging apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --site-env staging apache-airflow docker-stack task-sdk
 ```
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
+
+The `--workflow-branch main` parameter is required: the docs of a tag from this branch are built and
+published by the workflows of `main`, as this branch no longer has publishing workflows of its own.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -884,7 +887,7 @@ building it. (don't forget to add --skip-write-to-stable-folder if you are publi
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --site-env staging \
+breeze workflow-run publish-docs --ref 3.0.3 --workflow-branch main --site-env staging \
   --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
@@ -1734,10 +1737,11 @@ The command does the following:
 
 ```shell script
 # Example for final release
-breeze workflow-run publish-docs --ref ${VERSION} --site-env live apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION} --workflow-branch main --site-env live apache-airflow docker-stack task-sdk
 ```
 
-The `--ref` parameter should be the tag of the final version you are publishing.
+The `--ref` parameter should be the tag of the final version you are publishing. As for the release
+candidate, `--workflow-branch main` is required.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -2002,7 +2006,7 @@ In this case the process is as follows:
 In case you are releasing latest released version of Airflow (which should be most of the cases), run this:
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    apache-airflow
 ```
@@ -2010,7 +2014,7 @@ breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
 In case you are releasing an older version of Airflow, you should skip writing to the stable folder
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    --skip-write-to-stable-folder \
    apache-airflow
