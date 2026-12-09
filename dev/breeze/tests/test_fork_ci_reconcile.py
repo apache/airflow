@@ -2801,6 +2801,25 @@ def test_discover_posts_project_ci_success_for_an_ungated_pull_request_with_a_st
 
 
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.read_project_ci_passed_url", autospec=True)
+def test_discover_leaves_a_pull_request_with_use_project_ci_to_its_own_pass(mock_read, client):
+    config = GateConfig(enabled=True, enabled_since=datetime(2026, 10, 1, tzinfo=UTC))
+    node = {
+        **_pr_node(1),
+        "headRefOid": "sha1",
+        "labels": {"nodes": [{"name": "use project ci"}]},
+        "commits": _ci_passed_commit("PENDING", CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION),
+    }
+    mock_read.return_value = PROJECT_PASSED_URL
+    client.graphql.side_effect = [_search_result(node), _search_result()]
+    configs = BaseGateConfigs(client, repo=REPO, default_branch="main", default_config=config)
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery == ([], [])
+    client.set_status.assert_not_called()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.read_project_ci_passed_url", autospec=True)
 def test_discover_recovers_a_status_on_a_base_branch_without_the_gate(mock_read, client):
     configs = mock.create_autospec(BaseGateConfigs, instance=True)
     configs.get.return_value = None
