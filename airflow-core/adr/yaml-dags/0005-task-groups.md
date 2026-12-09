@@ -87,7 +87,7 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
    - A display argument is taken as written. It is a string, except for `prefix_group_id`, which is a boolean. A marker in one is an error, as it is in a task's task-level arguments.
    - The importer sets `group_id` from `group:`, `parent_group` from the nesting, and `dag` itself. Writing any of them is an error naming the key that replaces it.
    - `default_args` is an error suggesting a template with `extends` on the group's tasks, as `default_args` is at Dag level. `add_suffix_on_collision` is an error: an id that a suffix may change cannot be referenced. `on_*_callback` keys are an error: callbacks belong on the tasks.
-   - Any other key is an error, including every key that starts with `$`. A task passes unknown keys to its operator, but a group passes nothing through, so a key can be added later, group-level callbacks included, without changing what an existing document means.
+   - This includes every key that starts with `$`. A task passes unknown keys to its operator, but a group passes nothing through, so a key can be added later, group-level callbacks included, without changing what an existing document means.
 
 6. **A group may extend a template, as a task may. The template is merged into the group, not into its tasks.**
    - A template is not declared as a task or a group. The item that extends it decides, and a key that does not fit that item is an error naming the template: `run:` merged into a group, or `tasks:` merged into a task.
@@ -111,7 +111,7 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
    - A loop will be a group item with a few more keys, as Language SDK ADR-0017 requires. Python already spells a loop as a method on a `@task_group` function, next to `expand()`, so the YAML spelling will sit on the group item next to its `with:`.
    - This ADR uses none of the words ADR-0001 keeps free for loops, and since a group rejects every key it does not list (Decision 5), they remain available.
 
-9. **Each structural error is reported when the document is validated, before anything is built.**
+9. **An error in the document is reported when it is validated, before anything is built. An id that only Python reserves is reported when the Dag is built.**
 
     | Error | Where |
     |---|---|
@@ -146,7 +146,7 @@ tasks:
         run: {table: customers}
 
   - id: load
-    needs: [extract]  # extract >> load: both orders and customer
+    needs: [extract]  # extract >> load: both orders and customers
 ```
 
 Nested groups, with relative references. Each level prefixes the ids inside it, unless it sets `prefix_group_id: false`; a relative reference does not depend on that:
@@ -283,7 +283,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **Flat membership**, with each task naming its group as DagFactory's `task_group_name` does, and groups declared in a separate list. It keeps `tasks:` a single list and is closer to DagFactory. But the structure is only visible by collecting tasks across the document, `extends` could move a task into a group through a template without the task showing it, and a loop's body, which Language SDK ADR-0017 makes a group, would be scattered among other tasks. A converter can move tasks under their groups mechanically.
 - **A separate `groups:` key** holding nested groups beside the Dag's `tasks:`. It splits one ordered set of children into two lists, and a group's position relative to the tasks around it would be lost.
 - **A separate `groups:` key for reusable definitions**, used by name from `tasks:`, as a `@task_group` function is defined once and called. It would add a second kind of fragment beside `templates:`, as a mapping beside the list of `tasks:`, and make an inline group the exception. A template already is a fragment used by name, and most groups are used once, so a group extends a template only when it is reused, as a task does.
-- **`id:` for groups as well, with a group told apart by having `tasks:`.** The item would have no key that says what it is. A misspelled `tasks:` would turn a group into a task with an unknown argument, and an empty group would look like a task.
+- **`id:` for groups as well, with a group told apart by having `tasks:`.** The item would have no key that says what it is. A misspelled `tasks:` would turn a group into a task with an unknown argument, and a group whose tasks come from a template would look like a task.
 - **Renaming `tasks:`**, such as to `nodes:` or `children:`, now that it holds groups, **or `id:` to `task:`**, for symmetry with `group:`. The Dag's `tasks:` is the root group's, as in Python, where a group sits among the tasks of a Dag file. Ansible's `tasks:` holds `block:` items in the same way. A rename would change every existing document, and the new names are internal (`nodes`, `children`) or fit only grouped Dags.
 - **References relative by default**, where a plain `a` inside a group means its sibling and an id in the Dag needs a marker, as Bazel labels and Azure Pipelines' `dependsOn` work. A group template would need no marker. But a reference would stop matching the id in the UI and in a `$t` template, and a document converted from DagFactory, whose references name tasks across groups, would need the marker on most of them.
 - **Not prefixing ids by default**, so the id written is always the id in the Dag. A task's id keys its run history, its XComs and every outside reference to it, so a Dag converted from Python or DagFactory, where prefixing is the default, would need `prefix_group_id: true` on nearly every group. Two groups with tasks of the same name, such as each use of a group template, would also collide. A YAML Dag and a Python Dag that look alike would get different ids.
@@ -293,7 +293,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **Forbidding a template's name from equalling a task or group id.** The two are never used in the same place, and a template made for one group is naturally named after it. The mistake worth catching, one written where the other belongs, gets its own error.
 - **`$x` naming a group**, to read the output of its leaves. A group has no output of its own in Python. A mapped group's results are read through the task that produces them, and a loop's will be as Language SDK ADR-0017 specifies.
 - **Reading a group argument with `$x`, or with a keyword such as `{$: arg, name: n}`.** `$x` names a task, and an argument is not one. ADR-0001 Decision 6 keeps `{$: ...}` for markers without an operand of their own, and an argument's name is one.
-- **Naming the group in `$arg`**, such as `{$arg: n, group: g}`. The innermost group that declares the name is always the one meant, as with a nested Python function's arguments.
+- **Naming the group in `$arg`**, such as `{$arg: n, group: g}`. The innermost scope that binds the name is always the one meant, as with a nested Python function's arguments.
 - **`$group` for the marker.** Every marker is named for what its operand is, as `$x` names a task, so `{$group: region}` would read as the group called `region`.
 - **`$group_arg` for the marker**, the name Language SDK ADR-0016 gives the binding. It ties the marker to one kind of scope, so a template that takes arguments would need a second marker.
 - **`$var` or `$param` for the marker.** In Airflow, `var` is an Airflow Variable and `params` are the Dag's params, both read in templates, and either reading would be wrong.

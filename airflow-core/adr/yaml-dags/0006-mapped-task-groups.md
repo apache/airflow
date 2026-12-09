@@ -57,7 +57,7 @@ Python does not yet allow mapping inside a mapped task group, neither a mapped t
    - The source is a literal list, a `$x`, `$zip` or `$concat`, as in ADR-0001 Decisions 2 and 3. `$map` stays deferred, as in its Decision 4.
 
 2. **A `$expand` key in the group's `with:` is Python's `.expand_kwargs()`. Each element fills the group's arguments by name, and the tasks read them with `$arg`.**
-   - The arguments each element sets are marked `{$: expand}`, as ADR-0001 Decisions 5 and 6 specify for a `run:` task. They are the group's signature, as the parameters of a `@task_group` function are. A group may use this form or argument-level `$expand`s, never both.
+   - The arguments each element sets are marked `{$: expand}`, with the meaning ADR-0001 Decisions 5 and 6 give it in a `run:` task. ADR-0001 Decision 6 allows `{$: expand}` only in a `run:` task with a `$expand` key; this ADR also allows it in a group's `with:` with a `$expand` key. They are the group's signature, as the parameters of a `@task_group` function are. A group may use this form or argument-level `$expand`s, never both.
    - An element never targets a task. It fills the group's arguments, and each task decides through `{$arg: name}` which of them it reads, and under which of its own argument names.
    - As in Python, a group's argument reads its key from the element when a task reads it. An element without that key fails the task instances that read it, not the whole group instance. A key that is no argument of the group is ignored.
    - `default` on a group's `{$: expand}` is an error. Python fills every argument of a group mapped by `expand_kwargs()` from the element, so a group has no default to fall back to. Allowing it later is an addition.
@@ -211,7 +211,7 @@ tasks:
 - **A group's signature can be shared through a template, but its source cannot.** Each group repeats its `$expand`, as a task does.
 - **An element is checked against the group less strictly than against a `run:` task.** A missing key fails only the tasks that read it, and an extra key is ignored, as in Python. ADR-0001 fails a `run:` task's instance on both, since a task's element is checked against one call.
 - **Mapping inside a mapped group waits for Python.** Its YAML meaning is fixed now, so supporting it later is a change to validation only.
-- **ADR-0001 is not changed.** Its consequence that mapped task groups wait for task groups is settled by ADR-0005 and this ADR.
+- **ADR-0001's text is not changed.** This ADR extends its Decision 6 to a group's `with:`, and its consequence that mapped task groups wait for task groups is settled by ADR-0005 and this ADR.
 
 ## Rejected Alternatives
 
