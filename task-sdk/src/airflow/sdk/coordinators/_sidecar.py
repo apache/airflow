@@ -127,8 +127,10 @@ def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | Sid
     try:
         return cast("ReplyT", call.reply_type.model_validate(done.reply))
     except ValidationError as e:
+        # Leave out the input, which may hold an XCom value.
+        errors = e.errors(include_url=False, include_input=False)
         return SidecarCallFailed(
-            error=f"The Python sidecar answered {type(call).__name__} with an invalid reply: {e}"
+            error=f"The Python sidecar answered {type(call).__name__} with an invalid reply: {errors}"
         )
 
 
@@ -329,12 +331,17 @@ def _serve_calls(
     comms: CommsDecoder[Any, Any], handlers: Mapping[type[BaseModel], SidecarCallHandler]
 ) -> None:
     call = comms.send(AwaitSidecarCall())
-    while call is not None and not isinstance(call, SidecarExit):
+    while isinstance(call, SidecarCall):
         if (handle := handlers.get(type(call))) is None:
-            log.error("No Python sidecar handler takes this call", call=repr(call))
+            log.error("No Python sidecar handler takes this call", call=type(call).__name__)
             answer: SidecarCallDone | SidecarCallFailed = SidecarCallFailed(
                 error=f"The Python sidecar takes no {type(call).__name__}"
             )
         else:
             answer = answer_call(handle, call)
         call = comms.send(answer)
+    if call is not None and not isinstance(call, SidecarExit):
+        # Answering it would put the sidecar's answers out of step with the supervisor's calls.
+        log.error(
+            "The Python sidecar received a message that is not a call; exiting", message=type(call).__name__
+        )

@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue
 
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
@@ -61,6 +61,7 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
             if metadata and metadata["origin"] is SidecarCall:
                 cls.reply_type = metadata["args"][0]
                 return
+        raise TypeError(f"{cls.__name__} must name its reply type, as SidecarCall[ReplyType]")
 
 
 class AwaitSidecarCall(BaseModel):
@@ -72,7 +73,7 @@ class AwaitSidecarCall(BaseModel):
 class SidecarCallDone(BaseModel):
     """Sent by the sidecar with the reply to its call, which the supervisor reads as the call's reply type."""
 
-    reply: dict[str, JsonValue]
+    reply: dict[str, JsonValue] = Field(repr=False)
     type: Literal["SidecarCallDone"] = "SidecarCallDone"
 
 

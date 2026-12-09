@@ -180,6 +180,23 @@ def test_serve_calls_answers_each_call_until_the_supervisor_sends_exit(calls, ex
     assert comms.send.call_args_list == [call(AwaitSidecarCall()), *(call(reply) for reply in expected)]
 
 
+def test_serve_calls_exits_on_a_message_that_is_not_a_call():
+    """A stale result on the socket means the sidecar is out of step with the supervisor."""
+    comms = create_autospec(CommsDecoder, instance=True)
+    comms.send.side_effect = [VariableResult(key="token", value="secret")]
+
+    _serve_calls(comms, {_EchoCall: _echo})
+
+    assert comms.send.call_args_list == [call(AwaitSidecarCall())]
+
+
+def test_a_call_must_name_its_reply_type():
+    with pytest.raises(TypeError, match="must name its reply type"):
+
+        class _NoReplyCall(SidecarCall):  # type: ignore[type-arg]
+            pass
+
+
 def test_failed_call_reports_the_error():
     purge = PurgeXCom(key="return_value", row={})
 
@@ -205,6 +222,7 @@ def test_read_reply_reads_the_reply_as_the_calls_reply_type(done, expected):
     if isinstance(expected, SidecarCallFailed):
         assert isinstance(outcome, SidecarCallFailed)
         assert outcome.error.startswith(expected.error)
+        assert "two" not in outcome.error
     else:
         assert outcome == expected
 
@@ -491,6 +509,19 @@ class TestPythonSidecarSendCall:
 
         assert cast("MagicMock", sidecar.stdin).sendall.call_count == 0
         on_result.assert_not_called()
+
+    def test_an_invalid_reply_fails_the_call(self, live_sidecar, on_result, monkeypatch):
+        sidecar = live_sidecar
+        log = structlog.get_logger(logger_name="task")
+        monkeypatch.setattr(LoadXCom, "reply_type", _EchoReply)
+        sidecar._handle_await_call(AwaitSidecarCall(), log, req_id=1)
+        sidecar.send_call(LoadXCom(key="first", row={}), on_result)
+
+        sidecar._handle_call_done(SidecarCallDone(reply={"value": "two"}), log, req_id=2)
+
+        on_result.assert_called_once()
+        assert isinstance(outcome := on_result.call_args.args[0], SidecarCallFailed)
+        assert "answered LoadXCom with an invalid reply" in outcome.error
 
     def test_a_failed_call_passes_its_failure_to_the_caller(self, live_sidecar, on_result):
         sidecar = live_sidecar
