@@ -1002,8 +1002,8 @@ class TestPodManager:
         assert "2026-05-28T13:07:57.030642740Z" not in caplog.text
 
     @pytest.mark.parametrize("log_item", [b"line without timestamp\n", b"line without timestamp"])
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch.object(PodManager, "container_is_running", autospec=True)
+    @mock.patch.object(PodManager, "read_pod_logs", autospec=True)
     def test_leading_line_without_timestamp_keeps_its_text(
         self, mock_read_pod_logs, mock_container_is_running, log_item
     ):
@@ -1012,9 +1012,9 @@ class TestPodManager:
         mock_callbacks = MockWrapper.mock_callbacks
         mock_read_pod_logs.return_value = [log_item]
         mock_container_is_running.return_value = False
-        mock_pod = mock.MagicMock(spec=V1Pod)
+        pod = V1Pod(metadata=V1ObjectMeta(name="pod", namespace="default"))
 
-        self.pod_manager.fetch_container_logs(mock_pod, "base", follow=True)
+        self.pod_manager.fetch_container_logs(pod, "base", follow=True)
 
         mock_callbacks.progress_callback.assert_called_once_with(
             line="line without timestamp",
@@ -1022,11 +1022,11 @@ class TestPodManager:
             mode="sync",
             container_name="base",
             timestamp=None,
-            pod=mock_pod,
+            pod=pod,
         )
 
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.container_is_running")
-    @mock.patch("airflow.providers.cncf.kubernetes.utils.pod_manager.PodManager.read_pod_logs")
+    @mock.patch.object(PodManager, "container_is_running", autospec=True)
+    @mock.patch.object(PodManager, "read_pod_logs", autospec=True)
     def test_leading_blank_line_without_timestamp_is_dropped(
         self, mock_read_pod_logs, mock_container_is_running
     ):
@@ -1036,7 +1036,9 @@ class TestPodManager:
         mock_read_pod_logs.return_value = [b"\n"]
         mock_container_is_running.return_value = False
 
-        self.pod_manager.fetch_container_logs(mock.MagicMock(spec=V1Pod), "base", follow=True)
+        pod = V1Pod(metadata=V1ObjectMeta(name="pod", namespace="default"))
+
+        self.pod_manager.fetch_container_logs(pod, "base", follow=True)
 
         mock_callbacks.progress_callback.assert_not_called()
 
