@@ -16,8 +16,8 @@
 # under the License.
 
 # The rules for one document type, kept apart from the Dag code. Swap this file to handle
-# another document type with the same Dag. Validated by DocumentProfile in
-# example_document_profile.py.
+# another document type with the same Dag. Validated by DocumentSpec in
+# example_document_spec.py.
 ---
 document_type: form_10k
 version: "0.1"  # quoted, so YAML keeps it a string

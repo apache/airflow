@@ -15,13 +15,13 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Example Dag: keep the rules for a document type in a profile file, apart from the Dag code.
+Example Dag: keep the rules for a document type in a spec file, apart from the Dag code.
 
-``filings_10k.profile.yaml`` says which metadata a 10-K must carry, which values are allowed,
-and how chunks are labeled. ``DocumentProfile`` validates that file, YAML or JSON,
-and the Dag checks loaded documents against it. Swap the profile to handle another document
-type with the same Dag. ``DocumentProfile.model_json_schema()`` gives the schema for editors
-and for checking profiles in CI.
+``filings_10k.spec.yaml`` says which metadata a 10-K must carry, which values are allowed,
+and how chunks are labeled. ``DocumentSpec`` validates that file, YAML or JSON,
+and the Dag checks loaded documents against it. Swap the spec to handle another document
+type with the same Dag. ``DocumentSpec.model_json_schema()`` gives the schema for editors
+and for checking specs in CI.
 """
 
 from __future__ import annotations
@@ -37,8 +37,8 @@ from airflow.providers.common.ai.operators.document_loader import DocumentLoader
 from airflow.providers.common.compat.sdk import Param, dag, task
 
 
-# [START howto_document_profile_model]
-class DocumentProfile(BaseModel, extra="forbid"):
+# [START howto_document_spec_model]
+class DocumentSpec(BaseModel, extra="forbid"):
     """The rules for one document type: what each document must carry and the allowed values."""
 
     document_type: str
@@ -48,7 +48,7 @@ class DocumentProfile(BaseModel, extra="forbid"):
     chunk_label: str | None = None
 
     @classmethod
-    def load(cls, path: Path) -> DocumentProfile:
+    def load(cls, path: Path) -> DocumentSpec:
         text = path.read_text()
         data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
         return cls.model_validate(data)
@@ -66,12 +66,12 @@ class DocumentProfile(BaseModel, extra="forbid"):
         return self.chunk_label.format_map(metadata) if self.chunk_label else ""
 
 
-# [END howto_document_profile_model]
+# [END howto_document_spec_model]
 
-PROFILE = DocumentProfile.load(Path(__file__).parent / "filings_10k.profile.yaml")
+SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 
 
-# [START howto_document_profile_dag]
+# [START howto_document_spec_dag]
 @dag(
     schedule=None,
     params={
@@ -80,9 +80,9 @@ PROFILE = DocumentProfile.load(Path(__file__).parent / "filings_10k.profile.yaml
         "fiscal_year": Param(2025, type="integer"),
         "form_type": Param("10-K", type="string"),
     },
-    tags=["example", "document-profile"],
+    tags=["example", "document-spec"],
 )
-def example_document_profile():
+def example_document_spec():
     load = DocumentLoaderOperator(
         task_id="load",
         source_path="{{ params.source_path }}",
@@ -95,18 +95,18 @@ def example_document_profile():
 
     @task
     def check(documents: list[dict]) -> dict:
-        """Report documents that break the profile and label the rest for embedding."""
+        """Report documents that break the spec and label the rest for embedding."""
         problems, labeled = {}, []
         for doc in documents:
-            if found := PROFILE.problems(doc["metadata"]):
+            if found := SPEC.problems(doc["metadata"]):
                 problems[str(doc["metadata"].get("file_name"))] = found
             else:
-                labeled.append({**doc, "text": f"{PROFILE.label(doc['metadata'])}\n{doc['text']}"})
-        return {"profile": f"{PROFILE.document_type} {PROFILE.version}", "problems": problems, "ok": labeled}
+                labeled.append({**doc, "text": f"{SPEC.label(doc['metadata'])}\n{doc['text']}"})
+        return {"spec": f"{SPEC.document_type} {SPEC.version}", "problems": problems, "ok": labeled}
 
     check(load.output)
 
 
-# [END howto_document_profile_dag]
+# [END howto_document_spec_dag]
 
-example_document_profile()
+example_document_spec()

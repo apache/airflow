@@ -21,27 +21,27 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from airflow.providers.common.ai.example_dags.example_document_profile import PROFILE, DocumentProfile
+from airflow.providers.common.ai.example_dags.example_document_spec import SPEC, DocumentSpec
 
 
-def test_the_10k_profile_checks_and_labels_documents():
+def test_the_10k_spec_checks_and_labels_documents():
     ok = {"ticker": "AAPL", "fiscal_year": "2025", "form_type": "10-K"}
 
-    assert PROFILE.version == "0.1"
-    assert PROFILE.problems(ok) == []
-    assert PROFILE.problems({"ticker": "AAPL", "form_type": "8-K"}) == [
+    assert SPEC.version == "0.1"
+    assert SPEC.problems(ok) == []
+    assert SPEC.problems({"ticker": "AAPL", "form_type": "8-K"}) == [
         "missing fiscal_year",
         "form_type='8-K' is not one of ['10-K', '10-K/A']",
     ]
-    assert PROFILE.label(ok) == "AAPL | FY2025 | 10-K"
+    assert SPEC.label(ok) == "AAPL | FY2025 | 10-K"
 
 
-def test_a_json_profile_loads_and_unknown_keys_are_refused(tmp_path):
-    good = tmp_path / "invoice.profile.json"
+def test_a_json_spec_loads_and_unknown_keys_are_refused(tmp_path):
+    good = tmp_path / "invoice.spec.json"
     good.write_text(json.dumps({"document_type": "invoice", "version": "1", "required_metadata": ["vendor"]}))
-    bad = tmp_path / "typo.profile.json"
+    bad = tmp_path / "typo.spec.json"
     bad.write_text(json.dumps({"document_type": "invoice", "version": "1", "required_metdata": ["vendor"]}))
 
-    assert DocumentProfile.load(good).problems({}) == ["missing vendor"]
+    assert DocumentSpec.load(good).problems({}) == ["missing vendor"]
     with pytest.raises(ValidationError, match="required_metdata"):
-        DocumentProfile.load(bad)
+        DocumentSpec.load(bad)
