@@ -3192,15 +3192,41 @@ def test_run_reconcile_reports_a_fork_workflow_that_is_not_readable(client, tmp_
 
 
 @pytest.mark.parametrize(
-    ("state", "deletes", "head_sha"),
+    ("state", "deletes", "head_sha", "live_attempt", "live_error"),
     [
-        pytest.param(ForkState.AWAITING_PUSH, True, "sha-old", id="older-commit"),
-        pytest.param(ForkState.AWAITING_PUSH, False, "sha1", id="preserve-current-head"),
-        pytest.param(ForkState.GATE_BYPASSED, False, "sha-old", id="gate-bypassed"),
+        pytest.param(ForkState.AWAITING_PUSH, True, "sha-old", 1, None, id="older-commit"),
+        pytest.param(ForkState.AWAITING_PUSH, False, "sha1", 1, None, id="preserve-current-head"),
+        pytest.param(ForkState.GATE_BYPASSED, False, "sha-old", 1, None, id="gate-bypassed"),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            2,
+            None,
+            id="concurrently-rerun",
+        ),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            1,
+            "HTTP 404: Not Found",
+            id="missing-run",
+        ),
+        pytest.param(
+            ForkState.AWAITING_PUSH,
+            False,
+            "sha-old",
+            1,
+            "HTTP 410: Gone",
+            id="expired-run",
+        ),
     ],
 )
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.classify", autospec=True)
-def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state, deletes, head_sha):
+def test_run_reconcile_deletes_gated_runs(
+    mock_classify, client, tmp_path, state, deletes, head_sha, live_attempt, live_error
+):
     mock_classify.return_value = Plan(state=state)
     client.graphql.side_effect = [
         _search_result(),
@@ -3224,8 +3250,10 @@ def test_run_reconcile_deletes_gated_runs(mock_classify, client, tmp_path, state
         if "/compare/" in path:
             return {"files": [{"filename": "README.md"}]}
         if path.endswith("/actions/runs/7"):
+            if live_error:
+                raise GitHubError(live_error)
             return {
-                "run_attempt": 1,
+                "run_attempt": live_attempt,
                 "status": "completed",
                 "head_sha": head_sha,
             }
@@ -6102,6 +6130,7 @@ def test_apply_plan_reruns_before_removing_fork_ci_label(client, error, release)
 
     if release:
         apply_plan(client, pr, plan, rerun_run_id=77)
+        assert plan.rerun_refused is bool(error)
         assert calls == [("rerun", 42, 77), ("remove", 42, "fork ci required")]
         if error:
             assert plan.attention == ["Workflow run 77 is unavailable; project CI requires a new run"]
@@ -6110,6 +6139,7 @@ def test_apply_plan_reruns_before_removing_fork_ci_label(client, error, release)
     else:
         with pytest.raises(GitHubError):
             apply_plan(client, pr, plan, rerun_run_id=77)
+        assert not plan.rerun_refused
         client.remove_label.assert_not_called()
         assert calls == [("rerun", 42, 77)]
 

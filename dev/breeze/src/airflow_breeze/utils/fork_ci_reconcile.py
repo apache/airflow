@@ -402,6 +402,7 @@ class Plan:
     close: bool = False
     attention: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
+    rerun_refused: bool = False
 
 
 def _set_label(plan: Plan, labels: set[str], label: str, *, present: bool) -> None:
@@ -3081,6 +3082,7 @@ def apply_plan(
         except GitHubError as e:
             if not e.is_permanent_rerun_refusal:
                 raise
+            plan.rerun_refused = True
             plan.attention.append(
                 f"Workflow run {rerun_run_id} is unavailable; project CI requires a new run"
             )
@@ -3502,6 +3504,8 @@ def run_reconcile(
             )
             if draft_change is not None:
                 draft_changes.append(draft_change)
+            if plan.rerun_refused:
+                release_run = None
             # The fork's result is in the `Fork CI / Tests (AMD)` status; the gated run's skipped
             # checks, and the cancelled ones of a run a newer push cancelled, only clutter the pull
             # request. Runs with any project CI work stay for the tampering check.
@@ -3533,7 +3537,12 @@ def run_reconcile(
 
                     # The cached run may have been rerun since discovery.
                     # Deleting it would delete every attempt.
-                    live_run = client.rest_get(f"repos/{repo}/actions/runs/{run.id}")
+                    try:
+                        live_run = client.rest_get(f"repos/{repo}/actions/runs/{run.id}")
+                    except GitHubError as error:
+                        if error.http_status in (404, 410):
+                            continue
+                        raise
                     if (
                         live_run.get("run_attempt") != 1
                         or live_run.get("status") != "completed"
