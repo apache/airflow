@@ -19,7 +19,6 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import json
 import marshal
 import re
@@ -34,6 +33,7 @@ if TYPE_CHECKING:
     from datasets import Dataset, DatasetDict
 
 from airflow.providers.common.compat.sdk import Asset, BaseOperator, Context, ObjectStoragePath
+from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
 from airflow.providers.huggingface.hooks.huggingface import HuggingFaceHook
 
 
@@ -126,7 +126,7 @@ def _save(
             split_path.parent.mkdir(parents=True, exist_ok=True)
             with split_path.open("wb") as stream:
                 hashing_stream = _HashingWriter(stream)
-                parquet.write_table(part.data.table.replace_schema_metadata(None), hashing_stream)
+                parquet.write_table(part.data.table, hashing_stream)
             written.append(split_path)
             split_manifest[name] = {
                 "uri": split_uri,
@@ -296,14 +296,14 @@ def _commit_details(commit: Any, repo_id: str, hook: HuggingFaceHook) -> tuple[s
 
 def _is_hub_repo(path: str) -> bool:
     """Treat non-local paths as Hub IDs unless they name a packaged builder."""
+    if not isinstance(path, str) or "{{" in path:
+        return False
     if Path(path).exists():
         return False
     if "/" in path:
         return True
-    try:
-        return importlib.util.find_spec(f"datasets.packaged_modules.{path}") is None
-    except (ImportError, ModuleNotFoundError, ValueError):
-        return True
+    packaged_builders = {"arrow", "audiofolder", "csv", "imagefolder", "json", "parquet", "text", "webdataset"}
+    return path not in packaged_builders
 
 
 def _publication_outlets(
@@ -326,59 +326,71 @@ def _publication_outlets(
 
 
 def _get_dataset_source_inlets(
-    path: str,
+    path: Any,
     inlets: Any,
-    *,
-    name: str | None,
-    split: str | None,
-    revision: str | None,
 ) -> list[Any]:
     declared_inlets = list(inlets) if isinstance(inlets, (list, tuple)) else ([inlets] if inlets else [])
-    if not _is_hub_repo(path):
+    if not isinstance(path, str) or "{{" in path or not _is_hub_repo(path):
         return declared_inlets
 
-    extra = {
-        key: value
-        for key, value in {
-            "revision": revision,
-            "config_name": name,
-            "split": split,
-        }.items()
-        if value is not None
-    }
     asset_uri = f"hf://datasets/{path}"
-    matching_index = next(
-        (index for index, inlet in enumerate(declared_inlets) if getattr(inlet, "uri", None) == asset_uri),
-        None,
-    )
-    if matching_index is None:
-        declared_inlets.append(Asset(uri=asset_uri, extra=extra))
-    else:
-        existing_extra = getattr(declared_inlets[matching_index], "extra", None) or {}
-        declared_inlets[matching_index] = Asset(uri=asset_uri, extra={**extra, **existing_extra})
+    if not any(getattr(inlet, "uri", None) == asset_uri for inlet in declared_inlets):
+        declared_inlets.append(Asset(uri=asset_uri))
     return declared_inlets
+
+
+def _get_publication_result(operator: Any, task_instance: Any) -> dict[str, Any] | None:
+    publication = getattr(operator, "_publication_result", None)
+    if not isinstance(publication, dict):
+        publication = task_instance.xcom_pull(task_ids=operator.task_id)
+    return publication if isinstance(publication, dict) and publication.get("commit_sha") else None
+
+
+def _get_publication_output(operator: Any, publication: dict[str, Any]):
+    if operator.published_asset is None:
+        return None
+    asset = Asset(uri=operator.published_asset.uri, extra=publication)
+    return convert_asset_to_openlineage(asset, None)
 
 
 def _get_publication_lineage(operator: Any, task_instance: Any):
     from airflow.providers.openlineage.extractors import OperatorLineage
 
-    if operator.published_asset is None:
+    publication = _get_publication_result(operator, task_instance)
+    if publication is None or operator.published_asset is None:
         return OperatorLineage()
-    publication = getattr(operator, "_publication_result", None)
-    if not isinstance(publication, dict):
-        publication = task_instance.xcom_pull(task_ids=operator.task_id)
-    if not isinstance(publication, dict) or not publication.get("commit_sha"):
-        return OperatorLineage()
-
-    from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
-
-    asset = Asset(uri=operator.published_asset.uri, extra=publication)
     source_dataset = _get_object_storage_lineage(
         _resolve_artifact_reference(operator.input_uri, task_instance)
     )
     return OperatorLineage(
         inputs=[source_dataset] if source_dataset is not None else [],
-        outputs=[convert_asset_to_openlineage(asset, None)],
+        outputs=[_get_publication_output(operator, publication)],
+    )
+
+
+def _get_stream_publication_lineage(operator: Any, task_instance: Any):
+    from airflow.providers.openlineage.extractors import OperatorLineage
+
+    publication = _get_publication_result(operator, task_instance)
+    if publication is None or operator.published_asset is None:
+        return OperatorLineage()
+
+    inputs = []
+    source_repository_id = publication.get("source_repository_id")
+    if source_repository_id:
+        source_asset = Asset(
+            uri=f"hf://datasets/{source_repository_id}",
+            extra={
+                "source_repository_id": source_repository_id,
+                "source_revision": publication.get("source_revision"),
+                "config_name": publication.get("configuration"),
+                "split": publication.get("split"),
+            },
+        )
+        inputs.append(convert_asset_to_openlineage(source_asset, None))
+    return OperatorLineage(
+        inputs=inputs,
+        outputs=[_get_publication_output(operator, publication)],
     )
 
 
@@ -387,9 +399,14 @@ def _get_object_storage_lineage(uri: str):
     from airflow.providers.openlineage.extractors import ExtractorManager
 
     parsed_uri = urlsplit(uri)
+    if not parsed_uri.scheme:
+        parsed_uri = urlsplit(Path(uri).absolute().as_uri())
+    elif parsed_uri.username is not None:
+        parsed_uri = parsed_uri._replace(netloc=parsed_uri.netloc.rsplit("@", 1)[-1])
+    normalized_uri = parsed_uri.geturl()
     if parsed_uri.scheme == "file":
         return Dataset(namespace="file", name=parsed_uri.path)
-    return ExtractorManager.convert_to_ol_dataset_from_object_storage_uri(uri)
+    return ExtractorManager.convert_to_ol_dataset_from_object_storage_uri(normalized_uri)
 
 
 def _resolve_artifact_reference(reference: Any, task_instance: Any = None) -> str:
@@ -418,12 +435,11 @@ def _get_load_lineage(operator: Any, task_instance: Any):
 
     inputs = []
     if result.get("repository_id"):
-        from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
-
         asset = Asset(
             uri=f"hf://datasets/{result['repository_id']}",
             extra={
-                "revision": result.get("revision"),
+                "source_repository_id": result.get("repository_id"),
+                "source_revision": result.get("revision"),
                 "config_name": result.get("configuration"),
                 "split": result.get("split"),
             },
@@ -494,9 +510,6 @@ class LoadDatasetOperator(BaseOperator):
         inlets = _get_dataset_source_inlets(
             path,
             kwargs.pop("inlets", None),
-            name=name,
-            split=split,
-            revision=revision,
         )
         super().__init__(inlets=inlets, **kwargs)
         self.path = path
@@ -513,6 +526,16 @@ class LoadDatasetOperator(BaseOperator):
 
     def get_openlineage_facets_on_complete(self, task_instance):
         return _get_load_lineage(self, task_instance)
+
+    def get_openlineage_facets_on_start(self):
+        from airflow.providers.openlineage.extractors import OperatorLineage
+
+        inputs = [
+            convert_asset_to_openlineage(inlet, None)
+            for inlet in self.inlets
+            if getattr(inlet, "uri", "").startswith("hf://datasets/")
+        ]
+        return OperatorLineage(inputs=inputs)
 
     def execute(self, context: Context) -> dict[str, Any]:
         """Load the requested dataset revision and write its artifact manifest."""
@@ -755,7 +778,8 @@ class StreamDatasetOperator(BaseOperator):
                 "commit_url": publication["commit_url"],
             }
             for key, value in {
-                "revision": publication.get("source_revision"),
+                "source_repository_id": publication.get("source_repository_id"),
+                "source_revision": publication.get("source_revision"),
                 "config_name": publication.get("configuration"),
                 "split": publication.get("split"),
             }.items():
@@ -764,7 +788,7 @@ class StreamDatasetOperator(BaseOperator):
             events[self.published_asset].extra = extra
 
     def get_openlineage_facets_on_complete(self, task_instance):
-        return _get_publication_lineage(self, task_instance)
+        return _get_stream_publication_lineage(self, task_instance)
 
 
 class MapDatasetOperator(BaseOperator):
@@ -971,7 +995,7 @@ class PushToHubOperator(BaseOperator):
             for key, value in {
                 "fingerprint": publication.get("fingerprint"),
                 "source_repository_id": publication.get("source_repository_id"),
-                "revision": publication.get("source_revision"),
+                "source_revision": publication.get("source_revision"),
                 "config_name": publication.get("configuration"),
                 "split": publication.get("split"),
             }.items():

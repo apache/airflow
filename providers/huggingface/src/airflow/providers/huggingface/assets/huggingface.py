@@ -59,7 +59,7 @@ def _provenance_facet_cls():
     class HuggingFaceDatasetFacet(DatasetFacet):
         repository_id: str | None = None
         source_repository_id: str | None = None
-        revision: str | None = None
+        source_revision: str | None = None
         commit_sha: str | None = None
         commit_url: str | None = None
         fingerprint: str | None = None
@@ -88,15 +88,15 @@ def convert_asset_to_openlineage(asset, lineage_context):
     facets: dict = {}
 
     # Output assets carry commit_sha; input assets carry the pinned revision.
-    revision = extra.get("revision") or extra.get("source_revision")
-    version = extra.get("commit_sha") or revision
+    source_revision = extra.get("source_revision")
+    version = extra.get("commit_sha") or source_revision
     if version:
         facets["version"] = DatasetVersionDatasetFacet(datasetVersion=version)
 
     provenance = {
         "repository_id": extra.get("repository_id"),
         "source_repository_id": extra.get("source_repository_id"),
-        "revision": revision,
+        "source_revision": source_revision,
         "commit_sha": extra.get("commit_sha"),
         "commit_url": extra.get("commit_url"),
         "fingerprint": extra.get("fingerprint"),
