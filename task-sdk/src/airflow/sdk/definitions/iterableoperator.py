@@ -453,14 +453,15 @@ class EarlierCheckpoints:
 
 class BatchLimit:
     """
-    How many outcomes one store key may hold: a round, fewer after a write failed.
+    How many outcomes one store key may hold, and how many pending outcomes start a write.
 
     A write can fail for the size of what it carries (a column or a backend that takes no more),
     and nothing tells that apart from a store that was briefly away. So a failed write halves the
     limit, and what it carried goes out again in smaller batches; :attr:`RAISED_AFTER` writes that
     succeed in a row double it again, up to the round. A store with a size limit then settles
     just under it, paying one refused write every :attr:`RAISED_AFTER`, and a store that was away
-    gets its full rounds back.
+    gets its full rounds back. A failed write also lets a round more come in before the next one
+    (:attr:`write_at`), so the outcomes it kept are not tried again with every outcome that follows.
     """
 
     #: Writes that must succeed in a row before a lowered limit is doubled.
@@ -470,13 +471,22 @@ class BatchLimit:
         self._round_size = round_size
         self._written_since = 0
         self.value = round_size
+        #: The pending outcomes that start the next write: a round, after a failed write a round
+        #: more than were pending then.
+        self.write_at = round_size
 
-    def lower_after_failing(self, size: int) -> None:
-        """Halve the limit below the ``size`` of the batch whose write failed, down to one outcome."""
+    def lower_after_failing(self, size: int, *, pending: int) -> None:
+        """
+        Halve the limit below the ``size`` of the batch whose write failed, down to one outcome.
+
+        The next write waits until a round more than the ``pending`` outcomes have come in.
+        """
         self.value = max(size // 2, 1)
         self._written_since = 0
+        self.write_at = pending + self._round_size
 
     def note_written(self) -> None:
+        self.write_at = self._round_size
         self._written_since += 1
         if self.value < self._round_size and self._written_since >= self.RAISED_AFTER:
             self.value = min(self.value * 2, self._round_size)
@@ -515,16 +525,13 @@ class CheckpointBatches:
 
     def __init__(self, store: TaskStateStoreAccessor, *, round_size: int, log: Logger) -> None:
         self._store = store
-        self._round_size = max(round_size, 1)
         self._log = log
         self._number = 0
         self._pending = PendingCheckpoints()
         self._reported = ReportedMarkers()
-        self._limit = BatchLimit(self._round_size)
+        self._limit = BatchLimit(max(round_size, 1))
         # The serialized outcomes whose write failed on their own, by index: tried again at the end.
         self._set_aside: dict[int, Any] = {}
-        # Raised by a write that failed, so the next one waits for a round more.
-        self._threshold = self._round_size
         # Bound to the run's event loop when first used, as asyncio's primitives are.
         self._lock = asyncio.Lock()
 
@@ -539,7 +546,7 @@ class CheckpointBatches:
         self._set_aside.pop(index, None)
         self._reported.discard(index)
         self._pending.add(index, state)
-        if len(self._pending) >= self._threshold:
+        if len(self._pending) >= self._limit.write_at:
             await self._write_round()
 
     def mark_reported(self, index: int, try_number: int) -> None:
@@ -560,7 +567,7 @@ class CheckpointBatches:
         async with self._lock:
             # Another indexed task may have written the round while this one waited for the lock.
             # Several batches when outcomes were kept after a failed write.
-            while len(self._pending) >= self._threshold:
+            while len(self._pending) >= self._limit.write_at:
                 batch = self._pending.batch(self._number, self._limit.value)
                 value, settled = self._reported.apply_to(batch, self._is_waiting)
                 try:
@@ -572,7 +579,10 @@ class CheckpointBatches:
 
     def _handle_failed_write(self, batch: CheckpointBatch) -> None:
         """Keep the outcomes of ``batch``, whose write failed, for smaller batches a round later."""
-        self._limit.lower_after_failing(len(batch))
+        if len(batch) == 1:
+            # Kept apart, so that it does not count towards the next write.
+            self._set_aside_single(batch)
+        self._limit.lower_after_failing(len(batch), pending=len(self._pending))
         if len(batch) > 1:
             self._log.warning(
                 "Could not write the checkpoints of %d indexed tasks, kept for the next write, "
@@ -582,7 +592,6 @@ class CheckpointBatches:
                 exc_info=True,
             )
         else:
-            self._set_aside_single(batch)
             self._log.error(
                 "Could not write the checkpoint of indexed task %d on its own; it is tried once more "
                 "when the task ends. A result too large for the task state store needs a "
@@ -590,7 +599,6 @@ class CheckpointBatches:
                 next(iter(batch.outcomes)),
                 exc_info=True,
             )
-        self._threshold = len(self._pending) + self._round_size
 
     def _set_aside_single(self, batch: CheckpointBatch) -> None:
         self._pending.remove(batch)
@@ -627,7 +635,7 @@ class CheckpointBatches:
             try:
                 self._store.set(batch.key, value)
             except Exception:
-                self._limit.lower_after_failing(len(batch))
+                self._limit.lower_after_failing(len(batch), pending=len(self._pending))
                 if len(batch) > 1:
                     continue
                 failed_in_a_row += 1
@@ -666,7 +674,6 @@ class CheckpointBatches:
 
     def _written(self, batch: CheckpointBatch, settled: Iterable[int] = ()) -> None:
         self._number += 1
-        self._threshold = self._round_size
         self._limit.note_written()
         self._pending.remove(batch)
         self._reported.drop(settled)

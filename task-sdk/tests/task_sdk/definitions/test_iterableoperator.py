@@ -6717,8 +6717,8 @@ class TestCheckpointBatches:
     def test_a_lowered_batch_limit_is_raised_again_after_writes_that_succeed(self):
         limit = BatchLimit(8)
 
-        limit.lower_after_failing(8)
-        limit.lower_after_failing(4)
+        limit.lower_after_failing(8, pending=8)
+        limit.lower_after_failing(4, pending=8)
         lowered = limit.value
         for _ in range(BatchLimit.RAISED_AFTER):
             limit.note_written()
@@ -6727,6 +6727,15 @@ class TestCheckpointBatches:
             limit.note_written()
 
         assert (lowered, doubled, limit.value) == (2, 4, 8)
+
+    def test_a_failed_write_lets_a_round_more_come_in_before_the_next_write(self):
+        limit = BatchLimit(8)
+
+        limit.lower_after_failing(8, pending=8)
+        after_failing = limit.write_at
+        limit.note_written()
+
+        assert (after_failing, limit.write_at) == (16, 8)
 
     def test_a_failed_final_write_is_logged_and_does_not_fail_the_task(self):
         class Unavailable(MockTaskStateStoreAccessor):
