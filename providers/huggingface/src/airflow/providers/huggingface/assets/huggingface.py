@@ -21,6 +21,8 @@ from __future__ import annotations
 from functools import cache
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
+from airflow.providers.huggingface import __version__ as provider_version
+
 HF_NAMESPACE = "https://huggingface.co"
 
 
@@ -67,8 +69,9 @@ def _provenance_facet_cls():
         @staticmethod
         def _get_schema() -> str:
             return (
-                "https://openlineage.io/spec/facets/1-0-0/HuggingFaceDatasetFacet.json"
-                "#/$defs/HuggingFaceDatasetFacet"
+                "https://raw.githubusercontent.com/apache/airflow/"
+                f"providers-huggingface/{provider_version}/"
+                "airflow/providers/huggingface/assets/HuggingFaceDatasetFacet.json"
             )
 
     return HuggingFaceDatasetFacet
@@ -97,7 +100,7 @@ def convert_asset_to_openlineage(asset, lineage_context):
         "commit_sha": extra.get("commit_sha"),
         "commit_url": extra.get("commit_url"),
         "fingerprint": extra.get("fingerprint"),
-        "config_name": extra.get("config_name") or extra.get("name") or extra.get("configuration"),
+        "config_name": extra.get("config_name") or extra.get("configuration"),
         "split": extra.get("split"),
     }
     if any(provenance.values()):
