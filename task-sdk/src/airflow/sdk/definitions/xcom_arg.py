@@ -30,6 +30,7 @@ from airflow.sdk.definitions._internal.abstractoperator import AbstractOperator
 from airflow.sdk.definitions._internal.loop import is_loop_task_read_from_outside
 from airflow.sdk.definitions._internal.mixins import DependencyMixin, ResolveMixin
 from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContext
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
 from airflow.sdk.exceptions import AirflowException, XComNotFound
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
@@ -574,6 +575,59 @@ class ConcatXComArg(XComArg):
             if not isinstance(value, (Sequence, dict)):
                 raise ValueError(f"XCom concat expects sequence or dict, not {type(value).__name__}")
         return _ConcatResult(values)
+
+
+def _wrap_mapping_literal_values(value: Any, litkeys: set[str]) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    return {k: LiteralValue(v) if k in litkeys else v for k, v in value.items()}
+
+
+@attrs.define
+class _LiteralKeysResult(Sequence):
+    _value: Sequence
+    _litkeys: set[str]
+
+    def __getitem__(self, index: Any) -> Any:
+        return _wrap_mapping_literal_values(self._value[index], self._litkeys)
+
+    def __iter__(self) -> Iterator:
+        return (_wrap_mapping_literal_values(v, self._litkeys) for v in self._value)
+
+    def __len__(self) -> int:
+        return len(self._value)
+
+
+@attrs.define
+class LiteralKeysXComArg(PlainXComArg):
+    """
+    An XCom reference to mappings whose values for some keys are kept literal.
+
+    The pulled value is one mapping, or a sequence of them. Each mapping's
+    values for *litkeys* are wrapped in :func:`~airflow.sdk.literal`, so a
+    templated field they are passed to keeps them as-is instead of rendering
+    them. A sequence is wrapped lazily, one item at a time.
+
+    The YAML Dag importer uses this to keep ``expand_kwargs()`` rows
+    literal-by-default.
+
+    It serializes as a plain reference. Only a worker resolves it, from the
+    Dag it parses; the scheduler reads only references and map length, which
+    are a plain reference's.
+
+    :meta private:
+    """
+
+    _litkeys: set[str] = attrs.field(kw_only=True)
+
+    def __repr__(self) -> str:
+        s = super().__repr__()  # XComArg(...)
+        return f"{s[:-1]}, litkeys={sorted(self._litkeys)!r})"
+
+    def resolve(self, context: Mapping[str, Any]) -> Any:
+        if isinstance(value := super().resolve(context), Sequence) and not isinstance(value, (str, bytes)):
+            return _LiteralKeysResult(value, self._litkeys)
+        return _wrap_mapping_literal_values(value, self._litkeys)
 
 
 _XCOM_ARG_TYPES: Mapping[str, type[XComArg]] = {
