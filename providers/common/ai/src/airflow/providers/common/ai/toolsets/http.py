@@ -97,6 +97,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
 
     def __init__(
         self,
+        *,
         http_conn_id: str,
         endpoint: str,
         name: str,
@@ -115,8 +116,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         if query_schema is not None and query_schema.get("type", "object") != "object":
             raise ValueError("query_schema must be a JSON Schema of type 'object'.")
         fixed_query = parse_qs(urlsplit(endpoint).query, keep_blank_values=True)
-        overlap = sorted(fixed_query.keys() & (query_schema or {}).get("properties", {}).keys())
-        if overlap:
+        if overlap := sorted(fixed_query.keys() & (query_schema or {}).get("properties", {}).keys()):
             raise ValueError(
                 f"query_schema properties {overlap} also appear in the query string of endpoint; "
                 "the model could otherwise override the value you fixed."

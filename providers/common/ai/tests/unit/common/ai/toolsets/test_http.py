@@ -361,6 +361,10 @@ class TestThroughTheRealHook:
 
 
 class TestConstruction:
+    def test_rejects_positional_arguments(self):
+        with pytest.raises(TypeError, match="positional argument"):
+            HttpToolset("status_api", "status", "get_status", "Get a status.")  # type: ignore[misc]
+
     def test_connection_id_is_templated(self):
         assert "_http_conn_id" in _toolset().agent_template_fields
 
