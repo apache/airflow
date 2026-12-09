@@ -4827,6 +4827,58 @@ class TestMappedTaskInstanceReceiveValue:
         assert ti.try_number == 1
         assert runs == [(1, 1), (2, 1), (2, 1)]
 
+    def test_iterate_resumes_from_the_checkpoints_of_two_retry_policy_reschedules_in_a_row(
+        self, dag_maker, session
+    ):
+        """
+        Rescheduled twice under the same try number, the iterated task resumes each time from the
+        checkpoints of every attempt before it: an indexed task runs again only until it succeeds.
+        """
+        runs = []
+        # The attempt (1, 2, 3) on which each item stops failing.
+        succeeds_on = {1: 1, 2: 2, 3: 3}
+        attempt = {"number": 0}
+        policy = ExceptionRetryPolicy(
+            rules=[
+                RetryRule(
+                    exception=ValueError,
+                    action=RetryAction.RESCHEDULE,
+                    retry_delay=datetime.timedelta(0),
+                    max_reschedules=5,
+                )
+            ]
+        )
+
+        with dag_maker(dag_id="iterate_two_reschedules", session=session, serialized=True):
+            # One indexed task at a time, so the runs are recorded in the order of the items.
+            @task(retries=2, retry_policy=policy, task_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if attempt["number"] < succeeds_on[x]:
+                    raise ValueError("no capacity yet")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        for number in (1, 2):
+            attempt["number"] = number
+            # run_ti re-raises the task's error once its outcome is recorded.
+            with pytest.raises(ValueError, match="no capacity yet"):
+                dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+            ti.refresh_from_db(session=session)
+            assert ti.state == TaskInstanceState.UP_FOR_RESCHEDULE
+            assert ti.try_number == 1
+
+        attempt["number"] = 3
+        dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert ti.try_number == 1
+        assert runs == [(1, 1), (2, 1), (3, 1), (2, 1), (3, 1), (3, 1)]
+
     def test_iterate_sensor_timeout_fails_without_retry(self, dag_maker, session):
         """A poke-mode sensor timing out inside .iterate() fails the task, as it does outside."""
         with dag_maker(dag_id="iterate_sensor_timeout", session=session, serialized=True):
