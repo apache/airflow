@@ -65,6 +65,7 @@ LABELS = {
     "bedrock": "AWS Bedrock",
     "bedrock_mantle": "AWS Bedrock Mantle",
     "cerebras": "Cerebras",
+    "cloudflare": "Cloudflare Workers AI",
     "cohere": "Cohere",
     "crusoe": "Crusoe",
     "deepseek": "DeepSeek",
@@ -181,15 +182,15 @@ requires_openai_codex_module = pytest.mark.skipif(
 # supports `pydantic-ai-slim>=2.33.0` (`pyproject.toml`) and CI's "Low dep tests" job installs
 # exactly that floor. Vendors upstream added after the floor are legitimately absent there --
 # bisected empirically: `vllm` landed in 2.38.0, `github_copilot` in 2.42.0, `typesafe` in
-# 2.45.0, `system_one` in 2.53.0 and `openai_decisions` in 2.55.0 and `meta` in 2.59.0, and
-# `otari` and `stav` are absent in 2.66.0 but present in 2.77.0 (`openai_codex` also landed
-# after the floor, in 2.41.0, but is excluded from this reasoning -- see
-# `OPENAI_CODEX_AVAILABLE_FROM` above) -- so only the "installed but not declared" direction
-# holds on every supported version. The opposite direction ("declared but not installed") is a
-# real drift signal solely from the release that carries every vendor currently declared, i.e.
-# the latest of them, 2.77.0 for `otari` and `stav` (not bisected between 2.66.0 and 2.77.0, so
-# possibly later than needed): raise this when a newly declared vendor lands in a later release.
-ALL_DECLARED_VENDORS_AVAILABLE_FROM = Version("2.77.0")
+# 2.45.0, `system_one` in 2.53.0 and `openai_decisions` in 2.55.0 and `meta` in 2.59.0,
+# `otari` and `stav` are absent in 2.66.0 but present in 2.77.0, and `cloudflare` landed in
+# 2.78.0 (`openai_codex` also landed after the floor, in 2.41.0, but is excluded from this
+# reasoning -- see `OPENAI_CODEX_AVAILABLE_FROM` above) -- so only the "installed but not
+# declared" direction holds on every supported version. The opposite direction ("declared but
+# not installed") is a real drift signal solely from the release that carries every vendor
+# currently declared, i.e. the latest of them, 2.78.0 for `cloudflare`: raise this when a newly
+# declared vendor lands in a later release.
+ALL_DECLARED_VENDORS_AVAILABLE_FROM = Version("2.78.0")
 
 requires_all_declared_vendors = pytest.mark.skipif(
     Version(Version(version("pydantic-ai-slim")).base_version) < ALL_DECLARED_VENDORS_AVAILABLE_FROM,
@@ -202,6 +203,7 @@ requires_all_declared_vendors = pytest.mark.skipif(
 # `known_model_names()` prefixes that don't match a `pydantic_ai.providers` module basename
 # directly (hyphen normalized to underscore) but still resolve through `infer_model`.
 PREFIX_ALIASES = {
+    "cloudflare-decisions": "cloudflare",
     "openai-chat": "openai",
     "openai-responses": "openai",
     "azure-responses": "azure",
