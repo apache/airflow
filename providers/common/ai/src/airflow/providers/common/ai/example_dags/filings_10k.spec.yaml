@@ -15,19 +15,27 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# The rules for one document type, kept apart from the Dag code. Swap this file to handle
-# another document type with the same Dag. Validated by DocumentSpec in
-# example_document_spec.py.
+# The rules for one document type, kept apart from the Dag code: complete annual reports,
+# 10-K and 10-KT. A 10-K/A often holds only Part III or exhibits, so amendments need a spec of
+# their own. Swap this file to handle another filing type with the same metadata, such as a 10-Q
+# with its own items, with the same Dag. Validated by DocumentSpec in example_document_spec.py.
 ---
 document_type: form_10k
 version: "0.1"  # quoted, so YAML keeps it a string
 
-# Metadata every document must carry.
-required_metadata: [ticker, fiscal_year, form_type]
+# Metadata every filing must carry. The SEC identifies a filer by its CIK and the period by the
+# date the fiscal year ended; the ticker is for the label, since tickers change.
+required_metadata: [cik, ticker, fiscal_period_end, form_type]
 
-# Allowed values for metadata fields.
+# Allowed values for metadata fields. A 10-KT is the annual report for a changed fiscal year end.
 vocabularies:
-  form_type: ["10-K", "10-K/A"]
+  form_type: ["10-K", "10-KT"]
+
+# Items every filing must contain, from the SEC's Form 10-K.
+required_sections:
+  - {item: "1", title: Business}
+  - {item: "1A", title: Risk Factors}
+  - {item: "8", title: Financial Statements and Supplementary Data}
 
 # How chunks are labeled for embedding, so similar filings from different years stay apart.
-chunk_label: "{ticker} | FY{fiscal_year} | {form_type}"
+chunk_label: "{ticker} | {form_type} | fiscal year ended {fiscal_period_end}"
