@@ -25,7 +25,7 @@ import pytest
 from airflow.providers.common.ai import example_dags
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_2_PLUS
 
 if AIRFLOW_V_3_2_PLUS:
     from airflow.dag_processing.dagbag import DagBag
@@ -44,3 +44,7 @@ def test_example_dag_file_loads(name):
 
     assert dagbag.import_errors == {}
     assert sorted(dagbag.dag_ids) == [f"{name}_analysis", f"{name}_index"]
+    # The human steps need the HITL operators of Airflow 3.1+, and are left out before it.
+    human_steps = {"analyst_input", "review_report"}
+    expected = human_steps if AIRFLOW_V_3_1_PLUS else set()
+    assert human_steps & set(dagbag.dags[f"{name}_analysis"].task_ids) == expected

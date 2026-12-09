@@ -66,11 +66,12 @@ Run it
        airflow dags test example_llamaindex_10k_index
        airflow dags test example_llamaindex_10k_analysis
 
-On Airflow 3.1+ the run pauses at ``analyst_input``, where the analyst enters the question
-and tickers, and at ``review_report``. Answer both from Required Actions in the UI (see the
-note on :doc:`index`). The Dag params aren't used on 3.1+. On earlier versions the question
-and tickers come from the Dag params (``--conf '{"question": "..."}'`` with
-``airflow dags test``), and the run finishes without the review step. The ``synthesize_report`` XCom holds the ``AnalysisReport``.
+On Airflow 3.1+ the analysis run pauses at ``analyst_input``, where the analyst enters the
+question and tickers, and at ``review_report``. Answer both from Required Actions in the UI
+(see the note on :doc:`index`). The analysis Dag's params aren't used on 3.1+. On earlier
+versions its question and tickers come from its params (``--conf '{"question": "..."}'``
+with ``airflow dags test``), and the run finishes without the review step. The
+``synthesize_report`` XCom holds the ``AnalysisReport``.
 
 The Dags share only the index path ``INDEX_BASE_DIR/<lowercased ticker>``, so index a
 ticker before analyzing it.
@@ -110,8 +111,9 @@ retries.
 Adapting it
 -----------
 
-* Change ``DEFAULT_TICKERS`` or pass ``tickers`` as a Dag param. Any US-listed company
-  works; EDGAR resolves the ticker.
+* Change ``DEFAULT_TICKERS``, or pass ``tickers`` as a param of the index Dag. The analysis
+  Dag takes them as a param only before Airflow 3.1; on 3.1+ the analyst enters them. Any
+  US-listed company works; EDGAR resolves the ticker.
 * Replace ``fetch_filings`` with your own document source; nothing downstream cares where
   the text came from.
 * Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.
