@@ -247,6 +247,11 @@ describe("Backfills filters", () => {
     expect(options.refetchInterval({ state: { data: { backfills: [makeBackfill()] } } })).toBe(5000);
     expect(
       options.refetchInterval({
+        state: { data: { backfills: [makeBackfill({ is_paused: true })] } },
+      }),
+    ).toBe(false);
+    expect(
+      options.refetchInterval({
         state: { data: { backfills: [makeBackfill({ completed_at: "2026-07-06T00:00:00Z" })] } },
       }),
     ).toBe(false);

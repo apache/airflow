@@ -41,10 +41,10 @@ export const BackfillInProgressBadge = ({ dagId }: Props) => {
 
   const { data } = useBackfillServiceListBackfillsUi({ active: true, dagId }, undefined, {
     enabled: dagId !== "",
-    // Only poll while something is still running, so an idle Dag page does not tick against
-    // /ui/backfills forever.
+    // Only poll while something is actively running, so an idle or paused Dag page does not
+    // tick against /ui/backfills forever.
     refetchInterval: (query) =>
-      query.state.data?.backfills.some((backfill) => backfill.completed_at === null)
+      query.state.data?.backfills.some((backfill) => backfill.completed_at === null && !backfill.is_paused)
         ? refetchInterval
         : false,
   });

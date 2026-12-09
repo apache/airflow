@@ -264,7 +264,7 @@ export const Backfills = () => {
     {
       // Keeps `completed_at` current so a row drops its progress bar once the backfill finishes.
       refetchInterval: (query) =>
-        query.state.data?.backfills.some((backfill) => backfill.completed_at === null)
+        query.state.data?.backfills.some((backfill) => backfill.completed_at === null && !backfill.is_paused)
           ? refetchInterval
           : false,
     },
