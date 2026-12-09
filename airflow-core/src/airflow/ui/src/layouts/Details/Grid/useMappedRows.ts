@@ -18,7 +18,7 @@
  */
 import { useMemo } from "react";
 
-import type { TaskInstanceResponse } from "openapi/requests/types.gen";
+import type { DagRunState, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { useClampMappedPages, useMappedExpansion } from "src/hooks/useMappedExpansion";
 import { useMappedTaskInstances, type MappedPageResult } from "src/queries/useMappedTaskInstances";
@@ -102,11 +102,11 @@ export const summarizeMappedPages = (results: Array<MappedPageResult>) => {
 export const useMappedRows = ({
   dagId,
   flatNodes,
-  runIds,
+  runs,
 }: {
   dagId: string;
   flatNodes: Array<GridTask>;
-  runIds: Array<string>;
+  runs: Array<{ run_id: string; state?: DagRunState | null }>;
 }) => {
   const { expandedTaskIds, getPage } = useMappedExpansion();
   const listedTaskIds = flatNodes
@@ -116,7 +116,7 @@ export const useMappedRows = ({
   const results = useMappedTaskInstances({
     dagId,
     requests: listedTaskIds.flatMap((taskId) =>
-      runIds.map((runId) => ({ page: getPage(taskId), runId, taskId })),
+      runs.map((run) => ({ page: getPage(taskId), runId: run.run_id, runState: run.state, taskId })),
     ),
   });
 

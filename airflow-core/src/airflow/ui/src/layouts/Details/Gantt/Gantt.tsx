@@ -137,7 +137,11 @@ export const Gantt = ({
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
 
   const { flatNodes } = flattenNodes(dagStructure, openGroupIds);
-  const { rows } = useMappedRows({ dagId, flatNodes, runIds: runId ? [runId] : [] });
+  const { rows } = useMappedRows({
+    dagId,
+    flatNodes,
+    runs: runId ? [{ run_id: runId, state: selectedRun?.state }] : [],
+  });
 
   // Expanded mapped tasks come with every try of the map indexes listed, like an unmapped task.
   const mappedRows = rows.filter((row) => row.mapParent !== undefined);

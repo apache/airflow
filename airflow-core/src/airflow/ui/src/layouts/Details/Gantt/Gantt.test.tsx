@@ -206,7 +206,7 @@ describe("Gantt mapped tasks", () => {
 
     expect(mockMappedTaskInstances).toHaveBeenCalledWith({
       dagId: "test_dag",
-      requests: [{ page: 1, runId: "run_1", taskId: "load" }],
+      requests: [{ page: 1, runId: "run_1", runState: "success", taskId: "load" }],
     });
     expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
       expect.objectContaining({ mapIndexGte: 10, mapIndexLte: 12, mappedTaskIds: ["load"] }),

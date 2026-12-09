@@ -120,6 +120,10 @@ export const Graph = () => {
     : graphData.nodes;
   const layoutOpenGroupIds = [...openGroupIds, ...(showAllDependencies ? [`dag:${dagId}`] : [])];
 
+  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
+    enabled: Boolean(runId),
+  });
+
   // A mapped task lists a page of its map indexes in its node, so the node is sized for the page.
   const { expandedTaskIds, getPage } = useMappedExpansion();
   // Only tasks whose groups are open have a node to list them in.
@@ -128,7 +132,9 @@ export const Graph = () => {
   );
   const mappedResults = useMappedTaskInstances({
     dagId,
-    requests: runId ? shownTaskIds.map((id) => ({ page: getPage(id), runId, taskId: id })) : [],
+    requests: runId
+      ? shownTaskIds.map((id) => ({ page: getPage(id), runId, runState: dagRun?.state, taskId: id }))
+      : [],
   });
 
   useClampMappedPages(mappedResults);
@@ -151,10 +157,6 @@ export const Graph = () => {
     nodes: layoutNodes,
     openGroupIds: layoutOpenGroupIds,
     versionNumber: selectedVersion,
-  });
-
-  const { data: dagRun } = useDagRunServiceGetDagRun({ dagId, dagRunId: runId }, undefined, {
-    enabled: Boolean(runId),
   });
 
   const { summariesByRunId } = useGridTiSummariesStream({

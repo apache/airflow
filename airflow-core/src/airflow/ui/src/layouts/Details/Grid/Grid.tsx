@@ -188,7 +188,7 @@ export const Grid = ({
   const { flatNodes } = useMemo(() => flattenNodes(dagStructure, openGroupIds), [dagStructure, openGroupIds]);
   const selectableGroups = useMemo(() => buildSelectableGroups(dagStructure), [dagStructure]);
 
-  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runIds });
+  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runs: gridRuns ?? [] });
 
   const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(rows) : undefined;
 
