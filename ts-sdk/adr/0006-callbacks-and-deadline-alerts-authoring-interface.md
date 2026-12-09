@@ -54,7 +54,8 @@ This ADR records the TypeScript spelling of it. Listeners have no TypeScript API
 4. **The `python` module adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.** The
    types accept `asyncCallbackRef` only in a deadline alert. The `executor` option of `callbackRef`
    is also accepted only there, and the SDK rejects it elsewhere when it builds the Dag. Each ref is
-   a plain object. The `python` module and `JsonObject` come from ADR-0019, which this ADR extends.
+   a plain object with a literal `kind`, so the types tell the refs apart from each other and from a
+   function. The `python` module and `JsonObject` come from ADR-0019, which this ADR extends.
 5. **`TaskSpec` drops `emailOnFailure` and `emailOnRetry`.** Core ADR-0020 adds no task email, so
    the fields would never take effect. The generator leaves them out of the task fields. A failure
    or retry email is `callbackRef("airflow.providers.smtp.notifications.smtp.SmtpNotifier", ...)`.
@@ -101,7 +102,7 @@ interface DeadlineAlert {
   readonly interval: number;             // seconds
   readonly callback: CallbackFn | PythonCallbackRef | PythonAsyncCallbackRef;   // a named CallbackFn
 }
-interface DeadlineReference {}           // opaque, built by the deadlines module or deadlineReferenceRef
+interface DeadlineReference { readonly kind: "deadlineReference" }   // built by deadlines or deadlineReferenceRef
 
 // @apache-airflow/ts-sdk/deadlines
 function dagRunLogicalDate(): DeadlineReference;
@@ -110,8 +111,8 @@ function fixedDatetime(at: Date | string): DeadlineReference;   // a string need
 function averageRuntime(options?: { maxRuns?: number; minRuns?: number }): DeadlineReference;
 
 // @apache-airflow/ts-sdk/python
-interface PythonCallbackRef {}           // opaque plain object, built by callbackRef
-interface PythonAsyncCallbackRef {}      // opaque plain object, built by asyncCallbackRef
+interface PythonCallbackRef { readonly kind: "pythonCallbackRef" }   // built by callbackRef
+interface PythonAsyncCallbackRef { readonly kind: "pythonAsyncCallbackRef" }   // built by asyncCallbackRef
 function callbackRef(path: string, kwargs?: JsonObject, options?: { executor?: string }): PythonCallbackRef;
 function asyncCallbackRef(path: string, kwargs?: JsonObject, options?: { queue?: string }): PythonAsyncCallbackRef;
 function deadlineReferenceRef(path: string, kwargs?: JsonObject): DeadlineReference;

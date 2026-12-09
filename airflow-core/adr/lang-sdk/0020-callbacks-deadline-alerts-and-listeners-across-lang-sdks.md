@@ -39,20 +39,20 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 ## Decision
 
-1. **A callback in a Lang SDK Dag is an SDK function or a Python reference.** A Python reference is `python.callbackRef(path, kwargs)` from the `python` module of [ADR-0019][adr-0019]. It runs as a plain Python callback, outside the SDK runtime and the Python sidecar: `path(**kwargs, context=context)` for a function, with `context` only when it accepts one, and `path(**kwargs)(context)` for a class such as a `BaseNotifier`. Its `executor` option is accepted only in a deadline alert (decision 9), and ADR-0022 widens it. A callback list can mix both kinds. Its SDK functions run in the declared order in one runtime run, and its Python references run apart, so the order between the two kinds is not kept. On a task run a callback that raises is logged and swallowed, as in Python. Through `execute_callback` it fails the run (decision 5).
-2. **An SDK writes the existing callback flags, and stores Python references as callback rows.** It sets the Dag's and each task's `has_on_*_callback` flag for each callback type with any callback, such as `on_failure_callback`. The scheduler does not check the flags for a heartbeat timeout, so a request can arrive for a task with no callables, and the runtime then runs nothing. SDK functions stay in the runtime's own Dag definition. A Python reference must be readable without the runtime, so the SDK returns it in its parse result and the Dag processor writes it to the `callback` table with the new `definition` value in its `type` column. No component runs such a row. The rows count toward the Dag version and are deleted with it. The serialized Dag gains no field, and a deadline alert's Python reference stays in it (decision 9).
+1. **A callback in a Lang SDK Dag is an SDK function or a Python reference.** A Python reference is `python.callbackRef(path, kwargs)` from the `python` module of [ADR-0019][adr-0019]. It runs as a plain Python callback, outside the SDK runtime and the Python sidecar: `path(**kwargs, context=context)` for a function, with `context` only when it accepts one, and `path(**kwargs)(context)` for a class such as a `BaseNotifier`. A function therefore takes the context as a `context` keyword, unlike a Python Dag callback, which gets it positionally. Its `executor` option is accepted only in a deadline alert (decision 9), and ADR-0022 widens it. A callback list can mix both kinds. Its SDK functions run in the declared order in one runtime run, and its Python references run apart, so the order between the two kinds is not kept. On a task run a callback that raises is logged and swallowed, as in Python. Through `execute_callback` it fails the run (decision 5).
+2. **An SDK writes the existing callback flags, and stores Python references as callback rows.** It sets the Dag's and each task's `has_on_*_callback` flag for each callback type with any callback, such as `on_failure_callback`. The scheduler does not check the flags for a heartbeat timeout, so a request can arrive for a task with no callables, and the runtime then runs nothing. SDK functions stay in the runtime's own Dag definition. A Python reference must be readable without the runtime, so the SDK returns it in its parse result and the Dag processor writes it to the `callback` table with the new `definition` value in its `type` column, mapped by a new `DefinitionCallback` model. No executor or triggerer runs such a row, and only the supervisor and the scheduler read it (decisions 4 and 5). The table gains a `dag_version_id` foreign key that deletes the rows with their Dag version, and `airflow db clean` skips `definition` rows. A row leaves `bundle_name` null, since a Python reference comes from the worker's Python environment and not from the Dag's bundle, and the scheduler still finds the team from the Dag. For the same reason its `data` has `bundle` false, which every callback copied from the row keeps (decision 5). The serialized Dag gains no field, and a deadline alert's Python reference stays in it (decision 9).
 
    For the `daily_report` Dag of the TypeScript example, with `callbackRef("my_plugin.alerts.notify", { channel: "#ops" })` second in the Dag's `onSuccessCallback` and an `SmtpNotifier` reference second in task `load`'s `onFailureCallback`, the Dag processor writes these rows, with the other columns left out:
 
-   | `type` | `fetch_method` | `bundle_name` | `data` |
-   |---|---|---|---|
-   | `definition` | `import_path` | `dags` | `{"dag_id": "daily_report", "dag_version_id": "<uuid>", "task_id": null, "callback_type": "on_success_callback", "position": 1, "path": "my_plugin.alerts.notify", "kwargs": {"channel": "#ops"}}` |
-   | `definition` | `import_path` | `dags` | `{"dag_id": "daily_report", "dag_version_id": "<uuid>", "task_id": "load", "callback_type": "on_failure_callback", "position": 1, "path": "airflow.providers.smtp.notifications.smtp.SmtpNotifier", "kwargs": {"to": "oncall@example.com"}}` |
+   | `type` | `fetch_method` | `bundle_name` | `dag_version_id` | `data` |
+   |---|---|---|---|---|
+   | `definition` | `import_path` | null | `<uuid>` | `{"dag_id": "daily_report", "task_id": null, "callback_type": "on_success_callback", "position": 1, "path": "my_plugin.alerts.notify", "kwargs": {"channel": "#ops"}, "bundle": false}` |
+   | `definition` | `import_path` | null | `<uuid>` | `{"dag_id": "daily_report", "task_id": "load", "callback_type": "on_failure_callback", "position": 1, "path": "airflow.providers.smtp.notifications.smtp.SmtpNotifier", "kwargs": {"to": "oncall@example.com"}, "bundle": false}` |
 
    `task_id` is null for a Dag callback, and `position` is the reference's index in its callback list.
 3. **`execute_callback` runs a callback outside a task's own run.** [`BaseCoordinator`][basecoordinator] keeps `execute_task` and gains `execute_callback`, which starts the runtime the same way but sends a startup message per callback request (see Schemas). A worker picks the coordinator with `[sdk] queue_to_coordinator`, and the Dag processor from the Dag importer that claims the Dag file. Where a routed callback runs is left to ADR-0022 ([#78419]). Until it lands, #76303's Lang SDK guards stay, so a routed SDK-function callback fails with a reason.
 
-4. **The runtime runs a task's callbacks when the task ends.** A task ends when the runtime reports its final state. `on_execute_callback` runs before the task function. The state callbacks run after the final state, within the `[core] task_success_overtime` window of Python's [`finalize()`][finalize]: the supervisor stops the runtime when the window passes and then ignores its exit code. The supervisor sends `SucceedTask` at once, but `TaskState` and `RetryTask` only after the callbacks finish, so a failure or retry callback still sees a running task instance. `TaskState` and `RetryTask` gain an optional `error`. A deferred or rescheduled task has not ended and runs no state callback. The supervisor runs the task's Python references itself, from the `definition` rows the Execution API returns with the run context, each in a child process through the Python callback supervisor, so no user code runs in the supervisor. Every path picks the callbacks by state:
+4. **The runtime runs a task's callbacks when the task ends.** A task ends when the runtime reports its final state. `on_execute_callback` runs before the task function. The state callbacks run after the final state, within the `[core] task_success_overtime` window of Python's [`finalize()`][finalize]: the supervisor stops the runtime when the window passes and then ignores its exit code. The supervisor sends `SucceedTask` at once, but `TaskState` and `RetryTask` only after the callbacks finish, so a failure or retry callback still sees a running task instance. `TaskState` and `RetryTask` gain an optional `error`. A deferred or rescheduled task has not ended and runs no state callback. The supervisor runs the task's Python references itself, from the `definition` rows the Execution API returns with the run context, each in a child process through the Python callback supervisor, so no user code runs in the supervisor. It passes no bundle info, so the child does not initialize the Dag's bundle. It runs the `on_execute_callback` references before it starts the runtime, and a state's references after the runtime exits and before it sends a held `TaskState` or `RetryTask`. Each child gets what is left of the window and is stopped when it passes. Every path picks the callbacks by state:
 
    | State | Task callbacks | Dag callbacks |
    |---|---|---|
@@ -62,7 +62,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    | `up_for_retry` | `on_retry_callback` | |
    | `skipped` | `on_skipped_callback` | |
 
-5. **Every other callback goes through `execute_callback`.** That covers an interrupted task, whose final state the scheduler or the triggerer sets, Dag success and failure, and an SDK-function deadline callback (decision 10). They send the same requests as for a Python Dag. With routing on a worker runs `execute_callback` under the lifecycle #76303 gives a routed callback, and with routing off the Dag processor's file processor child runs it. The runtime's client serves what the hosting callback supervisor serves and rejects task-scoped calls such as XCom writes. The runtime exits non-zero when a callback raised or the Dag, task or deadline function is missing, which fails the callback with routing on and is logged with routing off. Python references of the same callback type run apart: as `import_path` callbacks copied from their `definition` rows with the Dag run set, as [#71214] sets `dagrun_id`, with routing on, and in the file processor child with routing off.
+5. **Every other callback goes through `execute_callback`.** That covers an interrupted task, whose final state the scheduler or the triggerer sets, Dag success and failure, and an SDK-function deadline callback (decision 10). They send the same requests as for a Python Dag. A task request whose `task_callback_type` is success is logged and skipped, as the Python Dag processor does, and a null one counts as failed. With routing on a worker runs `execute_callback` under the lifecycle #76303 gives a routed callback, and with routing off the Dag processor's file processor child runs it. The runtime's client serves what the hosting callback supervisor serves and rejects task-scoped calls such as XCom writes. The runtime exits non-zero when a callback raised or the Dag, task or deadline function is missing, which fails the callback with routing on and is logged with routing off. Python references of the same callback type run apart. With routing on the scheduler, when it routes the request and before #76303's Lang SDK guard, adds one `import_path` callback per `definition` row with the Dag run set, as [#71214] sets `dagrun_id`. Each copies the row's `data` with `bundle` false, so its `ExecuteCallback` carries no bundle info and the worker does not initialize the Dag's bundle. The worker reads the task instance, error and reason from #76303's callback context endpoint. With routing off they run in the file processor child.
 6. **A stub TaskHandler gets no task callbacks for now.** A task callback of a stub TaskHandler would have to be written in the handler's language, which needs an API to declare callbacks on a handler. Its Python Dag keeps its Dag callbacks. The Python Dag processor rejects callbacks and `email` passed to a stub task as an import error, and drops those a stub task gets from `default_args` with a warning. A stub task's own run fires no callback, listener hook or email.
 7. **A callback gets the context of its task instance and Dag run.** An SDK function gets the SDK's `CallbackContext`, which follows [ADR-0018](0018-task-execution-context-across-lang-sdks.md)'s shape and stores each value once:
 
@@ -76,10 +76,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
      deadline  deadline callbacks: id and deadlineTime
    ```
 
-   Unlike ADR-0018, `ti.dagRun` is null when the request has no run context, as for a task that ended in the triggerer. A Python reference has no Dag or task definition to render from. It gets the context Python builds from the task instance and Dag run, such as `ti`, `dag_run`, `ds`, `var` and `conn`, plus `callback`, `reason` for a Dag callback and `exception` for a failure or retry callback, but no `task`, `dag` or `params`.
+   Unlike ADR-0018, `ti.dagRun` is null when the request has no run context, as for a task that ended in the triggerer. A Python reference has no Dag or task definition to render from. It gets the context Python builds from the task instance and Dag run, such as `ti`, `dag_run`, `ds`, `var` and `conn`, plus `callback`, `reason` for a Dag callback and `exception` for a failure or retry callback, but no `task`, `dag` or `params`. Unlike in Python, an SDK function's Dag callback gets no `ti` for the Dag run's last task instance.
 8. **A deadline alert takes a built-in reference or a Python reference.** The built-in references are Dag run logical date, Dag run queued at, fixed datetime and average runtime. A custom reference is `python.deadlineReferenceRef(path, kwargs)`, where `path` names a class a plugin registers in [`deadline_references`][deadline_references]. The parse-time Python sidecar builds it and stores what [`encode_deadline_reference`][encode_deadline_reference] writes, as for a Python Dag, so an unregistered class is an import error.
 9. **Both sync and async deadline callbacks are supported.** A sync callback is an SDK function or `python.callbackRef(path, kwargs, executor)`. An async callback is `python.asyncCallbackRef(path, kwargs, queue)` and runs in the triggerer, so it must be Python. A Python reference serializes as the existing [`SyncCallback`][synccallback] or [`AsyncCallback`][asynccallback], which ADR-0019's parse-time sidecar builds, and runs as for a Python Dag.
-10. **An SDK function used as a deadline callback is identified by its qualified name.** Python's `SyncCallback` stores `module.qualname` and does not support a lambda. Likewise the SDK function must be a named function, and each SDK rejects a lambda or an anonymous function when it builds the Dag. Each SDK ADR defines the name, such as `example.com/reports.Escalate` in Go. The callback serializes as a new `DeadlineAlertCallback` (`{path, kwargs}`), which [`create_from_sdk_def`][create_from_sdk_def] turns into an `ExecutorCallback` with a new `deadline_alert` fetch method, so the worker calls `execute_callback` instead of importing `path`. A Python Dag cannot use the new type. The runtime loads the Dag and finds the function by `path`, as Python imports it when the callback runs, and the callback fails when no function matches. The alert's `name` stays optional, as in Python. #76303's checks for `import_path` callbacks widen to `deadline_alert`, and its callback context endpoint gains a deadline variant, from which `execute_callback` reads `dag_run` and `deadline`.
+10. **An SDK function used as a deadline callback is identified by its qualified name.** Python's `SyncCallback` stores `module.qualname` and does not support a lambda. Likewise the SDK function must be a named function, and each SDK rejects a lambda or an anonymous function when it builds the Dag. Each SDK ADR defines the name, such as `example.com/reports.Escalate` in Go. The callback serializes as a new `DeadlineAlertCallback` (`{path}`), which [`create_from_sdk_def`][create_from_sdk_def] turns into an `ExecutorCallback` with a new `deadline_alert` fetch method, so the worker calls `execute_callback` instead of importing `path`. The decoder accepts the new type without Python's dot-path check, since an SDK name such as Go's can hold a `/`, and Python's `DeadlineAlert` keeps rejecting it, so a Python Dag cannot use it. The runtime loads the Dag and finds the function by `path`, as Python imports it when the callback runs, and the callback fails when no function matches. The alert's `name` stays optional, as in Python. #76303's checks for `import_path` callbacks widen to `deadline_alert`, and its callback context endpoint gains a deadline variant, from which `execute_callback` reads `dag_run` and `deadline`.
 11. **Listeners stay Python.** An SDK has no listener API. When a listener is registered, the Python sidecar runs the task instance hooks for a task in a Lang SDK Dag. The runtime's first message is `TaskStarted`, which carries what listeners such as OpenLineage read, and the supervisor builds a placeholder task from it for the [`RuntimeTaskInstance`][runtimetaskinstance]. `on_task_instance_running` fires after the runtime's declared assets are normalized, the state hook when the runtime reports a final state, inside the callbacks' window, and `before_stopping` when the runtime exits. For an interrupted task the scheduler fires the failed hook, as for a Python task, and a stub TaskHandler fires none (decision 6). Each hook runs under a new `[sdk] sidecar_hook_timeout`, and a hook that raises or times out is logged and never fails the task. When a call with hooks passes its longer supervisor timeout, the supervisor restarts the sidecar.
 12. **A Lang SDK task has no email fields.** Python deprecates the task `email` fields for Airflow 4, so no SDK adds `email`, and each drops `email_on_failure` and `email_on_retry`. A failure or retry callback can send an email itself.
 13. **Some features stay unsupported for now**: task callbacks of a stub TaskHandler, an SDK function as an async deadline callback, a `VariableInterval` as a deadline alert's interval, which no SDK's duration type can express, and a listener written in a Lang SDK.
@@ -88,6 +88,7 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
 
 The supervisor schema adds these models in its next dated version, and each SDK regenerates them.
 The startup messages map one to one to the requests `execute_callback` receives.
+They carry only SDK-function callbacks, since a Python reference never reaches the runtime.
 
 ```python
 class BaseCallbackStartupDetails(BaseModel):
@@ -103,14 +104,15 @@ class TaskCallbackStartupDetails(BaseCallbackStartupDetails):  # TaskCallbackReq
     type: Literal["TaskCallbackStartupDetails"] = "TaskCallbackStartupDetails"
     ti: TaskInstance
     ti_context: TIRunContext | None = None
-    state: Literal[TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY]  # from task_callback_type
+    state: Literal[
+        TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY
+    ]  # from task_callback_type, null as failed
     error: str | None = None
 
 
 class DagCallbackStartupDetails(BaseCallbackStartupDetails):  # DagCallbackRequest
     type: Literal["DagCallbackStartupDetails"] = "DagCallbackStartupDetails"
     dag_run: DagRun | None = None
-    last_ti: TaskInstance | None = None
     state: Literal[DagRunState.SUCCESS, DagRunState.FAILED]  # from is_failure_callback
     reason: str | None = None
 
@@ -125,7 +127,6 @@ class DeadlineCallbackStartupDetails(BaseCallbackStartupDetails):  # ExecutorCal
     dag_run: DagRun
     path: str  # the SDK function's qualified name
     deadline: DeadlineInfo
-    kwargs: dict[str, Any] = {}  # decoded, without the context handle_miss adds
 
 
 class PlaceholderDag(BaseModel):
@@ -208,6 +209,7 @@ sequenceDiagram
     participant SV as Supervisor
     participant RT as Lang SDK runtime
     participant HP as Python sidecar
+    participant PC as Python callback child
     participant API as Execution API
     SV->>RT: StartupDetails
     RT->>SV: TaskStarted(task_type, owner, inlets, outlets, dag)
@@ -222,6 +224,8 @@ sequenceDiagram
     SV->>HP: on_task_instance_failed with the error
     RT->>RT: on_failure or on_retry callbacks with CallbackContext, within task_success_overtime
     RT->>SV: exit
+    SV->>PC: run the Python references of the state, within what is left of the window
+    PC-->>SV: ok, or an error the supervisor logs
     SV->>API: set the task instance to failed or up for retry
     SV->>HP: before_stopping
 ```
@@ -255,7 +259,7 @@ sequenceDiagram
     SCH->>WK: DagCallbackRequest(is_failure_callback=True, msg), routed as ADR-0022 decides
     WK->>WK: read the context from the callback context endpoint
     WK->>SV: coordinator.execute_callback(request)
-    SV->>RT: DagCallbackStartupDetails(dag_run, last_ti, state=failed, reason)
+    SV->>RT: DagCallbackStartupDetails(dag_run, state=failed, reason)
     RT->>RT: on_failure callbacks with a CallbackContext with the Dag run and reason
     RT->>SV: exit 0, or non-zero when a callback raised
     SV-->>WK: callback succeeded or failed
@@ -275,23 +279,23 @@ sequenceDiagram
     WK->>WK: execute_callback drops the kwargs context
     WK->>WK: read dag_run and deadline from the callback context endpoint
     WK->>SV: coordinator.execute_callback(request)
-    SV->>RT: DeadlineCallbackStartupDetails(dag_run, path, deadline=DeadlineInfo(id, deadline_time), kwargs)
+    SV->>RT: DeadlineCallbackStartupDetails(dag_run, path, deadline=DeadlineInfo(id, deadline_time))
     RT->>RT: find the deadline function by path
-    RT->>RT: call its function with a CallbackContext with the Dag run and deadline, and the kwargs
+    RT->>RT: call it with a CallbackContext with the Dag run and deadline
     RT->>SV: exit 0, or non-zero when it raised or no function matches path
     SV-->>WK: callback succeeded or failed
 ```
 
 ## Consequences
 
-- The core changes are `BaseCoordinator.execute_callback` with the Schemas models, the `definition` callback row type, `DeadlineAlertCallback` with the `deadline_alert` fetch method, an optional `error` on `TaskState` and `RetryTask`, custom deadline references and listener hooks in the Python sidecar, and the stub task check in the Python Dag processor. The Dag processor passes a Lang SDK Dag's callback requests to `execute_callback` instead of dropping them. Decision 4 assumes the supervisor no longer reports an inferred state after `SucceedTask`, a Python bug fixed in its own PR.
+- The core changes are `BaseCoordinator.execute_callback` with the Schemas models, the `definition` callback row type, a `bundle` key in a callback's `data` that `ExecuteCallback.make` reads, `DeadlineAlertCallback` with the `deadline_alert` fetch method, an optional `error` on `TaskState` and `RetryTask`, custom deadline references and listener hooks in the Python sidecar with `[sdk] sidecar_hook_timeout`, and the stub task check in the Python Dag processor. The `callback` table gains `dag_version_id` in a migration, and the Execution API's run context gains the `definition` rows in a new version. The Dag processor passes a Lang SDK Dag's callback requests to `execute_callback` instead of dropping them. Decision 4 assumes the supervisor no longer reports an inferred state after `SucceedTask`, a Python bug fixed in its own PR.
 - This builds on [#76303] and on the Python sidecar of [ADR-0019][adr-0019].
 - A worker on a Lang SDK queue needs the listener plugins, since the sidecar starts when a listener is registered, and the packages each Python reference imports.
 - Each SDK's `capabilities.yaml` updates `dag-callbacks`, `task-callbacks` and `listeners`, and a new `deadline-alerts` capability goes into the compat matrix and the Language SDKs docs.
 - A Python Dag that passes a callback or `email` to a stub task fails to import until its author removes them. Stub TaskHandler callbacks can be added later. A stub task fires no listener hooks, so OpenLineage gets no events for it.
 - With routing on, SDK-function interrupted-task, Dag and deadline callbacks wait for ADR-0022, while Python references already run.
 - A Dag with an SDK-function deadline alert, or a Python reference in a task or Dag callback, needs every component upgraded first. An older coordinator fails `execute_callback` with a reason.
-- The migrator cannot downgrade a new startup message, so `execute_callback` checks the runtime's supervisor schema version first. An older runtime runs no callbacks and sends no `TaskStarted`, and the coordinator logs a warning and reports success.
+- The migrator cannot downgrade a new startup message, so `execute_callback` checks the runtime's supervisor schema version first. `execute_callback` fails with a reason for an older runtime, as for an older coordinator. On a task run an older runtime runs no callbacks and sends no `TaskStarted`, which the supervisor logs.
 - As in Python, a runtime that crashes before it reports a final state runs no callback, and a callback can run twice if the worker dies before the state reaches the server.
 - OpenLineage is partly supported: task START, COMPLETE and FAIL events with the run facets, the declared inlets and outlets, and the outlet events. Operator extractors, hook lineage and the `lineage_parent_id` macros are missing, since they need a Python operator or Python hooks.
 
