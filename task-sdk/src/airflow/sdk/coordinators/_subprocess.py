@@ -720,8 +720,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
     ):
         exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
-        # The supervisor loop services the task at least every [workers] min_heartbeat_interval seconds, so
-        # a deadline is seen at most that long after it passes.
+        # Once the task has exited, a restart would run its queued calls after the task is over.
         if exit_code is None:
             self._sidecar_client.check_deadlines()
         return exit_code

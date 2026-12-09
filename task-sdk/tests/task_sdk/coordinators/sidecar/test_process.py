@@ -21,6 +21,7 @@ import os
 import selectors
 import signal
 import socket
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Literal, cast, get_args
@@ -31,7 +32,7 @@ import msgspec
 import psutil
 import pytest
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from task_sdk import make_client
 from uuid6 import uuid7
 
@@ -61,11 +62,13 @@ from airflow.sdk.coordinators._sidecar.process import (
     _build_call_handlers,
     _FromSidecar,
     _serve_calls,
+    _SidecarComms,
     _ToSidecar,
     answer_call,
     read_reply,
     run_sidecar,
 )
+from airflow.sdk.exceptions import AirflowTaskTimeout
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
     ConnectionResult,
@@ -74,8 +77,10 @@ from airflow.sdk.execution_time.comms import (
     GetVariable,
     MaskSecret,
     VariableResult,
+    _ResponseFrame,
 )
 from airflow.sdk.execution_time.supervisor import ProcessTracker, WatchedSubprocess
+from airflow.sdk.execution_time.timeout import timeout
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
@@ -286,6 +291,31 @@ class TestCallTimeout:
             call(SidecarCallDone(reply={"value": 3})),
         ]
 
+    def test_a_timeout_raised_by_the_job_of_a_call_with_no_timeout_is_its_error(self):
+        def time_out(call: PurgeXCom) -> XComValue:
+            raise AirflowTaskTimeout("upload timed out")
+
+        outcome = answer_call(time_out, PurgeXCom(key="return_value", row={}))
+
+        assert outcome == SidecarCallFailed(error="AirflowTaskTimeout: upload timed out")
+
+    def test_a_timeout_waits_for_the_response_to_a_request_that_the_call_sent(self):
+        """A response left on the socket would be read as the next call."""
+        sidecar_end, supervisor_end = socket.socketpair()
+        comms = _SidecarComms(socket=sidecar_end, body_decoder=TypeAdapter(_ToSidecar))
+        response = _ResponseFrame(id=0, body=VariableResult(key="token", value="v").model_dump())
+        answer_late = threading.Timer(0.5, supervisor_end.sendall, [response.as_bytes()])
+        answer_late.start()
+        try:
+            with pytest.raises(AirflowTaskTimeout), timeout(0.1, "timed out"):
+                comms.send(GetVariable(key="token"))
+        finally:
+            answer_late.join()
+            sidecar_end.close()
+            supervisor_end.close()
+
+        assert not comms.has_pending_requests
+
 
 @pytest.mark.parametrize(
     "reply",
@@ -355,6 +385,15 @@ def _run_call(proc: PythonSidecar, results: list[Any], call: SidecarCall[Any], t
         proc._service_subprocess(max_wait_time=0.1)
     assert results, "the Python sidecar did not answer the call"
     return results.pop()
+
+
+def _send_until_running(proc: PythonSidecar, results: list[Any], call: SidecarCall[Any]) -> None:
+    """Send *call* and service the process until the call is sent to it."""
+    proc.send_call(call, results.append)
+    deadline = time.monotonic() + 10
+    while proc.running_call is None:
+        assert time.monotonic() < deadline, "The Python sidecar was not sent the call"
+        proc._service_subprocess(max_wait_time=0.1)
 
 
 def _decode_sent_call(stdin: socket.socket) -> dict:
@@ -439,11 +478,7 @@ class TestPythonSidecar:
 
     def test_kills_a_process_that_is_stuck_in_a_call(self, sidecar_process, results):
         stuck = PurgeXCom(key="return_value", row="stuck")
-        sidecar_process.send_call(stuck, results.append)
-        deadline = time.monotonic() + 10
-        while sidecar_process.running_call is None:
-            assert time.monotonic() < deadline, "The Python sidecar was not sent the call"
-            sidecar_process._service_subprocess(max_wait_time=0.1)
+        _send_until_running(sidecar_process, results, stuck)
 
         running = sidecar_process.kill_now()
 
@@ -452,6 +487,18 @@ class TestPythonSidecar:
         assert sidecar_process._exit_code == -signal.SIGKILL
         assert not sidecar_process.can_run_a_call
         assert results == []
+
+    @patch("airflow.sdk.coordinators._sidecar.process._EXIT_TIMEOUT", 0.5)
+    def test_a_process_stopped_while_stuck_in_a_call_fails_the_call_with_the_given_error(
+        self, sidecar_process, results
+    ):
+        """The process is killed once it does not exit in time, which does not make the call a crash."""
+        _send_until_running(sidecar_process, results, PurgeXCom(key="return_value", row="stuck"))
+
+        sidecar_process.stop("The Python sidecar did not answer in time")
+
+        assert results == [SidecarCallFailed(error="The Python sidecar did not answer in time")]
+        assert sidecar_process._exit_code == -signal.SIGTERM
 
     def test_reports_an_error_when_the_process_exits_before_it_answers(self, sidecar_process, results):
         os.kill(sidecar_process.pid, signal.SIGKILL)

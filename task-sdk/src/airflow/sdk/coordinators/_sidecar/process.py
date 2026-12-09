@@ -18,11 +18,9 @@
 """
 The Python sidecar process of the tasks of a language SDK runtime, and the supervisor's handle on it.
 
-Some jobs of a language SDK task need Python code that the runtime cannot run, such as the configured XCom
-backend. The supervisor runs them in a sidecar process of the task, so the long-lived supervisor process
-keeps none of their state. Each job is a module of ``jobs``, listed in ``_JOBS``, that names its calls and
-the functions that run them. The supervisor services the sidecar from the task's selector, so a sidecar call
-never blocks the task's request loop.
+Each job is a module of ``jobs``, listed in ``_JOBS``, that names its calls and the functions that run them.
+The supervisor services the sidecar from the task's selector, so a sidecar call never blocks the task's
+request loop.
 """
 
 from __future__ import annotations
@@ -30,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import selectors
 import signal
+import threading
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -299,10 +298,11 @@ class PythonSidecar(WatchedSubprocess):
         if self._exit_code is None:
             with contextlib.suppress(self._process.TimeoutExpired):
                 self._exit_code = self._process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        # Before the kill, which would fail the calls as if the process had crashed.
+        self._fail_waiting_calls(error)
         if self._exit_code is None:
             self.kill(signal.SIGTERM, force=True)
         self._close_sockets()
-        self._fail_waiting_calls(error)
 
     def _close_sockets(self) -> None:
         # The selector belongs to the task.
@@ -365,12 +365,32 @@ def _build_call_handlers(ctx: SidecarContext) -> dict[type[SidecarCall[Any]], Si
     return handlers
 
 
+class _SidecarComms(CommsDecoder[_ToSidecar, _FromSidecar]):
+    """The sidecar's channel to the supervisor, whose requests a call's timeout does not interrupt."""
+
+    def send(self, msg: _FromSidecar) -> _ToSidecar | None:
+        # Signal handlers run only in the main thread, so only its requests can be interrupted.
+        if threading.current_thread() is not threading.main_thread():
+            return super().send(msg)
+        # A timeout raised between a request and its response would leave the response on the socket, to be
+        # read as the next call, so an alarm is held until the response is read. Masking SIGALRM is not
+        # enough, since another thread can take the signal and its handler then still runs mid-request.
+        alarms: list[int] = []
+        handler = signal.signal(signal.SIGALRM, lambda signum, frame: alarms.append(signum))
+        try:
+            return super().send(msg)
+        finally:
+            signal.signal(signal.SIGALRM, handler)
+            if alarms:
+                signal.raise_signal(signal.SIGALRM)
+
+
 def run_sidecar() -> None:
     """Run the calls that the supervisor sends, until it sends ``SidecarExit``."""
     from airflow.sdk.execution_time import task_runner
     from airflow.sdk.execution_time.xcom import XCom
 
-    comms = CommsDecoder[_ToSidecar, _FromSidecar](log=log, body_decoder=TypeAdapter(_ToSidecar))
+    comms = _SidecarComms(log=log, body_decoder=TypeAdapter(_ToSidecar))
     # The secrets backends of a task process look up Connections and Variables through SUPERVISOR_COMMS.
     task_runner.SUPERVISOR_COMMS = comms  # type: ignore[assignment]
     _serve_calls(comms, _build_call_handlers(SidecarContext(xcom=XCom)))
@@ -390,10 +410,13 @@ def answer_call(handle: SidecarCallHandler, call: SidecarCall[Any]) -> SidecarCa
             with timeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call)
         return SidecarCallDone(reply=call.get_reply_adapter().dump_python(reply, mode="json"))
-    except AirflowTaskTimeout:
-        log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
-        return SidecarCallFailed(error=f"{type(call).__name__} did not finish within its timeout of {limit}s")
-    except Exception as e:
+    except (AirflowTaskTimeout, Exception) as e:
+        # AirflowTaskTimeout is the call's timeout only if it has one; otherwise its job raised it.
+        if isinstance(e, AirflowTaskTimeout) and limit is not None:
+            log.error("Python sidecar call timed out", call=type(call).__name__, timeout=limit)
+            return SidecarCallFailed(
+                error=f"{type(call).__name__} did not finish within its timeout of {limit}s"
+            )
         log.exception("Python sidecar call failed", call=repr(call))
         return SidecarCallFailed(error=f"{type(e).__name__}: {e}")
 
