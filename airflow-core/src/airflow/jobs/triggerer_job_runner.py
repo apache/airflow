@@ -802,7 +802,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
 
-    # Watcher triggers' watched assets by trigger ID, until the first line after each start carries them.
+    # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
     # Finished triggers' logs are uploaded and closed on this pool instead of inline, so a
     # slow remote store cannot stall the main loop (and its heartbeats) behind a batch of
@@ -827,6 +827,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # and cancelling a queued future there runs ``_on_log_upload_done`` on that
     # same thread, which takes the lock again.
     _pending_log_uploads_lock: threading.RLock = attrs.field(factory=threading.RLock, init=False, repr=False)
+
+    # The map each watcher's lines last carried; compared by identity so a restart
+    # with the same assets logs it again.
+    _logged_watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
 
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
     # FinishedTriggers message
@@ -1671,6 +1675,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.watched_assets[trigger.id] = watched_assets
             else:
                 self.watched_assets.pop(trigger.id, None)
+                self._logged_watched_assets.pop(trigger.id, None)
 
             dag_run_data = dag_data = deadline_data = None
             if callback := getattr(trigger, "callback", None):
@@ -1924,6 +1929,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         for trigger_id in self.trigger_kinds.keys() - requested_trigger_ids - known_trigger_ids:
             del self.trigger_kinds[trigger_id]
             self.watched_assets.pop(trigger_id, None)
+            self._logged_watched_assets.pop(trigger_id, None)
         self.failure_tracker.forget(
             self.failure_tracker.failures.keys() - requested_trigger_ids - known_trigger_ids
         )
@@ -2021,10 +2027,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger_id := event.pop("trigger_id", None):
                 log = get_logger(trigger_id)
-                # Once per start: a trigger shared by many assets would repeat the whole map on every line,
-                # filling its capped log file. trigger_id on every line links the rest to this one.
-                if watched_assets := self.watched_assets.pop(trigger_id, None):
-                    event["watched_assets"] = watched_assets
+                watched_assets = self.watched_assets.get(trigger_id)
+                if watched_assets and watched_assets is not self._logged_watched_assets.get(trigger_id):
+                    event["watched_assets"] = self._logged_watched_assets[trigger_id] = watched_assets
                 if log is fallback_log:
                     # No log file for this trigger, so the id has to go to the triggerer's output.
                     event["trigger_id"] = trigger_id
