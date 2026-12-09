@@ -209,8 +209,9 @@ class DbApiHook(BaseHook):
         self._running_cursor: Any = None
         # Set by ``cancel_query`` so that ``run`` stops, see ``_track_running_cursor``
         self._cancel_requested = False
-        # Whether ``_track_running_cursor`` cancels a statement interrupted by a timeout or keyboard interrupt.
-        # Off by default so that callers of ``run`` other than ``SQLExecuteQueryOperator`` keep their behaviour.
+        # Whether ``_track_running_cursor`` cancels a statement interrupted by a timeout or keyboard
+        # interrupt. Off by default so that callers of ``run`` other than ``SQLExecuteQueryOperator``
+        # keep their behaviour.
         self.cancel_on_interrupt = False
         self._insert_statement_format: str | None = kwargs.get("insert_statement_format")
         self._replace_statement_format: str | None = kwargs.get("replace_statement_format")
@@ -1036,8 +1037,9 @@ class DbApiHook(BaseHook):
         The default implementation relies on the cancellation extensions offered by many DB-API drivers:
         ``cursor.cancel()`` is used when the cursor provides it (e.g. ``trino``), otherwise, or when it
         raises (e.g. ``vertica-python``), ``connection.cancel()`` is used when the cursor exposes its
-        connection and the connection provides it (e.g. ``psycopg`` or ``oracledb`` in its default thin mode). This only helps with drivers that
-        return to Python to handle signals while a statement is running. Drivers that block in C until the statement completes (e.g.
+        connection and the connection provides it (e.g. ``psycopg`` or ``oracledb`` in its default thin
+        mode). This only helps with drivers that return to Python to handle signals while a statement is
+        running. Drivers that block in C until the statement completes (e.g.
         ``psycopg2``, ``sqlite3``, ``mysqlclient`` or ``mysql-connector-python``) never let the signal
         handlers run during the statement: ``on_kill`` is not called before the task process is killed,
         and the ``execution_timeout`` is only raised once the statement has returned. Hooks for such
