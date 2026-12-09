@@ -6503,10 +6503,6 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
             "airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started",
             autospec=True,
         ),
-        mock.patch(
-            "airflow_breeze.utils.fork_ci_reconcile.report_project_ci_passed",
-            autospec=True,
-        ),
     ):
         run_reconcile(
             client,
