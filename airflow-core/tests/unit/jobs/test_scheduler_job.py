@@ -16754,7 +16754,7 @@ def test_create_dag_runs_logs_active_runs_when_max_active_runs_exceeded(dag_make
     runner = SchedulerJobRunner(
         job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
     )
-    runner._log = mock.MagicMock()
+    runner._log = mock.MagicMock(spec=logging.Logger)
 
     runner._create_dag_runs([dag_model], session)
 
