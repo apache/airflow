@@ -1190,42 +1190,6 @@ class TestWorkerSets:
 
         assert jmespath.search("[*].metadata.name", docs) == expected
 
-    @pytest.mark.parametrize("enable_default", [True, False])
-    def test_hpa_replica_defaults_and_scale_to_zero_in_worker_sets(self, enable_default):
-        scale_to_zero_metric = {
-            "type": "External",
-            "external": {
-                "metric": {"name": "queue_length"},
-                "target": {"type": "Value", "value": "10"},
-            },
-        }
-        docs = render_chart(
-            name="test",
-            values={
-                "workers": {
-                    "celery": {
-                        "hpa": {"enabled": True},
-                        "enableDefault": enable_default,
-                        "sets": [
-                            {"name": "set1"},
-                            {
-                                "name": "set2",
-                                "hpa": {"minReplicaCount": 0, "metrics": [scale_to_zero_metric]},
-                            },
-                        ],
-                    },
-                },
-            },
-            show_only=["templates/workers/worker-hpa.yaml"],
-        )
-
-        hpas = {doc["metadata"]["name"]: doc["spec"] for doc in docs}
-        if enable_default:
-            assert hpas["test-worker"]["minReplicas"] == 1
-        assert hpas["test-worker-set1"]["minReplicas"] == 1
-        assert hpas["test-worker-set2"]["minReplicas"] == 0
-        assert hpas["test-worker-set2"]["metrics"] == [scale_to_zero_metric]
-
     @pytest.mark.parametrize(
         "workers_values",
         [
@@ -1263,31 +1227,59 @@ class TestWorkerSets:
 
         assert len(docs) == 0
 
-    @pytest.mark.parametrize(
-        "workers_values",
-        [
-            {
-                "celery": {
-                    "enableDefault": False,
-                    "sets": [{"name": "test", "hpa": {"enabled": True, "minReplicaCount": 10}}],
-                }
-            },
-            {
-                "celery": {
-                    "enableDefault": False,
-                    "hpa": {"minReplicaCount": 7},
-                    "sets": [{"name": "test", "hpa": {"enabled": True, "minReplicaCount": 10}}],
-                }
-            },
-        ],
-    )
-    def test_overwrite_hpa_min_replica_count(self, workers_values):
+    def test_inherit_default_hpa_min_replica_count(self):
         docs = render_chart(
-            values={"workers": workers_values},
+            values={
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "sets": [{"name": "test", "hpa": {"enabled": True}}],
+                    }
+                }
+            },
             show_only=["templates/workers/worker-hpa.yaml"],
         )
 
-        assert jmespath.search("spec.minReplicas", docs[0]) == 10
+        assert jmespath.search("spec.minReplicas", docs[0]) == 1
+
+    @pytest.mark.parametrize(
+        ("global_hpa", "set_hpa", "expected"),
+        [
+            ({}, {"minReplicaCount": 10}, 10),
+            ({"minReplicaCount": 7}, {"minReplicaCount": 10}, 10),
+            (
+                {"minReplicaCount": 7},
+                {
+                    "minReplicaCount": 0,
+                    "metrics": [
+                        {
+                            "type": "External",
+                            "external": {
+                                "metric": {"name": "queue_length"},
+                                "target": {"type": "Value", "value": "10"},
+                            },
+                        }
+                    ],
+                },
+                0,
+            ),
+        ],
+    )
+    def test_overwrite_hpa_min_replica_count(self, global_hpa, set_hpa, expected):
+        docs = render_chart(
+            values={
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "hpa": global_hpa,
+                        "sets": [{"name": "test", "hpa": {"enabled": True, **set_hpa}}],
+                    }
+                }
+            },
+            show_only=["templates/workers/worker-hpa.yaml"],
+        )
+
+        assert jmespath.search("spec.minReplicas", docs[0]) == expected
 
     @pytest.mark.parametrize(
         "workers_values",

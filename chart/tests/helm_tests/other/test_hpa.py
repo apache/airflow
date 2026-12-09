@@ -48,10 +48,7 @@ class TestHPA:
 
     def test_min_max_replicas_default(self):
         docs = render_chart(
-            values={
-                "executor": "CeleryExecutor",
-                "workers": {"celery": {"hpa": {"enabled": True}}},
-            },
+            values={"workers": {"celery": {"hpa": {"enabled": True}}}},
             show_only=["templates/workers/worker-hpa.yaml"],
         )
 
