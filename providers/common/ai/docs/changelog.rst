@@ -34,6 +34,10 @@ Changelog
   object storage when the connection drops, still raises its own error and is retried as
   before. Pass ``on_file_error="skip"`` to leave out files that cannot be parsed instead.
 
+  A ``parser`` or file type with no parser ("No parser found for backend", "No parser
+  registered for extension") now also raises ``AirflowFailException`` instead of
+  ``ValueError``, since a retry renders the same setting.
+
 1.3.0
 .....
 

@@ -249,7 +249,8 @@ class DocumentLoaderOperator(BaseOperator):
         out, logs a warning and pushes the skipped files and their errors to XCom under
         ``skipped_files``, so one corrupt file does not stop the rest. Neither applies to a
         file that cannot be read, which raises as before so a retry can read it again, nor to
-        a ``parser`` or ``file_type`` with no parser.
+        a ``parser`` or ``file_type`` with no parser, which fails the task without retrying
+        under either choice.
     :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
         the source file to every document's metadata, so a pipeline can skip unchanged
         files and spot duplicates. They are computed from the bytes read to parse the file,
@@ -403,7 +404,7 @@ class DocumentLoaderOperator(BaseOperator):
         ext = file_type if file_type.startswith(".") else f".{file_type}"
         source_hint = source_hint or f"<bytes:{ext}>"
         # A parser or file type with no parser is a setting to fix, not a bad file, so it is
-        # never skipped.
+        # never skipped; it fails without retrying.
         backend = self._resolve_backend(ext)
         try:
             return self._parse_bytes(raw, backend, source_hint=source_hint)
@@ -522,15 +523,21 @@ class DocumentLoaderOperator(BaseOperator):
         return [{"text": text, "metadata": {}}]
 
     def _resolve_backend(self, ext: str) -> str:
+        """
+        Return the parsing backend for ``ext``, or for ``parser`` when it is set.
+
+        A missing backend is a setting to fix, and a retry renders the same setting, so it fails
+        the task without retrying.
+        """
         if self.parser != "auto":
             if self.parser not in set(self.EXTENSION_BACKEND_MAP.values()):
-                raise ValueError(f"No parser found for backend '{self.parser}'.")
+                raise AirflowFailException(f"No parser found for backend '{self.parser}'.")
             return self.parser
 
         ext = ext.lower()
         if ext not in self.EXTENSION_BACKEND_MAP:
             supported = ", ".join(sorted(self.EXTENSION_BACKEND_MAP.keys()))
-            raise ValueError(
+            raise AirflowFailException(
                 f"No parser registered for extension '{ext}'. "
                 f"Supported extensions: {supported}. "
                 f"Set 'parser' explicitly to override auto-detection."

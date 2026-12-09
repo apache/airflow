@@ -1138,12 +1138,12 @@ class TestFileDiscovery:
         f.write_text("some data", encoding="utf-8")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        with pytest.raises(ValueError, match="No parser registered"):
+        with pytest.raises(AirflowFailException, match="No parser registered"):
             op.execute(context=MagicMock())
 
     def test_unknown_parser_on_source_bytes_raises(self):
         op = DocumentLoaderOperator(task_id="test", source_bytes=b"a,b\n1,2", file_type=".csv", parser="cvs")
-        with pytest.raises(ValueError, match="No parser found"):
+        with pytest.raises(AirflowFailException, match="No parser found"):
             op.execute(context=MagicMock())
 
     def test_nonexistent_glob_raises_file_not_found(self, tmp_path):
@@ -1464,11 +1464,15 @@ class TestOnFileError:
             pytest.param({"file_type": ".xyz"}, "No parser registered for extension '.xyz'.", id="file_type"),
         ],
     )
-    def test_a_setting_with_no_parser_is_never_skipped(self, files, setting, message):
-        # A setting to fix, not a bad file: skipping it would leave out every file.
-        with pytest.raises(ValueError, match=re.escape(message)):
+    @pytest.mark.parametrize("on_file_error", ["fail", "skip"])
+    def test_a_setting_with_no_parser_fails_without_retrying_and_is_never_skipped(
+        self, files, on_file_error, setting, message
+    ):
+        # A setting to fix, not a bad file: skipping it would leave out every file, and a retry
+        # renders the same setting.
+        with pytest.raises(AirflowFailException, match=re.escape(message)):
             DocumentLoaderOperator(
-                task_id="test", source_path=str(files), on_file_error="skip", **setting
+                task_id="test", source_path=str(files), on_file_error=on_file_error, **setting
             ).execute({})
 
     @pytest.mark.parametrize("on_file_error", ["fail", "skip"])

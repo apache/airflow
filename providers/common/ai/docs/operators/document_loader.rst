@@ -167,8 +167,8 @@ that does not decode, depends on ``on_file_error``:
 
 Neither applies to a file that cannot be read, such as one on object storage when the
 connection drops: it raises its own error, so a retry reads it again. A ``parser`` or
-``file_type`` with no parser fails the task too, since it is a setting to fix rather than a
-bad file.
+``file_type`` with no parser fails the task without retrying under either choice: it is a
+setting to fix rather than a bad file, and a retry would render the same setting.
 
 Loading from bytes
 ------------------
