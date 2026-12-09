@@ -80,9 +80,10 @@ Non-goals:
 - The one-time reset of the open pull request backlog (AIP-120 §9.1). The design makes it a
   configuration change, but it is decided separately.
 - Any change to how committer, collaborator or exempted-organisation pull requests are tested.
-- Event-driven mutation of pull requests. Nothing in this design uses `pull_request_target`.
-  All writes come from the reconciler, which reads the current state of GitHub; a push only
-  starts it early (see "Targeted runs").
+- Writes decided from a pull request event. Nothing in this design uses `pull_request_target`. A
+  push starts a targeted run of the reconciler early through `workflow_run` and `workflow_dispatch`
+  (see "Targeted runs"), which runs `main`'s workflow and gate script and no pull request code. The
+  reconciler then decides every write from the current state of GitHub, as on a schedule.
 
 ## Overview
 
@@ -94,7 +95,8 @@ Four pieces, in dependency order:
    and one configuration file. Used by the gate job and by the reconciler.
 2. **Project CI gate** — a `gate` job at the head of `ci-amd.yml`.
 3. **Fork mode CI** — a push trigger plus fork-aware selective checks.
-4. **Reconciler** — `breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml` on a schedule.
+4. **Reconciler** — `breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml` on a schedule and
+   for each push to a gated pull request.
 
 Plus `breeze ci audit` for the contributor's local setup, and documentation.
 
