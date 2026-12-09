@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX
+from airflow.providers.common.ai.durable.journal import build_task_storage
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -281,8 +282,6 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
                 "to say where to keep the batches; a retry embeds every batch again"
             )
             return None
-        from airflow.providers.common.ai.durable.journal import build_task_storage
-
         return build_task_storage(context)
 
     def _embed_durably(

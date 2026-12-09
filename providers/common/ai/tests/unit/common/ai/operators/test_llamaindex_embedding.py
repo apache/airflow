@@ -361,7 +361,7 @@ class TestEmbeddingOperatorDurable:
         ]
         storage = _MemoryStorage()
         monkeypatch.setattr(
-            "airflow.providers.common.ai.durable.journal.build_task_storage", lambda _: storage
+            "airflow.providers.common.ai.operators.llamaindex_embedding.build_task_storage", lambda _: storage
         )
         # Run as on Airflow 3.3+ whatever version the tests run on; a test that needs the
         # older behaviour sets it back.
