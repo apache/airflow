@@ -1064,7 +1064,8 @@ class DbApiHook(BaseHook):
             try:
                 cancel()
             except Exception as e:
-                # vertica-python's cursor keeps a cancel() that always raises and points to the connection's
+                # vertica-python's Cursor.cancel() always raises NotSupportedError and tells callers to use
+                # Connection.cancel() instead, so the connection is tried next.
                 error = error or e
                 continue
             return True

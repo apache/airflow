@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import re
 import sqlite3
 from contextlib import closing, suppress
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -568,6 +569,14 @@ def test_inspector_closes_its_dbapi_connections_after_each_inspection(tmp_path):
 
 CURSOR_SPEC = ["execute", "fetchall", "close", "description", "rowcount"]
 
+VERTICA_CURSOR_CANCEL_MESSAGE = (
+    "Cursor.cancel() is deprecated. Call Connection.cancel() to cancel the current database operation."
+)
+
+
+class NotSupportedError(Exception):
+    """Stand-in for ``vertica_python.errors.NotSupportedError``, which ``Cursor.cancel()`` always raises."""
+
 
 class TestDbApiHookCancelQuery:
     @staticmethod
@@ -652,7 +661,7 @@ class TestDbApiHookCancelQuery:
     def test_cancel_falls_back_to_connection_when_cursor_cancel_raises(self):
         # vertica-python: Cursor.cancel() always raises NotSupportedError, Connection.cancel() works
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
-        cursor.cancel.side_effect = NotImplementedError("Call Connection.cancel()")
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
         hook = self._hook_with_cursor(cursor)
         outcome = self._cancel_during(hook, cursor.execute)
 
@@ -664,12 +673,12 @@ class TestDbApiHookCancelQuery:
 
     def test_cancel_raises_cursor_error_when_connection_cannot_cancel(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
-        cursor.cancel.side_effect = NotImplementedError("Call Connection.cancel()")
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
         cursor.connection = MagicMock(spec=["commit", "close"])
         hook = self._hook_with_cursor(cursor)
         hook._running_cursor = cursor
 
-        with pytest.raises(NotImplementedError, match="Call Connection.cancel"):
+        with pytest.raises(NotSupportedError, match=re.escape(VERTICA_CURSOR_CANCEL_MESSAGE)):
             hook.cancel_query()
 
     def test_cancel_not_supported_by_driver(self):
