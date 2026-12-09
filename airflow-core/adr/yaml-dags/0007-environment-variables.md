@@ -1,0 +1,182 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+# ADR-0007: Environment Variables
+
+## Status
+
+Proposed.
+
+## Context
+
+A Dag deployed to several environments, such as development, staging, and production, often differs between them only in a few values: a bucket name, a connection ID, a region. In a Python Dag file, top-level code reads them from `os.environ`. A YAML document cannot run code, so it needs another way to read them.
+
+DagFactory supports this, and its Dags rely on it widely. It runs `os.path.expandvars` over the raw file text before loading it as YAML, so:
+
+- a variable can appear anywhere, including inside a string (`s3://${BUCKET}/raw`), a key, a task ID, or the Dag ID (`etl_${ENV}`);
+- the result is typed by YAML afterwards, so `retries: ${RETRIES}` becomes an integer and a value of `on` becomes `true` (YAML 1.1);
+- a variable that is not set is left in the text as written, without an error;
+- a variable's value is parsed as YAML text, so it can inject structure into the document.
+
+This ADR adds a value marker, `$envsub`, which substitutes environment variables into a string when the Dag is built:
+
+```yaml
+tasks:
+  - id: load
+    uses: my_pkg.operators.LoadOperator
+    with:
+      path: {$envsub: "s3://${BUCKET}/raw"}
+      region: {$envsub: "${REGION:-us-east-1}"}
+```
+
+**The substitution happens at parse time, and its result is stored in the serialized Dag.** This is the main difference from templating with `$t`, which renders when the task runs. It is deliberate: DagFactory substitutes when the file is parsed, and its Dags depend on that, for example to give a Dag ID per environment. It also has security implications, which Decisions 5 and 11 address.
+
+## Decision
+
+1. **`$envsub` gives its operand, a string, with environment variables substituted.**
+   - `${NAME}` is replaced by the value of the variable `NAME`.
+   - `${NAME:-default}` is replaced by the value of `NAME` if it is set, and by `default` if it is not. A variable that is set to an empty string gives an empty string. This differs from a POSIX shell and Docker Compose, where `:-` also replaces an empty value.
+   - Any other text is kept as written. A `$` not followed by `{`, such as in `$5` or `$NAME`, is literal, so no escape is needed.
+   - A name is a letter or underscore followed by letters, digits, and underscores. A default is plain text: it cannot contain `}`, and it cannot reference another variable.
+
+2. **Anything else is an error, so the syntax can grow.**
+   - A `${` that does not start a reference in one of the two forms is an error, such as `${NAME:?message}`, `${NAME-default}`, or a nested `${A:-${B}}`. These forms are reserved for later, so adding them does not change what an existing document means. A literal `${` cannot be written in the operand; a plain value is used instead.
+   - An operand that references no variable is an error, so `{$envsub: REGION}` or `{$envsub: "$REGION"}`, written for `${REGION}` by mistake, is caught. A string without variables is written as a plain value.
+   - The marker has no options. A key beside `$envsub` is an error, so options can be added later.
+
+3. **python-dotenv parses the operand, but this syntax is the contract.**
+   - The implementation parses the operand with [python-dotenv](https://github.com/theskumar/python-dotenv), whose variable expansion has the two forms of Decision 1, and Airflow adds the checks of Decision 2.
+   - The Task SDK declares python-dotenv as a dependency. It is already installed through other dependencies as of Airflow 3.4, so the declaration would not change the actual dependency graph.
+   - Airflow keeps the syntax specified in this ADR even if python-dotenv's expansion changes in the future.
+
+4. **A variable that is not set, and has no default, is an error.**
+   - It is reported as a Dag import error that names the variable. This differs from DagFactory, which leaves the text as written, and from python-dotenv, which gives an empty string.
+
+5. **`$envsub` substitutes at parse time, and the result is stored in the serialized Dag.**
+   - It is evaluated when the Dag is built, every time the file is parsed, not when the task runs. This differs from `$t`, whose template is stored and rendered on the worker when the task runs.
+   - The serialized Dag holds the substituted value, not the reference. The substituted value is stored in the metadata database, kept in each Dag version, and sent to every component that reads the serialized Dag, including the API server, which shows it in the UI and the API to anyone who can view the Dag.
+   - The choice is deliberate to match DagFactory.
+   - It is evaluated before anything that uses its value, such as merging `extends` and checking task references, so a substituted string works wherever the same string written in the document would.
+   - The environment is the one of the process that parses the file: the Dag processor, a worker that parses the file to run a task or a callback, and any other component that parses Dag files. The variables a document reads must have the same values in all of them. Otherwise, the Dag a worker builds can differ from the one the scheduler planned.
+
+6. **The result is a literal.**
+   - A variable's value is never parsed as YAML, so it cannot inject structure.
+   - `$envsub` does not make a field render. If the field renders because of a `$t` elsewhere in it, the resulting string is marked literal, as a `$const` value is, so a `{{` in a variable's value is not rendered as a template. To render it, the author wraps the `$envsub` in `$t` (Decision 9).
+
+7. **A string from `$envsub` is converted to the type its argument expects.**
+   - Under `with:` on a `uses:` task, in a Dag- or task-level key, in a timetable's `with:`, and in the arguments of a called `$import`, the string is converted against the annotation of the parameter it binds to, as dates, datetimes and durations already are. Integers, floats and booleans are added for `$envsub` results: an `int` or `float` annotation parses the number, and a `bool` annotation accepts `true` or `false` in any case. Any other value for these annotations is an error.
+   - Only a string from `$envsub` gets the integer, float and boolean conversion. A plain YAML value is already typed by YAML, and is passed as before.
+   - Under `run:`, the string is passed as a string. The task handler in the other language converts it, as it does any other argument.
+
+8. **`$envsub` is recognized wherever the document's grammar reads a value, except where it cannot be.**
+   - This covers an argument under `with:` or `run:` or a value nested in one, `dag_id`, string operands and options of other markers (Decision 9), and more. For example, `dag_id: {$envsub: "etl_${ENV}"}` gives one Dag ID per environment.
+   - The exceptions are where a marker cannot be read. `$schema` selects the format version before any marker is read. A mapping key, such as a template name, cannot be a marker. The operand of `$const` is literal by definition, so `{$const: {$envsub: ...}}` is a literal mapping.
+   - It also covers the value of any Dag- or task-level key and of a timetable's `with:`, or a value nested in one, such as `schedule`, `tags`, `owner`, or `retries`. These places otherwise take their values without markers. There, `$envsub` and `$const` are the only markers recognized. The others keep their current treatment, and recognizing `$import` there is still left to the format version change [ADR-0002](0002-python-values-and-callables.md) defers.
+
+9. **`$envsub` combines with other markers as a plain string would.**
+   - In the arguments of a called `$import`, `$envsub` is allowed anywhere, as `$const` and `$f` are. This adds `$envsub` to the list in [ADR-0002](0002-python-values-and-callables.md), Decision 8.
+   - `$t` over `$envsub` is a template built from the environment. The substitution happens at parse time, the serialized Dag holds the result as the template, and it renders when the task runs. It follows the rules of `$t`: it is allowed only on a templated field, and not under `run:`. A variable's value becomes part of the template, so Jinja syntax in it, such as `{{`, is rendered; a value without Jinja syntax renders to itself.
+   - `$f` over `$envsub` reads a file whose path is built from the environment. Like any `$f`, the file is read when the Dag is built.
+   - Likewise, an `$envsub` can give the task ID of `$x` or the import path of `$import`.
+   - `$envsub` is not a source to expand over ([ADR-0001](0001-task-mapping-authoring-interface.md), Decision 2), since its result is a string. In a literal list being expanded, or a literal row of a `$expand` key, an item may be an `$envsub`: it is resolved when the Dag is built, before the list is expanded.
+
+10. **The syntax is added in the first unreleased format version.**
+    - At the time of writing, that is `2027-02-28`.
+    - Under `with:` and `run:`, and where the format takes a string, such as `dag_id`, a task's `id`, or a marker's operand, an `$envsub` mapping was an error before, so recognizing it is an addition.
+    - In a Dag- or task-level key and in a timetable's `with:`, an older document can hold a literal mapping whose `$` key is `$envsub`, or, in a timetable's `with:`, `$const`. When the format version change upgrades an older document, it wraps each such mapping in `$const`, so the document keeps its meaning. In Dag- and task-level keys, `$const` was an error before, so recognizing it there is an addition.
+
+11. **The documentation of `$envsub` opens with a prominent warning.**
+    - When the marker is implemented, its section of the YAML Dag documentation starts with a warning admonition, not a note further down. It states that the substitution happens at parse time; that the substituted value is stored in plain text in the serialized Dag and the metadata database, kept in Dag version history, and visible in the UI and API to anyone who can view the Dag; that it is not masked; that this differs from `$t`, which renders when the task runs; and that secrets therefore belong in Connections and Variables, read at run time, never in `$envsub`.
+
+## More examples
+
+```yaml
+# DagFactory:
+#   etl_${ENV}:
+#     tasks:
+#       copy:
+#         operator: my_pkg.operators.CopyOperator
+#         source: s3://$BUCKET/raw
+#         retries_on_conflict: ${CONFLICT_RETRIES}
+$schema: https://airflow.apache.org/schemas/dag/2027-02-28.json
+dag_id: {$envsub: "etl_${ENV}"}
+tasks:
+  - id: copy
+    uses: my_pkg.operators.CopyOperator
+    with:
+      # DagFactory's $BUCKET is written with braces.
+      source: {$envsub: "s3://${BUCKET}/raw"}
+      # Converted to int, as CopyOperator annotates the argument.
+      retries_on_conflict: {$envsub: "${CONFLICT_RETRIES:-3}"}
+```
+
+```yaml
+# Dag- and task-level keys, and a timetable's arguments.
+schedule:
+  uses: airflow.timetables.trigger.CronTriggerTimetable
+  with:
+    cron: {$envsub: "${ETL_CRON:-0 3 * * *}"}
+    timezone: UTC
+tags: [etl, {$envsub: "${ENV}"}]
+tasks:
+  - id: copy
+    uses: my_pkg.operators.CopyOperator
+    owner: {$envsub: "${TEAM}"}
+    # Converted to int, as BaseOperator annotates the argument.
+    retries: {$envsub: "${RETRIES:-2}"}
+```
+
+```yaml
+# In the arguments of a call.
+with:
+  client:
+    $import: my_pkg.clients.make_client
+    kwargs:
+      endpoint: {$envsub: "https://${API_HOST}/v1"}
+
+# A "$" without "{" is literal: this gives "$5 per GB" when UNIT is GB.
+with:
+  label: {$envsub: "$5 per ${UNIT}"}
+```
+
+## Consequences
+
+- **DagFactory variables in strings under task arguments and in the Dag ID migrate mechanically.** `os.path.expandvars` knows only `$NAME` and `${NAME}`, with no defaults, so `${NAME}` covers every reference it substitutes. Each string that contains a variable is wrapped in `{$envsub: ...}`, and each `$NAME` in it is written `${NAME}`. Where DagFactory relied on YAML to type the value, the annotation of the argument gives the type instead.
+- **A `$` meant for the task at run time is left unwrapped.** DagFactory expands every set variable in the file, including one in a shell command, such as `$HOME` in a `bash_command`, that was meant for the shell. A plain string in the YAML format is never expanded, so the migration wraps only the strings whose variables were meant to be read when the Dag is built.
+- **Many DagFactory variables locate files and need no `$envsub`.** DagFactory's own examples mostly use a variable for the directory of a file, such as `python_callable_file: $CONFIG_ROOT_DIR/print_hello.py`, a callback file, or an included configuration file. In the YAML format, code is referenced by import path with `uses:` or `$import`, resolved from the bundle, and `$f` reads a file relative to the document.
+- **DagFactory variables in Dag- and task-level keys and timetable arguments migrate too**, such as `schedule`, `tags`, `owner`, or `retries`. DagFactory's `default_args` have no direct equivalent: their keys move to a task template used with `extends`, where `$envsub` works as on the task.
+- **`$const` becomes usable in Dag- and task-level keys and a timetable's `with:`**, as the escape the format version change needs. It can also be written by hand, for a literal mapping whose `$` key would otherwise be read as `$envsub`.
+- **A DagFactory Dag that injects structure through a variable has no equivalent.** Such a Dag is rewritten, for example as one document per environment, or with the varying structure in a function given with `$import`.
+- **A DagFactory Dag that relies on unset variables being left as text now fails to import.** The reference gives a default, such as `${NAME:-}` for an empty string, where that was intended.
+- **A required variable cannot carry its own error message, and an empty value does not fall back to the default.** Both need syntax that python-dotenv does not parse, such as `${NAME:?message}` and a `:-` that also replaces an empty value. Decision 2 reserves these forms as errors, so they can be added later without changing what an existing document means.
+- **Every substituted value is stored in plain text, and is visible to anyone who can view the Dag.** It is in the serialized Dag in the metadata database, in every Dag version that holds it after the variable changes, and in the UI and API. It is not registered with the secrets masker, so it is not masked. A Dag author who names a variable therefore publishes its value to every viewer of the Dag, and Airflow does not stop it; the author decides what to expose. Secrets belong in Connections and Variables, read when the task runs, for example with `$t` and `{{ var.value.name }}`. The documentation says so prominently (Decision 11).
+- **Changing a variable's value changes the Dag.** Where the value reaches serialization, the next parse creates a new Dag version. A change to `dag_id` creates a different Dag, and the old one stops being parsed.
+- **Environments that differ between components give inconsistent Dags.** Airflow does not check that the Dag processor and workers see the same values. A deployment sets the variables for every component that parses Dag files, including parsing that runs on workers.
+
+## Rejected Alternatives
+
+- **Expanding variables in the raw file text, as DagFactory does.** A value can inject structure, the result cannot be checked against the schema the document names, and an editor or linter sees a document other than the one that runs.
+- **Naming the marker `$env`.** In most tools, `env` names a lookup by key, such as `os.environ["NAME"]` or OmegaConf's `${oc.env:NAME}`, so `{$env: "s3://${BUCKET}/raw"}` reads as a variable named `s3://${BUCKET}/raw`. `$envsub` says both where values come from and that they are substituted into a string. `$sub`, after CloudFormation's `Fn::Sub`, does not say where values come from; `$envsubst`, after GNU `envsubst`, is harder to read; `$interpolate` is long and does not say where values come from either.
+- **A separate marker for one whole variable, such as `{$env: NAME}`.** `{$envsub: "${NAME}"}` already gives one variable, so a second marker adds a spelling without adding a capability.
+- **Docker Compose's full interpolation syntax**, with `$NAME`, `$$`, `${NAME:?message}`, `${NAME-default}`, `${NAME:+alt}` and nested defaults. It needs a parser of Airflow's own, where python-dotenv already parses the two forms most Dags need. The other forms stay errors, so any of them can be added later.
+- **Parsing a value that is exactly one variable as a YAML scalar**, as DagFactory's result is typed. It brings back YAML 1.1 rules, such as `on` and `no` as booleans, and makes the type of a value depend on the environment rather than on the argument it is given to.
+- **Leaving an unset variable as text, or substituting an empty string.** The Dag is built with a broken value, such as `s3:///raw`, and fails, if at all, when the task runs.
+- **Substituting when the task runs, as `$t` renders**, for example with a Jinja function that reads the environment. It would keep values out of the serialized Dag, but it cannot set `dag_id` or any value needed before a task runs, and it does not match DagFactory, whose Dags expect the values when the file is parsed. A run-time lookup can be added separately; it does not replace parse-time substitution.
+- **An allow-list of readable names**, in a new configuration section or as a keyword argument of the YAML importer, with `AIRFLOW__` names denied. `{$import: os.getenv, args: [NAME]}` reads any variable without it, so it would look like a security control without being one. If a guard against mistakes is wanted later, it can be added as an importer keyword argument, which `dag_importer_configs` and a bundle's `importers` already pass, without changing any document that works today.
+- **Deferring Dag- and task-level keys and timetable arguments to the version change for `$import`**, as ADR-0002 does. DagFactory Dags use variables there widely, and a `$const` wrap during the version change keeps older documents' meaning, so `$envsub` does not need to wait.
