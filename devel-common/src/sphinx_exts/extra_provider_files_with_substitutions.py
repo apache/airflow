@@ -20,14 +20,22 @@ import os
 from datetime import datetime
 from pathlib import Path
 
+import requests
 from packaging.version import Version
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+
+PYPI_REQUEST_TIMEOUT_SECONDS = 30
 
 
 def _get_all_versions(package_name: str):
-    import requests
-
     versions_with_dates = []
-    resp = requests.get(f"https://pypi.org/pypi/{package_name}/json")
+    # PyPI occasionally resets connections in CI; retry rather than fail the whole docs build.
+    retries = Retry(total=5, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504))
+    with requests.Session() as session:
+        session.mount("https://", HTTPAdapter(max_retries=retries))
+        resp = session.get(f"https://pypi.org/pypi/{package_name}/json", timeout=PYPI_REQUEST_TIMEOUT_SECONDS)
+        resp.raise_for_status()
 
     resp_json = resp.json()
     releases = resp_json.get("releases", {})
