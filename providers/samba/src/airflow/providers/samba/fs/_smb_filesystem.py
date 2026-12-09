@@ -104,13 +104,16 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
 
     @classmethod
     def _strip_protocol(cls, path):
-        # SMB never allows a backslash in a name; it is a path separator, as "/" is.
+        # SMB never allows a backslash in a name; it is a path separator, as "/" is. Every method below
+        # that takes a path starts with this, since fsspec's helpers such as _share_has_path count "/".
         return super()._strip_protocol(path).replace("\\", "/")
 
     def ls(self, path, detail=True, **kwargs):
+        path = self._strip_protocol(path)
         return super().ls(path, detail=detail, **{**kwargs, **self._session_kwargs})
 
     def info(self, path, **kwargs):
+        path = self._strip_protocol(path)
         info = super().info(path, **{**kwargs, **self._session_kwargs})
         # fsspec names a directory with a trailing "/", so glob patterns skip it
         # (https://github.com/fsspec/filesystem_spec/issues/2585).
@@ -140,20 +143,24 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
         return info is not None and info["type"] == "file"
 
     def created(self, path):
+        path = self._strip_protocol(path)
         stats = smbclient.stat(_as_unc_path(self.host, path), port=self._port, **self._session_kwargs)
         return datetime.datetime.fromtimestamp(stats.st_ctime, tz=datetime.UTC)
 
     def modified(self, path):
+        path = self._strip_protocol(path)
         stats = smbclient.stat(_as_unc_path(self.host, path), port=self._port, **self._session_kwargs)
         return datetime.datetime.fromtimestamp(stats.st_mtime, tz=datetime.UTC)
 
     def mkdir(self, path, create_parents=True, **kwargs):
+        path = self._strip_protocol(path)
         if create_parents:
             self.makedirs(path)
         else:
             self._create_folder(path, exist_ok=False)
 
     def makedirs(self, path, exist_ok=False):
+        path = self._strip_protocol(path)
         # smbclient.makedirs retries the share root forever when the share is missing, so the walk up
         # stops at the share here. Tracked upstream in https://github.com/jborean93/smbprotocol/issues/372.
         if not _share_has_path(path):
@@ -175,10 +182,12 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
                 raise
 
     def rmdir(self, path):
+        path = self._strip_protocol(path)
         if _share_has_path(path):
             smbclient.rmdir(_as_unc_path(self.host, path), port=self._port, **self._session_kwargs)
 
     def _rm(self, path):
+        path = self._strip_protocol(path)
         if _share_has_path(path):
             wpath = _as_unc_path(self.host, path)
             stats = smbclient.stat(wpath, port=self._port, **self._session_kwargs)
@@ -188,6 +197,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
                 smbclient.remove(wpath, port=self._port, **self._session_kwargs)
 
     def _open(self, path, mode="rb", block_size=-1, autocommit=True, cache_options=None, **kwargs):
+        path = self._strip_protocol(path)
         if "w" in mode and autocommit is False:
             if self.auto_mkdir:
                 self.makedirs(self._parent(path), exist_ok=True)
@@ -219,6 +229,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     copy = AbstractFileSystem.copy
 
     def cp_file(self, path1, path2, **kwargs):
+        path1, path2 = self._strip_protocol(path1), self._strip_protocol(path2)
         if self.isdir(path1):
             self.makedirs(path2, exist_ok=True)
             return
@@ -234,6 +245,7 @@ class _IsolatedSMBFileSystem(SMBFileSystem):
     def mv(self, path1, path2, recursive=None, maxdepth=None, **kwargs):
         # fsspec's SMB mv uses smbclient.rename, which refuses an existing target, while a move overwrites
         # a file on other filesystems and ObjectStoragePath.replace promises to.
+        path1, path2 = self._strip_protocol(path1), self._strip_protocol(path2)
         if self.auto_mkdir:
             self.makedirs(self._parent(path2), exist_ok=True)
         smbclient.replace(

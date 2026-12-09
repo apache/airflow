@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import gc
 import stat
+import uuid
 from unittest import mock
 
 import pytest
@@ -79,6 +80,22 @@ def assert_sends_session(call: mock._Call, fs: _IsolatedSMBFileSystem) -> None:
     assert call.kwargs["connection_cache"] is fs._connection_cache
 
 
+PATH_CALLS = [
+    pytest.param("ls", ("/share/dir", False), "listdir", id="ls"),
+    pytest.param("info", ("/share/a.csv",), "stat", id="info"),
+    pytest.param("created", ("/share/a.csv",), "stat", id="created"),
+    pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
+    pytest.param("mkdir", ("/share/new",), "mkdir", id="mkdir"),
+    pytest.param("makedirs", ("/share/new",), "mkdir", id="makedirs"),
+    pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
+    pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
+    pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
+    pytest.param("_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"),
+    pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
+    pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "replace", id="mv"),
+]
+
+
 class TestIsolatedSMBFileSystem:
     @mock.patch.object(smbclient, "register_session", autospec=True)
     def test_does_not_connect_on_construction(self, mock_register_session):
@@ -86,31 +103,42 @@ class TestIsolatedSMBFileSystem:
 
         mock_register_session.assert_not_called()
 
-    @pytest.mark.parametrize(
-        ("method", "args", "smbclient_function"),
-        [
-            pytest.param("ls", ("/share/dir", False), "listdir", id="ls"),
-            pytest.param("info", ("/share/a.csv",), "stat", id="info"),
-            pytest.param("created", ("/share/a.csv",), "stat", id="created"),
-            pytest.param("modified", ("/share/a.csv",), "stat", id="modified"),
-            pytest.param("mkdir", ("/share/new",), "mkdir", id="mkdir"),
-            pytest.param("makedirs", ("/share/new",), "mkdir", id="makedirs"),
-            pytest.param("rmdir", ("/share/old",), "rmdir", id="rmdir"),
-            pytest.param("_rm", ("/share/a.csv",), "remove", id="rm"),
-            pytest.param("_open", ("/share/a.csv",), "open_file", id="open"),
-            pytest.param(
-                "_open", ("/share/a.csv", "wb", -1, False), "open_file", id="open-without-autocommit"
-            ),
-            pytest.param("cp_file", ("/share/a.csv", "/share/b.csv"), "copyfile", id="cp_file"),
-            pytest.param("mv", ("/share/a.csv", "/share/b.csv"), "replace", id="mv"),
-        ],
-    )
+    @pytest.mark.parametrize(("method", "args", "smbclient_function"), PATH_CALLS)
     def test_sends_its_session_with_every_call(self, mock_smbclient, method, args, smbclient_function):
         fs = make_fs()
 
         getattr(fs, method)(*args)
 
         assert_sends_session(mock_smbclient[smbclient_function].call_args, fs)
+
+    # The temporary file of a write without autocommit gets a uuid4 name, so it is fixed for comparing.
+    @mock.patch.object(uuid, "uuid4", autospec=True, return_value=uuid.UUID(int=0))
+    @pytest.mark.parametrize(("method", "args", "smbclient_function"), PATH_CALLS)
+    def test_backslash_paths_act_like_slash_paths(
+        self, mock_uuid4, mock_smbclient, method, args, smbclient_function
+    ):
+        def run(call_args):
+            for function in mock_smbclient.values():
+                function.reset_mock()
+            mock_smbclient["listdir"].return_value = ["a.csv"]
+            result = getattr(make_fs(), method)(*call_args)
+            if isinstance(result, dict):
+                result = result["name"]
+            elif isinstance(result, _SMBFileOpener):
+                result = type(result)
+            calls = [
+                (name, call.args)
+                for name, function in mock_smbclient.items()
+                for call in function.call_args_list
+            ]
+            return result, calls
+
+        with_backslashes = tuple(
+            "/" + arg[1:].replace("/", "\\") if isinstance(arg, str) and arg.startswith("/") else arg
+            for arg in args
+        )
+
+        assert run(with_backslashes) == run(args)
 
     @pytest.mark.parametrize(
         ("finish", "smbclient_function"),
