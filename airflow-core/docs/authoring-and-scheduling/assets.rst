@@ -389,7 +389,7 @@ How to use AssetAlias
 ``AssetAlias`` has one single argument ``name`` that uniquely identifies the alias. The task must
 first declare the alias as an outlet, and then use ``outlet_events`` or yield ``Metadata`` during
 execution to associate the alias with the concrete assets it produced. The concrete assets do not need
-to be in ``outlets``.
+to be in ``outlets``. If one has the same name or URI as an outlet but is a different asset, the task logs a warning, because Airflow records it as a separate asset.
 
 The following example creates an asset event against the S3 URI ``f"s3://bucket/my-task"``  with optional extra information ``extra``. If the asset does not exist, Airflow will dynamically create it and log a warning message.
 
