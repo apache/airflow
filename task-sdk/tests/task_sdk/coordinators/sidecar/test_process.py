@@ -274,6 +274,12 @@ class TestCallTimeout:
         assert outcome == SidecarCallFailed(error="_TimedCall did not finish within its timeout of 0.1s")
         assert time.monotonic() - started < 10
 
+    def test_a_timeout_is_logged_as_the_call_s_not_the_process_s(self):
+        with structlog.testing.capture_logs() as logs:
+            answer_call(_hang, _TimedCall(seconds=0.1))
+
+        assert [entry["event"] for entry in logs] == ["Python sidecar call timed out"]
+
     def test_a_call_that_finishes_within_its_timeout_is_answered(self):
         outcome = answer_call(lambda call: _EchoReply(value=7), _TimedCall(seconds=5))
 

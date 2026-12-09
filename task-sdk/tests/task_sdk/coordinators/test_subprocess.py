@@ -2176,6 +2176,21 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert client.check_deadlines.call_count == checks
 
+    @patch.object(ActivitySubprocess, "kill", autospec=True)
+    @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
+    def test_stops_checking_the_sidecar_deadlines_once_the_task_is_being_stopped(
+        self, mock_service, mock_kill, make_proc
+    ):
+        """A restart now would run the queued calls of a task that is being stopped."""
+        proc = make_proc(_RefXCom, _FakeApi())
+        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
+
+        proc.kill(signal.SIGTERM, force=True)
+        proc._service_subprocess(max_wait_time=0.1)
+
+        mock_kill.assert_called_once_with(proc, signal.SIGTERM, 5.0, True)
+        client.check_deadlines.assert_not_called()
+
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
     def test_heartbeats_while_it_waits_for_a_call(self, mock_heartbeat, make_proc):
         """The server already runs the task, so a slow call must not let its heartbeat lapse."""

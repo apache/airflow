@@ -65,7 +65,7 @@ from airflow.sdk.execution_time.supervisor import (
     register_request_method,
     task_process_uses_exec,
 )
-from airflow.sdk.execution_time.timeout import timeout
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 
 if TYPE_CHECKING:
     from socket import socket
@@ -385,6 +385,13 @@ class _SidecarComms(CommsDecoder[_ToSidecar, _FromSidecar]):
                 signal.raise_signal(signal.SIGALRM)
 
 
+class _CallTimeout(TimeoutPosix):
+    """The ``timeout`` of a call, which ``answer_call`` logs as the call's, not as the task's."""
+
+    def handle_timeout(self, signum, frame):
+        raise AirflowTaskTimeout(self.error_message)
+
+
 def run_sidecar() -> None:
     """Run the calls that the supervisor sends, until it sends ``SidecarExit``."""
     from airflow.sdk.execution_time import task_runner
@@ -407,7 +414,7 @@ def answer_call(handle: SidecarCallHandler, call: SidecarCall[Any]) -> SidecarCa
         if limit is None:
             reply = handle(call)
         else:
-            with timeout(limit, f"{type(call).__name__} timed out"):
+            with _CallTimeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call)
         return SidecarCallDone(reply=call.get_reply_adapter().dump_python(reply, mode="json"))
     except (AirflowTaskTimeout, Exception) as e:

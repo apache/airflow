@@ -614,6 +614,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._arm_execution_timeout()
 
     _sidecar_client: SidecarClient = attrs.field(init=False, repr=False)
+    _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
 
     @_sidecar_client.default
     def _create_sidecar_client(self) -> SidecarClient:
@@ -716,12 +717,21 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         finally:
             self._sidecar_client.stop()
 
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ):
+        self._task_stopping = True
+        super().kill(signal_to_send, escalation_delay, force)
+
     def _service_subprocess(
         self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
     ):
         exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
-        # Once the task has exited, a restart would run its queued calls after the task is over.
-        if exit_code is None:
+        # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
+        if exit_code is None and not self._task_stopping:
             self._sidecar_client.check_deadlines()
         return exit_code
 
