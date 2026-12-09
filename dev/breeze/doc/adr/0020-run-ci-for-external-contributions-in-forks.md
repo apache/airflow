@@ -109,8 +109,15 @@ record captures the decisions that shape it and the alternatives rejected.
    changed CI files and cannot verify them, and it cannot merge until a maintainer runs
    project CI. A trusted green fork run also
    gets a ``CI passed`` commit status, the check the merge ruleset requires, because a gated
-   pull request never runs project CI to report it; it is only ever posted as success, and
-   overwritten when the head commit is no longer green. Commit statuses were chosen over check
+   pull request never runs project CI to report it; from a fork run it is only ever posted as
+   success, and overwritten when the head commit is no longer green. A pull request that waits
+   for ``use project ci`` gets a failing ``CI passed`` instead, saying that a maintainer adds the
+   label after review, so that it does not look like CI still running; the label turns it to
+   pending until project CI passes. The reconciler also turns ``CI passed`` of an open pull
+   request to ``main`` to a failure, asking for a rebase, when its green project CI run tested a
+   ``main`` 200 or more commits behind or older than the merge of the newest pull request a
+   maintainer labelled ``must rebase``, so a result that ``main`` has since invalidated does
+   not merge. Commit statuses were chosen over check
    runs because a check run created with the workflow token links to the creating workflow
    instead of the fork run. ``pull_request_target`` was rejected: it would react to
    untrusted events with write permissions for a gain of a few minutes of latency.

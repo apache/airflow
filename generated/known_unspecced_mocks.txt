@@ -99,7 +99,7 @@ airflow-core/tests/unit/executors/test_local_executor_check_workers.py::12
 airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
-airflow-core/tests/unit/jobs/test_scheduler_job.py::189
+airflow-core/tests/unit/jobs/test_scheduler_job.py::188
 airflow-core/tests/unit/jobs/test_triggerer_job.py::213
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
@@ -1018,7 +1018,6 @@ providers/http/tests/unit/http/operators/test_http.py::4
 providers/http/tests/unit/http/sensors/test_http.py::13
 providers/http/tests/unit/http/triggers/test_http.py::18
 providers/huggingface/tests/unit/huggingface/assets/test_huggingface.py::1
-providers/huggingface/tests/unit/huggingface/hooks/test_huggingface.py::2
 providers/huggingface/tests/unit/huggingface/operators/test_datasets.py::4
 providers/ibm/db2/tests/unit/ibm/db2/dialects/test_db2.py::1
 providers/ibm/db2/tests/unit/ibm/db2/hooks/test_db2.py::15

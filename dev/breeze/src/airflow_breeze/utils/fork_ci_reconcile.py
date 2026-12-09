@@ -59,15 +59,21 @@ from airflow_breeze.utils.fork_ci_gate import (
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
     CI_PASSED_PROJECT_DESCRIPTION,
     CI_PASSED_REVOKED_DESCRIPTION,
+    CI_PASSED_STALE_DOCS_URL,
+    CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
     CI_RUN_STARTED_CONTEXT,
     CI_RUN_STARTED_DESCRIPTION,
     CI_RUN_STARTED_PROJECT_DESCRIPTION,
     JOB_STATUS_CONTEXT_PREFIX,
     JOB_STATUSES,
+    MAX_BEHIND_COMMITS,
     STALE_JOB_STATUS,
     STATES_WITH_JOB_COUNTS,
     STATUS_CONTEXT,
@@ -85,11 +91,13 @@ from airflow_breeze.utils.fork_ci_messages import (
     gate_modified_close_comment,
     inactivity_close_comment,
     is_fork_ci_passed_description,
+    is_stale_ci_passed_description,
     job_status_context,
     nudge_comment,
     parse_marker,
     rebase_needed_description,
     split_job_counts,
+    stale_ci_passed_description,
     state_comment,
     status_description,
     strip_failed_job_list,
@@ -702,12 +710,40 @@ def _set_ci_passed(
             plan.ci_passed = ("success", target_url, ci_passed_description(base, base_ref=pr.base_ref))
     elif pr.ci_passed_state == "success":
         plan.ci_passed = ("pending", target_url, CI_PASSED_REVOKED_DESCRIPTION)
+    elif (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
+        plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_FORK_CI_DESCRIPTION)
 
 
 def _revoke_fork_ci_passed(plan: Plan, pr: PullRequestSnapshot, target_url: str) -> None:
-    """Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it."""
-    if pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION:
+    """
+    Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it.
+
+    The failure that asked a maintainer for `use project ci` is replaced too, once the label is there.
+    """
+    if (pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION) or (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
         plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
+
+
+def _fail_ci_passed_until_project_ci(
+    plan: Plan, pr: PullRequestSnapshot, target_url: str, *, changes_ci: bool
+) -> None:
+    """
+    Fail `CI passed` while the fork result cannot count, so the pull request shows what it waits for.
+
+    Without a status GitHub lists the required check as expected and waiting, which reads as CI still
+    running. A success project CI earned is kept.
+    """
+    if pr.ci_passed_state == "success" and pr.ci_passed_description == CI_PASSED_PROJECT_DESCRIPTION:
+        return
+    description = CI_PASSED_CHANGES_CI_DESCRIPTION if changes_ci else CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION
+    if (pr.ci_passed_state, pr.ci_passed_description) != ("failure", description):
+        plan.ci_passed = ("failure", target_url, description)
 
 
 def _set_ci_run_started(plan: Plan, pr: PullRequestSnapshot, fork: ForkObservation) -> None:
@@ -907,7 +943,9 @@ def classify(
             find_turn_case(ForkState.NEEDS_PROJECT_CI.value, author_draft=author_draft),
             f"https://github.com/{repo}/pull/{pr.number}/files",
         )
-        _revoke_fork_ci_passed(plan, pr, f"https://github.com/{repo}/pull/{pr.number}/checks")
+        _fail_ci_passed_until_project_ci(
+            plan, pr, f"https://github.com/{repo}/pull/{pr.number}/files", changes_ci=changes_ci
+        )
         since = (
             head_marker.since
             if head_marker is not None and head_marker.state == ForkState.NEEDS_PROJECT_CI.value
@@ -1625,7 +1663,10 @@ def report_project_ci_passed(
             if not state:
                 continue
             if passed_url:
-                if (state, description) == ("success", CI_PASSED_PROJECT_DESCRIPTION):
+                # Whether the result is recent enough to merge on is decided by report_ci_up_to_date.
+                if (state, description) == ("success", CI_PASSED_PROJECT_DESCRIPTION) or (
+                    is_stale_ci_passed_description(description)
+                ):
                     continue
                 if successes >= budget:
                     console_print(
@@ -1633,7 +1674,9 @@ def report_project_ci_passed(
                     )
                     continue
                 change = ("success", passed_url, CI_PASSED_PROJECT_DESCRIPTION)
-            elif state == "success":
+            elif state == "success" or (
+                state == "failure" and description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+            ):
                 change = (
                     "pending",
                     f"https://github.com/{repo}/pull/{node['number']}/checks",
@@ -1647,6 +1690,266 @@ def report_project_ci_passed(
         except Exception as e:
             console_print(f"[error]#{node['number']}: `{CI_PASSED_CONTEXT}` not updated: {e}[/]")
             attention.append((node["number"], f"`{CI_PASSED_CONTEXT}` not updated: {describe_error(e)}"))
+    return written
+
+
+# A maintainer labels a pull request with it when, once merged, it makes green CI runs of an older
+# main wrong to merge on, for example by adding a static check that open pull requests may fail.
+# The newest such pull request merged to main is the rebase floor. Labelling is limited to triage
+# rights, so a contributor cannot move the floor.
+LABEL_MUST_REBASE = "must rebase"
+STALE_BEHIND_REASON = f"the tested main is {MAX_BEHIND_COMMITS} or more commits behind"
+REBASE_FLOOR_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number mergedAt } }
+  }
+}
+"""
+
+
+def stale_floor_reason(number: int) -> str:
+    return f"main has #{number}, which all pull requests must include"
+
+
+# Rebase requests and their withdrawals the up-to-date pass writes per run; the next run continues.
+MAX_UP_TO_DATE_PER_RUN = 10
+
+UP_TO_DATE_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number headRefOid baseRefName
+      commits(last: 1) { nodes { commit {
+        oid
+        status { context(name: "%(context)s") { state description } }
+        checkSuites(first: 20, filterBy: {appId: %(app_id)d, checkName: "%(context)s"}) { nodes {
+          createdAt
+          workflowRun { url event workflow { resourcePath } }
+          checkRuns(first: 10, filterBy: {checkName: "%(context)s"}) { nodes { conclusion } }
+        } }
+      } } }
+    } }
+  }
+}
+"""
+
+
+@dataclass(frozen=True)
+class RebaseCutoff:
+    """
+    The time a project CI run of a pull request to main must have started after to be up to date.
+
+    A `pull_request` run tests the merge with the tip of main at its start, so a run started before
+    a commit landed on main did not test that commit. Commits are dated by their committer date,
+    which for a pull request merged on GitHub is the time it merged.
+    """
+
+    instant: str
+    reason: str
+
+
+def find_rebase_cutoff(client: GitHubClient, repo: str) -> RebaseCutoff | None:
+    """
+    The later of the time the commit ``MAX_BEHIND_COMMITS - 1`` behind main's tip landed and the
+    time the rebase floor, the newest pull request labelled LABEL_MUST_REBASE, merged to main. None
+    when main has neither.
+    """
+    # (time, is the floor, reason); on a tie the floor wins, as its reason says what to rebase onto.
+    candidates: list[tuple[datetime, bool, str]] = [
+        (_parse_time(commit["commit"]["committer"]["date"]), False, STALE_BEHIND_REASON)
+        for commit in client.rest_get(f"repos/{repo}/commits?sha=main&per_page=1&page={MAX_BEHIND_COMMITS}")[
+            :1
+        ]
+    ]
+    candidates.extend(
+        (_parse_time(node["mergedAt"]), True, stale_floor_reason(node["number"]))
+        for node in _search(
+            client,
+            REBASE_FLOOR_QUERY,
+            f'repo:{repo} is:pr is:merged base:main label:"{LABEL_MUST_REBASE}"',
+        )
+        if node.get("mergedAt")
+    )
+    latest = max(candidates, default=None)
+    return RebaseCutoff(latest[0].isoformat(), latest[2]) if latest else None
+
+
+def _parse_time(instant: str) -> datetime:
+    return datetime.fromisoformat(instant.replace("Z", "+00:00"))
+
+
+@dataclass(frozen=True)
+class PassedRun:
+    """
+    The latest project CI run of a head commit whose `CI passed` job succeeded.
+
+    :param url: the run's URL.
+    :param started: when the run was created.
+    :param earliest_green: when the earliest run of the head commit whose `CI passed` job succeeded
+        was created. Runs of pull requests to other branches sharing the head commit, open or not,
+        are listed too, and cannot be told apart from those of the pull request to main.
+    """
+
+    url: str
+    started: str
+    earliest_green: str
+
+
+def find_passed_run(node: dict[str, Any]) -> PassedRun | None:
+    """
+    The latest project CI `pull_request` run whose `CI passed` job ran on the listed head commit,
+    when that job succeeded.
+
+    Runs cancelled or skipped report the job under another name and are not listed, so they do not
+    hide an older result; a run still in progress does not either, until its job reports.
+    """
+    suites = [
+        suite
+        for suite in (node["commits"]["nodes"][0]["commit"].get("checkSuites") or {}).get("nodes") or []
+        if (run := suite.get("workflowRun") or {}).get("event") == "pull_request"
+        and _workflow_file((run.get("workflow") or {}).get("resourcePath")) in PROJECT_CI_WORKFLOW_FILES
+    ]
+    green = [
+        suite
+        for suite in suites
+        if any(check["conclusion"] == "SUCCESS" for check in suite["checkRuns"]["nodes"])
+    ]
+    latest = max(suites, key=lambda suite: _parse_time(suite["createdAt"]), default=None)
+    if latest is None or latest not in green:
+        return None
+    earliest = min(green, key=lambda suite: _parse_time(suite["createdAt"]))
+    return PassedRun(latest["workflowRun"]["url"], latest["createdAt"], earliest["createdAt"])
+
+
+def read_passed_run(client: GitHubClient, repo: str, head_sha: str) -> PassedRun | None:
+    """``find_passed_run`` for a head commit the search did not list, read from REST."""
+    passed = {
+        check["check_suite"]["id"]: check["conclusion"]
+        for check in client.rest_get(
+            f"repos/{repo}/commits/{head_sha}/check-runs?check_name={quote(CI_PASSED_CONTEXT)}"
+            "&filter=latest&per_page=100"
+        ).get("check_runs", [])
+    }
+    runs = [
+        run
+        for run in client.rest_get(
+            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100"
+        ).get("workflow_runs", [])
+        if _workflow_file(run.get("path")) in PROJECT_CI_WORKFLOW_FILES and run["check_suite_id"] in passed
+    ]
+    green = [run for run in runs if passed[run["check_suite_id"]] == "success"]
+    latest = max(runs, key=lambda run: _parse_time(run["created_at"]), default=None)
+    if latest is None or latest not in green:
+        return None
+    earliest = min(green, key=lambda run: _parse_time(run["created_at"]))
+    return PassedRun(latest["html_url"], latest["created_at"], earliest["created_at"])
+
+
+@dataclass
+class HeadCommit:
+    """The open pull requests sharing one head commit, and that commit's result and status."""
+
+    numbers: list[int]
+    bases: set[str]
+    passed: PassedRun | None
+    state: str
+    description: str | None
+
+
+def decide_up_to_date_status(head: HeadCommit, cutoff: RebaseCutoff | None) -> tuple[str, str, str] | None:
+    """
+    The `CI passed` status to write on a head commit, None to leave it.
+
+    A commit status belongs to the commit, so all pull requests sharing it get one decision: a
+    rebase request while one of them targets main with a stale result. The result is judged by the
+    earliest green run of the head commit: a newer one may belong to a pull request to another
+    branch sharing the commit, even one since closed, and the runs do not say which base they
+    tested. Asking for a rebase is the safe side; a push gets a new head commit, which starts over.
+    """
+    if head.passed is None:
+        return None
+    started = head.passed.earliest_green
+    if cutoff is not None and "main" in head.bases and _parse_time(started) < _parse_time(cutoff.instant):
+        change = ("failure", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(cutoff.reason))
+    elif is_stale_ci_passed_description(head.description):
+        change = ("success", head.passed.url, CI_PASSED_PROJECT_DESCRIPTION)
+    else:
+        return None
+    return None if (head.state, head.description) == (change[0], change[2]) else change
+
+
+def report_ci_up_to_date(
+    client: GitHubClient,
+    *,
+    repo: str,
+    attention: list[tuple[int, str]],
+    cutoff: RebaseCutoff | None,
+    budget: int = MAX_UP_TO_DATE_PER_RUN,
+) -> list[int]:
+    """
+    Block the merge of pull requests to main whose green project CI tested too old a main.
+
+    CI tests a pull request merged with the base branch as it was when the run started, and a re-run
+    tests the same merge. A pull request whose last run is old can therefore merge on a result main
+    has since invalidated, for example by adding a static check the pull request fails. Every open
+    pull request that is not a draft is checked, not only approved ones, so that the status is there
+    before an approval lets auto-merge go ahead. The `CI passed` status written here fails while
+    the result is stale, and becomes the project CI success once no pull request to main has the
+    head commit, or the cutoff moves back before its earliest green run. Return the pull requests written for.
+    """
+    heads: dict[str, HeadCommit] = {}
+    # A head commit whose status could not be read is left alone, for all pull requests sharing it.
+    unread: set[str] = set()
+    for node in _search(
+        client,
+        UP_TO_DATE_QUERY % {"context": CI_PASSED_CONTEXT, "app_id": GITHUB_ACTIONS_APP_ID},
+        f'repo:{repo} is:pr is:open -is:draft -label:"{LABEL_FORK_CI_REQUIRED}" sort:updated-desc',
+    ):
+        sha = node["headRefOid"]
+        if sha in unread:
+            continue
+        if sha in heads:
+            heads[sha].numbers.append(node["number"])
+            heads[sha].bases.add(node.get("baseRefName") or "")
+            continue
+        try:
+            if is_head_listed(node):
+                passed = find_passed_run(node)
+                status = (node["commits"]["nodes"][0]["commit"].get("status") or {}).get("context") or {}
+                state, description = (status.get("state") or "").lower(), status.get("description")
+            else:
+                passed = read_passed_run(client, repo, sha)
+                rest_status = read_ci_passed_status(client, repo, sha)
+                state, description = rest_status.get("state", ""), rest_status.get("description")
+        except Exception as e:
+            console_print(f"[error]#{node['number']}: up-to-date `{CI_PASSED_CONTEXT}` not read: {e}[/]")
+            attention.append(
+                (node["number"], f"up-to-date `{CI_PASSED_CONTEXT}` not read: {describe_error(e)}")
+            )
+            unread.add(sha)
+            continue
+        heads[sha] = HeadCommit([node["number"]], {node.get("baseRefName") or ""}, passed, state, description)
+
+    written: list[int] = []
+    for sha, head in heads.items():
+        change = decide_up_to_date_status(head, cutoff)
+        if change is None:
+            continue
+        if len(written) >= budget:
+            console_print(
+                f"[info]Up-to-date `{CI_PASSED_CONTEXT}` of more pull requests left for the next run[/]"
+            )
+            break
+        number = head.numbers[0]
+        try:
+            client.set_status(number, sha, *change, context=CI_PASSED_CONTEXT)
+            written.append(number)
+        except Exception as e:
+            console_print(f"[error]#{number}: up-to-date `{CI_PASSED_CONTEXT}` not updated: {e}[/]")
+            attention.append((number, f"up-to-date `{CI_PASSED_CONTEXT}` not updated: {describe_error(e)}"))
     return written
 
 
@@ -3351,6 +3654,13 @@ def run_reconcile(
         console_print(f"[error]Reporting `{CI_PASSED_CONTEXT}` for `{LABEL_USE_PROJECT_CI}` failed: {e}[/]")
         ci_passed_notes.append(
             f"reporting `{CI_PASSED_CONTEXT}` for `{LABEL_USE_PROJECT_CI}` failed: {describe_error(e)}"
+        )
+    try:
+        report_ci_up_to_date(client, repo=repo, attention=attention, cutoff=find_rebase_cutoff(client, repo))
+    except Exception as e:
+        console_print(f"[error]Checking that pull requests tested a recent main failed: {e}[/]")
+        ci_passed_notes.append(
+            f"checking that pull requests tested a recent main failed: {describe_error(e)}"
         )
     attention.extend(bypass_finder.ambiguous)
     attention.extend(job_reporter.delayed)

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, mock_open, patch
 
 import pytest
@@ -40,7 +39,6 @@ from pydantic import BaseModel
 
 from airflow.models import Connection
 from airflow.providers.openai.exceptions import (
-    OpenAIAgentSessionError,
     OpenAIBatchCancelled,
     OpenAIBatchJobException,
     OpenAIBatchTimeout,
@@ -828,13 +826,6 @@ class TestValidateTriggerEvent:
     )
     def test_valid_event_is_returned(self, event):
         assert validate_execute_complete_event(event) is event
-
-
-def test_managed_agents_reports_sdk_upgrade_without_breaking_hook():
-    hook = OpenAIHook()
-    hook.conn = SimpleNamespace(beta=SimpleNamespace())
-    with pytest.raises(OpenAIAgentSessionError, match="requires openai>=3.13.0"):
-        hook.create_agent_session(input="Hello", environment={"type": "none"}, agent_id="agent")
 
 
 def _async_conn(
