@@ -97,6 +97,7 @@ airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/ @Lee-W @jason810496 @guan
 /providers/cncf/kubernetes @jedcunningham @hussein-awala @jscheffl @henry3260 @shahar1
 /providers/common/messaging/ @vincbeck
 /providers/common/ai/ @gopidesupavan @kaxil @Lee-W @ashb
+/providers/datalab/ @eladkal # + @dtbuchholz @lgiacalone3
 /providers/dbt/cloud/ @josh-fell
 /providers/duckdb/ @o-nikolas @vincbeck
 /providers/edge3/ @jscheffl @dheerajturaga @shubhamraj-git

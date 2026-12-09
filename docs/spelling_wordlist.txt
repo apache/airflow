@@ -425,6 +425,8 @@ Datafusion
 datafusion
 Datagram
 datagram
+Datalab
+datalab
 Datalake
 datamodel
 Datanodes

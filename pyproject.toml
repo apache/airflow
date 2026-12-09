@@ -1223,6 +1223,8 @@ mypy_path = [
     "$MYPY_CONFIG_FILE_DIR/providers/databricks/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/datadog/src",
     "$MYPY_CONFIG_FILE_DIR/providers/datadog/tests",
+    "$MYPY_CONFIG_FILE_DIR/providers/datalab/src",
+    "$MYPY_CONFIG_FILE_DIR/providers/datalab/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/dbt/cloud/src",
     "$MYPY_CONFIG_FILE_DIR/providers/dbt/cloud/tests",
     "$MYPY_CONFIG_FILE_DIR/providers/dingding/src",
@@ -1542,6 +1544,7 @@ apache-airflow-providers-common-messaging = false
 apache-airflow-providers-common-sql = false
 apache-airflow-providers-databricks = false
 apache-airflow-providers-datadog = false
+apache-airflow-providers-datalab = false
 apache-airflow-providers-dbt-cloud = false
 apache-airflow-providers-dingding = false
 apache-airflow-providers-discord = false
@@ -1736,6 +1739,7 @@ apache-airflow-providers-common-messaging = false
 apache-airflow-providers-common-sql = false
 apache-airflow-providers-databricks = false
 apache-airflow-providers-datadog = false
+apache-airflow-providers-datalab = false
 apache-airflow-providers-dbt-cloud = false
 apache-airflow-providers-dingding = false
 apache-airflow-providers-discord = false
@@ -1911,6 +1915,7 @@ apache-airflow-providers-common-messaging = { workspace = true }
 apache-airflow-providers-common-sql = { workspace = true }
 apache-airflow-providers-databricks = { workspace = true }
 apache-airflow-providers-datadog = { workspace = true }
+apache-airflow-providers-datalab = { workspace = true }
 apache-airflow-providers-dbt-cloud = { workspace = true }
 apache-airflow-providers-dingding = { workspace = true }
 apache-airflow-providers-discord = { workspace = true }
@@ -2059,6 +2064,7 @@ members = [
     "providers/common/sql",
     "providers/databricks",
     "providers/datadog",
+    "providers/datalab",
     "providers/dbt/cloud",
     "providers/dingding",
     "providers/discord",

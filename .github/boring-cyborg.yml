@@ -137,6 +137,10 @@ labelPRBasedOnFilePath:
 
   provider:datadog:
     - providers/datadog/**
+
+  provider:datalab:
+    - providers/datalab/**
+
   provider:ibm-db2:
     - providers/ibm/db2/**
 
