@@ -20,7 +20,8 @@ Compare companies' 10-K filings
 
 An analyst wants to know which of several companies carries the most concentrated risk and
 which is growing fastest, grounded in the filings rather than the model's memory. A weekly
-Dag fetches each latest 10-K from SEC EDGAR and indexes it. An on-demand Dag has the model
+Dag fetches each latest 10-K from SEC EDGAR, checks it against a document spec, and indexes
+the items the spec requires. An on-demand Dag has the model
 split the question per company, retrieves against each index in its own task so a missing
 index retries alone, and writes a structured report. On Airflow 3.1+, a human edits the
 question on the way in and approves the report on the way out.
@@ -41,6 +42,10 @@ What this demonstrates
   way in, ``ApprovalOperator`` on the way out (Airflow 3.1+).
 * :doc:`../hooks/langchain` -- the LangChain variant does indexing and retrieval in plain
   ``@task`` functions over ``LangChainHook`` and FAISS.
+* A document spec, ``filings_10k.spec.yaml``, read by ``document_spec.py`` -- the metadata
+  and the items (Business, Risk Factors, MD&A, Financial Statements) each filing must have.
+  A filing that breaks it is held back, with the reasons in the task log, and its company
+  keeps its last good index instead of having the filing's cover pages indexed.
 
 Run it
 ------
@@ -114,8 +119,10 @@ Adapting it
 * Change ``DEFAULT_TICKERS``, or pass ``tickers`` as a param of the index Dag. The analysis
   Dag takes them as a param only before Airflow 3.1; on 3.1+ the analyst enters them. Any
   US-listed company works; EDGAR resolves the ticker.
-* Replace ``fetch_filings`` with your own document source; nothing downstream cares where
-  the text came from.
+* Replace ``fetch_filings`` with your own document source; give each filing the metadata the
+  spec requires, and nothing downstream cares where the text came from.
+* Edit ``filings_10k.spec.yaml`` to require other items, such as Item 7A on market risk; the
+  examples embed whichever items the spec requires.
 * Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.
 * The LangChain build is ``example_langchain_10k.py`` (Dag ids ``example_langchain_10k_index``
   and ``example_langchain_10k_analysis``); it adds a ``langchain_default`` connection for

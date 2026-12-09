@@ -22,11 +22,28 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from airflow.providers.common.ai.example_dags import example_document_spec
-from airflow.providers.common.ai.example_dags.example_document_spec import SPEC, DocumentSpec, Section
+from airflow.providers.common.ai.example_dags import document_spec
+from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, Section
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 
+SPEC_FILE = Path(document_spec.__file__).parent / "filings_10k.spec.yaml"
+SPEC = DocumentSpec.load(SPEC_FILE)
 APPLE = {"cik": "0000320193", "ticker": "AAPL", "form_type": "10-K"}
+MDA = "Item 7. Management's Discussion and Analysis of Financial Condition and Results of Operations"
+
+# The four items the spec requires, each with more than the 200 characters it asks for. The same
+# text stands for every year, as boilerplate does.
+_ITEMS = {
+    "Item 1. Business": "The Company designs, manufactures and markets smartphones, personal "
+    "computers, tablets, wearables and accessories, and sells a variety of related services. ",
+    "Item 1A. Risk Factors": "The Company's operations and performance depend significantly on "
+    "global and regional economic conditions, and adverse conditions can affect its business. ",
+    MDA: "Total net sales increased during the year, driven by higher net sales of Services and "
+    "iPhone, partially offset by lower net sales of Mac and Wearables, Home and Accessories. ",
+    "Item 8. Financial Statements and Supplementary Data": "The consolidated statements of "
+    "operations, comprehensive income, balance sheets, shareholders' equity and cash flows follow. ",
+}
+_FILING = "\n".join(f"{heading}\n{text * 2}" for heading, text in _ITEMS.items())
 
 
 def test_the_10k_spec_checks_metadata_and_labels_documents():
@@ -44,29 +61,78 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
 
 
 @pytest.mark.parametrize(
-    ("text", "found"),
+    ("section", "text"),
     [
-        pytest.param("Item 1A. Risk Factors", True, id="as-written"),
-        pytest.param("ITEM 1A \u2014 RISK FACTORS", True, id="capitals-and-dash"),
-        pytest.param("Item 1A.Risk Factors", True, id="no-space"),
-        pytest.param("Item\xa01A.\xa0Risk\xa0Factors", True, id="non-breaking-spaces"),
-        pytest.param("Item 1B. Unresolved Staff Comments", False, id="another-item"),
-        pytest.param("Risk Factors", False, id="title-without-item"),
+        pytest.param(Section(item="1A", title="Risk Factors"), "Item 1A. Risk Factors", id="as-written"),
+        pytest.param(
+            Section(item="1A", title="Risk Factors"), "ITEM 1A \u2014 RISK FACTORS", id="capitals-and-dash"
+        ),
+        pytest.param(Section(item="1A", title="Risk Factors"), "Item 1A.Risk Factors", id="no-space"),
+        pytest.param(
+            Section(item="1A", title="Risk Factors"),
+            "Item\xa01A.\xa0Risk\xa0Factors",
+            id="non-breaking-spaces",
+        ),
+        pytest.param(
+            SPEC.required_sections[2],
+            "Item 7. Management\u2019s Discussion and Analysis of Financial Condition and Results of Operations",
+            id="curly-apostrophe",
+        ),
     ],
 )
-def test_an_item_is_found_by_its_heading(text, found):
-    assert Section(item="1A", title="Risk Factors").found_in(text) is found
+def test_an_item_is_found_by_its_heading(section, text):
+    assert section.extract(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("Item 1B. Unresolved Staff Comments", id="another-item"),
+        pytest.param("Risk Factors", id="title-without-item"),
+    ],
+)
+def test_an_item_is_not_found_without_its_heading(text):
+    assert Section(item="1A", title="Risk Factors").extract(text) == ""
 
 
 def test_item_1_is_not_found_in_item_1a():
-    assert not Section(item="1", title="Risk Factors").found_in("Item 1A. Risk Factors")
+    assert Section(item="1", title="Risk Factors").extract("Item 1A. Risk Factors") == ""
+
+
+def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
+    text = "Item 1A. Risk Factors Demand can fall; see Item 7 of this report. Item 1B. Unresolved Staff Comments None."
+
+    assert Section(item="1A", title="Risk Factors").extract(text) == (
+        "Item 1A. Risk Factors Demand can fall; see Item 7 of this report."
+    )
+
+
+def test_the_item_itself_wins_over_its_table_of_contents_entry():
+    toc = "Item 1A. Risk Factors 5 Item 1B. Unresolved Staff Comments 17"
+    item = "Item 1A. Risk Factors " + "Demand for the Company's products can fall. " * 3
+    text = f"{toc} {item}Item 1B. Unresolved Staff Comments None."
+
+    assert Section(item="1A", title="Risk Factors").extract(text) == item.strip()
+
+
+def test_a_table_of_contents_entry_alone_does_not_count():
+    toc_only = _FILING.replace(
+        "Item 1A. Risk Factors\n", "Item 1A. Risk Factors 5 Item 1B. Unresolved 17\n"
+    ).replace(_ITEMS["Item 1A. Risk Factors"] * 2, "")
+    documents = [
+        {"text": toc_only, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
+    ]
+
+    assert SPEC.check(documents)["problems"] == {
+        "a.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 200"]
+    }
 
 
 def test_items_are_found_across_a_filings_pages():
     # The loader gives one document per PDF page, and each item starts on a different page.
     pages = [
         {
-            "text": text,
+            "text": f"{heading}\n{text * 2}",
             "metadata": {
                 **APPLE,
                 "fiscal_period_end": "2025-09-27",
@@ -74,20 +140,31 @@ def test_items_are_found_across_a_filings_pages():
                 "page_number": n,
             },
         }
-        for n, text in enumerate(
-            [
-                "Item 1. Business",
-                "Item 1A. Risk Factors",
-                "Item 8. Financial Statements and Supplementary Data",
-            ],
-            start=1,
-        )
+        for n, (heading, text) in enumerate(_ITEMS.items(), start=1)
     ]
 
     report = SPEC.check(pages)
 
     assert report["problems"] == {}
-    assert [doc["metadata"]["page_number"] for doc in report["ok"]] == [1, 2, 3]
+    assert [doc["metadata"]["page_number"] for doc in report["ok"]] == [1, 2, 3, 4]
+
+
+def test_by_section_gives_one_labeled_document_per_required_item():
+    # Two pages of one filing, two items on each: page_number differs between them, so it is
+    # not carried over.
+    items = [f"{heading}\n{text * 2}" for heading, text in _ITEMS.items()]
+    metadata = {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "aapl-10k.pdf"}
+    pages = [
+        {"text": "\n".join(items[:2]), "metadata": {**metadata, "page_number": 1}},
+        {"text": "\n".join(items[2:]), "metadata": {**metadata, "page_number": 2}},
+    ]
+
+    report = SPEC.check(pages, by_section=True)
+
+    assert [(doc["metadata"], doc["text"].split("\n")[:2]) for doc in report["ok"]] == [
+        ({**metadata, "section": heading}, ["AAPL | 10-K | fiscal year ended 2025-09-27", heading])
+        for heading in _ITEMS
+    ]
 
 
 def test_an_amendment_spec_loads_from_json_and_unknown_keys_are_refused(tmp_path):
@@ -108,18 +185,8 @@ def test_an_amendment_spec_loads_from_json_and_unknown_keys_are_refused(tmp_path
         DocumentSpec.load(bad)
 
 
-# A filing with the three items the spec requires. The same text stands for both years, as
-# boilerplate does.
-_FILING = (
-    "Item 1. Business. The Company designs, manufactures and markets smartphones.\n"
-    "Item 1A. Risk Factors. The Company's operations and performance depend significantly on "
-    "global and regional economic conditions.\n"
-    "Item 8. Financial Statements and Supplementary Data. Consolidated Statements of Operations.\n"
-)
-
-
 def _load(tmp_path, name, text=_FILING, **metadata):
-    """Load one filing as the example Dag does, with the loader adding the filing's metadata."""
+    """Load one filing through the loader, with the loader adding the filing's metadata."""
     path = tmp_path / name
     path.write_text(text)
     return DocumentLoaderOperator(task_id="load", source_path=str(path), metadata_fields=metadata).execute({})
@@ -184,7 +251,9 @@ class TestAcceptance:
 
     def test_a_filing_missing_a_required_item_is_held_back_with_the_reason(self, tmp_path):
         """AT4: a 10-K without Item 1A, Risk Factors, is held back, and the report names the missing item."""
-        without_risk_factors = "\n".join(line for line in _FILING.splitlines() if "Item 1A" not in line)
+        without_risk_factors = "\n".join(
+            f"{heading}\n{text * 2}" for heading, text in _ITEMS.items() if heading != "Item 1A. Risk Factors"
+        )
         documents = _load(
             tmp_path, "aapl-10k-2025.txt", without_risk_factors, **APPLE, fiscal_period_end="2025-09-27"
         )
@@ -199,12 +268,11 @@ class TestAcceptance:
         """
         AT5: a spec with required_metdata instead of required_metadata fails to load, naming the key.
 
-        Ignored, the typo would leave no required metadata, and every filing would pass. The
-        example Dag loads its spec when the Dag file is parsed, so the Dag shows as broken instead.
+        Ignored, the typo would leave no required metadata, and every filing would pass. The 10-K
+        examples load the spec when their Dag file is parsed, so they show as broken instead.
         """
-        spec_file = Path(example_document_spec.__file__).parent / "filings_10k.spec.yaml"
         typo = tmp_path / "filings_10k.spec.yaml"
-        typo.write_text(spec_file.read_text().replace("required_metadata:", "required_metdata:"))
+        typo.write_text(SPEC_FILE.read_text().replace("required_metadata:", "required_metdata:"))
 
         with pytest.raises(ValidationError, match="required_metdata"):
             DocumentSpec.load(typo)

@@ -15,10 +15,9 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# The rules for one document type, kept apart from the Dag code: complete annual reports,
-# 10-K and 10-KT. A 10-K/A often holds only Part III or exhibits, so amendments need a spec of
-# their own. Swap this file to handle another filing type with the same metadata, such as a 10-Q
-# with its own items, with the same Dag. Validated by DocumentSpec in example_document_spec.py.
+# The rules for 10-K filings, kept apart from the Dag code and used by the 10-K examples. It covers
+# complete annual reports, 10-K and 10-KT. A 10-K/A often holds only Part III or exhibits, so
+# amendments need a spec of their own. Validated by DocumentSpec in document_spec.py.
 ---
 document_type: form_10k
 version: "0.1"  # quoted, so YAML keeps it a string
@@ -31,11 +30,16 @@ required_metadata: [cik, ticker, fiscal_period_end, form_type]
 vocabularies:
   form_type: ["10-K", "10-KT"]
 
-# Items every filing must contain, from the SEC's Form 10-K.
+# Items every filing must contain, from the SEC's Form 10-K. The 10-K examples embed these items.
 required_sections:
   - {item: "1", title: Business}
   - {item: "1A", title: Risk Factors}
+  - item: "7"
+    title: "Management's Discussion and Analysis of Financial Condition and Results of Operations"
   - {item: "8", title: Financial Statements and Supplementary Data}
+
+# An item counts only when its text is at least this long, so a table of contents line does not.
+min_section_chars: 200
 
 # How chunks are labeled for embedding, so similar filings from different years stay apart.
 chunk_label: "{ticker} | {form_type} | fiscal year ended {fiscal_period_end}"

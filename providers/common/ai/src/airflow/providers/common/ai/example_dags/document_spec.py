@@ -15,15 +15,15 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Example Dag: keep the rules for a document type in a spec file, apart from the Dag code.
+The rules for one document type, kept in a YAML or JSON spec file apart from the Dag code.
 
-``filings_10k.spec.yaml`` says which metadata a 10-K must carry, which values are allowed,
-which items the filing must contain, and how chunks are labeled. ``DocumentSpec`` validates
-that file, YAML or JSON, and the Dag checks loaded filings against it: a filing that breaks the
-rules is held back with the reasons, and the rest are labeled for embedding. Swap the spec to
-handle another filing type with the same metadata, such as a 10-Q with its own items, with the
-same Dag. ``DocumentSpec.model_json_schema()`` gives the schema for editors and for checking
-specs in CI.
+``DocumentSpec`` validates a spec file, such as ``filings_10k.spec.yaml``, and checks documents
+against it: which metadata each must carry, which values are allowed, which items a filing must
+contain, and how chunks are labeled for embedding. The 10-K examples check each filing against
+it before embedding. ``DocumentSpec.model_json_schema()`` gives the schema for editors and for
+checking specs in CI.
+
+This module defines no Dag, so the examples can import it without loading another example's Dag.
 """
 
 from __future__ import annotations
@@ -36,8 +36,9 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
-from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
-from airflow.providers.common.compat.sdk import Param, dag, task
+# The start of any item's heading, such as "Item 1B." or "ITEM 7A -", which ends the item before
+# it. The punctuation after the number tells a heading from a reference such as "see Item 7 of".
+_NEXT_ITEM = re.compile(r"\bitem\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE)
 
 
 # [START howto_document_spec_model]
@@ -51,16 +52,20 @@ class Section(BaseModel, extra="forbid"):
     def heading(self) -> str:
         return f"Item {self.item}. {self.title}"
 
-    def found_in(self, text: str) -> bool:
+    def extract(self, text: str) -> str:
         """
-        Say whether ``text`` has this item's heading, in any case and spacing.
+        Return this item's text, from its heading to the next item's heading, or "" without one.
 
-        A table of contents lists every heading too, so this finds an item even when its text
-        is missing. Splitting a filing into its sections, a later step, checks the text itself.
+        The heading matches in any case and spacing, with either kind of apostrophe. A table of
+        contents lists the heading too, with little text after it, so the longest span is taken.
         """
-        title = r"\s+".join(re.escape(word) for word in self.title.split())
-        pattern = rf"\bitem\s+{re.escape(self.item)}\b[\s.:\-\u2013\u2014]*{title}"
-        return re.search(pattern, text, re.IGNORECASE) is not None
+        title = r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in self.title.split())
+        heading = re.compile(rf"\bitem\s+{re.escape(self.item)}\b[\s.:\u2013\u2014-]*{title}", re.IGNORECASE)
+        spans = []
+        for match in heading.finditer(text):
+            end = _NEXT_ITEM.search(text, match.end())
+            spans.append(text[match.start() : end.start() if end else len(text)].strip())
+        return max(spans, key=len, default="")
 
 
 class DocumentSpec(BaseModel, extra="forbid"):
@@ -71,6 +76,8 @@ class DocumentSpec(BaseModel, extra="forbid"):
     required_metadata: list[str] = []
     vocabularies: dict[str, list[str]] = {}
     required_sections: list[Section] = []
+    # An item counts only when its text is at least this long, so a table of contents line does not.
+    min_section_chars: int = 1
     chunk_label: str | None = None
 
     @classmethod
@@ -91,12 +98,14 @@ class DocumentSpec(BaseModel, extra="forbid"):
         """Build the chunk label from the document's metadata."""
         return self.chunk_label.format_map(metadata) if self.chunk_label else ""
 
-    def check(self, documents: list[dict[str, Any]]) -> dict[str, Any]:
+    def check(self, documents: list[dict[str, Any]], *, by_section: bool = False) -> dict[str, Any]:
         """
         Hold back filings that break the rules, with the reasons, and label the rest for embedding.
 
-        The loader gives one document per PDF page, so the items are looked for across all of a
-        filing's documents, and a filing is held back or passed whole.
+        The items are looked for across all of a filing's documents, since the loader gives one
+        document per PDF page, and a filing is held back or passed whole. With ``by_section``, a
+        filing that passes becomes one document per required item, with the metadata its
+        documents share and the item's heading as ``section``, instead of its own documents.
         """
         filings: dict[str, list[dict[str, Any]]] = {}
         for doc in documents:
@@ -105,56 +114,32 @@ class DocumentSpec(BaseModel, extra="forbid"):
         for file_name, docs in filings.items():
             found = list(dict.fromkeys(problem for doc in docs for problem in self.problems(doc["metadata"])))
             text = "\n".join(doc["text"] for doc in docs)
-            found += [
-                f"missing {section.heading}"
-                for section in self.required_sections
-                if not section.found_in(text)
-            ]
+            sections = [(section, section.extract(text)) for section in self.required_sections]
+            for section, body in sections:
+                if not body:
+                    found.append(f"missing {section.heading}")
+                elif len(body) < self.min_section_chars:
+                    found.append(
+                        f"{section.heading} has {len(body)} characters, fewer than {self.min_section_chars}"
+                    )
             if found:
                 problems[file_name] = found
+            elif by_section:
+                shared = {
+                    key: value
+                    for key, value in docs[0]["metadata"].items()
+                    if all(doc["metadata"].get(key) == value for doc in docs)
+                }
+                labeled += [
+                    {
+                        "text": f"{self.label(shared)}\n{body}",
+                        "metadata": {**shared, "section": section.heading},
+                    }
+                    for section, body in sections
+                ]
             else:
                 labeled += [{**doc, "text": f"{self.label(doc['metadata'])}\n{doc['text']}"} for doc in docs]
         return {"spec": f"{self.document_type} {self.version}", "problems": problems, "ok": labeled}
 
 
 # [END howto_document_spec_model]
-
-SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
-
-
-# [START howto_document_spec_dag]
-@dag(
-    schedule=None,
-    params={
-        "source_path": Param("/opt/airflow/data/filings/*.pdf", type="string"),
-        # The SEC identifies a filer by its CIK; the ticker is for the chunk label.
-        "cik": Param("0000320193", type="string"),
-        "ticker": Param("AAPL", type="string"),
-        "fiscal_period_end": Param("2025-09-27", type="string", format="date"),
-        "form_type": Param("10-K", type="string"),
-    },
-    tags=["example", "document-spec"],
-)
-def example_document_spec():
-    load = DocumentLoaderOperator(
-        task_id="load",
-        source_path="{{ params.source_path }}",
-        metadata_fields={
-            "cik": "{{ params.cik }}",
-            "ticker": "{{ params.ticker }}",
-            "fiscal_period_end": "{{ params.fiscal_period_end }}",
-            "form_type": "{{ params.form_type }}",
-        },
-    )
-
-    @task
-    def check(documents: list[dict]) -> dict:
-        """Hold back filings that break the spec and label the rest for embedding."""
-        return SPEC.check(documents)
-
-    check(load.output)
-
-
-# [END howto_document_spec_dag]
-
-example_document_spec()

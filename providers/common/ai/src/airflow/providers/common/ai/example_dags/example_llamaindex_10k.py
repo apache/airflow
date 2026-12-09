@@ -31,7 +31,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    fetch_filings (@task, live from SEC EDGAR)
+    fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
         -> build_index (LlamaIndexEmbeddingOperator, mapped x N companies)
 
 ``example_llamaindex_10k_analysis`` (manual trigger):
@@ -61,6 +61,10 @@ is supported -- configure via the ``tickers`` Dag parameter.
 * On Airflow 3.1+, an analyst enters the question and reviews the report
   before it reaches the investment committee. Before 3.1, the question and
   tickers come from the Dag params and the report is left in XCom.
+* Each filing is checked against ``filings_10k.spec.yaml`` before it is
+  embedded. A filing without the required metadata or items is held back,
+  with the reasons in the task log, and its company keeps its last good
+  index, instead of having the filing's cover pages indexed.
 
 Before running:
 
@@ -75,15 +79,19 @@ Before running:
 
 from __future__ import annotations
 
+import html
 import json
+import logging
 import re
 import urllib.request
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
+from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -103,6 +111,12 @@ LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
+
+# What each filing must meet before it is embedded: its metadata, and the items it must
+# contain, which are the items embedded. See document_spec.py.
+SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
+
+log = logging.getLogger(__name__)
 
 # SEC EDGAR requires a descriptive User-Agent header with a contact email
 # on every request.  Update this before running in production.
@@ -161,10 +175,10 @@ def _edgar_get_text(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
-def _strip_html_tags(html: str) -> str:
-    """Remove HTML tags, returning plain text."""
-    text = re.sub(r"<[^>]+>", " ", html)
-    return re.sub(r"\s+", " ", text).strip()
+def _strip_html_tags(html_text: str) -> str:
+    """Remove HTML tags and decode entities, such as ``&#160;`` in ``Item&#160;1A``, returning plain text."""
+    text = re.sub(r"<[^>]+>", " ", html_text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 def _resolve_ticker(ticker: str) -> tuple[int, str]:
@@ -179,61 +193,58 @@ def _resolve_ticker(ticker: str) -> tuple[int, str]:
     raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
 
 
-def _find_latest_10k(cik: int) -> tuple[str, str]:
-    """Find the latest 10-K filing URL and date for a given CIK.
-
-    Returns (document_url, filing_date).
+def _find_latest_annual_report(cik: int) -> dict[str, str]:
     """
-    padded = str(cik).zfill(10)
-    submissions = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")
-    recent = submissions["filings"]["recent"]
+    Find the latest annual report the 10-K spec allows, a 10-K or a 10-KT, for a company.
+
+    Returns its URL, document name, form type, filing date, and the date its fiscal year ended.
+    """
+    padded = f"{cik:010d}"
+    recent = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")["filings"]["recent"]
     for i, form in enumerate(recent["form"]):
-        if form == "10-K":
+        if form in SPEC.vocabularies["form_type"]:
             accession = recent["accessionNumber"][i].replace("-", "")
             primary_doc = recent["primaryDocument"][i]
-            filing_date = recent["filingDate"][i]
-            url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}"
-            return url, filing_date
-    raise ValueError(f"No 10-K filing found for CIK {padded}")
-
-
-def _extract_filing_sections(full_text: str, ticker: str, company_name: str, filing_date: str) -> list[dict]:
-    """Split 10-K text into section-aware documents for embedding.
-
-    Attempts to extract Item 1A (Risk Factors) and Item 7 (MD&A).
-    Falls back to the first 40 000 characters if section markers
-    are not found.
-    """
-    metadata_base = {"ticker": ticker, "company": company_name, "filing_date": filing_date}
-    sections = []
-
-    section_patterns = [
-        ("risk_factors", r"(?i)(item\s+1a\b.{0,40}risk\s+factors.*?)(?=\bitem\s+1b\b|\bitem\s+2\b)"),
-        ("mda", r"(?i)(item\s+7\b.{0,60}management.*?)(?=\bitem\s+7a\b|\bitem\s+8\b)"),
-    ]
-
-    for section_name, pattern in section_patterns:
-        matches = list(re.finditer(pattern, full_text, re.DOTALL))
-        if matches:
-            best = max(matches, key=lambda m: len(m.group(1)))
-            section_text = best.group(1).strip()[:20_000]
-            if len(section_text) > 200:
-                sections.append(
-                    {
-                        "text": section_text,
-                        "metadata": {**metadata_base, "section": section_name},
-                    }
-                )
-
-    if not sections:
-        sections.append(
-            {
-                "text": full_text[:40_000],
-                "metadata": {**metadata_base, "section": "full_filing"},
+            return {
+                "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
+                "file_name": primary_doc,
+                "form_type": form,
+                "filing_date": recent["filingDate"][i],
+                "fiscal_period_end": recent["reportDate"][i],
             }
-        )
+    raise ValueError(f"No 10-K or 10-KT filing found for CIK {padded}")
 
-    return sections
+
+def _fetch_filing(ticker: str) -> list[dict] | None:
+    """
+    Fetch a company's latest annual report and cut it into the items the 10-K spec requires.
+
+    Returns one labeled document per item, or None when the filing breaks the spec: embedding a
+    filing whose items cannot be found would index its cover pages and boilerplate instead.
+    """
+    cik, company_name = _resolve_ticker(ticker)
+    filing = _find_latest_annual_report(cik)
+    metadata = {
+        "cik": f"{cik:010d}",
+        "ticker": ticker,
+        "company": company_name,
+        "form_type": filing["form_type"],
+        "fiscal_period_end": filing["fiscal_period_end"],
+        "filing_date": filing["filing_date"],
+        "file_name": filing["file_name"],
+    }
+    text = _strip_html_tags(_edgar_get_text(filing["url"]))
+    report = SPEC.check([{"text": text, "metadata": metadata}], by_section=True)
+    if problems := report["problems"]:
+        log.warning(
+            "Held back %s's %s (%s): %s",
+            ticker,
+            filing["form_type"],
+            filing["file_name"],
+            "; ".join(problems[filing["file_name"]]),
+        )
+        return None
+    return report["ok"]
 
 
 # ---------------------------------------------------------------------------
@@ -244,8 +255,8 @@ DECOMPOSE_SYSTEM_PROMPT = """\
 You are a financial research assistant. Given a comparison question and a \
 list of companies (identified by stock ticker), decompose it into specific \
 sub-questions, one per company. Each sub-question should target information \
-that would be found in the company's 10-K filing (Risk Factors or MD&A \
-sections). Use the exact ticker symbol in the ``ticker`` field."""
+that would be found in the company's 10-K filing (Business, Risk Factors, \
+MD&A, or the financial statements). Use the exact ticker symbol in the ``ticker`` field."""
 
 SYNTHESIS_SYSTEM_PROMPT = """\
 You are a senior financial analyst. Given retrieval results from multiple \
@@ -287,7 +298,7 @@ def example_llamaindex_10k_index():
 
     Task graph::
 
-        fetch_filings (@task, live from SEC EDGAR)
+        fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
             -> build_index (LlamaIndexEmbeddingOperator x N companies)
     """
 
@@ -297,17 +308,14 @@ def example_llamaindex_10k_index():
         tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
         result = []
         for ticker in tickers:
-            cik, company_name = _resolve_ticker(ticker)
-            doc_url, filing_date = _find_latest_10k(cik)
-            html = _edgar_get_text(doc_url)
-            plain_text = _strip_html_tags(html)
-            documents = _extract_filing_sections(plain_text, ticker, company_name, filing_date)
-            result.append(
-                {
-                    "documents": documents,
-                    "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
-                }
-            )
+            # A company whose filing breaks the spec is left out, so it keeps its last good index.
+            if (documents := _fetch_filing(ticker)) is not None:
+                result.append(
+                    {
+                        "documents": documents,
+                        "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
+                    }
+                )
         return result
 
     LlamaIndexEmbeddingOperator.partial(
