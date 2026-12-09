@@ -28,6 +28,7 @@ import { Accordion } from "src/system-components";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { FlexibleForm } from "src/components/FlexibleForm";
+import { SensitiveFieldsProvider } from "src/components/FlexibleForm/SensitiveFieldsContext";
 import { JsonEditor } from "src/components/JsonEditor";
 import { TeamSelector } from "src/components/TeamSelector.tsx";
 
@@ -216,12 +217,16 @@ const ConnectionForm = ({
               <Heading size="lg">{translate("connections.form.standardFields")}</Heading>
               <StandardFields control={control} standardFields={standardFields} />
             </Stack>
-            <FlexibleForm
-              flexibleFormDefaultSection={connectionTypeFieldsSection}
-              initialParamsDict={paramsDic}
-              setError={setFormErrors}
-              subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
-            />
+            {/* Scoped here on purpose: only Connection extra fields carry secrets that are typed
+                into a free-form key. The provider asks the backend, which owns the masker rules. */}
+            <SensitiveFieldsProvider>
+              <FlexibleForm
+                flexibleFormDefaultSection={connectionTypeFieldsSection}
+                initialParamsDict={paramsDic}
+                setError={setFormErrors}
+                subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
+              />
+            </SensitiveFieldsProvider>
             <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
               <Accordion.Item key="extraJson" value="extraJson">
                 <Accordion.ItemTrigger cursor="button">

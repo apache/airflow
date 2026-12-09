@@ -16,7 +16,7 @@
 # under the License.
 from __future__ import annotations
 
-from pydantic import ConfigDict, field_serializer
+from pydantic import ConfigDict, Field, field_serializer
 
 from airflow.api_fastapi.common.types import Theme, UIAlert
 from airflow.api_fastapi.core_api.base import BaseModel
@@ -48,3 +48,25 @@ class ConfigResponse(BaseModel):
         if theme is None:
             return None
         return theme.model_dump(exclude_none=True)
+
+
+class SensitiveFieldNamesRequest(BaseModel):
+    """Field names to check against the server-side secrets masker."""
+
+    names: list[str] = Field(
+        description=(
+            "Field names to check, for example Connection extra keys, Variable keys or Dag param "
+            "names. Names only, never values."
+        )
+    )
+
+
+class SensitiveFieldNamesResponse(BaseModel):
+    """The subset of the requested names whose value has to be masked while typing."""
+
+    names: list[str] = Field(
+        description=(
+            "Requested names whose value the server would mask in an input field. Always empty "
+            "unless ``[core] hide_sensitive_var_conn_fields`` is enabled."
+        )
+    )

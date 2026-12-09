@@ -20,6 +20,8 @@ import json
 
 import pytest
 
+from airflow._shared.secrets_masker import _secrets_masker
+
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 
@@ -218,3 +220,72 @@ class TestGetConfig:
 
         assert response.status_code == 200
         assert response.json()["fallback_page_limit"] == 100
+
+
+class TestSensitiveFieldNames:
+    """The UI asks the backend which free-form field names have to be masked while typing."""
+
+    def test_sensitive_names_are_reported(self, mock_config_data, test_client):
+        response = test_client.post(
+            "/config/sensitive-fields",
+            json={"names": ["password", "private_key", "certificate", "kube_config"]},
+        )
+
+        assert response.status_code == 200
+        assert sorted(response.json()["names"]) == [
+            "certificate",
+            "kube_config",
+            "password",
+            "private_key",
+        ]
+
+    def test_names_that_only_contain_a_sensitive_word_are_reported_as_safe(
+        self, mock_config_data, test_client
+    ):
+        """Masking an input hides the characters from the user, so the match has to be precise."""
+        response = test_client.post(
+            "/config/sensitive-fields",
+            json={"names": ["token_limit", "max_tokens", "tokenizer", "kube_config_path"]},
+        )
+
+        assert response.status_code == 200
+        assert response.json()["names"] == []
+
+    def test_sensitive_word_inside_a_longer_name_is_still_reported(self, mock_config_data, test_client):
+        response = test_client.post(
+            "/config/sensitive-fields",
+            json={
+                "names": [
+                    "api_token",
+                    "spark.hadoop.fs.s3a.access.key",
+                    "extra__google_cloud_platform__keyfile_dict",
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        assert len(response.json()["names"]) == 3
+
+    @conf_vars({("core", "sensitive_var_conn_names"): "custom_secret"})
+    def test_configured_names_are_honoured(self, mock_config_data, test_client):
+        response = test_client.post(
+            "/config/sensitive-fields", json={"names": ["custom_secret", "custom_secret_limit"]}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["names"] == ["custom_secret"]
+
+    def test_nothing_is_reported_when_masking_is_disabled(self, mock_config_data, test_client, monkeypatch):
+        # The masker reads ``[core] hide_sensitive_var_conn_fields`` once, when settings configure it.
+        monkeypatch.setattr(_secrets_masker(), "hide_sensitive_var_conn_fields", False)
+
+        response = test_client.post("/config/sensitive-fields", json={"names": ["password", "certificate"]})
+
+        assert response.status_code == 200
+        assert response.json()["names"] == []
+
+    def test_empty_request_is_allowed(self, mock_config_data, test_client):
+        response = test_client.post("/config/sensitive-fields", json={"names": []})
+
+        assert response.status_code == 200
+        assert response.json()["names"] == []

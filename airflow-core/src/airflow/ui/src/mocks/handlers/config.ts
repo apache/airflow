@@ -18,6 +18,8 @@
  */
 import { http, HttpResponse, type HttpHandler } from "msw";
 
+const MOCKED_SENSITIVE_NAMES = new Set(["api_token", "certificate", "password", "private_key", "secret"]);
+
 export const handlers: Array<HttpHandler> = [
   http.get("/ui/config", () =>
     HttpResponse.json({
@@ -33,4 +35,10 @@ export const handlers: Array<HttpHandler> = [
       test_connection: "Disabled",
     }),
   ),
+  // The backend owns the rule; this stands in for its verdict on the names a form asks about.
+  http.post("/ui/config/sensitive-fields", async ({ request }) => {
+    const { names } = (await request.json()) as { names: Array<string> };
+
+    return HttpResponse.json({ names: names.filter((name) => MOCKED_SENSITIVE_NAMES.has(name)) });
+  }),
 ];
