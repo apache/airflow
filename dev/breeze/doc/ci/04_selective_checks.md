@@ -209,7 +209,7 @@ flowchart TD
     FTN{full_tests_needed?} -->|yes| ALL[every run_* area = ON<br/>all versions, all test types]
     FTN -->|no| SEL[selective: gate each area on its file group]
     SEL --> RUT{run_unit_tests?}
-    RUT -->|canary OR any source file matched| UNIT[unit tests ON<br/>test types chosen by matched files]
+    RUT -->|canary OR uv.lock changed OR any source file matched| UNIT[unit tests ON<br/>test types chosen by matched files]
     RUT -->|only new-UI files, or no source files| NOUNIT[unit tests OFF]
     SEL --> AREAS[run_ui_tests, run_kubernetes_tests,<br/>run_helm_tests*, docs_build, run_api_tests,<br/>run_python_scans, run_task_sdk_tests, ...]
     UNIT --> IMG
@@ -248,7 +248,7 @@ When unit tests run, selective checks narrow *which* test types execute, separat
   (`API`, `CLI`, `Serialization`, …) is added if its files matched. Then the **escape hatch**: if any
   changed source file is left over after removing provider files, test files, UI files, etc. — i.e.
   something "core/other" changed — *all* core test types are added, because a core change can affect
-  anything. In full mode, all core types run unconditionally.
+  anything. In full mode, or when `uv.lock` changed, all core types run unconditionally.
 * **Provider test types** (`_get_providers_test_types_to_run`): empty on non-`main` branches. In full
   mode (or when dependencies were upgraded) → `Providers` (all). Otherwise selective checks compute the
   **affected providers** from the changed files and add their **direct upstream and downstream
@@ -293,6 +293,7 @@ representative examples (file → effect):
 | `airflow-core/docs/...rst`                            | `docs_build` (+ CI image)                                             | matches `DOC_FILES`; docs need the CI image to render |
 | `providers/amazon/.../s3.py`                          | unit tests with `Providers[amazon, …dependents]` + `Always`          | a provider file → only that provider and its direct dependents |
 | `airflow-core/src/airflow/jobs/scheduler_job_runner.py` | unit tests with **all** core test types                            | a core/other file → escape hatch runs all core types |
+| `uv.lock`, alone or with a provider or airflow-ctl `pyproject.toml` | unit tests with **all** core test types, Task SDK tests, `mypy-airflow-core` and `mypy-task-sdk`; no provider unit tests | a lock bump can upgrade a library that core or the Task SDK imports; the lock file alone does not make provider unit tests run |
 | `pyproject.toml`                                       | **full matrix, all versions**                                        | dependency surface changed → `_should_run_all_tests_and_versions` |
 | `.github/workflows/ci-amd.yml` or `dev/breeze/src/...` | **full matrix**                                                      | environment files → can change the whole CI environment |
 | `.github/workflows/codeql-analysis.yml` (non-test workflow) | **basic checks only**                                           | non-test workflow → cannot affect tests (env-files carve-out) |
@@ -301,7 +302,7 @@ representative examples (file → effect):
 | `core_api/openapi/_private_ui.yaml` (UI-only spec)     | UI compile/lint prek hooks, **no full matrix**                       | matches `UI OpenAPI files`; the UI codegen input must be type-checked, but the public contract is unchanged |
 | `chart/templates/...yaml` (on `main`)                  | `run_helm_tests` (+ PROD image)                                      | matches `HELM_FILES`; Helm tests only on `main` |
 | `task-sdk/.../task_runner.py` or `airflow-core/tests/integration/otel/...` | the `otel` core integration                       | matches `OTEL_FILES`; the otel integration tests assert the span hierarchy task_runner emits |
-| `providers/elasticsearch/pyproject.toml` (+ `uv.lock`) | the `elasticsearch` integration, once per server version             | a provider's `pyproject.toml` / `provider.yaml` runs its owning integration even though no unit tests run; versions come from `PROVIDERS_INTEGRATION_SERVER_VERSIONS` |
+| `providers/elasticsearch/pyproject.toml` (+ `uv.lock`) | the `elasticsearch` integration, once per server version             | a provider's `pyproject.toml` / `provider.yaml` runs its owning integration even though no provider unit tests run; versions come from `PROVIDERS_INTEGRATION_SERVER_VERSIONS` |
 | `airflow-core/src/airflow/ui/...tsx` only              | `run_ui_tests`, **no** unit tests                                    | "only new-UI files" short-circuit skips Python unit tests |
 
 The "complexity" you feel reading the code is just *many* such rules stacked up — each one on its own
@@ -516,17 +517,29 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
 * `Task SDK tests` and the `mypy-task-sdk` check run when `Task SDK files` or `uv.lock` changed, because a
   lock file bump can upgrade a library the Task SDK imports (for example `kubernetes` in serde). Unlike a
   Task SDK file change, a `uv.lock` change alone does not select the tests of all providers.
+* For the same reason, a `uv.lock` change runs unit tests with all core test types and the
+  `mypy-airflow-core` check. The system tests follow the unit tests, so they run too. When unit tests run
+  only because `uv.lock` changed, the provider test type lists are empty and `skip-providers-tests` is
+  `true`, so no provider unit test job runs. This holds when a provider or airflow-ctl `pyproject.toml`
+  changed with the lock file, although such a change selects all providers. In that case the core jobs of
+  the special tests run too, because they run when unit tests run and dependencies are upgraded.
+* The provider integration jobs do not read `skip-providers-tests`. `testable-providers-integrations` is
+  empty on non-main branches and when no provider tests are selected, so a provider dependency bump runs
+  its integration also when it comes with `uv.lock`.
 * Jobs that used to run for every change run only when a file they depend on changed. Full-test runs,
   which include the scheduled canary runs, still run all of them:
   * `Shared distributions tests` run when `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml`
     or `uv.lock` changed. The
-    standalone Airflow test (`run-generic-basic-tests`) still runs for every change.
+    standalone Airflow test (`run-generic-basic-tests`) runs for full-test and canary runs, when
+    core packaging files (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`)
+    change, or when unit tests run (skipped for text-only, doc-only, or component branches).
   * `Check translation completeness` runs when a UI translation file under
     `airflow-core/src/airflow/ui/public/i18n/` changed.
   * `Check that image builds quickly` runs when the CI image is built and a file the image is built
-    from changed: `Dockerfile*`, `.dockerignore`, `scripts/docker/`, `hatch_build.py`, `generated/`,
-    `uv.lock`, a `pyproject.toml` or the prek script that regenerates the provider dependencies before
-    the build. Any other change reuses the cached layers.
+    from changed: `Dockerfile*`, `.dockerignore`, `scripts/docker/`, `hatch_build.py`, `generated/`
+    (except the `known_*.txt` allowlists of the prek hooks), `uv.lock`, a `pyproject.toml` or the prek
+    script that regenerates the provider dependencies before the build. Any other change reuses the
+    cached layers.
   * `Publish documentation and validate versions` runs when the docs are built and a documentation
     tree, a `provider.yaml`, a `pyproject.toml`, a distribution's version file, a changelog, the release
     notes or the docs tooling changed.
@@ -534,8 +547,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   provider tests against released Airflow versions from PyPI, with `airflow-core/src` and `task-sdk/src`
   hidden from the container. They are skipped when every changed file is a Python file in those two trees,
   except the version files `airflow/__init__.py` and `airflow/sdk/__init__.py`, a Python file in
-  `task-sdk/tests/`, a document or image in `airflow-core/docs/` or `task-sdk/docs/`, or an
-  `airflow-core/newsfragments/*.rst` file. Other files in the docs trees, such as a nested prek config, keep
+  `task-sdk/tests/`, a document or image in `airflow-core/docs/` or `task-sdk/docs/`, an
+  `airflow-core/newsfragments/*.rst` file, or a `generated/known_*.txt` allowlist of the prek hooks. Other files in the docs trees, such as a nested prek config, keep
   the tests: the job installs the prek hooks on the host before the sources are hidden. Such a change cannot change their result: a Task SDK change selects all providers,
   but the compatibility tests install the released Task SDK. The other provider test jobs still run.
   Full-test runs and the `upgrade to newer dependencies` case run them as before.
@@ -690,7 +703,7 @@ when some files are not changed. Those are the rules implemented:
 * If "full tests" mode is detected, no more prek hooks are skipped - we run all of them
 * The following checks are skipped if those files are not changed:
   * if no `All Providers Python files` changed - `mypy-providers` check is skipped
-  * if no `All Airflow Python files` changed - `mypy-airflow-core` check is skipped
+  * if neither `All Airflow Python files` nor `uv.lock` changed - `mypy-airflow-core` check is skipped
   * if no `All Dev Python files` changed - `mypy-dev` check is skipped
   * if no `All Scripts Python files` changed - `mypy-scripts` check is skipped
   * if neither `Task SDK files` nor `uv.lock` changed - `mypy-task-sdk` check is skipped
@@ -780,6 +793,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | generate-constraints                                    | Whether the Generate constraints job runs                                                               | false                                    |      |
 | generate-pypi-constraints                               | Whether that job also resolves the constraints against PyPI                                             | false                                    |      |
 | generated-dependencies-changed                          | Whether generated dependencies have changed ("true"/"false")                                            | false                                    |      |
+| has-added-or-renamed-files                             | Whether the PR added or renamed files ("true"/"false")                                                  | true                                     |      |
 | has-migrations                                          | Whether the PR has migrations ("true"/"false")                                                          | false                                    |      |
 | hatch-build-changed                                     | When hatch build.py changed in the PR.                                                                  | false                                    |      |
 | helm-test-packages                                      | List of helm packages to test as JSON array (`["All"]` on RunsOn: one job runs them all)              | \["airflow_aux", "airflow_core"\]        | *    |
@@ -815,13 +829,13 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-api-tests                                           | Whether "api-tests" are needed to run ("true"/"false")                                                  | true                                     |      |
 | run-generic-prod-image-tests                            | Whether the PROD image's own tests run (Docker Compose, examples, basic e2e): off on component branches | true                                     |      |
 | run-docs-publish                                        | Whether the built docs are published locally and their versions validated: docs, provider versions or docs tooling changed | true                                     |      |
-| run-generic-basic-tests                                 | Whether the standalone Airflow test runs: off on component branches                                   | true                                     |      |
+| run-generic-basic-tests                                 | Whether the standalone Airflow test runs: on for full/canary runs, core packaging changes (`airflow-core/pyproject.toml`, `airflow-core/hatch_build.py`, `uv.lock`), or unit tests; off on component branches and non-canary text-only or doc-only PRs | true                                     |      |
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
 | run-image-build-time-check                              | Whether `Check that image builds quickly` runs: the CI image is built and a file it is built from changed | true                                     |      |
 | run-kubernetes-tests                                    | Whether Kubernetes tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
-| run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs); off on component branches | true                                     |      |
+| run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs, the prek allowlists); off on component branches | true                                     |      |
 | run-shared-distributions-tests                          | Whether the shared distributions tests run: `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml` or `uv.lock` changed; off on component branches | true                                     |      |
 | run-system-tests                                        | Whether system tests should be run ("true"/"false")                                                     | true                                     |      |
 | run-task-sdk-tests                                      | Whether Task SDK tests should be run: Task SDK files or `uv.lock` changed ("true"/"false")              | true                                     |      |
@@ -830,7 +844,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-ts-sdk-e2e-tests                                    | Whether TypeScript SDK e2e tests should be run — on runtime-affecting `ts-sdk/`, TS e2e test, Node coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | run-ts-sdk-tests                                        | Whether TypeScript SDK unit tests should be run — on `ts-sdk/` changes except Markdown, `api-docs/`, and `docs/` ("true"/"false") | true                                     |      |
 | run-ui-tests                                            | Whether UI tests should be run ("true"/"false")                                                         | true                                     |      |
-| run-unit-tests                                          | Whether unit tests should be run ("true"/"false")                                                       | true                                     |      |
+| run-unit-tests                                          | Whether unit tests should be run: full tests, a canary run, or a source file or `uv.lock` changed ("true"/"false") | true                                     |      |
 | run-www-tests                                           | Whether Legacy WWW tests should be run ("true"/"false")                                                 | true                                     |      |
 | run-yaml-dag-e2e-tests                                  | Whether YAML Dag e2e tests should be run — on YAML Dag fixture/suite, its Go handler, executable coordinator, or native Lang-SDK Dag parsing changes ("true"/"false") | true                                     |      |
 | amd-runners                                             | List of labels assigned for runners for that build for public AMD runners                               | \["ubuntu-22.04"\]                       |      |
@@ -838,10 +852,10 @@ GitHub Actions to pass the list of parameters to a command to execute
 | runner-type                                             | Runner labels for the CI jobs on this platform: public, or a RunsOn template jobs fill with cpu/ram     | \["ubuntu-22.04"\]                       |      |
 | selected-providers-list-as-string                       | List of providers affected when they are selectively affected.                                          | airbyte http                             | *    |
 | skip-prek-hooks                                         | Which prek hooks should be skipped during the static-checks run                                         | flynt,identity                           |      |
-| skip-providers-tests                                    | When provider tests should be skipped (on non-main branch or when no provider changes detected)         | true                                     |      |
+| skip-providers-tests                                    | When provider tests should be skipped (on non-main branch, when no provider changes detected, or when unit tests run only because `uv.lock` changed) | true                                     |      |
 | sqlite-exclude                                          | Which versions of Sqlite to exclude for tests as JSON array                                             | []                                       |      |
 | testable-core-integrations                              | List of core integrations that are testable in the build as JSON array                                  | \['celery', 'kerberos'\]                 |      |
-| testable-providers-integrations                         | List of core integrations that are testable in the build as JSON array                                  | \['mongo', 'kafka'\]                     |      |
+| testable-providers-integrations                         | List of provider integrations that are testable in the build as JSON array; empty on non-main branches  | \['mongo', 'kafka'\]                     |      |
 | testable-providers-integrations-matrix                  | Matrix entries for the providers integration jobs: one per integration, and one per server version for integrations in `PROVIDERS_INTEGRATION_SERVER_VERSIONS` (elasticsearch, opensearch) | \[{}\]                                   |      |
 | upgrade-to-newer-dependencies                           | Whether the image build should attempt to upgrade all dependencies (true/false or commit hash); false when no CI image is built | false                                    |      |
 | use-pinned-os-deps-images                               | Whether the CI and PROD image builds start from the pinned OS-dependencies images; false with the `disable image cache` label or a changed OS-dependencies script | true                                     |      |
@@ -871,12 +885,12 @@ RunsOn (see below). The `runner-type` output is decided as follows, first match 
    also still be on the PR: a re-run reuses the labels of its original event, so they are checked
    against the PR's current ones. If the PR or its reviews cannot be read, the label is ignored as well.
 7. PRs with the `non committer build` label use public runners.
-8. PRs opened by a bot (Dependabot, the `ci-upgrade-*` PRs and the like), or from a `dependabot/` branch,
-   use public runners: they carry code nobody has reviewed yet. The exception is a backport PR: one
-   authored by `github-actions[bot]` (matched on the exact login) from a `backport-*` branch (the name
-   `cherry_picker` gives it) of `apache/airflow`. A committer's merge started it, or a user with write
-   access dispatched it for a commit they chose. It continues with rule 9; the same PR from a fork does not.
-9. PRs from a branch of `apache/airflow` use RunsOn; PRs from forks use public runners.
+8. PRs from a branch of `apache/airflow` use RunsOn, whoever opened them; PRs from forks use public
+   runners. Only committers, the repository's own workflows and Dependabot can write those branches. Bot
+   PRs count too: the backport PRs `cherry_picker` opens as `github-actions[bot]` after a committer's
+   merge, the `ci-upgrade-*` PRs of `upgrade-check.yml`, whose scheduled upgrade job has already run the
+   upgraded tools and hooks on RunsOn, and Dependabot's PRs, which only bump dependencies and wait out the
+   cooldown set in `.github/dependabot.yml`.
 
 Labels are read from the event that started the run, and the CI workflows do not run on `labeled`. After
 adding or removing a label, push a commit or close and reopen the PR; re-running an earlier run reuses

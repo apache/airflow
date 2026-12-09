@@ -107,6 +107,19 @@ const formatElkEdge = (edge: EdgeResponse, font: string, node?: NodeResponse): F
   targets: [edge.target_id],
 });
 
+const areSetsEqual = (left: Set<string>, right: Set<string>) => {
+  if (left.size !== right.size) {
+    return false;
+  }
+  for (const value of left) {
+    if (!right.has(value)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 /**
  * Returns true when every child task with at least one external connection
  * shares the **exact same full external profile** — the same set of external
@@ -185,22 +198,9 @@ export const hasUniformExternalConnectivity = (
     return false;
   }
 
-  const setsEqual = (left: Set<string>, right: Set<string>) => {
-    if (left.size !== right.size) {
-      return false;
-    }
-    for (const value of left) {
-      if (!right.has(value)) {
-        return false;
-      }
-    }
-
-    return true;
-  };
-
   return rest.every(
     (profile) =>
-      setsEqual(profile.sources, reference.sources) && setsEqual(profile.targets, reference.targets),
+      areSetsEqual(profile.sources, reference.sources) && areSetsEqual(profile.targets, reference.targets),
   );
 };
 

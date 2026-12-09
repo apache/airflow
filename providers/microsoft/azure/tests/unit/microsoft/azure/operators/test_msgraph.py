@@ -20,18 +20,23 @@ import json
 import locale
 import warnings
 from base64 import b64encode
+from http import HTTPStatus
 from io import BytesIO
 from os.path import dirname
 from typing import Any
 from unittest import mock
 
 import pytest
+from httpx import Headers
 from msgraph_core import APIVersion
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.trigger import Trigger
 from airflow.providers.common.compat.sdk import DAG, AirflowException, Context, TaskDeferred, timezone
-from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
+from airflow.providers.microsoft.azure.exceptions import (
+    MSGraphPageNotInTaskStateStoreError,
+    ThrottledRequestError,
+)
 from airflow.providers.microsoft.azure.operators.msgraph import (
     _COMPLETED_KEY,
     _CURSOR_KEY,
@@ -220,6 +225,24 @@ class TestMSGraphAsyncOperator:
 
             with pytest.raises(AirflowException):
                 execute_operator(operator)
+
+    def test_execute_when_throttled(self):
+        response = mock_json_response(503, {"error": {"code": "ServiceUnavailable"}})
+        response.headers = Headers({"Retry-After": "120"})
+
+        with patch_hook_and_request_adapter(response):
+            operator = MSGraphAsyncOperator(
+                task_id="users_delta",
+                conn_id="msgraph_api",
+                url="users/delta",
+                do_xcom_push=False,
+            )
+
+            with pytest.raises(ThrottledRequestError) as exc_info:
+                execute_operator(operator)
+
+        assert exc_info.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+        assert exc_info.value.retry_after == 120
 
     def test_execute_when_an_exception_occurs_on_custom_event_handler_with_old_signature(self):
         with patch_hook_and_request_adapter(AirflowException("An error occurred")):

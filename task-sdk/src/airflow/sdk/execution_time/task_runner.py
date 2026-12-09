@@ -1619,10 +1619,11 @@ def _defer_task(
     queue: str | None = None
     # Only inherit the deferring task's queue when triggerer.queues_enabled conf is True
     # and the trigger doesn't already manage its own queue (e.g. BaseEventTrigger, CallbackTrigger).
+    # ti.queue, not ti.task.queue: a cluster policy may have moved the task off its Dag file's queue.
     if conf.getboolean("triggerer", "queues_enabled", fallback=False) and getattr(
         defer.trigger, "trigger_queue_inherited_from_task", True
     ):
-        queue = ti.task.queue
+        queue = ti.queue
 
     from airflow.sdk.serde import serialize as serde_serialize
 
@@ -2709,6 +2710,13 @@ def finalize(
             log.exception("error calling listener")
         if error and task.email_on_failure and task.email:
             _send_error_email_notification(task, ti, context, error, log)
+    elif state == TaskInstanceState.AWAITING_INPUT:
+        try:
+            get_listener_manager().hook.on_task_instance_awaiting_input(
+                previous_state=TaskInstanceState.RUNNING, task_instance=ti
+            )
+        except Exception:
+            log.exception("error calling listener")
 
     try:
         get_listener_manager().hook.before_stopping(component=TaskRunnerMarker())
