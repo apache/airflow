@@ -15373,6 +15373,40 @@ export const $PartitionedDagRunResponse = {
     description: 'Single partitioned Dag run item.'
 } as const;
 
+export const $SensitiveFieldNamesRequest = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names',
+            description: 'Field names to check, for example Connection extra keys, Variable keys or Dag param names. Names only, never values.'
+        }
+    },
+    type: 'object',
+    required: ['names'],
+    title: 'SensitiveFieldNamesRequest',
+    description: 'Field names to check against the server-side secrets masker.'
+} as const;
+
+export const $SensitiveFieldNamesResponse = {
+    properties: {
+        names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Names',
+            description: 'Requested names whose value the server would mask in an input field. Always empty unless ``[core] hide_sensitive_var_conn_fields`` is enabled.'
+        }
+    },
+    type: 'object',
+    required: ['names'],
+    title: 'SensitiveFieldNamesResponse',
+    description: 'The subset of the requested names whose value has to be masked while typing.'
+} as const;
+
 export const $StandardHookFields = {
     properties: {
         description: {

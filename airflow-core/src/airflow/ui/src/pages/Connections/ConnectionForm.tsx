@@ -26,9 +26,11 @@ import { FiSave } from "react-icons/fi";
 
 import { Accordion } from "src/system-components";
 
+import { SensitiveExtraJson } from "src/pages/Connections/SensitiveExtraJson";
+
 import { ErrorAlert } from "src/components/ErrorAlert";
 import { FlexibleForm } from "src/components/FlexibleForm";
-import { JsonEditor } from "src/components/JsonEditor";
+import { SensitiveFieldsProvider } from "src/components/FlexibleForm/SensitiveFieldsContext";
 import { TeamSelector } from "src/components/TeamSelector.tsx";
 
 import { useConfig } from "src/queries/useConfig.tsx";
@@ -216,12 +218,16 @@ const ConnectionForm = ({
               <Heading size="lg">{translate("connections.form.standardFields")}</Heading>
               <StandardFields control={control} standardFields={standardFields} />
             </Stack>
-            <FlexibleForm
-              flexibleFormDefaultSection={connectionTypeFieldsSection}
-              initialParamsDict={paramsDic}
-              setError={setFormErrors}
-              subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
-            />
+            {/* Scoped here on purpose: only Connection extra fields carry secrets that are typed
+                into a free-form key. The provider asks the backend, which owns the masker rules. */}
+            <SensitiveFieldsProvider>
+              <FlexibleForm
+                flexibleFormDefaultSection={connectionTypeFieldsSection}
+                initialParamsDict={paramsDic}
+                setError={setFormErrors}
+                subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
+              />
+            </SensitiveFieldsProvider>
             <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
               <Accordion.Item key="extraJson" value="extraJson">
                 <Accordion.ItemTrigger cursor="button">
@@ -233,7 +239,7 @@ const ConnectionForm = ({
                     name="extra"
                     render={({ field }) => (
                       <Field.Root invalid={Boolean(errors.conf)}>
-                        <JsonEditor
+                        <SensitiveExtraJson
                           onBlur={() => {
                             field.onChange(validateAndPrettifyJson(field.value));
                             field.onBlur();

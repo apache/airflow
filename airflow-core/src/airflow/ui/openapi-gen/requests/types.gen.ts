@@ -3870,6 +3870,26 @@ export type PartitionedDagRunResponse = {
 };
 
 /**
+ * Field names to check against the server-side secrets masker.
+ */
+export type SensitiveFieldNamesRequest = {
+    /**
+     * Field names to check, for example Connection extra keys, Variable keys or Dag param names. Names only, never values.
+     */
+    names: Array<(string)>;
+};
+
+/**
+ * The subset of the requested names whose value has to be masked while typing.
+ */
+export type SensitiveFieldNamesResponse = {
+    /**
+     * Requested names whose value the server would mask in an input field. Always empty unless ``[core] hide_sensitive_var_conn_fields`` is enabled.
+     */
+    names: Array<(string)>;
+};
+
+/**
  * Standard fields of a Hook that a form will render.
  */
 export type StandardHookFields = {
@@ -4668,6 +4688,12 @@ export type GetConfigValueData = {
 export type GetConfigValueResponse = Config;
 
 export type GetConfigsResponse = ConfigResponse;
+
+export type GetSensitiveFieldNamesData = {
+    requestBody: SensitiveFieldNamesRequest;
+};
+
+export type GetSensitiveFieldNamesResponse = SensitiveFieldNamesResponse;
 
 export type ListDagWarningsData = {
     dagId?: string | null;
@@ -7909,6 +7935,25 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+            };
+        };
+    };
+    '/ui/config/sensitive-fields': {
+        post: {
+            req: GetSensitiveFieldNamesData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: SensitiveFieldNamesResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
             };
         };
     };

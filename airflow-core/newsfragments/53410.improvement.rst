@@ -1,0 +1,3 @@
+Mask sensitive Connection extra fields while a value is being typed, and hide them in the extra JSON
+view. The UI asks the backend which field names are secret instead of reimplementing the secrets
+masker, so the rule stays in one place.

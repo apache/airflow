@@ -974,6 +974,65 @@ class TestShouldHideValueForKey:
         assert masker.should_hide_value_for_key("GOOGLE_API_KEY") is hide_sensitive_var_conn_fields
 
 
+class TestShouldMaskInputForKey:
+    """Input masking is stricter than log redaction: it must not hide ``token_limit``."""
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "token",
+            "api_token",
+            "access_token",
+            "password",
+            "my_password",
+            "db.password",
+            "privateKey",
+            "access_key",
+            "spark.hadoop.fs.s3a.access.key",
+            "extra__google_cloud_platform__keyfile_dict",
+            "certificate",
+            "kube_config",
+        ],
+    )
+    def test_masks_sensitive_names(self, key):
+        masker = SecretsMasker()
+        configure_secrets_masker_for_test(masker)
+
+        assert masker.should_mask_input_for_key(key) is True
+
+    @pytest.mark.parametrize(
+        "key",
+        [
+            "token_limit",
+            "token_budget",
+            "max_tokens",
+            "tokenizer",
+            "kube_config_path",
+            "credential_config_file",
+            "extra__google_cloud_platform__project",
+        ],
+    )
+    def test_does_not_mask_names_that_only_contain_a_sensitive_word(self, key):
+        masker = SecretsMasker()
+        configure_secrets_masker_for_test(masker)
+
+        assert masker.should_mask_input_for_key(key) is False
+
+    @pytest.mark.parametrize("key", ["", "   ", None, 123])
+    def test_ignores_names_that_are_not_useful_strings(self, key):
+        masker = SecretsMasker()
+        configure_secrets_masker_for_test(masker)
+
+        assert masker.should_mask_input_for_key(key) is False
+
+    def test_hiding_disabled(self):
+        masker = SecretsMasker()
+        configure_secrets_masker_for_test(masker)
+
+        masker.hide_sensitive_var_conn_fields = False
+        assert masker.should_mask_input_for_key("password") is False
+
+
 class ShortExcFormatter(logging.Formatter):
     """Don't include full path in exc_info messages"""
 
