@@ -6492,7 +6492,7 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
         mock.patch(
             "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
             autospec=True,
-            return_value=None,
+            return_value=(mock.Mock(spec=["id"], id=77) if authorized else None),
         ) as find_latest,
         mock.patch(
             "airflow_breeze.utils.fork_ci_reconcile.classify",
@@ -6524,10 +6524,11 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
         is not authorized
     )
 
-    client.rerun_run.assert_not_called()
     if authorized:
+        client.rerun_run.assert_called_once_with(1, 77)
         assert any(call.kwargs.get("defer_active") is True for call in find_latest.call_args_list)
     else:
+        client.rerun_run.assert_not_called()
         assert not any(call.kwargs.get("defer_active") is True for call in find_latest.call_args_list)
 
 
