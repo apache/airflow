@@ -1357,6 +1357,9 @@ class IndexedTaskInstance(RuntimeTaskInstance):
             "state": TaskInstanceState.SCHEDULED.value,
             "end_date": None,
             "rendered_map_index": None,
+            # Its task comes from a MappedOperator, as a mapped task instance's does. ``map_index`` is
+            # not set: it stays the parent's, the task instance the server knows, under which the
+            # iteration's XComs and state are kept; ``index`` tells the iterations apart.
             "is_mapped": True,
             "task": operator,
         }
