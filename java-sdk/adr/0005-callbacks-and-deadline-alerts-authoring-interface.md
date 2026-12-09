@@ -43,23 +43,26 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    core ADR-0020's shape, which follows ADR-0018: `ti`, with its nested `dagRun`, is set only for a
    task callback, and the top-level `dagRun` only for a Dag or deadline callback. Each is null
    otherwise, and `ti.dagRun` is null when the request has no run context, as for a task that ended
-   in the triggerer. `Client` gets a second internal constructor over
-   a callback scope, for a callback that runs through `execute_callback`: `getXCom` takes its Dag
-   and run defaults from the startup message's Dag run, it serves what the callback supervisor
-   serves (core ADR-0020 decision 5), and task-scoped calls such as XCom writes and the task state
-   store throw.
-3. **`DagDef.deadline(DeadlineAlert...)` adds deadline alerts.** Built-in references come
-   from `org.apache.airflow.sdk.deadline.Deadlines`, and a custom reference is
+   in the triggerer. `Client` gets a second internal constructor over a callback scope, for a
+   callback that runs through `execute_callback`: `getXCom` takes its Dag and run defaults from the
+   startup message's `dag_id` and `run_id`, it serves what the callback supervisor serves (core
+   ADR-0020 decision 5), and task-scoped calls such as XCom writes and the task state store throw.
+3. **`DagDef.deadline(DeadlineAlert...)` adds deadline alerts.** Built-in references come from
+   `org.apache.airflow.sdk.deadline.Deadlines`, and a custom reference is
    `Python.deadlineReferenceRef`. `Callback` extends `Serializable`, so for an alert's SDK callback
    the SDK reads the method that a method reference names from its `SerializedLambda`, such as
-   `com.example.Reports.escalate` for `Reports::escalate` (core ADR-0020 decision 10). It rejects a
-   lambda, or a method reference bound to an object, at registration. An `@Airflow.Deadline` method
-   is named by its class and method. The alert's name is optional.
-4. **`Python` adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.**
-   `PythonCallback` and `PythonAsyncCallback` are final classes, not functional interfaces, so a
-   lambda or method reference resolves to the `Callback` overload only. `PythonAsyncCallback` is
-   accepted only by `DeadlineAlert`, so the compiler rejects it elsewhere. The `executor` argument
-   of `callbackRef` is rejected at registration outside a deadline alert.
+   `com.example.Reports.escalate` for `Reports::escalate` (core ADR-0020 decision 10). It rejects at
+   registration a lambda, a method reference bound to an object, any other `Callback` without a
+   `SerializedLambda`, such as an anonymous class, and a method with an overload, which the name
+   cannot tell apart. A nested class is named by its binary name, such as
+   `com.example.Reports$Alerts.escalate`. An `@Airflow.Deadline` method is named by its class and
+   method. The alert's name is optional.
+4. **`Python` adds `callbackRef`, `asyncCallbackRef` and `deadlineReferenceRef`.** `PythonCallback`
+   and `PythonAsyncCallback` are final classes, not functional interfaces, so a lambda or method
+   reference resolves to the `Callback` overload only. `PythonAsyncCallback` is accepted only by
+   `DeadlineAlert`, so the compiler rejects it elsewhere. A call with no arguments does not compile,
+   since both overloads match, and it would set nothing. The `executor` argument of `callbackRef` is
+   rejected at registration outside a deadline alert.
 5. **The annotation surface has one annotation per callback.** `@Airflow.OnSuccessCallback` and
    `@Airflow.OnFailureCallback` on a method of the Dag class are Dag callbacks; with `task` they are
    task callbacks. `@Airflow.OnExecuteCallback`, `@Airflow.OnRetryCallback` and

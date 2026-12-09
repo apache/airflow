@@ -52,9 +52,10 @@ This ADR records the Go spelling of it. Listeners have no Go API.
 3. **`DagSpec.Deadline` takes `[]airflow.DeadlineAlert`.** Built-in references come from the
    `deadline` package, and a custom reference is `python.DeadlineReferenceRef`. `Interval` is a
    `time.Duration`. An alert's `CallbackFunc` must be a named function, since the runtime finds it
-   by its `runtime.FuncForPC` name, such as `example.com/reports.Escalate` (core ADR-0020
-   decision 10). The SDK rejects a closure or a method value, whose names end in `.funcN` or `-fm`,
-   at registration. `Name` is optional.
+   by its `runtime.FuncForPC` name, such as `example.com/reports.Escalate` (core ADR-0020 decision
+   10). The SDK accepts only a top-level function, whose name after the last `/` is
+   `package.Function`, and rejects any other name at registration, such as a closure
+   (`main.newDag.func1.1`) or a method value (`-fm`). `Name` is optional.
 4. **One `airflow.Callback` interface covers every callback.** A `CallbackFunc`, `python.CallbackRef`
    and `python.AsyncCallbackRef` all implement it. It has one exported method, since a type in
    another package cannot implement an unexported one. The SDK rejects at registration a
