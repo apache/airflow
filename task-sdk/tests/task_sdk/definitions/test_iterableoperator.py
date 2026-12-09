@@ -4491,12 +4491,15 @@ class TestIndexedTaskOutcomes:
             outcomes.conclude(2)
         assert info.value is first
 
-    def test_a_partial_skip_concludes_with_the_skipped_indices_in_order(self):
+    def test_a_partial_skip_concludes_without_raising_and_keeps_the_skipped_indices(self):
         outcomes = self._outcomes()
         outcomes.record(IndexedTaskOutcome(self._task(2), exception=AirflowSkipException("c")))
         outcomes.record(IndexedTaskOutcome(self._task(0), exception=AirflowSkipException("a")))
         outcomes.record(IndexedTaskOutcome(self._task(1)))
-        assert outcomes.conclude(3) == [0, 2]
+
+        outcomes.conclude(3)
+
+        assert outcomes.skipped == [2, 0]
 
     @staticmethod
     def _runner(on_failure_callback=None, on_retry_callback=None) -> IndexedTaskRunner:

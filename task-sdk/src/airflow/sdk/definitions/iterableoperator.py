@@ -1370,9 +1370,11 @@ class IndexedTaskOutcomes:
         )
         self._failures.add(exception)
 
-    def conclude(self, length: int | None) -> list[int]:
+    def conclude(self, length: int | None) -> None:
         """
-        Raise the task's outcome from what was recorded, or return the skipped indices.
+        Raise the task's outcome from what was recorded, if it is not a success.
+
+        A success leaves :attr:`skipped` and :attr:`returned_none` for the task's result.
 
         ``length`` is how many indexed tasks the resolved input gives, None while it was still being
         resolved; a kill names it.
@@ -1399,7 +1401,6 @@ class IndexedTaskOutcomes:
             raise AirflowSkipException("The input to iterate over is empty.")
         if self._first_skip is not None and len(self.skipped) == self.total:
             raise self._first_skip
-        return sorted(self.skipped)
 
     def _killed_message(self, length: int | None) -> str:
         """
@@ -2265,7 +2266,7 @@ class IterationRun:
     def run(self) -> XComIterable | None:
         """Run every index to completion; return the task's result."""
         try:
-            skipped = self._run_indexed_tasks()
+            self._run_indexed_tasks()
         except AirflowSkipException:
             # The task skips as a whole: its input was empty, or every indexed task skipped. The
             # runner pushes nothing for a skipped task, so the result, with no item to read, is
@@ -2277,7 +2278,7 @@ class IterationRun:
                     assert isinstance(ti, RuntimeTaskInstance)
                 _push_xcom_if_needed(nothing, ti, self.log)
             raise
-        return self._build_result(skipped, returned_none=self.outcomes.returned_none)
+        return self._build_result(self.outcomes.skipped, returned_none=self.outcomes.returned_none)
 
     def _build_result(
         self, skipped: list[int], *, length: int | None = None, returned_none: Sequence[int] = ()
@@ -2315,8 +2316,8 @@ class IterationRun:
         for index in range(self.resolved.length):
             yield index
 
-    def _run_indexed_tasks(self) -> list[int]:
-        """Run every index to completion; return the skipped indices."""
+    def _run_indexed_tasks(self) -> None:
+        """Run every index to completion; raise the task's outcome if it is not a success."""
         max_workers = self.max_workers
         self.log.info("Running tasks with %d workers", max_workers)
         # Until when a kill started below is waited for; None while none was.
@@ -2399,7 +2400,7 @@ class IterationRun:
                     if kill_deadline is None
                     else max(kill_deadline - time.monotonic(), 0.0)
                 )
-            return self.outcomes.conclude(self.length)
+            self.outcomes.conclude(self.length)
 
     async def _run_index(self, executor: AsyncAwareExecutor, index: int) -> IndexedTaskOutcome:
         """
