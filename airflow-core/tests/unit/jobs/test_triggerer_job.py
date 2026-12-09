@@ -767,17 +767,8 @@ def test_start_without_job_generates_uuid_id(mocker):
 
 
 def test_run_once_drains_all_waiting_runner_logs(jobless_supervisor, mocker):
-    for method in (
-        "load_triggers",
-        "handle_events",
-        "handle_recovered_triggers",
-        "handle_failed_triggers",
-        "clean_unused",
-        "heartbeat",
-        "emit_metrics",
-        "_check_subprocess_exit",
-    ):
-        mocker.patch.object(TriggerRunnerSupervisor, method, autospec=True, return_value=None)
+    _patch_run_once_database_work(mocker)
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True, return_value=None)
 
     lines: list[bytes] = []
 
