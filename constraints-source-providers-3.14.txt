@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-08T12:33:14.646192
+# This constraints file was automatically generated on 2026-12-09T14:36:51.702546
 # via `uv sync --resolution highest for the "v3-4-test" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version of both
 # 'apache-airflow' package and all available community provider distributions.
@@ -214,7 +214,6 @@ fastcore==2.3.18
 fasteners==0.20
 fastjsonschema==2.22.3
 fastmcp-slim==4.0.11
-fastuuid==0.14.0
 filelock==4.3.2
 filetype==1.2.0
 flask-appbuilder==5.2.2
@@ -398,7 +397,6 @@ libcst==1.9.0
 librt==0.17.0
 limits==5.8.0
 linkify-it-py==2.2.0
-litellm==1.96.2
 llama-index-core==0.14.26
 llama-index-embeddings-openai==0.8.0
 llama-index-instrumentation==0.6.0
@@ -470,7 +468,7 @@ nodeenv==1.12.0
 numpy==2.5.5
 oauthlib==4.0.1
 objsize==0.7.1
-openai==2.54.0
+openai==3.65.0
 openapi-schema-validator==0.9.0
 openapi-spec-validator==0.9.0
 opencensus-context==0.1.3
