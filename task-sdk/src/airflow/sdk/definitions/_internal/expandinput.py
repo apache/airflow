@@ -538,7 +538,7 @@ class ListOfDictsExpandInput(ExpandInput):
             mapping = mappings[map_index]
 
         mapping = _validate_kwargs_mapping(mapping, "expand_kwargs")
-        return mapping, self.get_resolved_oids(mapping)
+        return mapping, set()
 
     def get_resolved_oids(self, kwargs: Mapping[str, Any]) -> set[int]:
         # filter out parse time resolved values from the resolved_oids
