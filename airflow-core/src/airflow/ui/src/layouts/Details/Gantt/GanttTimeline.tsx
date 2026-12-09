@@ -442,15 +442,13 @@ export const GanttTimeline = ({
                               h="100%"
                               justifyContent="center"
                               minH={0}
-                              // The map index rows carry the detail, so the summary recedes.
-                              opacity={node.isMappedOpen === true ? 0.3 : 1}
                               p={0}
-                              // Aggregate task-group bars are the envelope of their children's
-                              // runtime, not a real running task. Overlay a diagonal stripe so
-                              // they read as an aggregate at a glance and don't get mistaken for
-                              // a single long-running task.
+                              // Aggregate task-group and mapped task bars are the envelope of their
+                              // children's runtime, not a real running task. Overlay a diagonal stripe
+                              // so they read as an aggregate at a glance and don't get mistaken for a
+                              // single long-running task.
                               style={
-                                node.isGroup === true
+                                node.isGroup === true || node.is_mapped === true
                                   ? {
                                       backgroundImage:
                                         "repeating-linear-gradient(45deg, rgba(255,255,255,0.4) 0px, rgba(255,255,255,0.4) 3px, transparent 3px, transparent 6px)",

@@ -186,7 +186,6 @@ export const TaskInstancesColumn = ({
               instance={taskInstance}
               isGroup={node.isGroup}
               isMapped={node.is_mapped}
-              isMappedOpen={node.isMappedOpen}
               isMultiSelected={
                 selectedCellKeys === undefined || selectedCellKeys.size === 0
                   ? undefined

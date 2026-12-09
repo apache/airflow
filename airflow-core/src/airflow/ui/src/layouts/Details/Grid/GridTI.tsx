@@ -46,8 +46,6 @@ type Props = {
   readonly instance: LightGridTaskInstanceSummary;
   readonly isGroup?: boolean;
   readonly isMapped?: boolean | null;
-  /** The map index rows carry the detail, so the summary recedes. */
-  readonly isMappedOpen?: boolean;
   // Set only while cells are multi-selected, and then it alone decides which cells are outlined.
   readonly isMultiSelected?: boolean;
   readonly label: string;
@@ -64,7 +62,6 @@ export const GridTI = ({
   instance,
   isGroup,
   isMapped,
-  isMappedOpen = false,
   isMultiSelected,
   loopMaxIterations,
   onClick,
@@ -125,7 +122,6 @@ export const GridTI = ({
       id={`task-${taskId.replaceAll(".", "-")}`}
       justifyContent="center"
       key={taskId}
-      opacity={isMappedOpen ? 0.3 : 1}
       position="relative"
       py={0}
       transition="background-color 0.2s"
