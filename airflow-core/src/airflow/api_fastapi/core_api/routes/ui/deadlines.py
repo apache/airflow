@@ -55,6 +55,7 @@ from airflow.api_fastapi.core_api.routes.public.log import (
     _buffered_ndjson_stream,
     ndjson_example_response_for_get_log,
 )
+from airflow.api_fastapi.core_api.routes.public.triggers import _take_trigger_log_read
 from airflow.api_fastapi.core_api.security import ReadableDagRunsFilterDep, requires_access_dag
 from airflow.models.callback import Callback, CallbackType
 from airflow.models.dag_version import DagVersion
@@ -248,13 +249,18 @@ def get_dag_deadline_alerts(
 @deadlines_router.get(
     "/dagRuns/{dag_run_id}/callbacks/{callback_id}/logs",
     responses={
-        **create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND]),
+        **create_openapi_http_exception_doc(
+            [status.HTTP_400_BAD_REQUEST, status.HTTP_404_NOT_FOUND, status.HTTP_429_TOO_MANY_REQUESTS]
+        ),
         status.HTTP_200_OK: {
             "description": "Successful Response",
             "content": ndjson_example_response_for_get_log,
         },
     },
-    dependencies=[Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_LOGS))],
+    dependencies=[
+        Depends(_take_trigger_log_read),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.TASK_LOGS)),
+    ],
     response_model=TaskInstancesLogResponse,
     response_model_exclude_unset=True,
 )

@@ -937,6 +937,15 @@ class TestGetCallbackLogs:
         assert response.status_code == 200
         mock_read_trigger_logs.assert_not_called()
 
+    def test_busy_read_returns_429(self, test_client, missed_callback_id, monkeypatch):
+        from airflow.api_fastapi.core_api.routes.public import triggers
+
+        monkeypatch.setattr(triggers, "_trigger_log_reads", triggers.TRIGGER_LOG_MAX_READS)
+
+        response = test_client.get(f"/dags/{DAG_ID}/dagRuns/{RUN_MISSED}/callbacks/{missed_callback_id}/logs")
+
+        assert response.status_code == 429
+
     @pytest.mark.parametrize(
         ("run_id", "known_callback"),
         [(RUN_MISSED, False), (RUN_SINGLE, True)],
