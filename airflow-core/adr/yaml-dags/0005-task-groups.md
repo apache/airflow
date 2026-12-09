@@ -57,10 +57,10 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
 
 ## Decision
 
-1. **A group is an item of `tasks:` with a `group:` key, and may hold its own `tasks:`.**
+1. **A group is an item of `tasks:` with a `group:` key, and holds its own `tasks:`.**
    - The value of `group:` is the group's id, Python's `group_id`. An item with `id:` is a task, as before. An item with both keys, or with neither, is an error.
    - A group's `tasks:` holds tasks and groups under the same rules as the Dag's, so groups nest. The Dag's `tasks:` is the root group's.
-   - `tasks:` is optional, since `group:` alone makes the item a group. A group without tasks, written so or left so after merging its templates, is built as in Python: an edge into it passes through to every edge out of it, so `a` and `b` around an empty group are joined as `a >> b`.
+   - `group:` alone makes the item a group, so `tasks:` may instead come from a template the group extends (Decision 6). After merging, a group must hold at least one task or group. An empty group is an error.
    - Tasks and groups are created in document order, which is the order Python creates them in a `with` block, and the order the UI lists a group's children.
 
 2. **An `id:` or `group:` inside a group is a short id. Its id in the Dag is the one Python gives it.**
@@ -116,6 +116,7 @@ Mapping a group over its arguments is specified in [ADR-0006](0006-mapped-task-g
     | Error | Where |
     |---|---|
     | an item with both `id:` and `group:`, or neither | model validation |
+    | a group with no tasks or groups, after merging its templates | model validation, after merging |
     | an unknown or misplaced key on a group | model validation |
     | a group id that is not letters, digits, `_` and `-`, or a task id that starts with a dot | model validation |
     | two tasks or groups with the same id in the Dag | model validation |
@@ -234,7 +235,6 @@ tasks:
 | Written | Python equivalent |
 |---|---|
 | `{group: g, tasks: [{id: a}]}` | `with TaskGroup("g"): EmptyOperator(task_id="a")`, whose id is `g.a` |
-| `{group: g}` | `with TaskGroup("g"): pass`, an empty group that edges pass through |
 | `{group: g, prefix_group_id: false, tasks: [{id: a}]}` | `with TaskGroup("g", prefix_group_id=False): EmptyOperator(task_id="a")`, whose id is `a` |
 | `{group: g, tooltip: t, tasks: [...]}` | `TaskGroup("g", tooltip="t")` |
 | a group `h` inside `g` | `with TaskGroup("g"): with TaskGroup("h"): ...`, whose id is `g.h` |
@@ -275,7 +275,7 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **Shared defaults are repeated per task.** Each task in a group lists the template it extends, since a group's template does not reach its tasks.
 - **Group-level callbacks cannot be written.** Each task carries its own, directly or through a template. They can be added later as group keys.
 - **`doc_md` on a group is a literal string.** It cannot be read from a file with `$f`, as a task's task-level `doc_md` cannot either.
-- **An empty group is allowed, as in Python.** Edges pass through it, so a group left empty by mistake, such as by a template that no longer gives it tasks, builds without an error. A loop with no body is still refused by the Dag processor (Language SDK ADR-0017 Decision 3).
+- **An empty group is rejected, though Python allows one.** An empty group is of questionable value at best, and the restriction can be lifted later if someone asks for it.
 - **The JSON Schema becomes recursive**: an item of `tasks:` is a task or a group, and a group holds `tasks:`.
 
 ## Rejected Alternatives
@@ -300,4 +300,4 @@ DagFactory resolves `dependencies` by adding the group's id as a prefix even und
 - **`default_args` on a group.** The format has no `default_args` anywhere. Templates and `extends` already cover shared defaults, and a group-level `default_args` would be a second way to do the same.
 - **`extends` on a group applying to its tasks.** It would be `default_args` under another name, and its order against a task's own `extends`, and across nested groups, would have to be defined.
 - **`add_suffix_on_collision`.** The suffix depends on which groups already exist, so the id a reference must use would not be known from the document.
-- **Rejecting empty groups.** It would catch a group left empty by mistake, but be stricter than Python, which builds and serializes an empty group and passes edges through it, and a Dag converted from Python with one would no longer load.
+- **Allowing empty groups, as Python does.** An empty group has questionable value at best, and allowing it would mean deciding how edges into and out of it behave. Rejecting it now leaves that open, and lifting the restriction later changes no valid document.
