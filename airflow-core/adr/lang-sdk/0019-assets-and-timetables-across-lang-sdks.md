@@ -155,10 +155,10 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     outlet event for an asset that is not among the task's outlets. Python drops these events
     silently today. A separate Python change makes them raise
     ([#77759](https://github.com/apache/airflow/pull/77759)), and the SDKs land after it.
-12. **A task can read its run's partition.** The `dagRun` of
-    [ADR-0018](0018-task-execution-context-across-lang-sdks.md) gains `partitionKey` (string,
-    nullable) and `partitionDate` (timestamp, nullable), read from the start-up `dag_run`, as
-    Python's task context exposes `partition_key` and `partition_date`.
+12. **A task can read its run's partition.** This ADR adds `partitionKey` (string, nullable) and
+    `partitionDate` (timestamp, nullable) to the `dagRun` of
+    [ADR-0018](0018-task-execution-context-across-lang-sdks.md), read from the start-up `dag_run`,
+    as Python's task context exposes `partition_key` and `partition_date`.
 13. **Not supported for now**: an `@asset`-style asset-producing Dag and a trigger written in a
     Lang SDK. An asset watcher takes a `triggerRef` only.
 
@@ -170,8 +170,11 @@ from there and fails clearly when it is missing. A post-validate step reads the 
 writes only derived fields into `data`, which is what the Dag processor stores.
 
 ```python
-class RawDagStep(Protocol):
-    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]: ...  # [] if none
+class RawDagStep(ABC):
+    def sidecar_requests(self, data: dict[str, Any]) -> list[SidecarRequest]:
+        return []  # a step that needs the sidecar overrides this
+
+    @abstractmethod
     def apply(self, data: dict[str, Any], ctx: PostParseContext) -> None: ...
 
 
@@ -183,9 +186,9 @@ PRE_VALIDATE_STEPS: list[RawDagStep] = [
     FillConfigDefaults(),
     NormalizeAssets(),
     BuildPartitionMappers(),
-    BuildTimetables(),
     CheckWatcherTriggers(),
     FillBatchAssetEvents(),
+    BuildTimetables(),
 ]
 POST_VALIDATE_STEPS: list[SerializedDagStep] = [ApplyTeamRules(), NormalizeLoops(), DeriveDagDependencies()]
 ```
@@ -202,15 +205,15 @@ Pre-validate steps, in order:
 - **`BuildPartitionMappers`** (`BuildPartitionMapperRef` per plugin mapper): builds each built-in
   mapper, window and wait policy in the Dag processor, decodes each plugin mapper's envelope with
   `decode_partition_mapper`, and puts the mapper objects on `ctx` by location.
-- **`BuildTimetables`** (`BuildTimetableRef` per plugin timetable): turns a string or null
-  `timetable` into a timetable (decision 8), builds a built-in around the mappers on `ctx` and the
-  decoded plugin timetables, and replaces `timetable` with `encode_timetable` of the whole tree.
 - **`CheckWatcherTriggers`** (`CheckWatcherTrigger` per asset watcher): fails a trigger that is not
   a `BaseEventTrigger`, as Python does.
 - **`FillBatchAssetEvents`** (no sidecar request): fills Python's default when an SDK leaves
   `batch_asset_events` unset: `[scheduler] batch_asset_events`, or true when the condition needs
   batching as Python's `requires_batching` computes it (an `all` over more than one object, directly
   or nested) or a mapper on `ctx` is a rollup.
+- **`BuildTimetables`** (`BuildTimetableRef` per plugin timetable): turns a string or null
+  `timetable` into a timetable (decision 8), builds a built-in around the mappers on `ctx` and the
+  decoded plugin timetables, and replaces `timetable` with `encode_timetable` of the whole tree.
 
 Post-validate steps, in order:
 
@@ -298,8 +301,9 @@ sequenceDiagram
 - The sidecar handles each request on its own and returns every result in one message. No request
   needs another's result: a ref whose kwargs hold an asset gets the raw URI, and the sidecar's
   `Asset(...)` normalizes it in its constructor, as Python does.
-- Every location that asked for a request gets its result or error. Steps rewrite values but never
-  move them, so a location stays valid after earlier steps run.
+- Every location that asked for a request gets its result or error. Only `BuildTimetables`
+  replaces a subtree, `timetable`, and it is the last step that reads a sidecar result, so every
+  location still points into the raw Dag JSON when its step reads it.
 
 ## Run-time asset requests
 
