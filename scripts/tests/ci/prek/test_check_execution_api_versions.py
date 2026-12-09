@@ -41,7 +41,7 @@ class Schemas:
         self.generated: list[str] = []
         self.base_paths: tuple[str, ...] | None = None
         self._at = at
-        monkeypatch.setattr(hook, "_target_ref", lambda: TARGET)
+        monkeypatch.setattr(hook, "fetch_target_branch_ref", lambda: TARGET)
         monkeypatch.setattr(hook, "generate_schema", lambda cwd: current)
         monkeypatch.setattr(hook, "schema_at", self._schema_at)
         monkeypatch.setattr(hook, "get_commit_base_ref", self._base_ref(base))
