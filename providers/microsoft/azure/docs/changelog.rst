@@ -27,6 +27,15 @@
 Changelog
 ---------
 
+.. note::
+
+    ``LocalFilesystemToADLSOperator`` and ``ADLSDeleteOperator`` now use ADLS Gen2, since ADLS Gen1 is retired.
+    They need an ADLS Gen2 (``adls``) connection and the new mandatory ``file_system_name`` parameter. If
+    ``azure_data_lake_default`` still holds an ADLS Gen1 connection, change it to an ADLS Gen2 connection or
+    pass ``azure_data_lake_conn_id``. ``LocalFilesystemToADLSOperator`` ignores ``buffersize`` and passes
+    ``extra_upload_options`` to ``DataLakeFileClient.upload_data``, so ADLS Gen1 options such as ``chunksize``
+    are no longer accepted.
+
 15.5.0
 ......
 

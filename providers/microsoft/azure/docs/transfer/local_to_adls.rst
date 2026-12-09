@@ -33,7 +33,7 @@ LocalFilesystemToADLSOperator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 :class:`~airflow.providers.microsoft.azure.transfers.local_to_adls.LocalFilesystemToADLSOperator` allows you to
-upload data from local filesystem to ADL.
+upload data from local filesystem to ADL. It uses ADLS Gen2 and needs an :ref:`ADLS Gen2 connection <howto/connection:adls>`.
 
 
 Below is an example of using this operator to upload a file to ADL.
@@ -50,4 +50,4 @@ Reference
 
 For further information, look at:
 
-* `Azure Data lake Storage Documentation <https://docs.microsoft.com/en-us/azure/data-lake-store/>`__
+* `Azure Data Lake Storage Documentation <https://learn.microsoft.com/en-us/azure/storage/blobs/data-lake-storage-introduction>`__
