@@ -9,7 +9,7 @@ A task's ``outlet_events`` now raises instead of dropping events Airflow would n
 - The task can append to ``outlets`` while it runs, but an asset that Airflow does not already know still gets no event.
 - ``add()`` only works on an asset alias accessor, so calling it on an asset accessor raises ``TypeError``.
 
-``yield Metadata(asset, extra, alias=alias)`` still works for an asset that is not in ``outlets``, as long as the alias is.
+``yield Metadata(asset, extra, alias=alias)`` still works for an asset that is not in ``outlets``, as long as the alias is. If that asset has the same name or URI as an outlet but is a different asset, the task logs a warning, because Airflow records it as a separate asset.
 
 * Types of change
 

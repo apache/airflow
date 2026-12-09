@@ -1016,6 +1016,58 @@ class TestOutletEventAccessors:
         assert exc_info.value.error.error == error
 
     @pytest.mark.parametrize(
+        ("asset", "warning"),
+        (
+            pytest.param(
+                Asset(name="a", uri="s3://bucket/typo"),
+                {
+                    "event": "Asset added through an alias has the same name as an outlet but a different "
+                    "URI. Airflow records it as a separate asset, and the outlet gets no event from this call.",
+                    "alias": "al",
+                    "name": "a",
+                    "uri": "s3://bucket/typo",
+                    "outlet_uri": "s3://bucket/a",
+                    "log_level": "warning",
+                },
+                id="same-name",
+            ),
+            pytest.param(
+                Asset(name="typo", uri="s3://bucket/a"),
+                {
+                    "event": "Asset added through an alias has the same URI as an outlet but a different "
+                    "name. Airflow records it as a separate asset, and the outlet gets no event from this call.",
+                    "alias": "al",
+                    "uri": "s3://bucket/a",
+                    "name": "typo",
+                    "outlet_name": "a",
+                    "log_level": "warning",
+                },
+                id="same-uri",
+            ),
+        ),
+    )
+    def test_add_warns_on_asset_conflicting_with_outlet(self, asset, warning, cap_structlog):
+        outlet_event_accessors = OutletEventAccessors(
+            get_outlets=lambda: [Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")]
+        )
+        outlet_event_accessors[AssetAlias("al")].add(asset)
+        assert warning in cap_structlog
+
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            pytest.param(Asset(name="a", uri="s3://bucket/a"), id="declared"),
+            pytest.param(Asset(name="runtime", uri="s3://bucket/runtime"), id="undeclared"),
+        ),
+    )
+    def test_add_does_not_warn_without_conflict(self, asset, cap_structlog):
+        outlet_event_accessors = OutletEventAccessors(
+            get_outlets=lambda: [Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")]
+        )
+        outlet_event_accessors[AssetAlias("al")].add(asset)
+        assert not cap_structlog.entries
+
+    @pytest.mark.parametrize(
         ("outlets", "access_key"),
         (
             pytest.param([], Asset(name="a", uri="s3://bucket/a"), id="no-outlets"),
