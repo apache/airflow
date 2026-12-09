@@ -203,6 +203,13 @@ _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 # slow remote uploads without hitting the remote store with an unbounded burst.
 _LOG_UPLOAD_MAX_WORKERS: int = conf.getint("triggerer", "log_upload_workers")
 
+
+def _create_log_upload_executor() -> ThreadPoolExecutor:
+    if _LOG_UPLOAD_MAX_WORKERS <= 0:
+        raise ValueError("[triggerer] log_upload_workers must be at least 1")
+    return ThreadPoolExecutor(max_workers=_LOG_UPLOAD_MAX_WORKERS, thread_name_prefix="trigger-log-upload")
+
+
 # Task instance of the trigger whose request the supervisor is handling, sent to the API as
 # ``TRIGGER_TI_ID_HEADER``.
 _handling_trigger_ti_id: contextvars.ContextVar[UUID | None] = contextvars.ContextVar(
@@ -743,9 +750,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # slow remote store cannot stall the main loop (and its heartbeats) behind a batch of
     # uploads. The small pool also bounds how hard the remote store is hit at once.
     _log_upload_executor: ThreadPoolExecutor = attrs.field(
-        factory=lambda: ThreadPoolExecutor(
-            max_workers=_LOG_UPLOAD_MAX_WORKERS, thread_name_prefix="trigger-log-upload"
-        ),
+        factory=_create_log_upload_executor,
         init=False,
         repr=False,
     )
@@ -1036,29 +1041,32 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         escalation_delay: float = 5.0,
         force: bool = False,
     ) -> None:
-        """Terminate the subprocess; a forced kill also drops pending log uploads."""
+        """Terminate the subprocess; a forced kill drops queued log uploads, in-flight ones finish."""
         try:
             super().kill(signal_to_send, escalation_delay, force)
         finally:
             if signal_to_send == signal.SIGKILL:
-                # A forced exit (a second exit signal) must not wait on the
-                # pool: drop the queued uploads instead of draining them, and
-                # accept that those logs are not uploaded. The operator asked
-                # for an immediate exit; draining could hold it for as long as
-                # the slowest store takes to work through the queue.
-                # Snapshot first: a cancelled future's done callback removes its entry.
+                # Cancel from the snapshot, never shutdown(): its lock is held by an interrupted submit().
+                # In-flight uploads are not interrupted, so the exit still waits for them to finish.
                 with self._pending_log_uploads_lock:
                     pending = [
                         (log_path, future)
                         for log_path, futures in self._pending_log_uploads.items()
                         for future in futures
                     ]
-                self._log_upload_executor.shutdown(wait=False, cancel_futures=True)
-                if dropped := sorted({log_path for log_path, future in pending if future.cancelled()}):
+                dropped: set[str] = set()
+                in_flight: set[str] = set()
+                for log_path, future in pending:
+                    if future.cancel():
+                        dropped.add(log_path)
+                    elif not future.done():
+                        in_flight.add(log_path)
+                if dropped:
                     log.warning(
                         "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
                         count=len(dropped),
-                        log_paths=dropped,
+                        log_paths=sorted(dropped),
+                        in_flight_uploads=len(in_flight),
                     )
 
     def drain_log_uploads(self) -> None:
@@ -1353,6 +1361,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         stats.gauge(
             "triggerer.capacity_left",
             capacity_left,
+            tags=tags,
+        )
+        with self._pending_log_uploads_lock:
+            pending_uploads = sum(len(futures) for futures in self._pending_log_uploads.values())
+        stats.gauge(
+            "triggerer.log_uploads.pending",
+            pending_uploads,
             tags=tags,
         )
         failing = Counter(self.trigger_kinds.get(trigger_id) for trigger_id in self.failure_tracker.failures)

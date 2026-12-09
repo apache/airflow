@@ -86,6 +86,7 @@ from airflow.jobs.triggerer_job_runner import (
     TriggerRunner,
     TriggerRunnerSupervisor,
     WatcherLoggingFactory,
+    _create_log_upload_executor,
     _make_trigger_span,
     format_trigger_error,
     messages,
@@ -749,6 +750,37 @@ def jobless_supervisor(mocker):
     supervisor._log_upload_executor.shutdown(wait=True)
 
 
+@pytest.fixture
+def blocked_log_upload_pool(jobless_supervisor):
+    """Occupy every log upload worker, with one trigger log upload queued behind them."""
+    from types import SimpleNamespace
+
+    release_uploads = threading.Event()
+    max_workers = jobless_supervisor._log_upload_executor._max_workers
+    workers_started = [threading.Event() for _ in range(max_workers)]
+
+    def blocked_upload(started: threading.Event) -> None:
+        started.set()
+        release_uploads.wait(timeout=10)
+
+    workers = [
+        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
+    ]
+    for started in workers_started:
+        assert started.wait(timeout=10)
+    factory = MagicMock(spec=TriggerLoggingFactory)
+    factory.log_path = "some/path.log"
+    jobless_supervisor.logger_cache[7] = factory
+    jobless_supervisor.finalize_trigger_log(7)
+    (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
+    try:
+        yield SimpleNamespace(workers=workers, factory=factory, queued=queued)
+    finally:
+        release_uploads.set()
+        for worker in workers:
+            worker.result(timeout=10)
+
+
 def _wait_for_log_uploads(supervisor, timeout: float = 10.0) -> None:
     """Block until every log upload submitted so far has finished.
 
@@ -1006,8 +1038,8 @@ def test_emit_metrics_uses_metric_tags_override(jobless_supervisor, mocker):
 
     jobless_supervisor.emit_metrics()
 
-    # Two triggerer gauges, and the failing-triggers gauge once per trigger kind
-    assert gauge.call_count == 2 + 3
+    # Three triggerer gauges, and the failing-triggers gauge once per trigger kind
+    assert gauge.call_count == 3 + 3
     for call in gauge.call_args_list:
         tags = {k: v for k, v in call.kwargs["tags"].items() if k != "trigger_kind"}
         assert tags == {"hostname": "astro-host", "deployment": "demo"}
@@ -3624,107 +3656,49 @@ def test_drain_log_uploads_waits_for_pending_uploads(jobless_supervisor, mocker)
         jobless_supervisor._log_upload_executor.submit(lambda: None)
 
 
-def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, mocker):
-    """A forced kill drops queued uploads instead of draining the pool.
-
-    The second exit signal asks for an immediate exit, so kill(SIGKILL) must
-    return while uploads are still blocked, and the queued upload never runs:
-    those logs are not uploaded.
-    """
+def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, blocked_log_upload_pool, mocker):
+    """A forced kill drops queued uploads instead of draining the pool."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
-    release_uploads = threading.Event()
-    workers_started = [threading.Event() for _ in range(4)]
+    shutdown = mocker.patch.object(jobless_supervisor._log_upload_executor, "shutdown")
 
-    def blocked_upload(started: threading.Event) -> None:
-        started.set()
-        release_uploads.wait(timeout=10)
+    jobless_supervisor.kill(signal.SIGKILL)
 
-    workers = [
-        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
-    ]
-    factory = MagicMock(spec=TriggerLoggingFactory)
-    factory.log_path = "some/path.log"
-    try:
-        # Every pool worker is busy, so the trigger's upload can only queue.
-        for started in workers_started:
-            assert started.wait(timeout=10)
-
-        jobless_supervisor.logger_cache[7] = factory
-        jobless_supervisor.finalize_trigger_log(7)
-        (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
-
-        jobless_supervisor.kill(signal.SIGKILL)
-
-        # kill() returned while every worker was still blocked: it did not
-        # wait for the pool to drain. The queued upload was cancelled, and
-        # the pool is shut down behind it.
-        assert not any(worker.done() for worker in workers)
-        assert queued.cancelled()
-        # The dropped upload is named in a warning: it is the only trace
-        # that this trigger's log was never uploaded.
-        mock_log.warning.assert_called_once_with(
-            "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
-            count=1,
-            log_paths=["some/path.log"],
-        )
-        with pytest.raises(RuntimeError):
-            jobless_supervisor._log_upload_executor.submit(lambda: None)
-    finally:
-        release_uploads.set()
-        for worker in workers:
-            worker.result(timeout=10)
-
-    # The queued upload never runs, even once every worker is free again.
-    factory.upload_to_remote.assert_not_called()
+    # kill() returned while every worker was still blocked: it did not wait for the pool.
+    assert not any(worker.done() for worker in blocked_log_upload_pool.workers)
+    assert blocked_log_upload_pool.queued.cancelled()
+    # shutdown() is never called: its lock is held by a submit() this kill could interrupt.
+    shutdown.assert_not_called()
+    # The dropped upload is named in a warning: it is the only trace it was never uploaded.
+    mock_log.warning.assert_called_once_with(
+        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+        count=1,
+        log_paths=["some/path.log"],
+        in_flight_uploads=0,
+    )
+    blocked_log_upload_pool.factory.upload_to_remote.assert_not_called()
 
 
 @pytest.mark.execution_timeout(30)
-def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(jobless_supervisor, mocker):
-    """kill(SIGKILL) must not deadlock when it interrupts the lock holder.
-
-    kill() can run in a signal handler on the main thread while that thread
-    holds the pending-uploads lock. Cancelling the queued future runs its
-    done callback on this thread, and the callback takes the lock again, so
-    the lock has to be reentrant for the forced exit to complete.
-    """
+def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(
+    jobless_supervisor, blocked_log_upload_pool, mocker
+):
+    """kill(SIGKILL) must not deadlock when it interrupts the lock holder."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
     mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
-    release_uploads = threading.Event()
-    workers_started = [threading.Event() for _ in range(4)]
 
-    def blocked_upload(started: threading.Event) -> None:
-        started.set()
-        release_uploads.wait(timeout=10)
+    with jobless_supervisor._pending_log_uploads_lock:
+        jobless_supervisor.kill(signal.SIGKILL)
 
-    workers = [
-        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
-    ]
-    factory = MagicMock(spec=TriggerLoggingFactory)
-    factory.log_path = "some/path.log"
-    try:
-        for started in workers_started:
-            assert started.wait(timeout=10)
-
-        jobless_supervisor.logger_cache[7] = factory
-        jobless_supervisor.finalize_trigger_log(7)
-        (queued,) = jobless_supervisor._pending_log_uploads[factory.log_path]
-
-        with jobless_supervisor._pending_log_uploads_lock:
-            jobless_supervisor.kill(signal.SIGKILL)
-
-        assert queued.cancelled()
-        mock_log.warning.assert_called_once_with(
-            "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
-            count=1,
-            log_paths=["some/path.log"],
-        )
-    finally:
-        release_uploads.set()
-        for worker in workers:
-            worker.result(timeout=10)
+    assert blocked_log_upload_pool.queued.cancelled()
+    mock_log.warning.assert_called_once_with(
+        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+        count=1,
+        log_paths=["some/path.log"],
+        in_flight_uploads=0,
+    )
 
 
 def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_supervisor, mocker):
@@ -3736,6 +3710,14 @@ def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_s
     jobless_supervisor.kill(signal.SIGKILL)
 
     mock_log.warning.assert_not_called()
+
+
+def test_log_upload_workers_must_be_at_least_one(mocker):
+    """A non-positive log_upload_workers fails with a message naming the option."""
+    mocker.patch("airflow.jobs.triggerer_job_runner._LOG_UPLOAD_MAX_WORKERS", 0)
+
+    with pytest.raises(ValueError, match="log_upload_workers must be at least 1"):
+        _create_log_upload_executor()
 
 
 def test_finished_trigger_message_during_kill_still_uploads(jobless_supervisor, mocker):
