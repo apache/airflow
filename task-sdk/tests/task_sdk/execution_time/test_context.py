@@ -865,7 +865,7 @@ class TestTriggeringAssetEventsAccessor:
     @pytest.mark.parametrize(
         ("xcom_response", "expected"),
         [
-            pytest.param(None, "fallback", id="missing"),
+            pytest.param(ErrorResponse(error=ErrorType.XCOM_NOT_FOUND), "fallback", id="missing"),
             pytest.param(XComResult(key="key", value=None), None, id="stored-null"),
         ],
     )

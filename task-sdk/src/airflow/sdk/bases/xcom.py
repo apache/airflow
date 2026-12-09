@@ -30,9 +30,10 @@ from uuid import UUID, uuid4
 import attrs
 
 from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
-from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
+    ErrorResponse,
     GetXCom,
     GetXComSequenceSlice,
     SetXCom,
@@ -514,21 +515,18 @@ class BaseXCom:
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
-        try:
-            msg = SUPERVISOR_COMMS.send(
-                GetXCom(
-                    key=key,
-                    dag_id=dag_id,
-                    task_id=task_id,
-                    run_id=run_id,
-                    # Sent explicitly: an omitted map index would read every instance of a mapped task.
-                    map_index=-1 if map_index is None else map_index,
-                ),
-            )
-        except AirflowRuntimeError as e:
-            if e.error.error == ErrorType.XCOM_NOT_FOUND:
-                return None
-            raise
+        msg = SUPERVISOR_COMMS.send(
+            GetXCom(
+                key=key,
+                dag_id=dag_id,
+                task_id=task_id,
+                run_id=run_id,
+                # Sent explicitly: an omitted map index would read every instance of a mapped task.
+                map_index=-1 if map_index is None else map_index,
+            ),
+        )
+        if isinstance(msg, ErrorResponse) and msg.error == ErrorType.XCOM_NOT_FOUND:
+            return None
 
         if not isinstance(msg, XComResult):
             raise TypeError(f"Expected XComResult, received: {type(msg)} {msg}")
@@ -576,22 +574,19 @@ class BaseXCom:
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
-        try:
-            msg = SUPERVISOR_COMMS.send(
-                GetXCom(
-                    key=key,
-                    dag_id=dag_id,
-                    task_id=task_id,
-                    run_id=run_id,
-                    map_index=map_index,
-                    include_prior_dates=include_prior_dates,
-                    previous_iteration=_previous_iteration,
-                ),
-            )
-        except AirflowRuntimeError as e:
-            if e.error.error == ErrorType.XCOM_NOT_FOUND:
-                return default
-            raise
+        msg = SUPERVISOR_COMMS.send(
+            GetXCom(
+                key=key,
+                dag_id=dag_id,
+                task_id=task_id,
+                run_id=run_id,
+                map_index=map_index,
+                include_prior_dates=include_prior_dates,
+                previous_iteration=_previous_iteration,
+            ),
+        )
+        if isinstance(msg, ErrorResponse) and msg.error == ErrorType.XCOM_NOT_FOUND:
+            return default
 
         return cls._load_result(msg)
 
@@ -635,21 +630,18 @@ class BaseXCom:
         """
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
-        try:
-            msg = await SUPERVISOR_COMMS.asend(
-                GetXCom(
-                    key=key,
-                    dag_id=dag_id,
-                    task_id=task_id,
-                    run_id=run_id,
-                    map_index=map_index,
-                    include_prior_dates=include_prior_dates,
-                ),
-            )
-        except AirflowRuntimeError as e:
-            if e.error.error == ErrorType.XCOM_NOT_FOUND:
-                return default
-            raise
+        msg = await SUPERVISOR_COMMS.asend(
+            GetXCom(
+                key=key,
+                dag_id=dag_id,
+                task_id=task_id,
+                run_id=run_id,
+                map_index=map_index,
+                include_prior_dates=include_prior_dates,
+            ),
+        )
+        if isinstance(msg, ErrorResponse) and msg.error == ErrorType.XCOM_NOT_FOUND:
+            return default
 
         return await asyncio.to_thread(cls._load_result, msg)
 

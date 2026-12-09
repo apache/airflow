@@ -3673,7 +3673,7 @@ class TestRuntimeTaskInstance:
 
     def test_xcom_pull_uses_default_when_xcom_is_missing(self, create_runtime_ti, mock_supervisor_comms):
         runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
-        mock_supervisor_comms.send.return_value = None
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
 
         result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default="fallback")
 
@@ -3681,7 +3681,7 @@ class TestRuntimeTaskInstance:
 
     def test_xcom_pull_preserves_notset_when_xcom_is_missing(self, create_runtime_ti, mock_supervisor_comms):
         runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
-        mock_supervisor_comms.send.return_value = None
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
 
         result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
 
@@ -3715,7 +3715,9 @@ class TestRuntimeTaskInstance:
         self, create_runtime_ti, mock_supervisor_comms
     ):
         runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
-        mock_supervisor_comms.asend = mock.AsyncMock(return_value=None)
+        mock_supervisor_comms.asend = mock.AsyncMock(
+            return_value=ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+        )
 
         result = await runtime_ti.axcom_pull(
             key="test_key", task_ids="task_a", map_indexes=0, default="fallback"
@@ -3728,7 +3730,9 @@ class TestRuntimeTaskInstance:
         self, create_runtime_ti, mock_supervisor_comms
     ):
         runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
-        mock_supervisor_comms.asend = mock.AsyncMock(return_value=None)
+        mock_supervisor_comms.asend = mock.AsyncMock(
+            return_value=ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+        )
 
         result = await runtime_ti.axcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
 
