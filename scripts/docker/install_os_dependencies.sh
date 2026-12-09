@@ -286,6 +286,12 @@ function prefer_hardened_apt_repository() {
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
+    # dhi.io's curl 8.14.1-2+deb13u7+dhi2 needs libssl3t64 >= 3.5.10 while dhi.io only publishes 3.5.9,
+    # so curl cannot install (docker-hardened-images/catalog#774). Until dhi.io publishes 3.5.10, the
+    # OpenSSL packages come from Debian's security repository, all from the same source version.
+    # Remove this pin once https://github.com/docker-hardened-images/catalog/issues/774 is fixed.
+    printf 'Package: libssl3t64 libssl-dev openssl openssl-provider-legacy\nPin: release l=Debian-Security\nPin-Priority: 1000\n' \
+        > /etc/apt/preferences.d/airflow-openssl-from-debian-security
 }
 
 function align_image_packages_with_hardened_repository() {
@@ -320,6 +326,39 @@ function refresh_ldconfig_after_dpkg() {
     mkdir -p /etc/apt/apt.conf.d
     echo 'DPkg::Post-Invoke { "if [ -x /sbin/ldconfig ]; then /sbin/ldconfig; fi"; };' \
         > /etc/apt/apt.conf.d/99airflow-ldconfig
+}
+
+function drop_superseded_dpkg_status_records_after_dpkg() {
+    # The hardened base images record their packages in per-package files under
+    # /var/lib/dpkg/status.d, which image scanners read alongside /var/lib/dpkg/status. When apt
+    # upgrades one of those packages, dpkg records the new version in status and leaves the status.d
+    # file in place, so scanners report the version the image no longer has - with its fixed CVEs -
+    # next to the installed one. A record is dropped only when dpkg tracks every package it lists, so
+    # packages apt never touched keep theirs. The hook covers every apt run - this build's and those
+    # of images extending it.
+    mkdir -p /usr/local/sbin
+    cat > /usr/local/sbin/airflow-drop-superseded-dpkg-status-records <<"DROP_RECORDS"
+#!/bin/sh
+[ -d /var/lib/dpkg/status.d ] || exit 0
+for record in /var/lib/dpkg/status.d/*; do
+    [ -f "${record}" ] || continue
+    superseded=no
+    for package in $(sed -n 's/^Package: //p' "${record}"); do
+        if ! grep -qx "Package: ${package}" /var/lib/dpkg/status; then
+            superseded=no
+            break
+        fi
+        superseded=yes
+    done
+    if [ "${superseded}" = yes ]; then
+        rm -f "${record}"
+    fi
+done
+DROP_RECORDS
+    chmod 0755 /usr/local/sbin/airflow-drop-superseded-dpkg-status-records
+    mkdir -p /etc/apt/apt.conf.d
+    echo 'DPkg::Post-Invoke { "if [ -x /usr/local/sbin/airflow-drop-superseded-dpkg-status-records ]; then /usr/local/sbin/airflow-drop-superseded-dpkg-status-records; fi"; };' \
+        > /etc/apt/apt.conf.d/99airflow-dpkg-status-records
 }
 
 function restore_debian_base_files() {
@@ -397,6 +436,7 @@ function install_debian_dev_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
@@ -696,6 +736,7 @@ function install_debian_runtime_dependencies() {
         keep_image_conffiles
         prefer_hardened_apt_repository
         refresh_ldconfig_after_dpkg
+        drop_superseded_dpkg_status_records_after_dpkg
     fi
     apt-get update
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
@@ -806,6 +847,11 @@ function install_rustup() {
         -o /tmp/rustup-init
     echo "${rustup_sha256}  /tmp/rustup-init" | sha256sum --check
     chmod +x /tmp/rustup-init
+    # On a pinned OS-dependencies image rustup is already installed, and updating its toolchain fails on
+    # overlayfs (EXDEV) when rustup renames the directories of the lower layer, so remove it first.
+    if command -v rustup >/dev/null; then
+        rustup self uninstall -y
+    fi
     # Building wheels from source needs only rustc and cargo. The default profile also adds
     # rust-docs, clippy and rustfmt, which add tens of thousands of files to the image.
     /tmp/rustup-init -y --profile minimal --default-toolchain "${RUSTUP_DEFAULT_TOOLCHAIN}"

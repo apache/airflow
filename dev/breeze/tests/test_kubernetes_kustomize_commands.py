@@ -86,6 +86,69 @@ class TestFindDisallowedOverlayImages:
         assert _find_disallowed_overlay_images(images) == expected
 
 
+@mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
+@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "run_command", autospec=True)
+@mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
+def test_preload_overlay_images_saves_only_host_platform(
+    run_kind_command, run_docker_command, pull_image, get_cluster_name
+):
+    run_docker_command.return_value = CompletedProcess([], 0)
+    run_kind_command.return_value = CompletedProcess([], 0)
+
+    assert (
+        overlay_commands._preload_overlay_images(
+            "kind: Pod\nspec:\n  containers:\n    - image: alpine/k8s:1.31.0\n",
+            python="3.11",
+            kubernetes_version="v1.31.12",
+        )
+        == 0
+    )
+
+    pull_image.assert_called_once_with("alpine/k8s:1.31.0", output=None)
+    get_cluster_name.assert_called_once_with(python="3.11", kubernetes_version="v1.31.12")
+    docker_save_command = run_docker_command.call_args.args[0]
+    assert docker_save_command[:4] == [
+        "docker",
+        "image",
+        "save",
+        f"--platform={overlay_commands.DOCKER_DEFAULT_PLATFORM}",
+    ]
+    assert docker_save_command[-1] == "alpine/k8s:1.31.0"
+    image_archive = docker_save_command[-2]
+    run_kind_command.assert_called_once_with(
+        ["kind", "load", "image-archive", "--name", "test-cluster", image_archive],
+        python="3.11",
+        kubernetes_version="v1.31.12",
+        check=False,
+    )
+
+
+@mock.patch.object(overlay_commands, "get_kind_cluster_name", autospec=True, return_value="test-cluster")
+@mock.patch.object(overlay_commands, "_docker_pull_with_429_retry", autospec=True, return_value=0)
+@mock.patch.object(overlay_commands, "run_command", autospec=True)
+@mock.patch.object(overlay_commands, "run_command_with_k8s_env", autospec=True)
+@mock.patch.object(overlay_commands, "console_print", autospec=True)
+def test_preload_overlay_images_stops_when_platform_archive_save_fails(
+    console_print, run_kind_command, run_docker_command, pull_image, get_cluster_name
+):
+    error = f"{'platform unavailable ' * 30}end of error"
+    run_docker_command.return_value = CompletedProcess([], 17, stderr=error)
+
+    assert (
+        overlay_commands._preload_overlay_images(
+            "kind: Pod\nspec:\n  containers:\n    - image: alpine/k8s:1.31.0\n",
+            python="3.11",
+            kubernetes_version="v1.31.12",
+        )
+        == 17
+    )
+
+    run_kind_command.assert_not_called()
+    run_docker_command.assert_called_once()
+    assert error in console_print.call_args.args[0]
+
+
 @mock.patch.object(overlay_commands, "run_command", autospec=True)
 @mock.patch.object(overlay_commands, "get_k8s_env", autospec=True, return_value={})
 def test_run_overlay_pytest_does_not_relock(mock_get_k8s_env, mock_run_command):

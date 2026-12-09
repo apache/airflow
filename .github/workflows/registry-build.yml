@@ -79,6 +79,12 @@ on:  # yamllint disable-line rule:truthy
         required: false
         type: string
         default: ""
+      runner-type:
+        description: >
+          The caller's runner-info `runner-type` output. The called workflow shares the caller's
+          run id, which the RunsOn label carries, so the caller's choice holds here as well.
+        required: true
+        type: string
     secrets:
       DOCS_AWS_ACCESS_KEY_ID:
         required: true
@@ -92,8 +98,10 @@ permissions:
 jobs:
   # Picks the runner the way CI does: RunsOn in apache/airflow, public runners when the repository
   # variable USE_PUBLIC_RUNNERS is "true". Runs the workflow's own breeze, as the registry job checks
-  # out a ref whose breeze may predate RunsOn.
+  # out a ref whose breeze may predate RunsOn. Only a dispatch needs it: a caller passes the runner
+  # it already chose, which saves a wait for one more hosted runner.
   runner-info:
+    if: ${{ !inputs.is-workflow-call }}
     timeout-minutes: 10
     name: "Runner info"
     runs-on: ["ubuntu-slim"]
@@ -137,8 +145,10 @@ jobs:
       cancel-in-progress: false
     # On a dispatch this enforces the committer allowlist below; on the `workflow_call` path the
     # caller has already gated on its own allowlist, so this must not re-check it against a
-    # second, separately-maintained copy.
+    # second, separately-maintained copy. `!cancelled()` lets the job run when runner-info is
+    # skipped on that path; without a status function a skipped need skips this job too.
     if: >
+      needs.runner-info.result != 'failure' && !cancelled() && (
       inputs.is-workflow-call ||
       contains(fromJSON('[
         "ashb",
@@ -154,8 +164,9 @@ jobs:
         "uranusjr",
         "utkarsharma2",
         "vincbeck"
-        ]'), github.event.sender.login)
-    runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '8+16', '32+64') }}
+        ]'), github.event.sender.login))
+    runs-on: >-
+      ${{ format(fromJSON(inputs.runner-type || needs.runner-info.outputs.runner-type)[0], '8+16', '32+64') }}
     env:
       SCARF_ANALYTICS: "false"
       DO_NOT_TRACK: "1"
@@ -225,7 +236,7 @@ jobs:
           rm -rf /tmp/aws/
 
       - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           aws-access-key-id: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}

@@ -114,6 +114,7 @@ def test_hardened_apt_is_aligned_before_installing_apt_utils(tmp_path, entrypoin
         "keep_image_conffiles() { :; }; "
         "prefer_hardened_apt_repository() { :; }; "
         "refresh_ldconfig_after_dpkg() { :; }; "
+        "drop_superseded_dpkg_status_records_after_dpkg() { :; }; "
         "restore_debian_base_files() { exit 0; }; "
         f"{entrypoint}"
     )

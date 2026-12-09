@@ -1619,10 +1619,11 @@ def _defer_task(
     queue: str | None = None
     # Only inherit the deferring task's queue when triggerer.queues_enabled conf is True
     # and the trigger doesn't already manage its own queue (e.g. BaseEventTrigger, CallbackTrigger).
+    # ti.queue, not ti.task.queue: a cluster policy may have moved the task off its Dag file's queue.
     if conf.getboolean("triggerer", "queues_enabled", fallback=False) and getattr(
         defer.trigger, "trigger_queue_inherited_from_task", True
     ):
-        queue = ti.task.queue
+        queue = ti.queue
 
     from airflow.sdk.serde import serialize as serde_serialize
 
