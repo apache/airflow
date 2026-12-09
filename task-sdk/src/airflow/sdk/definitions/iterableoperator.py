@@ -1385,9 +1385,9 @@ class IndexedTaskOutcomes:
         timeout) is retried when the task has retries left, as it is for a plain task, and one
         the server ordered ends as the server says, whatever is raised here. No marker is
         written, so the retry, or a later clear, resumes from the checkpoints of the indexed
-        tasks that did finish. Then the failures, handed to the runner as the exception it judges; then an empty
-        input, skipped as a mapped task over nothing is; then every indexed task skipped, which
-        skips the task too.
+        tasks that did finish. Then the failures, handed to the runner as the exception it
+        judges; then an empty input, skipped as a mapped task over nothing is; then every indexed
+        task skipped, which skips the task too.
         """
         if self._state.stop_requested():
             raise IteratedTaskKilled(self._killed_message(length)) from (
@@ -2543,8 +2543,9 @@ class IterableOperator(BaseOperator):
         objects in place, so within a ``.partial()`` value in a template field each object that
         rendering changes is copied for each iteration before it is rendered: an object with
         ``template_fields``, or, for an operator that renders other types itself (such as a
-        Kubernetes ``V1EnvVar``), anything but plain data. Everything else in the value stays shared (see :class:`PartialObjectCopies`). Treat inputs as
-        read-only, or copy what the task changes in place.
+        Kubernetes ``V1EnvVar``), anything but plain data. Everything else in the value stays
+        shared (see :class:`PartialObjectCopies`). Treat inputs as read-only, or copy what the task
+        changes in place.
 
         The same holds for the context: each iteration gets its own ``ti``, ``task``, ``params``,
         ``templates_dict``, ``inlets``, ``outlets`` and ``outlet_events``, while the other entries,

@@ -149,12 +149,11 @@ class Source:
         """
         Return the source to read when several indexed tasks ask for the same position.
 
-        Each of them gets its own copy of a list, dict or set element (see :func:`own_copy`), so adding,
-        removing or replacing its items is not seen by the others, as under ``.expand()``. An in-memory
-        container is read in
-        place at no cost, so a :class:`CopiedReadsSource` only copies; a lazy value, whose every read
-        is a supervisor round trip or a ``.map()`` call, shares its recent reads through a
-        :class:`SharedReadsSource`.
+        Each of them gets its own copy of a list, dict or set element (see :func:`own_copy`), so
+        adding, removing or replacing its items is not seen by the others, as under ``.expand()``.
+        An in-memory container is read in place at no cost, so a :class:`CopiedReadsSource` only
+        copies; a lazy value, whose every read is a supervisor round trip or a ``.map()`` call,
+        shares its recent reads through a :class:`SharedReadsSource`.
         """
         if isinstance(self.value, (list, tuple, range)):
             return CopiedReadsSource(self.value)

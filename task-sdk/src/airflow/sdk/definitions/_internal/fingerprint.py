@@ -346,7 +346,9 @@ class _UpstreamInputs:
 
     def start_digest(self, unmapped_task: BaseOperator) -> hashlib._Hash | None:
         """
-        Return a digest that has taken them in, for one index to go on with, or None when serde cannot serialize one.
+        Return a digest that has taken them in, for one index to go on with.
+
+        None when serde cannot serialize one of them.
 
         Their canonical JSON is taken once per run from ``unmapped_task`` once rendered, and hashed
         once; each call gets a copy of that state, which is what ``hash.copy()`` is for. Without a
