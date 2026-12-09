@@ -350,6 +350,17 @@ export const prefetchUseBackfillServiceListBackfillsUi = (queryClient: QueryClie
   toDateLte?: string;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) });
 /**
+* Get Backfill Progress
+* Return Dag run progress counts for a backfill, excluding skipped slots.
+* @param data The data for the request.
+* @param data.backfillId
+* @returns BackfillProgressResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseBackfillServiceGetBackfillProgress = (queryClient: QueryClient, { backfillId }: {
+  backfillId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceGetBackfillProgressKeyFn({ backfillId }), queryFn: () => BackfillService.getBackfillProgress({ backfillId }) });
+/**
 * Get Connection
 * Get a connection entry.
 * @param data The data for the request.

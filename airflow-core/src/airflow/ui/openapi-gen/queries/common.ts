@@ -185,6 +185,12 @@ export const UseBackfillServiceListBackfillsUiKeyFn = ({ active, completedAtGt, 
   toDateLt?: string;
   toDateLte?: string;
 } = {}, queryKey?: Array<unknown>) => [useBackfillServiceListBackfillsUiKey, ...(queryKey ?? [{ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }])];
+export type BackfillServiceGetBackfillProgressDefaultResponse = Awaited<ReturnType<typeof BackfillService.getBackfillProgress>>;
+export type BackfillServiceGetBackfillProgressQueryResult<TData = BackfillServiceGetBackfillProgressDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useBackfillServiceGetBackfillProgressKey = "BackfillServiceGetBackfillProgress";
+export const UseBackfillServiceGetBackfillProgressKeyFn = ({ backfillId }: {
+  backfillId: number;
+}, queryKey?: Array<unknown>) => [useBackfillServiceGetBackfillProgressKey, ...(queryKey ?? [{ backfillId }])];
 export type ConnectionServiceGetConnectionDefaultResponse = Awaited<ReturnType<typeof ConnectionService.getConnection>>;
 export type ConnectionServiceGetConnectionQueryResult<TData = ConnectionServiceGetConnectionDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useConnectionServiceGetConnectionKey = "ConnectionServiceGetConnection";

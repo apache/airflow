@@ -350,6 +350,17 @@ export const useBackfillServiceListBackfillsUiSuspense = <TData = Common.Backfil
   toDateLte?: string;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }, queryKey), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) as TData, ...options });
 /**
+* Get Backfill Progress
+* Return Dag run progress counts for a backfill, excluding skipped slots.
+* @param data The data for the request.
+* @param data.backfillId
+* @returns BackfillProgressResponse Successful Response
+* @throws ApiError
+*/
+export const useBackfillServiceGetBackfillProgressSuspense = <TData = Common.BackfillServiceGetBackfillProgressDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ backfillId }: {
+  backfillId: number;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceGetBackfillProgressKeyFn({ backfillId }, queryKey), queryFn: () => BackfillService.getBackfillProgress({ backfillId }) as TData, ...options });
+/**
 * Get Connection
 * Get a connection entry.
 * @param data The data for the request.

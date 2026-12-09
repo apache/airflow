@@ -3115,6 +3115,15 @@ export type AuthenticatedMeResponse = {
 };
 
 /**
+ * Dag run progress counts for a backfill.
+ */
+export type BackfillProgressResponse = {
+    success: number;
+    failed: number;
+    total: number;
+};
+
+/**
  * Base Edge serializer for responses.
  */
 export type BaseEdgeResponse = {
@@ -4319,6 +4328,12 @@ export type ListBackfillsUiData = {
 };
 
 export type ListBackfillsUiResponse = BackfillCollectionResponse;
+
+export type GetBackfillProgressData = {
+    backfillId: number;
+};
+
+export type GetBackfillProgressResponse = BackfillProgressResponse;
 
 export type DeleteConnectionData = {
     connectionId: string;
@@ -6990,6 +7005,25 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: BackfillCollectionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/backfills/{backfill_id}/progress': {
+        get: {
+            req: GetBackfillProgressData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: BackfillProgressResponse;
                 /**
                  * Not Found
                  */
