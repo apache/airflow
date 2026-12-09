@@ -1202,7 +1202,7 @@ run.
   `success` that project CI earned is kept. A labelled pull request that gets a new head commit can already carry a fork `success`
   posted for another gated pull request on that commit, while project CI's check run does not exist
   until it runs; the pass over labelled pull requests below overwrites that one.
-- Every monitor run also searches the open pull requests carrying the label, as they have left the
+- Every scheduled run also searches the open pull requests carrying the label, as they have left the
   state machine, and keeps the status in line with project CI. It only writes when the head commit
   already has a `CI passed` status: the project check run alone decides otherwise, and a `pending`
   the monitor created would block the pull request after project CI passed. The project CI result is
@@ -1634,6 +1634,12 @@ What a targeted run cannot judge it leaves to the scheduled runs:
 - **A green fork run.** Whether it may count for `CI passed` depends on whether a pull request
   carrying `use project ci` has the same head commit, which only a scheduled run lists (see "The
   `CI passed` check"), so a targeted run writes nothing for that pull request.
+- **A `CI passed` that project CI keeps**: `Project CI passed for this commit`,
+  `Waiting for project CI (use project ci)`, or a request to rebase a project CI result (see
+  "Up-to-date project CI results"). It is there for a pull request whose CI runs in
+  `apache/airflow` and has the same head commit, which a targeted run does not read, and the
+  scheduled runs' passes over those pull requests write it again over any fork CI status. A
+  targeted run leaves it as it is and writes the rest.
 - **Job statuses.** It gets no budget, so only scheduled runs spend it and only they are boundaries
   of it (see "Write budget").
 - **The records** of reported items and of a scheduled run's reported failure (see "Unknown
@@ -1875,9 +1881,10 @@ as a failed check rather than a crash.
   only its pull requests and searches only for the other pull requests with their head commits,
   makes neither the pass over pull requests with `use project ci` nor the up-to-date check, counts a
   gated pull request of another branch to another base with the same head commit and leaves its
-  pull requests when that search fails, reconciles one named twice once, labels a new one
-  and posts its setup comment, does nothing for one the gate leaves to project CI, waits for a fork
-  run, leaves one whose fork run is not listed after the wait or is green, reports a fork that
+  pull requests when that search fails, leaves a `CI passed` that project CI keeps, reconciles one
+  named twice once, labels a new one and posts its setup comment, does nothing for one the gate
+  leaves to project CI, waits for a fork run, leaves one whose fork run is not listed after the
+  wait or is green, reports a fork that
   becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status and
   leaves the record of reported items as it is. GraphQL and REST are mocked with `autospec`; no
   network. The monitor workflow's own steps run with bash against a fake `gh`: the dispatch job

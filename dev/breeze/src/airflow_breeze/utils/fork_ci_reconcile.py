@@ -2374,6 +2374,18 @@ def observe_for_targeted_run(
     return fork
 
 
+def is_kept_by_project_ci_passes(description: str | None) -> bool:
+    """
+    Whether a `CI passed` description is one that a scheduled run's passes over the pull requests
+    whose CI runs in apache/airflow write, and write back when a gated pull request with the same
+    head commit overwrites it.
+    """
+    return description in (
+        CI_PASSED_PROJECT_DESCRIPTION,
+        CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+    ) or is_stale_ci_passed_description(description)
+
+
 def count_jobs(jobs: Iterable[dict[str, Any]]) -> JobCounts:
     """The finished jobs of a fork run that passed and that were cancelled, of those job statuses cover."""
     conclusions = [
@@ -3861,6 +3873,10 @@ def run_reconcile(
                     or not is_unchanged_without_project_ci(client, repo, pr)
                 )
             ):
+                plan.ci_passed = None
+            # Such a status belongs to a pull request whose CI runs in apache/airflow, which a targeted
+            # run does not read, and the next scheduled run would write it back.
+            if targeted and is_kept_by_project_ci_passes(pr.ci_passed_description):
                 plan.ci_passed = None
             draft_change = apply_plan(client, pr, plan)
             if draft_change is not None:

@@ -3726,6 +3726,41 @@ def test_targeted_run_leaves_its_pull_requests_when_the_head_commit_search_fails
     assert _mutated_pull_requests(client) == set()
 
 
+@pytest.mark.parametrize(
+    ("ci_passed", "sharing", "status"),
+    [
+        pytest.param(
+            {"state": "SUCCESS", "description": CI_PASSED_PROJECT_DESCRIPTION},
+            [],
+            "No action needed: CI is running in the fork",
+            id="project-ci-passed-over-a-running-fork",
+        ),
+        pytest.param(
+            {"state": "FAILURE", "description": stale_ci_passed_description(STALE_BEHIND_REASON)},
+            [_pr_node(2, baseRefName="v3-1-test", headRefOid="sha1")],
+            "Maintainers' turn: review and add `use project ci`",
+            id="project-ci-result-to-rebase-under-needs-project-ci",
+        ),
+        pytest.param(
+            {"state": "PENDING", "description": CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION},
+            [_pr_node(2, baseRefName="v3-1-test", headRefOid="sha1")],
+            "Maintainers' turn: review and add `use project ci`",
+            id="waiting-for-project-ci-under-needs-project-ci",
+        ),
+    ],
+)
+def test_targeted_run_leaves_a_ci_passed_that_project_ci_keeps(client, tmp_path, ci_passed, sharing, status):
+    node = _pr_node(
+        1, isDraft=False, commits={"nodes": [{"commit": {"oid": "sha1", "status": {"ciPassed": ci_passed}}}]}
+    )
+
+    _reconcile_targeted(client, tmp_path, node, sharing=sharing)
+
+    statuses = _head_statuses_after(client, node)
+    assert statuses[STATUS_CONTEXT][1] == status
+    assert statuses[CI_PASSED_CONTEXT] == (ci_passed["state"].lower(), ci_passed["description"])
+
+
 @mock.patch("airflow_breeze.utils.fork_ci_reconcile.time.sleep", autospec=True)
 def test_targeted_run_reads_the_fork_again_until_it_lists_the_run(mock_sleep, client, tmp_path):
     _reconcile_targeted(client, tmp_path, _pr_node(1), fork_reads=([], [RUNNING_FORK_SUITE]))
