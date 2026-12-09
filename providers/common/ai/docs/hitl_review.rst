@@ -185,7 +185,9 @@ watching the task's **HITL Review** tab does not know it is waiting. Pass
     :start-after: [START howto_agent_hitl_review_notifiers]
     :end-before: [END howto_agent_hitl_review_notifiers]
 
-Any Airflow notifier works here. The example's ``LogNotifier`` writes its message to
+Any notifier that implements ``notify()`` works here. The notifier is called synchronously, as
+``HITLOperator`` calls its ``notifiers``, so one that implements only ``async_notify()`` is not
+delivered and its failure is logged. The example's ``LogNotifier`` writes its message to
 the task log, so it runs without a Slack or SMTP connection:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
