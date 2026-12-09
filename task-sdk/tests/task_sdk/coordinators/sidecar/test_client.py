@@ -214,6 +214,16 @@ class TestSidecarClient:
         on_result.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
         assert len(starter.sidecars) == 1
 
+    @pytest.mark.parametrize("seconds", [pytest.param(0.0, id="zero"), pytest.param(-1.0, id="negative")])
+    def test_a_call_with_a_timeout_that_is_not_positive_is_refused(self, client, starter, seconds):
+        on_result = MagicMock()
+
+        with pytest.raises(ValueError, match="a timeout must be positive"):
+            client.call(_TimedCall(seconds=seconds), on_result)
+
+        on_result.assert_not_called()
+        assert starter.sidecars == []
+
     def test_a_call_the_sidecar_does_not_take_is_refused(self, client):
         with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
             client.call(_OtherCall(), MagicMock())

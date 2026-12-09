@@ -63,7 +63,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
 
     - ``error_type`` is what the supervisor raises when the call fails.
     - ``error_code`` is what the runtime is told when that failure fails its request.
-    - ``timeout`` is how many seconds the sidecar lets the call run. It has no limit by default.
+    - ``timeout`` is how many seconds the sidecar lets the call run, which must be positive. It has no
+      limit by default.
     - ``fallback`` is the reply that the supervisor uses when the call fails, instead of failing it.
     """
 

@@ -75,8 +75,10 @@ class SidecarClient:
         The process runs one call at a time, so a call waits its turn. A call that fails, or is never
         answered, such as when the process exits while the call waits, fails with ``SidecarCallFailed``.
 
-        :raises ValueError: when the sidecar takes no call of this type.
+        :raises ValueError: when the call's ``timeout`` is not positive, or the sidecar takes no call of this type.
         """
+        if (seconds := call.timeout) is not None and seconds <= 0:
+            raise ValueError(f"{type(call).__name__} has a timeout of {seconds}s; a timeout must be positive")
         self._send(call, self._finish_with_fallback(call, finish))
 
     @staticmethod
