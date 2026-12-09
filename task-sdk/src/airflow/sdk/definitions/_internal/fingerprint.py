@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import threading
@@ -27,8 +28,10 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from airflow.sdk._shared.serialization import CLASSNAME, DATA
+from airflow.sdk.bases.xcom import XComIterable
 from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet
-from airflow.sdk.definitions.xcom_arg import XComArg
+from airflow.sdk.definitions.xcom_arg import XComArg, _ConcatResult, _MapResult, _ZipResult
+from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.serde import serialize
 
 if TYPE_CHECKING:
@@ -157,7 +160,7 @@ class _LazyDigests:
         digest = hashlib.sha256()
         failed: list[int] = []
         try:
-            length = self._digest_value(digest, items, failed)
+            length = self._digest_value(items, digest, failed)
         except Exception as e:
             self._log.warning(
                 "Could not read %s for the input fingerprint (%s); nothing of that upstream is known, "
@@ -180,43 +183,95 @@ class _LazyDigests:
             )
         return digest.hexdigest()
 
+    @functools.singledispatchmethod
     def _digest_value(
-        self, digest: hashlib._Hash, value: Any, failed: list[int], offset: int = 0
+        self, value: Any, digest: hashlib._Hash, failed: list[int], offset: int = 0
     ) -> int | None:
         """
         Feed ``value`` to ``digest``, returning how many items it holds, or None after a kill.
 
         The position of an item that could not be read is added to ``failed``, counted from ``offset``,
-        where ``value`` starts in the upstream value a wrapper makes of several. A value that is not a
-        sequence counts as one item.
+        where ``value`` starts in the upstream value a wrapper makes of several. Each kind of value is
+        digested by the method registered for its type; this one takes a value read whole, which
+        counts as one item.
         """
-        from airflow.sdk.bases.xcom import XComIterable
-        from airflow.sdk.definitions.xcom_arg import _ConcatResult, _MapResult, _ZipResult
+        return self._digest_whole(value, digest, held=1)
 
-        if isinstance(value, XComIterable) and value.try_number is not None:
-            digest.update(to_canonical_json(value.serialize()).encode() + b"\n")
-            return len(value)
-        if isinstance(value, (_MapResult, _ZipResult, _ConcatResult)):
-            held = 0
-            for part in [value.value] if isinstance(value, _MapResult) else value.values:
-                digest.update(f"#{type(value).__name__}\n".encode())
-                if (part_held := self._digest_value(digest, part, failed, offset + held)) is None:
-                    return None
-                held += part_held
-            return held
-        if not isinstance(value, Sequence) or isinstance(value, EAGER_SEQUENCES):
-            digest.update(to_canonical_json(value).encode() + b"\n")
-            return len(value) if isinstance(value, (list, tuple, Mapping)) else 1
-        return self._digest_items(digest, value, failed, offset)
+    @_digest_value.register(str)
+    @_digest_value.register(bytes)
+    def _(self, value: str | bytes, digest: hashlib._Hash, failed: list[int], offset: int = 0) -> int | None:
+        return self._digest_whole(value, digest, held=1)
+
+    @_digest_value.register(list)
+    @_digest_value.register(tuple)
+    @_digest_value.register(Mapping)
+    def _(
+        self, value: list | tuple | Mapping, digest: hashlib._Hash, failed: list[int], offset: int = 0
+    ) -> int | None:
+        return self._digest_whole(value, digest, held=len(value))
+
+    @_digest_value.register(Sequence)
+    def _(self, value: Sequence, digest: hashlib._Hash, failed: list[int], offset: int = 0) -> int | None:
+        # Any other sequence is lazy: read one item at a time.
+        return self._digest_items(value, digest, failed, offset, step=1)
+
+    @_digest_value.register(LazyXComSequence)
+    def _(
+        self, value: LazyXComSequence, digest: hashlib._Hash, failed: list[int], offset: int = 0
+    ) -> int | None:
+        # The worker cannot tell which attempts of the mapped task instances pushed the items.
+        return self._digest_items(value, digest, failed, offset, step=SLICE_SIZE)
+
+    @_digest_value.register(XComIterable)
+    def _(self, value: XComIterable, digest: hashlib._Hash, failed: list[int], offset: int = 0) -> int | None:
+        if value.try_number is None:
+            return self._digest_items(value, digest, failed, offset, step=1)
+        # The handle names the attempt that pushed the items: no item needs reading.
+        return self._digest_whole(value.serialize(), digest, held=len(value))
+
+    @_digest_value.register(_MapResult)
+    def _(self, value: _MapResult, digest: hashlib._Hash, failed: list[int], offset: int = 0) -> int | None:
+        return self._digest_parts(value, [value.value], digest, failed, offset)
+
+    @_digest_value.register(_ZipResult)
+    @_digest_value.register(_ConcatResult)
+    def _(
+        self, value: _ZipResult | _ConcatResult, digest: hashlib._Hash, failed: list[int], offset: int = 0
+    ) -> int | None:
+        return self._digest_parts(value, value.values, digest, failed, offset)
+
+    @staticmethod
+    def _digest_whole(value: Any, digest: hashlib._Hash, *, held: int) -> int:
+        """Feed ``value``, read whole, to ``digest`` as one line; return the ``held`` items it counts for."""
+        digest.update(to_canonical_json(value).encode() + b"\n")
+        return held
+
+    def _digest_parts(
+        self, wrapper: Any, parts: Sequence[Any], digest: hashlib._Hash, failed: list[int], offset: int
+    ) -> int | None:
+        """
+        Feed each value ``wrapper`` (a ``.map()``, ``.zip()`` or ``.concat()``) wraps, in turn.
+
+        Each part is preceded by a line naming the wrapper; its callables are code, left out as the
+        operator's own code is.
+        """
+        held = 0
+        for part in parts:
+            digest.update(f"#{type(wrapper).__name__}\n".encode())
+            if (part_held := self._digest_value(part, digest, failed, offset + held)) is None:
+                return None
+            held += part_held
+        return held
 
     def _digest_items(
-        self, digest: hashlib._Hash, items: Sequence[Any], failed: list[int], offset: int
+        self, items: Sequence[Any], digest: hashlib._Hash, failed: list[int], offset: int, *, step: int
     ) -> int | None:
-        """Feed every item of the lazy sequence ``items`` to ``digest``, in order; None after a kill."""
-        from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
+        """
+        Feed every item of the lazy sequence ``items`` to ``digest``, in order; None after a kill.
 
+        ``step`` items are read in one request, where the sequence reads several at once.
+        """
         length = len(items)
-        step = SLICE_SIZE if isinstance(items, LazyXComSequence) else 1
         for start in range(0, length, step):
             for position, read in enumerate(_item_texts(items, start, min(start + step, length)), start):
                 if isinstance(read, Exception):
@@ -245,17 +300,19 @@ def _item_texts(items: Sequence[Any], start: int, stop: int) -> Iterator[str | E
         except Exception:
             chunk = None
     if chunk is not None and len(chunk) == stop - start:
-        for item in chunk:
-            try:
-                yield to_canonical_json(item)
-            except Exception as e:
-                yield e
+        for position in range(len(chunk)):
+            yield _text_or_error(chunk, position)
         return
     for position in range(start, stop):
-        try:
-            yield to_canonical_json(items[position])
-        except Exception as e:
-            yield e
+        yield _text_or_error(items, position)
+
+
+def _text_or_error(items: Sequence[Any], position: int) -> str | Exception:
+    """Return the canonical JSON of ``items[position]``, or what reading or serializing it raised."""
+    try:
+        return to_canonical_json(items[position])
+    except Exception as e:
+        return e
 
 
 class _UpstreamInputs:
