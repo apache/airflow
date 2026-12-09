@@ -81,6 +81,7 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions._internal.expandinput import ExpandInput, Resolved
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.mappedoperator import MappedOperator
+    from airflow.sdk.definitions.retry_policy import RetryPolicy
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
     from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
     from airflow.sdk.types import Logger
@@ -1088,18 +1089,18 @@ class KillGrace:
             future.set_result(None)
 
 
-class IndexedTaskOutcomes:
+class IndexedTaskFailures:
     """
-    What the indexed tasks of one run ended with, and what the task ends with because of it.
+    The failures of one run's indexed tasks, and the one the runner decides the task's outcome on.
 
-    Entered by :meth:`IterationRun.run` around the loop that drives the indexed tasks.
-    :meth:`record` takes each outcome: a skip is noted, an outcome the iteration cannot carry
-    raises at once, any other failure is logged and collected. :meth:`conclude` turns what was
-    collected, and whether the run's :class:`IterationState` was asked to stop, into the task's
-    own outcome and raises it: killed, failed on the exception the runner judges, skipped over
-    an empty input or because every indexed task skipped. Whatever
-    exception leaves the block, those included, the failed indexed tasks' callbacks are reported
-    on exit with the task's fate, so they say what the runner then does: retry, or fail for good.
+    :meth:`add` takes each failure as it is recorded; the first :attr:`_KEPT_FAILURES` are kept
+    with their tracebacks and the others counted. The failure handed to the runner is picked as
+    they come in (see :meth:`_weigh`), with the retry policy's decision for it, which
+    :meth:`decision_for` gives the callbacks; :meth:`pick_for_runner` returns it once the run ends.
+
+    :param retry_policy: the iterated operator's retry policy, None without one.
+    :param context: the iterated task's context; the policy is asked about its ``ti``'s attempt.
+    :param log: the iterated task's logger, for a policy that fails to evaluate.
     """
 
     #: How strongly a retry policy decision speaks for the task when several indexed tasks failed:
@@ -1124,6 +1125,168 @@ class IndexedTaskOutcomes:
     #: :meth:`record`, and a batch bounds the failures held for it.
     _WEIGHED_TOGETHER = 256
 
+    def __init__(self, retry_policy: RetryPolicy | None, context: Context, log: Logger) -> None:
+        self._count = 0
+        #: The first :attr:`_KEPT_FAILURES` failures, in the order they were recorded.
+        self._kept: list[BaseException] = []
+        #: The failure handed to the runner, picked as the failures are recorded, and the retry
+        #: policy's decision for it: None while there is no policy, or when it fails without a retry.
+        self._chosen: BaseException | None = None
+        self._decision: RetryDecision | None = None
+        #: Read once: the policy and the attempt stay the same for every failure of the run.
+        self._retry_policy = retry_policy
+        self._context = context
+        self._ti = context["ti"]
+        self._log = log
+        #: The failures recorded since the retry policy was last asked, at most :attr:`_WEIGHED_TOGETHER`.
+        self._unweighed: list[BaseException] = []
+
+    def __len__(self) -> int:
+        return self._count
+
+    def add(self, exception: BaseException) -> None:
+        """Take the failure of one indexed task, already logged with its traceback."""
+        self._count += 1
+        if self._count <= self._KEPT_FAILURES:
+            self._kept.append(exception)
+        if isinstance(exception, FAIL_WITHOUT_RETRY):
+            # The first one is handed to the runner, which fails the task on it without asking the
+            # retry policy: nothing outweighs it. Kept unless one is kept already.
+            if self._chosen is None or self._decision is not None:
+                self._chosen, self._decision = exception, None
+        elif self._retry_policy is not None:
+            self._unweighed.append(exception)
+            if len(self._unweighed) == self._WEIGHED_TOGETHER:
+                self._weigh()
+
+    def _weigh(self) -> None:
+        """
+        Ask the retry policy about the failures recorded since it was last asked, and keep the heaviest.
+
+        The first failure of the heaviest decision is kept (see :attr:`_DECISION_WEIGHT`), until a
+        fail-fast exception or a failure the policy fails the task on is kept: nothing outweighs
+        either, so the failures after it are not evaluated. Picking it as the failures come in, not
+        from a list of every failure once the run ends, is what lets the failures past the first
+        :attr:`_KEPT_FAILURES` go.
+        """
+        unweighed, self._unweighed = self._unweighed, []
+        if self._chosen is None:
+            weight = -1
+        elif (
+            self._decision is None
+            or (weight := self._DECISION_WEIGHT[self._decision.action]) == self._MAX_DECISION_WEIGHT
+        ):
+            # A fail-fast exception, or a failure the policy fails the task on, is kept: nothing
+            # outweighs it.
+            return
+        policy, ti = self._retry_policy, self._ti
+        if TYPE_CHECKING:
+            assert policy is not None  # Failures are only held for a policy.
+        for exception in unweighed:
+            try:
+                decision = policy.evaluate(
+                    exception=exception,
+                    try_number=ti.try_number,
+                    max_tries=ti.max_tries,
+                    context=self._context,
+                )
+            except Exception:
+                # As the runner does: a policy that fails to evaluate leaves the default.
+                self._log.exception("Retry policy evaluation failed for an indexed task failure")
+                decision = RetryDecision.default()
+            # The heaviest decision speaks for the task, the default included: with a policy, the
+            # runner is always handed an exception an indexed task raised. It evaluates the policy on
+            # what it gets, and a rule written for the indexed tasks' exceptions would judge a group as
+            # "anything else" (a catch-all FAIL rule fails for good what each failure alone would retry).
+            if (heavier := self._DECISION_WEIGHT[decision.action]) > weight:
+                self._chosen, self._decision, weight = exception, decision, heavier
+                if weight == self._MAX_DECISION_WEIGHT:
+                    return
+
+    def pick_for_runner(self) -> BaseException:
+        """
+        Pick the exception the runner decides the task's outcome on.
+
+        The runner classifies by exception type: a fail-fast exception fails without a retry, and a
+        ``retry_policy`` matches rules against the type. A ``BaseExceptionGroup`` defeats both, so
+        an indexed task's own exception is handed over whenever one decides: the first fail-fast
+        one, the only one, or the one whose policy decision weighs most (see
+        :attr:`_DECISION_WEIGHT`; a rescheduled one only when every failure is rescheduled). With
+        several failures the others stay attached as its cause: the first :attr:`_KEPT_FAILURES`
+        with their tracebacks, the rest counted, each logged with its traceback when it was
+        recorded. Without a retry policy, several failures are raised as a group, which the task's
+        own retries then apply to; with one, the first failure of the heaviest decision is handed
+        over even when that decision is the default, as the runner evaluates the policy on what
+        it is handed. The failure is picked as they are recorded (see :meth:`_weigh`), and the
+        decision for it is kept for the callbacks (see :meth:`decision_for`, also for the
+        runner's own evaluation).
+        """
+        self._weigh()
+        chosen = self._chosen
+        if chosen is None:
+            if self._count == 1:
+                return self._kept[0]
+            return self.group("Multiple indexed task failures")
+        if self._count > 1:
+            if chosen.__cause__ is None and chosen.__context__ is None:
+                chosen.__cause__ = self.group("Multiple indexed task failures")
+            else:
+                # Raised from another exception, or while one was handled: that chain stays (setting
+                # a cause would hide an implicit one), and the other failures kept are named.
+                named = [repr(exc) for exc in self._kept if exc is not chosen]
+                if not_named := self._count - 1 - len(named):
+                    named.append(f"{not_named} more, each logged when it failed")
+                chosen.add_note(
+                    f"{self._count - 1} other indexed task(s) failed as well: " + "; ".join(named)
+                )
+        return chosen
+
+    def group(self, message: str) -> BaseExceptionGroup:
+        """Group the failures kept with their tracebacks, with a note counting those that were not."""
+        group = BaseExceptionGroup(message, self._kept)
+        if (not_kept := self._count - len(self._kept)) > 0:
+            group.add_note(f"{not_kept} more indexed task(s) failed, each logged when it failed.")
+        return group
+
+    def decision_for(self, exception: BaseException) -> RetryDecision | None:
+        """
+        Return the retry policy's decision for ``exception``, None when no policy decides on it.
+
+        No policy decides on a failure the runner never retries, nor when it fails to evaluate. The
+        decision is the one :meth:`_weigh` kept for ``exception`` when it picked it for the runner,
+        so inside the operator the policy is evaluated once per failure. The runner evaluates it
+        once more on the exception handed over: with a policy that may answer
+        differently each time (one that calls a model), the task can end otherwise than the
+        callbacks announced.
+        """
+        if not _retryable(exception) or (policy := self._retry_policy) is None:
+            return None
+        if self._decision is not None and self._chosen is exception:
+            return self._decision
+        ti = self._ti
+        try:
+            return policy.evaluate(
+                exception=exception, try_number=ti.try_number, max_tries=ti.max_tries, context=self._context
+            )
+        except Exception:
+            return None
+
+
+class IndexedTaskOutcomes:
+    """
+    What the indexed tasks of one run ended with, and what the task ends with because of it.
+
+    Entered by :meth:`IterationRun.run` around the loop that drives the indexed tasks.
+    :meth:`record` takes each outcome: a skip is noted, an outcome the iteration cannot carry
+    raises at once, any other failure is logged and collected. :meth:`conclude` turns what was
+    collected, and whether the run's :class:`IterationState` was asked to stop, into the task's
+    own outcome and raises it: killed, failed on the exception the runner judges (picked by
+    :class:`IndexedTaskFailures`), skipped over an empty input or because every indexed task
+    skipped. Whatever exception leaves the block, those included, the failed indexed tasks'
+    callbacks are reported on exit with the task's fate, so they say what the runner then does:
+    retry, or fail for good.
+    """
+
     def __init__(self, operator: IterableOperator, state: IterationState, context: Context) -> None:
         self._operator = operator
         self._state = state
@@ -1133,19 +1296,7 @@ class IndexedTaskOutcomes:
         self.not_started = 0
         #: Still running when the wait for a kill ended (see :meth:`note_abandoned`).
         self.abandoned = 0
-        self.failed = 0
-        #: The first :attr:`_KEPT_FAILURES` failures, in the order they were recorded.
-        self._failures: list[BaseException] = []
-        #: The failure handed to the runner (see :meth:`_pick_failure_for_runner`), picked as the
-        #: failures are recorded, and the retry policy's decision for it: None while there is no
-        #: policy, or when it fails without a retry.
-        self._failure_for_runner: BaseException | None = None
-        self._decision: RetryDecision | None = None
-        #: Read once: the policy and the attempt stay the same for every failure of the run.
-        self._retry_policy = operator.retry_policy
-        self._ti = context["ti"]
-        #: The failures recorded since the retry policy was last asked, at most :attr:`_WEIGHED_TOGETHER`.
-        self._unweighed: list[BaseException] = []
+        self._failures = IndexedTaskFailures(operator.retry_policy, context, operator.log)
         #: The skipped indices, which the result leaves out, and the first skip, raised when every
         #: indexed task skipped.
         self.skipped: list[int] = []
@@ -1185,6 +1336,11 @@ class IndexedTaskOutcomes:
         return self._operator.log
 
     @property
+    def failed(self) -> int:
+        """How many indexed tasks of this run failed."""
+        return len(self._failures)
+
+    @property
     def failed_runners(self) -> tuple[IndexedTaskRunner, ...]:
         """The runners of the indexed tasks that failed in this run, in the order they failed."""
         return tuple(self._failed_runners)
@@ -1212,62 +1368,7 @@ class IndexedTaskOutcomes:
         self.log.exception(
             "An exception occurred for task_id %s with index %s", task.task_id, task.index, exc_info=exception
         )
-        self.failed += 1
-        if self.failed <= self._KEPT_FAILURES:
-            self._failures.append(exception)
-        if isinstance(exception, FAIL_WITHOUT_RETRY):
-            # The first one is handed to the runner, which fails the task on it without asking the
-            # retry policy: nothing outweighs it. Kept unless one is kept already.
-            if self._failure_for_runner is None or self._decision is not None:
-                self._failure_for_runner, self._decision = exception, None
-        elif self._retry_policy is not None:
-            self._unweighed.append(exception)
-            if len(self._unweighed) == self._WEIGHED_TOGETHER:
-                self._weigh()
-
-    def _weigh(self) -> None:
-        """
-        Ask the retry policy about the failures recorded since it was last asked, and keep the heaviest.
-
-        The first failure of the heaviest decision is kept (see :attr:`_DECISION_WEIGHT`), until a
-        fail-fast exception or a failure the policy fails the task on is kept: nothing outweighs
-        either, so the failures after it are not evaluated. Picking it as the failures come in, not
-        from a list of every failure once the run ends, is what lets the failures past the first
-        :attr:`_KEPT_FAILURES` go.
-        """
-        unweighed, self._unweighed = self._unweighed, []
-        if self._failure_for_runner is None:
-            weight = -1
-        elif (
-            self._decision is None
-            or (weight := self._DECISION_WEIGHT[self._decision.action]) == self._MAX_DECISION_WEIGHT
-        ):
-            # A fail-fast exception, or a failure the policy fails the task on, is kept: nothing
-            # outweighs it.
-            return
-        policy, ti = self._retry_policy, self._ti
-        if TYPE_CHECKING:
-            assert policy is not None  # Failures are only held for a policy.
-        for exception in unweighed:
-            try:
-                decision = policy.evaluate(
-                    exception=exception,
-                    try_number=ti.try_number,
-                    max_tries=ti.max_tries,
-                    context=self._context,
-                )
-            except Exception:
-                # As the runner does: a policy that fails to evaluate leaves the default.
-                self.log.exception("Retry policy evaluation failed for an indexed task failure")
-                decision = RetryDecision.default()
-            # The heaviest decision speaks for the task, the default included: with a policy, the
-            # runner is always handed an exception an indexed task raised. It evaluates the policy on
-            # what it gets, and a rule written for the indexed tasks' exceptions would judge a group as
-            # "anything else" (a catch-all FAIL rule fails for good what each failure alone would retry).
-            if (heavier := self._DECISION_WEIGHT[decision.action]) > weight:
-                self._failure_for_runner, self._decision, weight = exception, decision, heavier
-                if weight == self._MAX_DECISION_WEIGHT:
-                    return
+        self._failures.add(exception)
 
     def conclude(self, length: int | None) -> list[int]:
         """
@@ -1290,23 +1391,15 @@ class IndexedTaskOutcomes:
         """
         if self._state.stop_requested():
             raise IteratedTaskKilled(self._killed_message(length)) from (
-                self._kept_failures("Indexed task failures") if self.failed else None
+                self._failures.group("Indexed task failures") if self.failed else None
             )
         if self.failed:
-            self._weigh()
-            raise self._pick_failure_for_runner()
+            raise self._failures.pick_for_runner()
         if self.total == 0:
             raise AirflowSkipException("The input to iterate over is empty.")
         if self._first_skip is not None and len(self.skipped) == self.total:
             raise self._first_skip
         return sorted(self.skipped)
-
-    def _kept_failures(self, message: str) -> BaseExceptionGroup:
-        """Group the failures kept with their tracebacks, with a note counting those that were not."""
-        group = BaseExceptionGroup(message, self._failures)
-        if (not_kept := self.failed - len(self._failures)) > 0:
-            group.add_note(f"{not_kept} more indexed task(s) failed, each logged when it failed.")
-        return group
 
     def _killed_message(self, length: int | None) -> str:
         """
@@ -1337,7 +1430,7 @@ class IndexedTaskOutcomes:
         run one after another, on the thread that ran the iteration. A task the retry policy
         reschedules fires none, as the runner fires none for it.
         """
-        decision = self._get_decision(exception)
+        decision = self._failures.decision_for(exception)
         if self._task_will_reschedule(decision):
             for runner in self._failed_runners:
                 runner.report_reschedule()
@@ -1345,29 +1438,6 @@ class IndexedTaskOutcomes:
         task_will_retry = self._task_will_retry(exception, decision)
         for runner in self._failed_runners:
             runner.report_failure(task_will_retry=task_will_retry)
-
-    def _get_decision(self, exception: BaseException) -> RetryDecision | None:
-        """
-        Return the retry policy's decision for ``exception``, None when no policy decides on it.
-
-        No policy decides on a failure the runner never retries, nor when it fails to evaluate. The
-        decision is the one :meth:`_weigh` kept for ``exception`` when it picked it for the runner,
-        so inside the operator the policy is evaluated once per failure. The
-        runner evaluates it once more on the exception handed over: with a policy that may answer
-        differently each time (one that calls a model), the task can end otherwise than the
-        callbacks announced.
-        """
-        if not _retryable(exception) or (policy := self._operator.retry_policy) is None:
-            return None
-        if self._decision is not None and self._failure_for_runner is exception:
-            return self._decision
-        ti = self._context["ti"]
-        try:
-            return policy.evaluate(
-                exception=exception, try_number=ti.try_number, max_tries=ti.max_tries, context=self._context
-            )
-        except Exception:
-            return None
 
     def _task_will_reschedule(self, decision: RetryDecision | None) -> bool:
         """
@@ -1399,43 +1469,6 @@ class IndexedTaskOutcomes:
         if not self._failed_runners[0].task_instance.is_eligible_to_retry:
             return False
         return decision is None or decision.action != RetryAction.FAIL
-
-    def _pick_failure_for_runner(self) -> BaseException:
-        """
-        Pick the exception the runner decides the task's outcome on.
-
-        The runner classifies by exception type: a fail-fast exception fails without a retry, and a
-        ``retry_policy`` matches rules against the type. A ``BaseExceptionGroup`` defeats both, so
-        an indexed task's own exception is handed over whenever one decides: the first fail-fast
-        one, the only one, or the one whose policy decision weighs most (see
-        :attr:`_DECISION_WEIGHT`; a rescheduled one only when every failure is rescheduled). With
-        several failures the others stay attached as its cause: the first :attr:`_KEPT_FAILURES`
-        with their tracebacks, the rest counted, each logged with its traceback when it was
-        recorded. Without a retry policy, several failures are raised as a group, which the task's
-        own retries then apply to; with one, the first failure of the heaviest decision is handed
-        over even when that decision is the default, as the runner evaluates the policy on what
-        it is handed. The failure is picked as they are recorded (see :meth:`_weigh`), and the
-        decision for it is kept for the callbacks (see :meth:`_get_decision`, also for the
-        runner's own evaluation).
-        """
-        chosen = self._failure_for_runner
-        if chosen is None:
-            if self.failed == 1:
-                return self._failures[0]
-            return self._kept_failures("Multiple indexed task failures")
-        if self.failed > 1:
-            if chosen.__cause__ is None and chosen.__context__ is None:
-                chosen.__cause__ = self._kept_failures("Multiple indexed task failures")
-            else:
-                # Raised from another exception, or while one was handled: that chain stays (setting
-                # a cause would hide an implicit one), and the other failures kept are named.
-                named = [repr(exc) for exc in self._failures if exc is not chosen]
-                if not_named := self.failed - 1 - len(named):
-                    named.append(f"{not_named} more, each logged when it failed")
-                chosen.add_note(
-                    f"{self.failed - 1} other indexed task(s) failed as well: " + "; ".join(named)
-                )
-        return chosen
 
 
 def _resolve_alike(params: ParamsDict | dict, other: ParamsDict | dict) -> bool:

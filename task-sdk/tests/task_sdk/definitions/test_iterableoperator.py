@@ -76,6 +76,7 @@ from airflow.sdk.definitions.iterableoperator import (
     CheckpointBatches,
     Checkpoints,
     EarlierCheckpoints,
+    IndexedTaskFailures,
     IndexedTaskInstanceNotStarted,
     IndexedTaskLifecycle,
     IndexedTaskOutcome,
@@ -4526,7 +4527,7 @@ class TestIndexedTaskOutcomes:
         assert outcomes.failed == 25
         with pytest.raises(ExceptionGroup) as info:
             outcomes.conclude(25)
-        assert info.value.exceptions == tuple(raised[: IndexedTaskOutcomes._KEPT_FAILURES])
+        assert info.value.exceptions == tuple(raised[: IndexedTaskFailures._KEPT_FAILURES])
         assert info.value.__notes__ == ["15 more indexed task(s) failed, each logged when it failed."]
 
     def test_a_fail_fast_failure_past_the_kept_ones_still_fails_without_a_retry(self):
@@ -4539,7 +4540,7 @@ class TestIndexedTaskOutcomes:
         with pytest.raises(AirflowFailException) as info:
             outcomes.conclude(22)
         assert info.value is fail
-        assert len(info.value.__cause__.exceptions) == IndexedTaskOutcomes._KEPT_FAILURES
+        assert len(info.value.__cause__.exceptions) == IndexedTaskFailures._KEPT_FAILURES
         assert info.value.__cause__.__notes__ == [
             "12 more indexed task(s) failed, each logged when it failed."
         ]
@@ -5056,7 +5057,7 @@ class TestFailureHandedToTheRunner:
 
     def test_every_retry_action_has_a_weight(self):
         """An action main adds later must get its place among several failures, not weigh as another."""
-        assert set(IndexedTaskOutcomes._DECISION_WEIGHT) == set(RetryAction)
+        assert set(IndexedTaskFailures._DECISION_WEIGHT) == set(RetryAction)
 
     def test_failures_the_policy_all_reschedules_hand_over_one_of_them(self):
         """The runner reschedules on an indexed task's own exception; a group would match no rule."""
