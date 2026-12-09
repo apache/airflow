@@ -32,15 +32,26 @@ from pydantic import BaseModel, JsonValue
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 
+class SidecarCallError(RuntimeError):
+    """
+    A Python sidecar call failed, or was never answered.
+
+    For an exception raised in the sidecar, the message holds its type and message, since the exception
+    itself does not cross the process boundary.
+    """
+
+
 class SidecarCall(BaseModel, Generic[ReplyT]):
     """
     A call that the supervisor sends the Python sidecar, which answers it with a ``ReplyT``.
 
     A call class names its reply as ``class LoadXCom(SidecarCall[XComValue])``, which also sets
-    ``reply_type``.
+    ``reply_type``. The supervisor raises ``error_type`` when the call fails. Payload fields set
+    ``Field(repr=False)``, so that logging the call leaves them out.
     """
 
     reply_type: ClassVar[type[BaseModel]]
+    error_type: ClassVar[type[SidecarCallError]] = SidecarCallError
 
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:

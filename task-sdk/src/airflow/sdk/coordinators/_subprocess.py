@@ -60,7 +60,7 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._sidecar import PythonSidecar, SidecarCallError, send_unless_exited
+from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
 from airflow.sdk.coordinators._sidecar_comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._xcom_backend import (
     LoadManyXCom,
@@ -751,7 +751,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         def finish(outcome: ReplyT | SidecarCallFailed) -> None:
             try:
                 if isinstance(outcome, SidecarCallFailed):
-                    raise SidecarCallError(outcome.error)
+                    raise call.error_type(outcome.error)
                 resp, dump_opts = then(outcome)
             except Exception as e:
                 self.process_log.exception(
@@ -771,7 +771,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
         :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
-        :raises SidecarCallError: when the call fails or is not answered in time.
+        :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
         answer: list[ReplyT | SidecarCallFailed] = []
         self._start_sidecar_call(call, answer.append)
@@ -790,7 +790,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
         if isinstance(outcome, SidecarCallFailed):
-            raise SidecarCallError(outcome.error)
+            raise call.error_type(outcome.error)
         return outcome
 
     def _is_stopped(self) -> bool:

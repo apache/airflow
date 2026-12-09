@@ -86,15 +86,6 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name="python_sidecar")
 _EXIT_TIMEOUT = 10.0
 
 
-class SidecarCallError(RuntimeError):
-    """
-    A Python sidecar call failed, or was never answered.
-
-    For an exception raised in the sidecar, the message holds its type and message, since the exception
-    itself does not cross the process boundary.
-    """
-
-
 SIDECAR_CALL_TYPES: tuple[type[SidecarCall[Any]], ...] = get_args(XComBackendCall)
 """The calls that the sidecar takes."""
 
@@ -330,7 +321,7 @@ def answer_call(handle: SidecarCallHandler, call: BaseModel) -> SidecarCallDone 
     try:
         return SidecarCallDone(reply=handle(call).model_dump(mode="json"))
     except Exception as e:
-        log.exception("Python sidecar call failed", call=call)
+        log.exception("Python sidecar call failed", call=repr(call))
         return SidecarCallFailed(error=f"{type(e).__name__}: {e}")
 
 
@@ -340,7 +331,7 @@ def _serve_calls(
     call = comms.send(AwaitSidecarCall())
     while call is not None and not isinstance(call, SidecarExit):
         if (handle := handlers.get(type(call))) is None:
-            log.error("No Python sidecar handler takes this call", call=call)
+            log.error("No Python sidecar handler takes this call", call=repr(call))
             answer: SidecarCallDone | SidecarCallFailed = SidecarCallFailed(
                 error=f"The Python sidecar takes no {type(call).__name__}"
             )

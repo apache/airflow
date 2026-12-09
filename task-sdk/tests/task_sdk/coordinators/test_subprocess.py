@@ -49,7 +49,6 @@ from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
 from airflow.sdk.coordinators._sidecar import (
     PythonSidecar,
-    SidecarCallError,
     _build_call_handlers,
     answer_call,
     read_reply,
@@ -67,7 +66,7 @@ from airflow.sdk.coordinators._subprocess import (
     _start_server,
     log,
 )
-from airflow.sdk.coordinators._xcom_backend import LoadXCom, PurgeXCom, XComBackendCall
+from airflow.sdk.coordinators._xcom_backend import LoadXCom, PurgeXCom, XComBackendCall, XComBackendError
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
@@ -1665,6 +1664,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert _RefXCom.stored == {}
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "not.importable.Thing" in error["detail"]["message"]
 
     def test_set_xcom_reports_an_api_rejection_as_an_api_server_error(self, make_proc):
@@ -2037,6 +2037,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert ("DELETE", _XCOM_PATH, None) in api.requests
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "purge refused" in error["detail"]["message"]
 
     @pytest.mark.parametrize(
@@ -2122,7 +2123,7 @@ class TestPopenActivitySubprocessXComBackend:
         backend = proc._sidecar = MagicMock(spec=PythonSidecar)
         backend.can_run_a_call = True
 
-        with pytest.raises(SidecarCallError, match="did not answer in time"):
+        with pytest.raises(XComBackendError, match="did not answer in time"):
             proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         backend.stop.assert_called_once_with()

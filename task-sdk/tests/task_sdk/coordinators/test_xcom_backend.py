@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+from typing import get_args
 from unittest import mock
 
 import pytest
@@ -31,6 +32,8 @@ from airflow.sdk.coordinators._xcom_backend import (
     PurgeXCom,
     StoreXCom,
     XComBackend,
+    XComBackendCall,
+    XComBackendError,
     XComValue,
     runs_in_sidecar,
 )
@@ -131,6 +134,27 @@ def test_load_call_fails_when_the_value_cannot_be_sent(xcom, loaded, row, expect
 
     assert isinstance(outcome, SidecarCallFailed)
     assert outcome.error.startswith(expected)
+
+
+@pytest.mark.parametrize("call_type", get_args(XComBackendCall))
+def test_an_xcom_call_fails_with_an_xcom_backend_error(call_type):
+    assert call_type.error_type is XComBackendError
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        StoreXCom.build(XComCoordinate("dag", "run", "task", uuid7()), -1, "summary", "secret"),
+        LoadXCom(key="summary", row="secret"),
+        LoadManyXCom(key="summary", rows=["secret"]),
+        PurgeXCom(key="summary", row="secret"),
+    ],
+    ids=lambda call: type(call).__name__,
+)
+def test_an_xcom_call_leaves_its_payload_out_of_its_repr(call):
+    """The sidecar logs a failed call by its repr, which must not hold XCom values."""
+    assert "secret" not in repr(call)
+    assert "summary" in repr(call)
 
 
 def test_store_call_fails_when_the_value_cannot_be_decoded():

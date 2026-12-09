@@ -24,14 +24,14 @@ so the long-lived supervisor process keeps none of the backend's state.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID
 
 import attrs
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, Field, JsonValue
 
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
-from airflow.sdk.coordinators._sidecar_comms import SidecarCall
+from airflow.sdk.coordinators._sidecar_comms import SidecarCall, SidecarCallError
 from airflow.sdk.execution_time.comms import XComResult
 
 if TYPE_CHECKING:
@@ -53,13 +53,21 @@ class XComValue(BaseModel):
     value: JsonValue = None
 
 
-class StoreXCom(SidecarCall[XComValue]):
+class XComBackendError(SidecarCallError):
+    """An XCom backend call failed in the Python sidecar, or was never answered."""
+
+
+class _XComCall(SidecarCall[XComValue]):
+    error_type: ClassVar[type[SidecarCallError]] = XComBackendError
+
+
+class StoreXCom(_XComCall):
     """Store ``value`` with the XCom backend, and reply with what to keep in the XCom row."""
 
     coordinate: _Coordinate
     map_index: int
     key: str
-    value: JsonValue
+    value: JsonValue = Field(repr=False)
     type: Literal["StoreXCom"] = "StoreXCom"
 
     @classmethod
@@ -72,27 +80,27 @@ class StoreXCom(SidecarCall[XComValue]):
         )
 
 
-class LoadXCom(SidecarCall[XComValue]):
+class LoadXCom(_XComCall):
     """Load the value that the XCom backend keeps for the XCom ``row``."""
 
     key: str
-    row: JsonValue
+    row: JsonValue = Field(repr=False)
     type: Literal["LoadXCom"] = "LoadXCom"
 
 
-class LoadManyXCom(SidecarCall[XComValue]):
+class LoadManyXCom(_XComCall):
     """Load the values that the XCom backend keeps for the XCom ``rows``, and reply with them as a list."""
 
     key: str
-    rows: list[JsonValue]
+    rows: list[JsonValue] = Field(repr=False)
     type: Literal["LoadManyXCom"] = "LoadManyXCom"
 
 
-class PurgeXCom(SidecarCall[XComValue]):
+class PurgeXCom(_XComCall):
     """Purge what the XCom backend keeps for the deleted XCom ``row``."""
 
     key: str
-    row: JsonValue
+    row: JsonValue = Field(repr=False)
     type: Literal["PurgeXCom"] = "PurgeXCom"
 
 
