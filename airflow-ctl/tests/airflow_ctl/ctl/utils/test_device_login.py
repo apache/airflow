@@ -276,22 +276,27 @@ def test_wait_for_device_token_raises_other_errors(clock, error):
 
 
 @pytest.mark.parametrize(
-    ("timeout", "expires_in", "expected_request_timeouts"),
+    ("timeout", "expires_in", "expected_request_timeouts", "message"),
     [
-        pytest.param(20, 600, [15, 10, 5], id="timeout"),
-        pytest.param(300, 20, [15, 10, 5], id="code-lifetime"),
-        pytest.param(12, 600, [7], id="no-poll-without-time-to-complete"),
+        pytest.param(20, 600, [15, 10, 5], "No login completed within 20 seconds", id="timeout"),
+        pytest.param(
+            300,
+            20,
+            [15, 10, 5],
+            "The device code expired after 20 seconds before a login completed",
+            id="code-lifetime",
+        ),
+        pytest.param(
+            12, 600, [7], "No login completed within 12 seconds", id="no-poll-without-time-to-complete"
+        ),
     ],
 )
-def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_request_timeouts):
+def test_wait_for_device_token_times_out(clock, timeout, expires_in, expected_request_timeouts, message):
     request_token = mock.create_autospec(
         _request_token, side_effect=_status_error(400, json={"detail": "authorization_pending"})
     )
 
-    with pytest.raises(
-        AirflowCtlDeviceCodeLoginException,
-        match=f"No login completed within {min(timeout, expires_in)} seconds",
-    ):
+    with pytest.raises(AirflowCtlDeviceCodeLoginException, match=message):
         wait_for_device_token(
             authorization=AUTHORIZATION.model_copy(update={"expires_in": expires_in}),
             request_token=request_token,
@@ -376,6 +381,12 @@ def test_wait_for_device_token_reports_failed_polls(clock, capsys):
     [
         pytest.param(
             3, 5, "poll every 5 seconds, which leaves no time to poll within the 3 second", id="short-timeout"
+        ),
+        pytest.param(
+            900,
+            900,
+            "poll every 900 seconds, which leaves no time to poll before the device code expires in 600 seconds",
+            id="code-lifetime",
         ),
         pytest.param(
             9,

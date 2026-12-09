@@ -68,8 +68,11 @@ def _describe_failure(error: httpx.HTTPError) -> str:
     return str(error) or type(error).__name__
 
 
-def _build_timeout_message(wait: float, last_failure: str | None) -> str:
-    message = f"No login completed within {wait:g} seconds."
+def _build_timeout_message(timeout: float, expires_in: int, last_failure: str | None) -> str:
+    if expires_in < timeout:
+        message = f"The device code expired after {expires_in} seconds before a login completed."
+    else:
+        message = f"No login completed within {timeout:g} seconds."
     if last_failure:
         message += f" The last poll failed: {last_failure}."
     return message
@@ -114,9 +117,12 @@ def wait_for_device_token(
     # until a poll reaches the token endpoint again.
     base_interval = interval = authorization.interval
     if interval + _MIN_POLL_TIME > wait:
+        if authorization.expires_in < timeout:
+            limit = f"before the device code expires in {authorization.expires_in} seconds"
+        else:
+            limit = f"within the {timeout:g} second timeout"
         raise AirflowCtlDeviceCodeLoginException(
-            f"The server asks to poll every {interval} seconds, "
-            f"which leaves no time to poll within the {wait:g} second timeout."
+            f"The server asks to poll every {interval} seconds, which leaves no time to poll {limit}."
         )
     _show_device_code(authorization)
     poll_failed = False
@@ -129,11 +135,15 @@ def wait_for_device_token(
             # A backed-off interval is shortened for a last poll, but never below the server's interval.
             next_poll = last_poll_start
             if next_poll < now + base_interval:
-                raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
+                raise AirflowCtlDeviceCodeLoginException(
+                    _build_timeout_message(timeout, authorization.expires_in, last_failure)
+                )
         time.sleep(next_poll - now)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise AirflowCtlDeviceCodeLoginException(_build_timeout_message(wait, last_failure))
+            raise AirflowCtlDeviceCodeLoginException(
+                _build_timeout_message(timeout, authorization.expires_in, last_failure)
+            )
         failure: httpx.HTTPError
         try:
             return request_token(remaining)
