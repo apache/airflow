@@ -76,7 +76,7 @@ jobs:
       && github.event.workflow_run.head_repository.full_name != github.repository
     permissions:
       # Reading the creation time of the `Tests (AMD)` run, which decides for a pilot's older pull
-      # request, listing the monitor's scheduled runs, and starting a run of this workflow.
+      # request, listing the monitor's runs that have not started, and starting a run of this workflow.
       actions: write
       # Reading the gate configuration of each base branch.
       contents: read
@@ -167,21 +167,32 @@ jobs:
             fi
           done <<< "${pulls}"
           (( ${#gated[@]} )) || exit 0
-          # A scheduled run that has not started reconciles them anyway, and a dispatched run would
-          # cancel it in the concurrency group.
-          if ! waiting="$(gh api -X GET "repos/${REPO}/actions/workflows/fork-ci-monitor.yml/runs" \
-            -f event=schedule -f per_page=10 --jq '[.workflow_runs[] | select(.status == "requested"
-              or .status == "queued" or .status == "waiting" or .status == "pending")] | length')"; then
-            echo "::warning::Could not list the monitor's scheduled runs; ${gated[*]} left to them"
+          # The names of the monitor's runs that have not started. Of those started by workflow_dispatch,
+          # a targeted run's name ends with its pull requests (run-name); the others are full runs.
+          runs="repos/${REPO}/actions/workflows/fork-ci-monitor.yml/runs"
+          not_started='[.workflow_runs[] | select(.status == "requested" or .status == "queued"
+            or .status == "waiting" or .status == "pending") | .display_title]'
+          targeted='map(if test("^Targeted run for pull requests [0-9 ]+$")
+            then ltrimstr("Targeted run for pull requests ") else "full" end) | join(" ")'
+          if ! scheduled="$(gh api -X GET "${runs}" -f event=schedule -f per_page=10 \
+              --jq "${not_started} | length")" \
+            || ! pending="$(gh api -X GET "${runs}" -f event=workflow_dispatch -f per_page=10 \
+              --jq "${not_started} | ${targeted}")"; then
+            echo "::warning::Could not list the monitor's runs; ${gated[*]} left to the scheduled runs"
             exit 0
           fi
-          if (( waiting )); then
-            echo "A scheduled run that has not started reconciles ${gated[*]}" >> "${GITHUB_STEP_SUMMARY}"
+          # A full run that has not started reconciles them anyway, and a dispatched run would cancel
+          # it in the concurrency group.
+          if (( scheduled )) || [[ " ${pending} " == *" full "* ]]; then
+            echo "A full run that has not started reconciles ${gated[*]}" >> "${GITHUB_STEP_SUMMARY}"
             exit 0
           fi
+          # A targeted run that has not started is cancelled by the dispatched one, which therefore
+          # takes over its pull requests.
+          numbers="$(tr ' ' '\n' <<< "${gated[*]} ${pending}" | sed '/^$/d' | sort -nu | paste -sd ' ' -)"
           gh api -X POST "repos/${REPO}/actions/workflows/fork-ci-monitor.yml/dispatches" \
-            -f ref=main -f "inputs[pull-requests]=${gated[*]}"
-          echo "Started a targeted run for ${gated[*]}" >> "${GITHUB_STEP_SUMMARY}"
+            -f ref=main -f "inputs[pull-requests]=${numbers}"
+          echo "Started a targeted run for ${numbers}" >> "${GITHUB_STEP_SUMMARY}"
 
   reconcile:
     name: "Reconcile pull requests gated to fork CI"

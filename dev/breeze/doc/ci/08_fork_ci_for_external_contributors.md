@@ -1497,7 +1497,8 @@ record the answer.
 A pull request push from a fork adds, in the dispatch job, one REST call listing the pull requests
 of the head branch, and for each a GraphQL call reading its base branch's gate files and a REST
 call reading its labels, plus one reading the `Tests (AMD)` run for a pilot's older pull request;
-when one is gated, one REST call listing the monitor's scheduled runs and a dispatch. The targeted
+when one is gated, two REST calls listing the monitor's scheduled runs and its runs started by
+`workflow_dispatch`, and a dispatch. The targeted
 run then reads its pull requests by number (one GraphQL call), searches for the other open pull
 requests with each of their head commits (one GraphQL call, and one more to read any it lists),
 reads their fork state (one, plus one per re-read while it waits for the fork run), the workflow
@@ -1516,8 +1517,8 @@ shared by gate protection and the CI-defining files check, and writes only what 
   grants nothing by default.
 - The `dispatch-for-gated-push` job runs only for the `workflow_run` event of a `pull_request` run
   whose head repository is a fork that still exists. See "Targeted runs" below. It gets `actions:
-  write` (reading the `Tests (AMD)` run's creation time, listing the monitor's scheduled runs, and
-  dispatching this workflow), `contents: read` (the gate files of each base branch) and
+  write` (reading the `Tests (AMD)` run's creation time, listing the monitor's runs that have not
+  started, and dispatching this workflow), `contents: read` (the gate files of each base branch) and
   `pull-requests: read`, and runs on `ubuntu-latest`: on 2026-12-02 jobs on
   `ubuntu-slim` waited 7 to 15 minutes (p50 by hour) for a runner, `ubuntu-latest` ones 9 to
   249 seconds.
@@ -1596,8 +1597,8 @@ job then:
    one gate file, or reading the gate files or running the script failed, gets a warning and is
    left to the scheduled runs; the job goes on with the next one.
 3. Dispatches this workflow with the pull requests whose gate leaves them to fork CI
-   (`project-ci=false`: `external`, `pilot`, `label_fork_ci`) as the `pull-requests` input, unless a
-   scheduled run has not started yet (see below).
+   (`project-ci=false`: `external`, `pilot`, `label_fork_ci`), and those of a targeted run that has
+   not started, as the `pull-requests` input, unless a full run has not started yet (see below).
 
 When listing the pull requests of the push or the monitor's runs fails, the job warns and leaves the
 push to the scheduled runs, as it does for a pull request it cannot decide. A failed dispatch fails
@@ -1662,14 +1663,20 @@ instead would have let the next run reconcile while the previous run's draft-sta
 for a runner, which on 2026-12-02 ended 47 seconds (p50, up to 237, n=25) after its reconcile job.
 GitHub keeps one running and one pending run in a group, and a new pending run cancels the older
 one. A targeted run would therefore cancel a scheduled run that waits, so the dispatch job does not
-dispatch while a scheduled run has not started: that run starts after the push and reconciles every
-gated pull request. Two races remain:
+dispatch while a scheduled run, or a full run started by hand, has not started: that run starts
+after the push and reconciles every gated pull request. A targeted run that waits would be cancelled
+by the next dispatch, as in a burst of pushes, so the dispatch job reads the pull requests of a
+targeted run that has not started from its name (`Targeted run for pull requests <numbers>`) and
+dispatches them together with its own. The run it starts replaces the cancelled one and reconciles
+both pushes. A scheduled run created after a targeted run that waits cancels it too, and reconciles
+its pull requests when it starts. Two races remain:
 
-- The dispatch job lists the scheduled runs and then dispatches. A scheduled run created between the
+- The dispatch job lists the monitor's runs and then dispatches. A scheduled run created between the
   two waits in the group and is cancelled by the targeted run. The pushed pull requests are
   reconciled by the targeted run; the others wait for the next scheduled run, one cadence later.
-- A targeted run that waits is cancelled by the next one, or by a scheduled run, as in a burst of
-  pushes. Its pull requests wait for the next scheduled run that starts.
+- Two dispatch jobs that both list the monitor's runs before either dispatches each take over the
+  same waiting targeted run, and the second dispatch cancels the run of the first. The pull requests
+  of the first push wait for the next scheduled run that starts.
 
 In the first race the other pull requests wait one cadence longer than they would without targeted
 runs; in the second the pull requests wait for the next scheduled run that starts, as they would
@@ -1893,11 +1900,15 @@ as a failed check rather than a crash.
   wait or is green, reports a fork that
   becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status, and
   adds the items it posts to the record of reported items and keeps the rest of it. GraphQL and
-  REST are mocked with `autospec`; no network. The monitor workflow's own steps run with bash against a fake `gh`: the dispatch job
-  decides with the base branch's gate files and the outputs the gate script writes, and does not
-  dispatch while a scheduled run has not started; the draft-state job of a targeted run posts only
-  the failures the record does not hold; and a targeted run leaves the record of failed draft
-  changes to the scheduled runs.
+  REST are mocked with `autospec`; no network. The monitor workflow's own steps run with bash
+  against a fake `gh` that answers a GET by its query fields: the dispatch job decides with the base
+  branch's gate files and the outputs the gate script writes, does nothing for a push without an
+  open pull request at its commit, does not dispatch while a full run has not started, whatever
+  status in `NOT_STARTED_RUN_STATUSES` it has, takes over the pull requests of a targeted run that
+  has not started, is not held by dispatch job runs, and warns on a failed listing but fails on a
+  failed dispatch; the draft-state job of a targeted run posts only the failures the record does not
+  hold; and a targeted run leaves the record of failed draft changes to the scheduled runs. A test
+  also ties the `workflow_run` trigger to the name of `ci-amd.yml`.
 - `dev/breeze/tests/test_selective_checks.py`: fork mode cases (changed files from compare,
   300-file fallback, committer build forced false, full-matrix not forced).
 - `dev/breeze/tests/test_ci_audit.py`: each check with mocked `gh` and `git remote -v`

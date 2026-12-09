@@ -7248,6 +7248,9 @@ def test_dispatch_job_leaves_the_push_to_a_scheduled_run_that_has_not_started(tm
     [
         pytest.param(PUSH_PULL_REQUESTS, 0, None, id="listing-the-pull-requests"),
         pytest.param(f"{MONITOR_RUNS}?event=schedule&per_page=10", 0, None, id="listing-the-scheduled-runs"),
+        pytest.param(
+            f"{MONITOR_RUNS}?event=workflow_dispatch&per_page=10", 0, None, id="listing-the-dispatched-runs"
+        ),
         pytest.param(f"POST {MONITOR_DISPATCHES}", 1, "1", id="dispatching"),
     ],
 )
@@ -7261,6 +7264,32 @@ def test_dispatch_job_leaves_a_push_it_cannot_read_to_the_scheduled_runs_but_fai
     assert process.returncode == returncode
     assert started == dispatched
     assert ("::warning::Could not list" in process.stdout) is (returncode == 0)
+
+
+@pytest.mark.parametrize(
+    ("event", "status", "number", "dispatched"),
+    [
+        pytest.param("targeted", "pending", 1, "1 12 34", id="targeted-run-waiting"),
+        pytest.param("targeted", "queued", 34, "12 34", id="targeted-run-for-the-same-pull-request"),
+        pytest.param("targeted", "in_progress", 1, "1", id="targeted-run-in-progress"),
+        pytest.param("started-by-hand", "pending", 1, None, id="full-run-waiting"),
+        pytest.param("started-by-hand", "in_progress", 1, "1", id="full-run-in-progress"),
+    ],
+)
+def test_dispatch_job_takes_over_the_pull_requests_of_a_targeted_run_that_has_not_started(
+    tmp_path, event, status, number, dispatched
+):
+    run_name = _render(yaml.safe_load(MONITOR_WORKFLOW.read_text())["run-name"], MONITOR_EVENTS[event])
+
+    process, started = _dispatch_for_push(
+        tmp_path,
+        [_push_pull_request(number)],
+        {"main": _gate_files(GATE_ON)},
+        monitor_runs=[{"id": 5, "status": status, "event": "workflow_dispatch", "display_title": run_name}],
+    )
+
+    assert process.returncode == 0, process.stderr
+    assert started == dispatched
 
 
 def test_dispatch_job_is_not_held_by_dispatch_job_runs_waiting_for_a_runner(tmp_path):
