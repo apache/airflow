@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from pydantic_ai.usage import RunUsage
 
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
 from airflow.providers.common.ai.observability import (
@@ -643,17 +647,11 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         return ti if callable(getattr(ti, "xcom_push", None)) else None
 
     def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
-        self.log.info("%s Skipping downstream tasks...", error)
-        # The record was finalized before the exception. On an unmapped task skip() hands the skip to
-        # the supervisor by raising; on a mapped one it records the skip in XCom and returns.
+        # The record was finalized before the exception.
         self._clear_usage_budget(context)
-        task = context["task"]
-        tasks = (
-            task.get_flat_relatives(upstream=False)
-            if self.ignore_downstream_trigger_rules
-            else task.get_direct_relatives(upstream=False)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
         )
-        self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
 
     def _push_xcom(self, context: Context, key: str, value: Any) -> None:
         """Push ``value`` under ``key`` on XCom, honoring ``do_xcom_push`` and a missing task instance."""
