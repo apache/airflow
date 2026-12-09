@@ -144,6 +144,7 @@ ENV/
 !.claude/skills/airflow-new-sdk
 !.claude/skills/airflow-performance-harness
 !.claude/skills/airflow-pr-draft-summary
+!.claude/skills/airflow-provider-tests
 !.claude/skills/airflow-publish-changes
 !.claude/skills/airflow-translations
 !.claude/skills/prepare-providers-documentation
