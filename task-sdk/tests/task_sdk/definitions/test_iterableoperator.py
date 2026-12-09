@@ -90,7 +90,13 @@ from airflow.sdk.definitions.iterableoperator import (
     keeps_failure_to_its_indexed_task,
 )
 from airflow.sdk.definitions.param import process_params
-from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryAction, RetryDecision, RetryRule
+from airflow.sdk.definitions.retry_policy import (
+    ExceptionRetryPolicy,
+    RetryAction,
+    RetryDecision,
+    RetryPolicy,
+    RetryRule,
+)
 from airflow.sdk.exceptions import (
     AirflowFailException,
     AirflowRescheduleException,
@@ -4295,11 +4301,16 @@ class TestIndexedTaskOutcomes:
     """What the indexed tasks ended with, turned into the task's own outcome and its callbacks."""
 
     @staticmethod
-    def _outcomes(retries: int = DEFAULT_RETRIES, state: IterationState | None = None) -> IndexedTaskOutcomes:
+    def _outcomes(
+        retries: int = DEFAULT_RETRIES,
+        state: IterationState | None = None,
+        retry_policy: RetryPolicy | None = None,
+    ) -> IndexedTaskOutcomes:
         with DAG("test_dag") as dag:
             op = create_iterable_operator(
                 dag, ListOfDictsExpandInput([{"arg1": "a"}]), task_id="it", retries=retries
             )
+        op.retry_policy = retry_policy
         context = {"ti": MagicMock(spec=model_spec(RuntimeTaskInstance), try_number=1, max_tries=3)}
         return IndexedTaskOutcomes(op, state or IterationState(Mock(spec=logging.Logger)), context)  # type: ignore[arg-type]
 
@@ -4311,21 +4322,21 @@ class TestIndexedTaskOutcomes:
         outcomes = self._outcomes()
         outcomes.record(IndexedTaskOutcome(self._task(0)))
         assert outcomes.total == 1
-        assert outcomes.exceptions == []
-        assert outcomes.skipped == {}
+        assert outcomes.failed == 0
+        assert outcomes.skipped == []
 
     def test_a_skip_is_noted_under_its_index(self):
         outcomes = self._outcomes()
         skip = AirflowSkipException("odd")
         outcomes.record(IndexedTaskOutcome(self._task(2), exception=skip))
-        assert outcomes.skipped == {2: skip}
-        assert outcomes.exceptions == []
+        assert outcomes.skipped == [2]
+        assert outcomes.failed == 0
 
     def test_a_failure_is_collected(self):
         outcomes = self._outcomes()
         raised = ValueError("boom")
         outcomes.record(IndexedTaskOutcome(self._task(1), exception=raised))
-        assert outcomes.exceptions == [raised]
+        assert outcomes.failed == 1
 
     @pytest.mark.parametrize(
         ("raised", "match"),
@@ -4343,18 +4354,19 @@ class TestIndexedTaskOutcomes:
         with pytest.raises(AirflowFailException, match=rf"Indexed task it\[3\] {match}") as info:
             outcomes.record(IndexedTaskOutcome(self._task(3), exception=raised))
         assert info.value.__cause__ is raised
-        assert outcomes.exceptions == []
+        assert outcomes.failed == 0
 
     def test_a_kill_concludes_as_terminated_whatever_else_happened(self):
         state = IterationState(Mock(spec=logging.Logger))
         outcomes = self._outcomes(state=state)
-        outcomes.record(IndexedTaskOutcome(self._task(0), exception=ValueError("a")))
+        raised = ValueError("a")
+        outcomes.record(IndexedTaskOutcome(self._task(0), exception=raised))
         outcomes.record(IndexedTaskOutcome(self._task(1)))
         state.request_stop()
         with pytest.raises(IteratedTaskKilled, match="2 of 5 indexed tasks ran") as info:
             outcomes.conclude(5)
         assert isinstance(info.value.__cause__, BaseExceptionGroup)
-        assert info.value.__cause__.exceptions == (outcomes.exceptions[0],)
+        assert info.value.__cause__.exceptions == (raised,)
 
     def test_an_indexed_task_not_started_after_the_kill_is_counted_apart(self):
         """It ran no code: not a failure to collect or log, not an indexed task that ran, named in the message."""
@@ -4368,7 +4380,7 @@ class TestIndexedTaskOutcomes:
         )
         assert outcomes.total == 1
         assert outcomes.not_started == 1
-        assert outcomes.exceptions == []
+        assert outcomes.failed == 0
         state.request_stop()
         with pytest.raises(
             IteratedTaskKilled,
@@ -4435,12 +4447,90 @@ class TestIndexedTaskOutcomes:
         outcomes.record(IndexedTaskOutcome(self._task(1)))
         assert outcomes.conclude(3) == [0, 2]
 
-    def test_failed_runners_are_kept_in_the_order_they_failed(self):
+    @staticmethod
+    def _runner(on_failure_callback=None, on_retry_callback=None) -> IndexedTaskRunner:
+        runner = Mock(spec=IndexedTaskRunner)
+        runner.operator = SimpleNamespace(
+            on_failure_callback=on_failure_callback, on_retry_callback=on_retry_callback
+        )
+        return runner
+
+    def test_failed_runners_with_a_callback_are_kept_in_the_order_they_failed(self):
         outcomes = self._outcomes()
-        first, second = object(), object()
-        outcomes.note_failed(first)  # type: ignore[arg-type]
-        outcomes.note_failed(second)  # type: ignore[arg-type]
+        first, second = self._runner(on_failure_callback=print), self._runner(on_retry_callback=print)
+        outcomes.note_failed(first)
+        outcomes.note_failed(second)
         assert outcomes.failed_runners == (first, second)
+
+    def test_a_failed_runner_without_a_callback_is_not_kept(self):
+        """Its report would only set the state of an indexed task instance nothing reads afterwards."""
+        outcomes = self._outcomes()
+        outcomes.note_failed(self._runner())
+        assert outcomes.failed_runners == ()
+
+    def test_only_the_first_failures_are_kept_and_the_others_are_counted(self):
+        outcomes = self._outcomes()
+        raised = [ValueError(index) for index in range(25)]
+        for index, exception in enumerate(raised):
+            outcomes.record(IndexedTaskOutcome(self._task(index), exception=exception))
+        assert outcomes.failed == 25
+        with pytest.raises(ExceptionGroup) as info:
+            outcomes.conclude(25)
+        assert info.value.exceptions == tuple(raised[: IndexedTaskOutcomes._KEPT_FAILURES])
+        assert info.value.__notes__ == ["15 more indexed task(s) failed, each logged when it failed."]
+
+    def test_a_fail_fast_failure_past_the_kept_ones_still_fails_without_a_retry(self):
+        outcomes = self._outcomes()
+        for index in range(20):
+            outcomes.record(IndexedTaskOutcome(self._task(index), exception=ValueError(index)))
+        fail = AirflowFailException("for good")
+        outcomes.record(IndexedTaskOutcome(self._task(20), exception=fail))
+        outcomes.record(IndexedTaskOutcome(self._task(21), exception=AirflowFailException("later")))
+        with pytest.raises(AirflowFailException) as info:
+            outcomes.conclude(22)
+        assert info.value is fail
+        assert len(info.value.__cause__.exceptions) == IndexedTaskOutcomes._KEPT_FAILURES
+        assert info.value.__cause__.__notes__ == [
+            "12 more indexed task(s) failed, each logged when it failed."
+        ]
+
+    @pytest.mark.parametrize("before", [20, 300], ids=["in-the-last-batch", "past-a-full-batch"])
+    def test_a_policy_decision_past_the_kept_failures_still_decides(self, before):
+        """The policy weighs every failure: a FAIL after ``before`` retried ones outweighs them all."""
+        decisive = KeyError("fail this one")
+        outcomes = self._outcomes(
+            retry_policy=ExceptionRetryPolicy(
+                rules=[
+                    RetryRule(exception=KeyError, action=RetryAction.FAIL),
+                    RetryRule(exception=Exception, action=RetryAction.RETRY),
+                ]
+            )
+        )
+        for index in range(before):
+            outcomes.record(IndexedTaskOutcome(self._task(index), exception=ValueError(index)))
+        outcomes.record(IndexedTaskOutcome(self._task(before), exception=decisive))
+        outcomes.record(IndexedTaskOutcome(self._task(before + 1), exception=KeyError("later")))
+        with pytest.raises(KeyError) as info:
+            outcomes.conclude(before + 2)
+        assert info.value is decisive
+
+    def test_the_note_names_the_kept_failures_and_counts_the_others(self):
+        """A failure chained to another keeps its chain: the others are named in a note instead."""
+        outcomes = self._outcomes()
+        for index in range(12):
+            outcomes.record(IndexedTaskOutcome(self._task(index), exception=ValueError(index)))
+        try:
+            raise AirflowFailException("for good") from OSError("disk")
+        except AirflowFailException as raised:
+            fail = raised
+        outcomes.record(IndexedTaskOutcome(self._task(12), exception=fail))
+        with pytest.raises(AirflowFailException) as info:
+            outcomes.conclude(13)
+        assert info.value.__notes__ == [
+            "12 other indexed task(s) failed as well: "
+            + "; ".join(repr(ValueError(index)) for index in range(10))
+            + "; 2 more, each logged when it failed"
+        ]
 
     def test_the_failed_runners_report_the_tasks_fate_when_an_exception_leaves_the_block(self):
         """A retry while attempts are left, a final failure for a fail-fast exception, in failure order."""
