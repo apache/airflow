@@ -1684,6 +1684,7 @@ class ActivitySubprocess(WatchedSubprocess):
     failed_heartbeats: int = attrs.field(default=0, init=False)
 
     _task_end_time_monotonic: float | None = attrs.field(default=None, init=False)
+    _overtime_killed: bool = attrs.field(default=False, init=False)
     _rendered_map_index: str | None = attrs.field(default=None, init=False)
 
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
@@ -1809,7 +1810,7 @@ class ActivitySubprocess(WatchedSubprocess):
         # self._monitor_subprocess() will set the exit code when the process has finished
         # If it hasn't, assume it's failed
         self._exit_code = self._exit_code if self._exit_code is not None else 1
-        if self._exit_code != 0 and self._terminal_state not in (None, SERVER_TERMINATED):
+        if self._exit_code != 0 and self._has_reported_state and not self._overtime_killed:
             self.process_log.warning(
                 "Task process exited with a non-zero code after reporting its state; "
                 "the exit code does not change the reported state",
@@ -2008,14 +2009,21 @@ class ActivitySubprocess(WatchedSubprocess):
         if self._task_end_time_monotonic is None:
             return
         if (time.monotonic() - self._task_end_time_monotonic) > TASK_OVERTIME_THRESHOLD:
+            reported = self._has_reported_state
             self.process_log.warning(
                 "Task success overtime reached; terminating process. "
-                "The exit code from this kill does not change a state the task already reported. "
-                "Modify `task_success_overtime` setting in [core] section of "
+                + ("The exit code from this kill does not change the reported state. " if reported else "")
+                + "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
-                reported_state=self._terminal_state,
+                ti_id=self.id,
+                reported_state=self._terminal_state if reported else None,
             )
+            self._overtime_killed = True
             self.kill(signal.SIGTERM, force=True)
+
+    @property
+    def _has_reported_state(self) -> bool:
+        return self._terminal_state not in (None, SERVER_TERMINATED)
 
     def _execution_timeout_due_in(self) -> float:
         """Seconds until the supervisor must stop an overrunning task, or infinity if there is nothing to enforce."""

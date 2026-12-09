@@ -194,6 +194,7 @@ from airflow.sdk.execution_time.task_runner import (
     _defer_task,
     _find_native_dag_importer,
     _make_task_span,
+    _prepare,
     _push_xcom_if_needed,
     _register_deserialization_allowed_classes,
     _run_execute_callable,
@@ -2288,6 +2289,35 @@ def test_startup_and_run_dag_with_rtif(
         ),
     ]
     mock_supervisor_comms.assert_has_calls(expected_calls)
+
+
+def test_startup_logs_an_on_starting_listener_error(mocked_parse, make_ti_context):
+    what = StartupDetails(
+        ti=TaskInstance(
+            id=uuid7(),
+            task_id="my_task",
+            dag_id="basic_dag",
+            run_id="c",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        ),
+        dag_rel_path="",
+        bundle_info=FAKE_BUNDLE,
+        ti_context=make_ti_context(),
+        start_date=timezone.utcnow(),
+        sentry_integration="",
+    )
+    mocked_parse(what, "basic_dag", CustomOperator(task_id="my_task"))
+
+    with (
+        mock.patch("airflow.sdk.execution_time.task_runner.get_listener_manager") as get_manager,
+        mock.patch("airflow.sdk.execution_time.task_runner.log") as log,
+    ):
+        get_manager.return_value.hook.on_starting.side_effect = RuntimeError("listener down")
+        startup(what)
+
+    log.exception.assert_called_once_with("error calling listener", hook="on_starting")
 
 
 @mock.patch("airflow.sdk.execution_time.task_runner.set_current_team_name", autospec=True)
@@ -6109,6 +6139,43 @@ class TestTaskRunnerCallsListeners:
         )
         # The rest of finalize() still ran: before_stopping is its next listener call.
         assert isinstance(listener.component, TaskRunnerMarker)
+
+    def test_prepare_logs_an_on_task_instance_running_listener_error(
+        self, create_runtime_ti, mock_supervisor_comms, mocker
+    ):
+        manager = mocker.patch("airflow.sdk.execution_time.task_runner.get_listener_manager").return_value
+        manager.hook.on_task_instance_running.side_effect = RuntimeError("listener down")
+        runtime_ti = create_runtime_ti(task=CustomOperator(task_id="t"))
+        log = mock.MagicMock()
+
+        _prepare(runtime_ti, log, runtime_ti.get_template_context())
+
+        log.exception.assert_called_once_with("error calling listener", hook="on_task_instance_running")
+
+    @pytest.mark.parametrize(
+        ("state", "hook"),
+        [
+            (TaskInstanceState.SUCCESS, "on_task_instance_success"),
+            (TaskInstanceState.SKIPPED, "on_task_instance_skipped"),
+            (TaskInstanceState.UP_FOR_RETRY, "on_task_instance_failed"),
+            (TaskInstanceState.FAILED, "on_task_instance_failed"),
+        ],
+    )
+    def test_finalize_logs_the_failing_listener_hook(
+        self, create_runtime_ti, mock_supervisor_comms, mocker, state, hook
+    ):
+        manager = mocker.patch("airflow.sdk.execution_time.task_runner.get_listener_manager").return_value
+        getattr(manager.hook, hook).side_effect = RuntimeError("listener down")
+        manager.hook.before_stopping.side_effect = RuntimeError("listener down")
+        runtime_ti = create_runtime_ti(task=CustomOperator(task_id="t"))
+        log = mock.MagicMock()
+
+        finalize(runtime_ti, state, runtime_ti.get_template_context(), log)
+
+        assert log.exception.call_args_list == [
+            mock.call("error calling listener", hook=hook, task_state=state),
+            mock.call("error calling listener", hook="before_stopping"),
+        ]
 
     def test_a_deferred_task_does_not_call_the_awaiting_input_listener(
         self, create_runtime_ti, mock_supervisor_comms, listener_manager
