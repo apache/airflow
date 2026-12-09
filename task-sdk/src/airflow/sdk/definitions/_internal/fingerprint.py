@@ -22,7 +22,7 @@ import hashlib
 import json
 import threading
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
@@ -39,8 +39,11 @@ if TYPE_CHECKING:
 # lazy: an iterated upstream's XComIterable or a mapped upstream's LazyXComSequence, read one XCom per
 # item, or the _MapResult, _ZipResult and _ConcatResult that .map(), .zip() and .concat() wrap around an
 # upstream. serde keeps only a handle of some, fetches the whole of others and cannot serialize a .map()
-# callable at all, so the fingerprint digests their items instead, once per run (see _LazyDigests).
+# callable at all, so the fingerprint digests them its own way, once per run (see _LazyDigests).
 EAGER_SEQUENCES = (str, bytes, list, tuple)
+
+# How many items of a mapped upstream one request reads for the fingerprint (see _LazyDigests).
+SLICE_SIZE = 1000
 
 # What an item of a lazy upstream value that cannot be read or serialized is digested as, with the name of
 # the exception's type, so that the other items still count (see _LazyDigests).
@@ -87,14 +90,14 @@ def _sort_set_members(serialized: Any) -> Any:
 
 class _LazyDigests:
     """
-    The digests of the lazy upstream values of one run, each read once by its items.
+    The digests of the lazy upstream values of one run, each taken once.
 
     A lazy upstream value (an ``XComIterable``, a ``LazyXComSequence`` or a ``.map()`` over them) is
-    read one XCom per item. It is the same for every index of a run, so the first indexed task to ask
-    reads it and the others wait for its digest under the lock, as indexed tasks are created in
-    worker threads.
+    read one XCom per item, so it is digested reading as few as tells it apart (see :meth:`_read`). It
+    is the same for every index of a run, so the first indexed task to ask digests it and the others
+    wait for its digest under the lock, as indexed tasks are created in worker threads.
 
-    :param stop_requested: whether the run was asked to stop; a kill ends a read at the next item.
+    :param stop_requested: whether the run was asked to stop; a kill ends a read before its next request.
     :param log: the iterated task's logger, for an item that cannot be read.
     """
 
@@ -115,53 +118,56 @@ class _LazyDigests:
 
     def _read(self, path: str, items: Sequence[Any]) -> str | None:
         """
-        Digest the items of the lazy upstream value at ``path``, read one at a time by position.
+        Digest the lazy upstream value at ``path``, reading as few of its items as tells it apart.
+
+        - An ``XComIterable`` that records the attempt that pushed it is digested by its handle,
+          without a read: a cleared upstream pushes other items under the same keys in another
+          attempt, which the handle names (see ``XComIterable.try_number``).
+        - ``.map()``, ``.zip()`` and ``.concat()`` are digested by the values they wrap, each in turn.
+          Their callables are code, which the fingerprint leaves out as it leaves out the operator's
+          own: they are not run.
+        - Any other lazy sequence, a mapped upstream's ``LazyXComSequence`` first, is digested by its
+          items: the worker cannot tell which attempts of the mapped task instances pushed them. A
+          ``LazyXComSequence`` is read :data:`SLICE_SIZE` items per request.
 
         Each item is serialized on its own and fed to the hash followed by a newline, which JSON never
-        leaves unescaped inside a value, so no item is held longer than it takes to digest it. Two
-        upstream runs of the same length but other items give other digests. Reading the items of a
-        ``.map()`` runs its callables on each of them, as the indexed task does when it reads them.
+        leaves unescaped inside a value, so no item is held longer than it takes to digest it. A value
+        wrapped by ``.map()``, ``.zip()`` or ``.concat()`` is preceded by a line naming the wrapper, which
+        JSON never starts with, so the same items split in other ways give other digests.
 
-        An item that cannot be read or serialized (a callable that raises for it) is digested as a
-        fixed marker naming the exception type, and the others still count: a cleared upstream that
-        produced other values changes the digest even when that item fails on both attempts. It must
-        not fail every indexed task either, which may never read that item. A warning names the path,
-        since the indexed tasks then run again, or not, for a reason found in the upstream.
+        An item that cannot be read or serialized is digested as a fixed marker naming the exception
+        type, and the others still count: a cleared upstream that produced other values changes the
+        digest even when that item fails on both attempts. It must not fail every indexed task either,
+        which may never read that item. A warning names the path, since the indexed tasks then run
+        again, or not, for a reason found in the upstream.
 
-        A value whose item count cannot be read must not fail every indexed task either, but nothing
-        of it is known: it is digested as :data:`UNREADABLE_COUNT` with a value of this run's own, so
-        no checkpoint of another attempt matches and the indexed tasks run again rather than replay a
-        result computed from another upstream value. The digest is kept like any other, so the count
-        is asked once per run, not once per indexed task, and a warning names the path.
+        A value whose item count, or anything else beyond its items, cannot be read must not fail every
+        indexed task either, but nothing of it is known: it is digested as :data:`UNREADABLE_COUNT`
+        with a value of this run's own, so no checkpoint of another attempt matches and the indexed
+        tasks run again rather than replay a result computed from another upstream value. The digest
+        is kept like any other, so it is asked once per run, not once per indexed task, and a warning
+        names the path.
 
         ``stop_requested`` is asked before every read, as the executor asks it before every pull: a
-        kill that lands while a large upstream is read ends the read at the next item, and the value
-        gets no digest. No indexed task runs after the kill to use it.
+        kill that lands while a large upstream is read ends the read before its next request, and the
+        value gets no digest. No indexed task runs after the kill to use it.
         """
         if self._stop_requested():
             return None
+        digest = hashlib.sha256()
+        failed: list[int] = []
         try:
-            length = len(items)
+            length = self._digest_value(digest, items, failed)
         except Exception as e:
             self._log.warning(
-                "Could not read the item count of %s for the input fingerprint (%s); nothing of that "
-                "upstream is known, so the indexed tasks run again instead of replaying their checkpoints",
+                "Could not read %s for the input fingerprint (%s); nothing of that upstream is known, "
+                "so the indexed tasks run again instead of replaying their checkpoints",
                 path,
                 type(e).__qualname__,
             )
             return f"{UNREADABLE_COUNT}:{type(e).__qualname__}:{uuid.uuid4().hex}"
-        digest = hashlib.sha256()
-        failed: list[int] = []
-        for position in range(length):
-            try:
-                text = to_canonical_json(items[position])
-            except Exception as e:
-                failed.append(position)
-                text = json.dumps({UNREADABLE_ITEM: type(e).__qualname__})
-            digest.update(text.encode())
-            digest.update(b"\n")
-            if self._stop_requested():
-                return None
+        if length is None:
+            return None
         if failed:
             self._log.warning(
                 "Could not read %d of the %d items of %s for the input fingerprint (first at position "
@@ -173,6 +179,83 @@ class _LazyDigests:
                 failed[0],
             )
         return digest.hexdigest()
+
+    def _digest_value(
+        self, digest: hashlib._Hash, value: Any, failed: list[int], offset: int = 0
+    ) -> int | None:
+        """
+        Feed ``value`` to ``digest``, returning how many items it holds, or None after a kill.
+
+        The position of an item that could not be read is added to ``failed``, counted from ``offset``,
+        where ``value`` starts in the upstream value a wrapper makes of several. A value that is not a
+        sequence counts as one item.
+        """
+        from airflow.sdk.bases.xcom import XComIterable
+        from airflow.sdk.definitions.xcom_arg import _ConcatResult, _MapResult, _ZipResult
+
+        if isinstance(value, XComIterable) and value.try_number is not None:
+            digest.update(to_canonical_json(value.serialize()).encode() + b"\n")
+            return len(value)
+        if isinstance(value, (_MapResult, _ZipResult, _ConcatResult)):
+            held = 0
+            for part in [value.value] if isinstance(value, _MapResult) else value.values:
+                digest.update(f"#{type(value).__name__}\n".encode())
+                if (part_held := self._digest_value(digest, part, failed, offset + held)) is None:
+                    return None
+                held += part_held
+            return held
+        if not isinstance(value, Sequence) or isinstance(value, EAGER_SEQUENCES):
+            digest.update(to_canonical_json(value).encode() + b"\n")
+            return len(value) if isinstance(value, (list, tuple, Mapping)) else 1
+        return self._digest_items(digest, value, failed, offset)
+
+    def _digest_items(
+        self, digest: hashlib._Hash, items: Sequence[Any], failed: list[int], offset: int
+    ) -> int | None:
+        """Feed every item of the lazy sequence ``items`` to ``digest``, in order; None after a kill."""
+        from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
+
+        length = len(items)
+        step = SLICE_SIZE if isinstance(items, LazyXComSequence) else 1
+        for start in range(0, length, step):
+            for position, read in enumerate(_item_texts(items, start, min(start + step, length)), start):
+                if isinstance(read, Exception):
+                    failed.append(offset + position)
+                    text = json.dumps({UNREADABLE_ITEM: type(read).__qualname__})
+                else:
+                    text = read
+                digest.update(text.encode())
+                digest.update(b"\n")
+            if self._stop_requested():
+                return None
+        return length
+
+
+def _item_texts(items: Sequence[Any], start: int, stop: int) -> Iterator[str | Exception]:
+    """
+    Yield the canonical JSON of each item of ``items`` from ``start`` to ``stop``, or what reading it raised.
+
+    More than one item is read in one slice; a slice that cannot be read is read again one item at a
+    time, so that the items that can be read still count.
+    """
+    chunk = None
+    if stop - start > 1:
+        try:
+            chunk = items[start:stop]
+        except Exception:
+            chunk = None
+    if chunk is not None and len(chunk) == stop - start:
+        for item in chunk:
+            try:
+                yield to_canonical_json(item)
+            except Exception as e:
+                yield e
+        return
+    for position in range(start, stop):
+        try:
+            yield to_canonical_json(items[position])
+        except Exception as e:
+            yield e
 
 
 class _UpstreamInputs:
@@ -273,7 +356,7 @@ class InputFingerprint:
 
     :param partial_kwargs: the iterated operator's ``.partial()`` kwargs, as written in the DAG.
     :param stop_requested: whether the run was asked to stop; a kill ends the read of a large lazy
-        upstream at the next item.
+        upstream before its next request.
     :param log: the iterated task's logger, for a lazy upstream item that cannot be read.
     """
 

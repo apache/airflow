@@ -2277,6 +2277,7 @@ class IterationRun:
             region_id=own.region_id,
             region_index=own.region_index,
             returned_none=returned_none,
+            try_number=ti.try_number,
         )
 
     async def _indices(self) -> AsyncIterator[int]:

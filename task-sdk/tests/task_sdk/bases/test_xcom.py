@@ -647,6 +647,13 @@ class TestXComIterable:
         with pytest.raises(XComNotFound, match=f"{BaseXCom.XCOM_RETURN_KEY}_0"):
             await iterable.aget(0)
 
+    def test_the_attempt_that_pushed_the_items_round_trips(self):
+        """Only an iterable that records it stores it, so one that does not keeps its stored form."""
+        iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=2, try_number=3)
+
+        assert XComIterable.deserialize(iterable.serialize(), version=1).try_number == 3
+        assert "try_number" not in self.make_iterable(length=2).serialize()
+
     def test_returned_none_indices_round_trip(self):
         iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=4, returned_none=[3, 0])
 

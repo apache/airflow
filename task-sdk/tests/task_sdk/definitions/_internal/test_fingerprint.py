@@ -206,7 +206,8 @@ class TestUpstreamInputs:
         items = [[1, 2]]
 
         def read_item(self, index):
-            if index == 0:
+            # A mapped upstream is read in slices, an iterated one item by item.
+            if index == 0 or (isinstance(index, slice) and index.start == 0):
                 reads.append(1)
             return items[0][index]
 
@@ -236,7 +237,8 @@ class TestUpstreamInputs:
     def test_an_upstream_behind_map_zip_or_concat_counts_by_its_items(self, compose):
         """
         ``.map()``, ``.zip()`` and ``.concat()`` render to a sequence around the iterated upstream's
-        ``XComIterable``: its items make the digest, not its handle, which stays the same after a clear.
+        ``XComIterable``. One that does not record the attempt that pushed it is digested by its items,
+        not its handle, which would stay the same after a clear.
         """
         first, cleared, unchanged = (
             XComIterable(task_id="upstream", dag_id="test_dag", run_id="run", length=2) for _ in range(3)
@@ -306,10 +308,10 @@ class TestUpstreamInputs:
         assert counts == [1, 1]
         assert retry != recorded[0]
 
-    def test_a_map_callable_raising_for_one_item_still_counts_the_other_items(self):
+    def test_a_map_callable_is_not_run_for_the_fingerprint(self):
         """
-        The indexed tasks may never read that item, so its failure is not theirs: it counts as unreadable,
-        and the other items still decide the digest, with a warning naming the upstream.
+        Callables are code, which the fingerprint leaves out as it leaves out the operator's own: the
+        value they wrap decides the digest, and a callable that raises for an item fails nothing here.
         """
 
         def refuse_two(item):
@@ -321,7 +323,111 @@ class TestUpstreamInputs:
         digest = self._recorded_for(_MapResult([1, 2], [refuse_two]), log=log)
 
         assert isinstance(digest, str)
-        assert self._recorded_for(_MapResult([1, 2], [refuse_two])) == digest
+        assert self._recorded_for(_MapResult([1, 2], [lambda item: item * 10])) == digest
         assert self._recorded_for(_MapResult([3, 2], [refuse_two])) != digest
+        log.warning.assert_not_called()
+
+    @staticmethod
+    def _iterated(try_number: int | None = 1, **kwargs) -> XComIterable:
+        return XComIterable(
+            task_id="upstream",
+            dag_id="test_dag",
+            run_id="run",
+            length=100_000,
+            try_number=try_number,
+            **kwargs,
+        )
+
+    @pytest.mark.parametrize("compose", [None, *COMPOSITIONS.values()], ids=["alone", *COMPOSITIONS.keys()])
+    def test_an_iterated_upstream_is_digested_by_its_handle_without_a_read(self, compose):
+        """
+        The attempt that pushed the items is in the handle: a cleared upstream pushes other items in
+        another attempt, which changes the digest, and nothing of the 100k items is read.
+        """
+        compose = compose or (lambda upstream: upstream)
+
+        with (
+            patch.object(
+                XComIterable, "__getitem__", autospec=True, side_effect=AssertionError("read an item")
+            ),
+            patch.object(XComIterable, "aget", autospec=True, side_effect=AssertionError("read an item")),
+        ):
+            first, retried_downstream, cleared_upstream = (
+                self._recorded_for(compose(self._iterated(try_number))) for try_number in (1, 1, 2)
+            )
+
+        assert isinstance(first, str)
+        assert retried_downstream == first
+        assert cleared_upstream != first
+
+    def test_an_iterated_upstream_without_its_attempt_is_digested_by_its_items(self):
+        """One that does not record the attempt that pushed it cannot be told apart by its handle."""
+        with patch.object(XComIterable, "__getitem__", autospec=True, side_effect=lambda self, i: i) as read:
+            self._recorded_for(self._iterated(try_number=None, skipped=range(99_990)))
+
+        assert read.call_count == 10
+
+    @staticmethod
+    def _mapped(items: list) -> LazyXComSequence[Any]:
+        upstream: LazyXComSequence[Any] = LazyXComSequence(
+            xcom_arg=Mock(spec=PlainXComArg), ti=Mock(spec=RuntimeTaskInstance)
+        )
+        upstream._len = len(items)
+        return upstream
+
+    def test_a_mapped_upstream_is_read_a_slice_at_a_time_with_the_digest_of_its_items(self):
+        """
+        The worker cannot tell which attempts pushed a mapped upstream's items, so they are read, one
+        request per slice, and digested as one item at a time was, so earlier checkpoints still match.
+        """
+        items = [{"item": index} for index in range(2500)]
+        upstream = self._mapped(items)
+
+        with patch.object(
+            LazyXComSequence, "__getitem__", autospec=True, side_effect=lambda self, key: items[key]
+        ) as read:
+            recorded = self._recorded_for(upstream)
+
+        assert [call.args[1] for call in read.call_args_list] == [
+            slice(0, 1000),
+            slice(1000, 2000),
+            slice(2000, 2500),
+        ]
+        expected = hashlib.sha256()
+        for item in items:
+            expected.update(to_canonical_json(item).encode() + b"\n")
+        assert recorded == expected.hexdigest()
+
+    def test_a_slice_that_cannot_be_read_is_read_one_item_at_a_time(self):
+        """Only the items that cannot be read count as unreadable, at their position in the upstream."""
+        items = list(range(1500))
+        upstream = self._mapped(items)
+
+        def read(self, key):
+            if isinstance(key, slice) and key.start == 1000:
+                raise RuntimeError("slice too large for the supervisor")
+            if key == 1200:
+                raise RuntimeError("cannot load item 1200")
+            return items[key]
+
+        log = Mock(spec=logging.Logger)
+        with patch.object(LazyXComSequence, "__getitem__", read):
+            recorded = self._recorded_for(_ConcatResult([["x", "y"], upstream]), log=log)
+
+        assert isinstance(recorded, str)
         log.warning.assert_called_once()
-        assert log.warning.call_args.args[1:] == (1, 2, "arg2", 1)
+        assert log.warning.call_args.args[1:] == (1, 1502, "arg2", 1202)
+
+    def test_a_kill_ends_the_read_of_a_mapped_upstream_before_the_next_slice(self):
+        items = list(range(2500))
+        killed = threading.Event()
+
+        def read(self, key):
+            killed.set()
+            return items[key]
+
+        with patch.object(LazyXComSequence, "__getitem__", autospec=True, side_effect=read) as reads:
+            recorded = self._recorded_for(self._mapped(items), stop_requested=killed.is_set)
+
+        assert recorded is None
+        assert reads.call_count == 1

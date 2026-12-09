@@ -849,6 +849,11 @@ class XComIterable(Sequence):
     (``region_id``, ``region_index``), and its element reads name them: a reader outside the loop,
     one in a later pass (``loop.previous``) and one in the same pass all read the items of the pass
     that produced them. Outside any loop both are None and the reads carry no scope.
+
+    ``try_number`` is the attempt of the task instance that pushed the items. Clearing it starts
+    another attempt, which pushes other items under the same keys: the handle with its try number
+    tells them apart without reading an item, which the input fingerprint of a task taking this
+    iterable as a partial kwarg relies on. None for an iterable that does not record it.
     """
 
     #: Version of the serialized form, stored with it. Raised when a field changes what the stored
@@ -865,6 +870,7 @@ class XComIterable(Sequence):
         "returned_none",
         "region_id",
         "region_index",
+        "try_number",
     )
 
     def __init__(
@@ -878,6 +884,7 @@ class XComIterable(Sequence):
         region_id: UUID | str | None = None,
         region_index: int | None = None,
         returned_none: Sequence[int] = (),
+        try_number: int | None = None,
     ):
         self.task_id = task_id
         self.dag_id = dag_id
@@ -889,6 +896,7 @@ class XComIterable(Sequence):
         # A serialized iterable carries the region id as a string.
         self.region_id = UUID(str(region_id)) if region_id is not None else None
         self.region_index = region_index
+        self.try_number = try_number
 
     def _index_of(self, position: int) -> int:
         """Map ``position`` in the sequence to its input index, stepping over the skipped indices."""
@@ -1020,6 +1028,8 @@ class XComIterable(Sequence):
         if self.region_id is not None:
             data["region_id"] = str(self.region_id)
             data["region_index"] = self.region_index
+        if self.try_number is not None:
+            data["try_number"] = self.try_number
         return data
 
     @classmethod

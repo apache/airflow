@@ -2122,6 +2122,19 @@ class TestIterableOperator:
                 assert result.returned_none == [0]
                 assert list(result) == [None, (2, None, None)]
 
+    def test_the_result_names_the_attempt_that_pushed_its_items(self):
+        """A task taking it as a partial kwarg then tells a cleared producer apart without reading an item."""
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag, ListOfDictsExpandInput([{"arg1": 1}]), task_id="attempt"
+            )
+
+            with mock_context(task=iterable_op) as context:
+                context["ti"].try_number = 3
+                result = iterable_op.execute(context=context)
+
+        assert result.try_number == 3
+
     @pytest.mark.parametrize("in_a_loop", [False, True])
     def test_the_result_names_the_loop_pass_it_was_pushed_in(self, in_a_loop):
         """Inside a loop the result records its task instance's region and pass; outside one it names none."""
