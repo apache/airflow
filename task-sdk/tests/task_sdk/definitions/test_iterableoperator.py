@@ -935,6 +935,29 @@ class TestIterableOperator:
 
         task.axcom_push.assert_awaited_once_with(key=BaseXCom.XCOM_RETURN_KEY, value="result_value")
 
+    def test_an_indexed_task_pushes_no_dag_result_when_the_iterated_task_is_one(self):
+        """
+        The Dag result is the XComIterable the iterated task returns; what each indexed task pushes
+        under ``return_value_<index>`` is a part of it, not a result of its own.
+        """
+        pushed = []
+
+        async def record(cls, ti, key, value, *, dag_result, mapped_length=None):
+            pushed.append((key, dag_result))
+
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(dag, ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}]))
+        iterable_op.returns_dag_result = True
+
+        with (
+            mock_context(task=iterable_op) as context,
+            patch.object(XCom, "_apush", classmethod(record)),
+        ):
+            iterable_op.execute(context=context)
+
+        assert iterable_op.returns_dag_result is True
+        assert sorted(pushed) == [("return_value_0", False), ("return_value_1", False)]
+
     def test_execute_list_of_dicts(self):
         """Test executing IterableOperator with ListOfDictsExpandInput."""
         with DAG("test_dag") as dag:

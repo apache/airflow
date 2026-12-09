@@ -1518,6 +1518,9 @@ class IndexedTaskUnmapper:
         self.do_xcom_push = unmapped_task.do_xcom_push
         # Make sure deferred operators will always raise a DeferredTask exception when executed
         unmapped_task.start_from_trigger = False
+        # The Dag result is the iterated task's XComIterable, pushed by the parent; what an indexed
+        # task pushes under its ``<key>_<index>`` is a part of it, not a result of its own.
+        unmapped_task.returns_dag_result = False
 
         indexed_ti = IndexedTaskInstance.create_indexed_task(
             context=context,
