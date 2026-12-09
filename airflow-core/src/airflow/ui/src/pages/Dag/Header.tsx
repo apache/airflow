@@ -16,19 +16,20 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { HStack, Link, Text } from "@chakra-ui/react";
+import { HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 import { useParams } from "react-router-dom";
 
 import type { DAGDetailsResponse, DagRunState } from "openapi/requests/types.gen";
 
-import { RouterLink, Tooltip } from "src/system-components";
+import { RouterLink } from "src/system-components";
 
 import { BackfillInProgressBadge } from "src/components/BackfillInProgressBadge";
 import { DeleteDagButton } from "src/components/DagActions/DeleteDagButton";
 import { FavoriteDagButton } from "src/components/DagActions/FavoriteDagButton";
 import { ParseDagButton } from "src/components/DagActions/ParseDagButton";
+import { DagBundleVersion } from "src/components/DagBundleVersion";
 import DagRunInfo from "src/components/DagRunInfo";
 import { DagVersion } from "src/components/DagVersion";
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
@@ -72,12 +73,6 @@ export const Header = ({
   const pluginActions = usePluginActions("dag");
   const isStale = dag?.is_stale;
   const dagVersion = dag?.latest_dag_version;
-  const bundleVersion = dagVersion?.bundle_version;
-  const isSha =
-    typeof bundleVersion === "string" &&
-    (bundleVersion.length === 40 || bundleVersion.length === 64) &&
-    !/[^\da-f]/iu.test(bundleVersion);
-  const displayedBundleVersion = isSha ? bundleVersion.slice(0, 7) : bundleVersion;
 
   const nextRunStat = isStale
     ? []
@@ -155,36 +150,12 @@ export const Header = ({
       value: (
         <HStack alignItems="baseline" gap={2}>
           <DagVersion version={dagVersion} />
-          {dagVersion !== undefined &&
-          dagVersion !== null &&
-          bundleVersion !== null &&
-          bundleVersion !== undefined ? (
-            <Tooltip content={bundleVersion} disabled={!isSha} portalled>
-              {dagVersion.bundle_url === null ? (
-                <Text
-                  as="span"
-                  fontFamily="mono"
-                  maxW="20ch"
-                  overflowWrap="anywhere"
-                  tabIndex={isSha ? 0 : undefined}
-                >
-                  {displayedBundleVersion}
-                </Text>
-              ) : (
-                <Link
-                  color="fg.info"
-                  display="inline"
-                  fontFamily="mono"
-                  href={dagVersion.bundle_url}
-                  maxW="20ch"
-                  overflowWrap="anywhere"
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {displayedBundleVersion}
-                </Link>
-              )}
-            </Tooltip>
+          {dagVersion?.bundle_version !== undefined && dagVersion.bundle_version !== null ? (
+            <DagBundleVersion
+              bundleUrl={dagVersion.bundle_url}
+              shortenOnlySha
+              version={dagVersion.bundle_version}
+            />
           ) : undefined}
         </HStack>
       ),
