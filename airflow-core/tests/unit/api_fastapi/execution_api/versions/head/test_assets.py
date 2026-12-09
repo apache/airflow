@@ -17,10 +17,13 @@
 
 from __future__ import annotations
 
+import contextlib
+
 import pytest
+from sqlalchemy import event as sa_event, select
 
 from airflow._shared.timezones import timezone
-from airflow.models.asset import AssetActive, AssetModel
+from airflow.models.asset import AssetActive, AssetAliasModel, AssetModel
 
 DEFAULT_DATE = timezone.parse("2021-01-01T00:00:00")
 
@@ -108,3 +111,93 @@ class TestGetAssetByUri:
                 "reason": "not_found",
             }
         }
+
+
+class TestGetAssetsByAlias:
+    @pytest.fixture(autouse=True)
+    def _clean_up(self, session):
+        yield
+        session.rollback()
+        for model in (AssetAliasModel, AssetModel):
+            for row in session.scalars(select(model)).all():
+                session.delete(row)
+        session.commit()
+
+    @staticmethod
+    def _asset(name, **kwargs):
+        return AssetModel(
+            name=name,
+            uri=f"s3://bucket/{name}",
+            group="asset",
+            created_at=DEFAULT_DATE,
+            updated_at=DEFAULT_DATE,
+            **kwargs,
+        )
+
+    def test_get_assets_by_alias(self, client, session):
+        first = self._asset("first", extra={"foo": "bar"})
+        second = self._asset("second")
+        other = self._asset("other")
+        alias = AssetAliasModel(name="the_alias", group="asset")
+        alias.assets = [first, second]
+        other_alias = AssetAliasModel(name="other_alias", group="asset")
+        other_alias.assets = [other]
+        session.add_all([alias, other_alias])
+        session.commit()
+
+        response = client.get("/execution/assets/by-alias", params={"alias_name": "the_alias"})
+
+        assert response.status_code == 200
+        assert sorted(response.json(), key=lambda asset: asset["name"]) == [
+            {"name": "first", "uri": "s3://bucket/first", "group": "asset", "extra": {"foo": "bar"}},
+            {"name": "second", "uri": "s3://bucket/second", "group": "asset", "extra": {}},
+        ]
+
+    def test_alias_without_assets(self, client, session):
+        session.add(AssetAliasModel(name="empty_alias", group="asset"))
+        session.commit()
+
+        response = client.get("/execution/assets/by-alias", params={"alias_name": "empty_alias"})
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_unknown_alias(self, client):
+        response = client.get("/execution/assets/by-alias", params={"alias_name": "non_existent"})
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    def test_does_not_query_on_the_event_loop_or_load_entities(
+        self, client, session, async_db_engine, event_loop_queries
+    ):
+        asset = self._asset("loop_asset")
+        alias = AssetAliasModel(name="loop_alias", group="asset")
+        alias.assets = [asset]
+        session.add(alias)
+        session.commit()
+        loaded = []
+        statements = []
+
+        def record_load(entity, _context):
+            loaded.append(type(entity).__name__)
+
+        def record_statement(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        # The response only needs a few columns, so no ORM entity may be hydrated for it.
+        with contextlib.ExitStack() as stack:
+            for model in (AssetAliasModel, AssetModel):
+                sa_event.listen(model, "load", record_load)
+                stack.callback(sa_event.remove, model, "load", record_load)
+            sa_event.listen(async_db_engine.sync_engine, "before_cursor_execute", record_statement)
+            stack.callback(
+                sa_event.remove, async_db_engine.sync_engine, "before_cursor_execute", record_statement
+            )
+            response = client.get("/execution/assets/by-alias", params={"alias_name": "loop_alias"})
+
+        assert response.status_code == 200
+        assert [item["name"] for item in response.json()] == ["loop_asset"]
+        assert loaded == []
+        assert len(statements) == 1
+        assert event_loop_queries == []

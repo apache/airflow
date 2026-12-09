@@ -22,9 +22,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query, status
 from sqlalchemy import select
 
-from airflow.api_fastapi.common.db.common import AsyncSessionDep, SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
-from airflow.models.asset import AssetModel, expand_alias_to_assets
+from airflow.models.asset import AssetAliasModel, AssetModel
 
 router = APIRouter(
     responses={
@@ -59,12 +59,21 @@ async def get_asset_by_uri(
 
 
 @router.get("/by-alias")
-def get_assets_by_alias(
+async def get_assets_by_alias(
     alias_name: Annotated[str, Query(description="The name of the AssetAlias")],
-    session: SessionDep,
+    session: AsyncSessionDep,
 ) -> list[AssetResponse]:
     """Get all Airflow Assets resolved from an AssetAlias by `alias_name`."""
-    return [AssetResponse.model_validate(a) for a in expand_alias_to_assets(alias_name, session=session)]
+    # Select the response columns instead of loading the alias and its ``assets`` relationship: a lazy
+    # load can't run on an async session, and the response doesn't need the entities anyway.
+    rows = await session.execute(
+        select(AssetModel.name, AssetModel.uri, AssetModel.group, AssetModel.extra)
+        .select_from(AssetAliasModel)
+        .join(AssetAliasModel.assets)
+        .where(AssetAliasModel.name == alias_name)
+        .order_by(AssetModel.id)
+    )
+    return [AssetResponse(name=name, uri=uri, group=group, extra=extra) for name, uri, group, extra in rows]
 
 
 def _raise_if_not_found(asset, msg):
