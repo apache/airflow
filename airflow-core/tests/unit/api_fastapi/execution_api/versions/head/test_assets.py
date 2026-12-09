@@ -134,9 +134,14 @@ class TestGetAssetsByAlias:
             **kwargs,
         )
 
-    def test_get_assets_by_alias(self, client, session):
+    _EXPECTED_BY_ALIAS = [
+        {"name": "b_second", "uri": "s3://bucket/b_second", "group": "asset", "extra": {}},
+        {"name": "a_first", "uri": "s3://bucket/a_first", "group": "asset", "extra": {"foo": "bar"}},
+    ]
+
+    def _create_alias_with_assets(self, session):
         # The ids are the reverse of both the creation order and the name order, so only the
-        # ORDER BY on the asset id gives this response order.
+        # ORDER BY on the asset id gives the response order in ``_EXPECTED_BY_ALIAS``.
         first = self._asset("a_first", id=20, extra={"foo": "bar"})
         second = self._asset("b_second", id=10)
         other = self._asset("other", id=30)
@@ -147,13 +152,22 @@ class TestGetAssetsByAlias:
         session.add_all([alias, other_alias])
         session.commit()
 
+    def test_get_assets_by_alias(self, client, session):
+        self._create_alias_with_assets(session)
+
         response = client.get("/execution/assets/by-alias", params={"alias_name": "the_alias"})
 
         assert response.status_code == 200
-        assert response.json() == [
-            {"name": "b_second", "uri": "s3://bucket/b_second", "group": "asset", "extra": {}},
-            {"name": "a_first", "uri": "s3://bucket/a_first", "group": "asset", "extra": {"foo": "bar"}},
-        ]
+        assert response.json() == self._EXPECTED_BY_ALIAS
+
+    def test_get_assets_by_alias_with_the_version_that_introduced_it(self, client, session):
+        self._create_alias_with_assets(session)
+        client.headers["Airflow-API-Version"] = "2026-06-30"
+
+        response = client.get("/execution/assets/by-alias", params={"alias_name": "the_alias"})
+
+        assert response.status_code == 200
+        assert response.json() == self._EXPECTED_BY_ALIAS
 
     def test_alias_without_assets(self, client, session):
         session.add(AssetAliasModel(name="empty_alias", group="asset"))
