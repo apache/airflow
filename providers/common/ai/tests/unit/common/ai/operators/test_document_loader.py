@@ -20,6 +20,7 @@ import hashlib
 import io
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -30,7 +31,11 @@ from airflow.providers.common.ai.operators.document_loader import (
     DocumentLoaderOperator,
     _format_page_numbers,
 )
-from airflow.providers.common.compat.sdk import DAG, AirflowFailException
+from airflow.providers.common.compat.sdk import (
+    DAG,
+    AirflowFailException,
+    AirflowOptionalProviderFeatureException,
+)
 
 
 class TestDocumentLoaderInit:
@@ -253,19 +258,21 @@ class TestJsonLinesParser:
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".jsonl")
 
         with pytest.raises(
-            ValueError, match=r"Failed to parse <bytes:\.jsonl>: invalid JSON on line 3, column 13"
-        ):
+            AirflowFailException, match=r"^Failed to parse <bytes:\.jsonl>: invalid JSON on line 3, column 13"
+        ) as exc_info:
             op.execute(context=MagicMock())
+
+        assert isinstance(exc_info.value.__cause__, ValueError)
 
     def test_invalid_json_line_in_file_names_source(self, tmp_path):
         f = tmp_path / "invalid.jsonl"
         f.write_text('{"valid": true}\n{"invalid": }\n', encoding="utf-8")
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
 
-        with pytest.raises(ValueError, match=r"invalid JSON on line 2, column 13") as exc_info:
+        with pytest.raises(AirflowFailException, match=r"invalid JSON on line 2, column 13") as exc_info:
             op.execute(context=MagicMock())
 
-        assert str(f) in str(exc_info.value)
+        assert str(exc_info.value).count(str(f)) == 1
 
     def test_line_separator_inside_string_is_not_a_record_break(self):
         # U+2028 is a legal unescaped character inside a JSON string, but str.splitlines()
@@ -1259,8 +1266,10 @@ class TestEncoding:
         f.write_bytes(b"\xff\xfe header\nrow\n")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        with pytest.raises(ValueError, match=str(f)):
+        with pytest.raises(AirflowFailException, match=str(f)) as exc_info:
             op.execute(context=MagicMock())
+
+        assert str(exc_info.value).count(str(f)) == 1
 
     def test_encoding_errors_replace_tolerates_garbage(self, tmp_path):
         f = tmp_path / "mixed.txt"
@@ -1378,13 +1387,77 @@ class TestOnFileError:
         assert [item["file_path"] for item in call.kwargs["value"]] == [str(files / "bad.json")]
         assert "JSONDecodeError" in call.kwargs["value"][0]["error"]
 
-    def test_fail_by_default(self, files):
-        with pytest.raises(json.JSONDecodeError):
+    def test_fail_by_default_fails_without_retrying(self, files, caplog):
+        with pytest.raises(AirflowFailException) as exc_info:
             DocumentLoaderOperator(task_id="test", source_path=str(files)).execute({})
 
+        assert str(exc_info.value) == (
+            f"Could not parse {files / 'bad.json'}: "
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+        )
+        assert isinstance(exc_info.value.__cause__, json.JSONDecodeError)
+        assert caplog.messages == []
+
+    def test_source_bytes_that_cannot_be_parsed_fail_without_retrying(self):
+        with pytest.raises(AirflowFailException) as exc_info:
+            DocumentLoaderOperator(task_id="test", source_bytes=b"{not json", file_type=".json").execute({})
+
+        assert str(exc_info.value) == (
+            "Could not parse <bytes:.json>: "
+            "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+        )
+
+    def test_skip_leaves_out_source_bytes_that_cannot_be_parsed(self):
+        ti = MagicMock(spec=["xcom_push"])
+
+        documents = DocumentLoaderOperator(
+            task_id="test", source_bytes=b"{not json", file_type=".json", on_file_error="skip"
+        ).execute({"ti": ti})
+
+        assert documents == []
+        (call,) = ti.xcom_push.call_args_list
+        assert [item["file_path"] for item in call.kwargs["value"]] == ["<bytes:.json>"]
+
+    @pytest.mark.parametrize(
+        ("setting", "message"),
+        [
+            pytest.param({"parser": "ocr"}, "No parser found for backend 'ocr'.", id="parser"),
+            pytest.param({"file_type": ".xyz"}, "No parser registered for extension '.xyz'.", id="file_type"),
+        ],
+    )
+    def test_a_setting_with_no_parser_is_never_skipped(self, files, setting, message):
+        # A setting to fix, not a bad file: skipping it would leave out every file.
+        with pytest.raises(ValueError, match=re.escape(message)):
+            DocumentLoaderOperator(
+                task_id="test", source_path=str(files), on_file_error="skip", **setting
+            ).execute({})
+
+    @pytest.mark.parametrize("on_file_error", ["fail", "skip"])
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(MemoryError(), id="out-of-memory"),
+            pytest.param(
+                AirflowOptionalProviderFeatureException("pypdf is not installed"), id="missing-extra"
+            ),
+        ],
+    )
+    def test_an_error_that_is_not_about_the_file_raises_as_it_is(self, files, on_file_error, error):
+        with patch.object(DocumentLoaderOperator, "_parse_json_text", autospec=True, side_effect=error):
+            with pytest.raises(type(error)) as exc_info:
+                DocumentLoaderOperator(
+                    task_id="test", source_path=str(files), on_file_error=on_file_error
+                ).execute({})
+
+        assert exc_info.value is error
+
     def test_invalid_value(self):
-        with pytest.raises(ValueError, match="on_file_error must be"):
-            DocumentLoaderOperator(task_id="test", source_path="/x", on_file_error="ignore")
+        # Through a dict, as a mistyped value reaches it at run time; mypy rejects the literal.
+        kwargs: dict[str, Any] = {"on_file_error": "ignore"}
+        with pytest.raises(
+            ValueError, match=re.escape("on_file_error must be 'fail' or 'skip', got 'ignore'.")
+        ):
+            DocumentLoaderOperator(task_id="test", source_path="/x", **kwargs)
 
     def test_a_file_that_cannot_be_read_is_not_skipped(self, files):
         # A read error, such as a dropped connection to object storage, is not a problem with

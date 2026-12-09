@@ -25,6 +25,15 @@
 Changelog
 ---------
 
+.. warning::
+  **A file** ``DocumentLoaderOperator`` **cannot parse now fails the task without retrying**
+
+  The same file fails the same way on every retry, so a parse error, such as malformed JSON
+  or text that does not decode, now raises ``AirflowFailException`` with the parser's error as
+  its cause, and the task's retries are skipped. A file that cannot be read, such as one on
+  object storage when the connection drops, still raises its own error and is retried as
+  before. Pass ``on_file_error="skip"`` to leave out files that cannot be parsed instead.
+
 1.3.0
 .....
 

@@ -21,7 +21,7 @@ import glob
 import hashlib
 import io
 import json
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
@@ -239,10 +239,13 @@ class DocumentLoaderOperator(BaseOperator):
         ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
         ``"fail"`` fails the task without retrying. With ``"skip"`` and ``"keep"``, a
         warning lists such pages. PDF pages with text have ``has_text: True``.
-    :param on_file_error: What to do when a file cannot be parsed. ``"fail"`` (default)
-        fails the task with the parser's error. ``"skip"`` leaves the file out, logs a
-        warning and pushes the skipped files and their errors to XCom under
-        ``skipped_files``, so one corrupt file does not stop the rest.
+    :param on_file_error: What to do with a file whose content cannot be parsed.
+        ``"fail"`` (default) fails the task without retrying, since the same file fails the
+        same way on every retry; the parser's error is the cause. ``"skip"`` leaves the file
+        out, logs a warning and pushes the skipped files and their errors to XCom under
+        ``skipped_files``, so one corrupt file does not stop the rest. Neither applies to a
+        file that cannot be read, which raises as before so a retry can read it again, nor to
+        a ``parser`` or ``file_type`` with no parser.
     :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
         the source file to every document's metadata, so a pipeline can skip unchanged
         files and spot duplicates. They are computed from the bytes read to parse the file,
@@ -282,7 +285,7 @@ class DocumentLoaderOperator(BaseOperator):
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
         on_empty_page: Literal["skip", "keep", "fail"] = "skip",
-        on_file_error: str = "fail",
+        on_file_error: Literal["fail", "skip"] = "fail",
         content_hash: bool = False,
         **kwargs: Any,
     ) -> None:
@@ -316,7 +319,7 @@ class DocumentLoaderOperator(BaseOperator):
         # Both guards below exist for a different reason: file_type and source_path are
         # template fields, so a supplied argument can still arrive here as None once it has
         # been rendered. __init__ cannot catch that, because it only ever sees the unrendered
-        # template string; _parse_bytes and _resolve_files need the rendered value to be real.
+        # template string; _parse_or_skip and _resolve_files need the rendered value to be real.
         if self.source_bytes is not None and self.file_type is None:
             raise ValueError(
                 "'file_type' was supplied but rendered to None. Check the template or the "
@@ -332,9 +335,7 @@ class DocumentLoaderOperator(BaseOperator):
             if TYPE_CHECKING:
                 assert self.file_type is not None
             skipped: list[dict[str, str]] = []
-            documents = self._parse_or_skip(
-                "<bytes>", skipped, self._parse_bytes, self.source_bytes, self.file_type
-            )
+            documents = self._parse_or_skip(self.source_bytes, self.file_type, skipped=skipped)
             if self.content_hash:
                 info = _content_info(self.source_bytes)
                 for doc in documents:
@@ -353,9 +354,7 @@ class DocumentLoaderOperator(BaseOperator):
                 ext = self.file_type or file_path.suffix.lower()
                 # Each file is read once: the parser and the content hash see the same bytes.
                 raw = file_path.read_bytes()
-                parsed = self._parse_or_skip(
-                    str(file_path), skipped, self._parse_bytes, raw, ext, source_hint=str(file_path)
-                )
+                parsed = self._parse_or_skip(raw, ext, source_hint=str(file_path), skipped=skipped)
                 file_info: dict[str, Any] = {"file_name": file_path.name, "file_path": str(file_path)}
                 if self.content_hash:
                     file_info.update(_content_info(raw))
@@ -380,23 +379,37 @@ class DocumentLoaderOperator(BaseOperator):
 
     def _parse_or_skip(
         self,
-        source: str,
+        raw: bytes,
+        file_type: str,
+        *,
+        source_hint: str | None = None,
         skipped: list[dict[str, str]],
-        parse: Callable[..., list[dict[str, Any]]],
-        *args: Any,
-        **kwargs: Any,
     ) -> list[dict[str, Any]]:
-        """Run ``parse(*args, **kwargs)``; with ``on_file_error="skip"`` record a failure in ``skipped`` instead of raising."""
+        """
+        Parse one file's bytes, and handle content the parser cannot read as ``on_file_error`` says.
+
+        ``source_hint`` names the file in errors and warnings.
+        """
+        ext = file_type if file_type.startswith(".") else f".{file_type}"
+        source_hint = source_hint or f"<bytes:{ext}>"
+        # A parser or file type with no parser is a setting to fix, not a bad file, so it is
+        # never skipped.
+        backend = self._resolve_backend(ext)
         try:
-            return parse(*args, **kwargs)
-        except AirflowException:
-            # A missing extra, a task timeout and the like are not problems with the file.
+            return self._parse_bytes(raw, backend, source_hint=source_hint)
+        except (AirflowException, MemoryError):
+            # A missing extra, a task timeout or a worker out of memory is not a problem with
+            # the file.
             raise
         except Exception as e:
-            if self.on_file_error == "fail":
-                raise
-            skipped.append({"file_path": source, "error": repr(e)})
-            return []
+            if self.on_file_error == "skip":
+                skipped.append({"file_path": source_hint, "error": repr(e)})
+                return []
+            # The bytes are already read, so the same file fails the same way on every retry.
+            # The loader's own errors, such as a decode error, already name the file.
+            detail = str(e)
+            message = detail if source_hint in detail else f"Could not parse {source_hint}: {detail}"
+            raise AirflowFailException(message) from e
 
     def _resolve_files(self, source_path: str) -> list[FilePathT]:
         # A storage URI (``s3://``, ``gs://``, ``file://``, ...) goes through
@@ -482,14 +495,8 @@ class DocumentLoaderOperator(BaseOperator):
 
         return results
 
-    def _parse_bytes(
-        self, raw: bytes, file_type: str, *, source_hint: str | None = None
-    ) -> list[dict[str, Any]]:
-        """Parse the bytes of one file; ``source_hint`` names it in errors and warnings."""
-        ext = file_type if file_type.startswith(".") else f".{file_type}"
-        backend = self._resolve_backend(ext)
-        source_hint = source_hint or f"<bytes:{ext}>"
-
+    def _parse_bytes(self, raw: bytes, backend: str, *, source_hint: str) -> list[dict[str, Any]]:
+        """Parse the bytes of one file with ``backend``; ``source_hint`` names it in errors and warnings."""
         if backend == "pypdf":
             return self._parse_pdf_stream(io.BytesIO(raw), source_hint=source_hint)
         if backend == "python-docx":
