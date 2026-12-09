@@ -320,8 +320,8 @@ When CI passed asks to rebase
 A green CI run tested your change merged with ``main`` as it was when the run started, and
 re-running it tests the same merge. If ``main`` has moved on a lot since then, that result may no
 longer hold: a new static check or a changed CI job on ``main`` can fail your change once it
-merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore turns to
-pending with "Author's turn: rebase onto main and push" when its latest green run started before
+merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore fails
+with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
 * 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
