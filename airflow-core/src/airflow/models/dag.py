@@ -18,8 +18,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Collection
-from contextlib import nullcontext
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta
 from threading import Lock
 from typing import TYPE_CHECKING, Any, cast
@@ -40,6 +40,7 @@ from sqlalchemy import (
     Text,
     and_,
     case,
+    event,
     func,
     inspect as sa_inspect,
     or_,
@@ -62,6 +63,7 @@ from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
 from airflow.exceptions import AirflowException
+from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import AssetDagRunQueue, build_consumed_by_dag_clause
 from airflow.models.base import Base, StringID
 from airflow.models.dagbundle import DagBundleModel
@@ -84,6 +86,7 @@ if TYPE_CHECKING:
 
     from dateutil.relativedelta import relativedelta
     from sqlalchemy.ext.asyncio import AsyncSession
+    from sqlalchemy.orm import SessionTransaction
     from sqlalchemy.orm.state import InstanceState
     from sqlalchemy.sql.elements import ColumnElement
 
@@ -111,6 +114,9 @@ if TYPE_CHECKING:
 log = structlog.getLogger(__name__)
 
 TAG_MAX_LEN = 100
+
+_PENDING_SCHEDULING_STATE_CHANGES_KEY = "pending_dag_scheduling_state_changes"
+_COMMITTED_SCHEDULING_STATE_CHANGES_KEY = "committed_dag_scheduling_state_changes"
 
 _team_name_cache_ttl = airflow_conf.getint("core", "team_name_cache_ttl", fallback=30)
 _team_name_cache: TTLCache = TTLCache(maxsize=1024, ttl=_team_name_cache_ttl)
@@ -337,8 +343,12 @@ class DagModel(Base):
     # A DAG can be paused from the UI / DB
     # Set this default value of is_paused based on a configuration value!
     is_paused_at_creation = airflow_conf.getboolean("core", "dags_are_paused_at_creation")
-    is_paused: Mapped[bool] = mapped_column(Boolean, default=is_paused_at_creation)
-    is_draining: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    # active_history keeps the previous flags in the attribute history even when they were expired,
+    # so a flush can report the scheduling state a Dag moved away from.
+    is_paused: Mapped[bool] = mapped_column(Boolean, default=is_paused_at_creation, active_history=True)
+    is_draining: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="0", active_history=True
+    )
     # Whether that DAG was seen on the last DagBag load
     is_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     exceeds_max_non_backfill: Mapped[bool] = mapped_column(
@@ -513,14 +523,16 @@ class DagModel(Base):
     @property
     def scheduling_state(self) -> DagSchedulingState:
         """Return the Dag's scheduling state."""
-        if self.is_paused:
-            return DagSchedulingState.PAUSED
-        if self.is_draining:
-            return DagSchedulingState.DRAINING
-        return DagSchedulingState.ACTIVE
+        return _get_scheduling_state(is_paused=self.is_paused, is_draining=self.is_draining)
 
     def set_scheduling_state(self, state: DagSchedulingState) -> None:
-        """Set the Dag's scheduling state."""
+        """
+        Set the Dag's scheduling state.
+
+        Writers must change the state through the ORM rather than a bulk UPDATE: changes are picked up
+        when they are flushed and reported to the ``on_dag_scheduling_state_change`` listener hook once
+        the outermost transaction has committed.
+        """
         self.is_paused = state == DagSchedulingState.PAUSED
         self.is_draining = state == DagSchedulingState.DRAINING
 
@@ -940,6 +952,115 @@ class DagModel(Base):
             .where(DagModel.dag_id.in_(dag_ids))
         )
         return {dag_id: team_name for dag_id, team_name in session.execute(stmt)}
+
+
+def _get_scheduling_state(*, is_paused: bool | None, is_draining: bool | None) -> DagSchedulingState:
+    if is_paused:
+        return DagSchedulingState.PAUSED
+    if is_draining:
+        return DagSchedulingState.DRAINING
+    return DagSchedulingState.ACTIVE
+
+
+def _get_flushed_flags(dag_state: InstanceState, key: str) -> tuple[bool | None, bool | None]:
+    history = dag_state.attrs[key].history
+    old = history.deleted[0] if history.deleted else None
+    current = history.added[0] if history.added else None
+    if history.unchanged:
+        old = current = history.unchanged[0]
+    return old, current
+
+
+@event.listens_for(Session, "after_flush")
+def _record_scheduling_state_changes(session: Session, flush_context: Any) -> None:
+    transaction = session.get_nested_transaction() or session.get_transaction()
+    for obj in session.dirty:
+        if not isinstance(obj, DagModel):
+            continue
+        dag_state: InstanceState = sa_inspect(obj)
+        old_paused, new_paused = _get_flushed_flags(dag_state, "is_paused")
+        old_draining, new_draining = _get_flushed_flags(dag_state, "is_draining")
+        old_state = _get_scheduling_state(is_paused=old_paused, is_draining=old_draining)
+        new_state = _get_scheduling_state(is_paused=new_paused, is_draining=new_draining)
+        if old_state != new_state:
+            session.info.setdefault(_PENDING_SCHEDULING_STATE_CHANGES_KEY, []).append(
+                (transaction, obj.dag_id, old_state, new_state)
+            )
+
+
+def _is_within(transaction: SessionTransaction | None, ancestor: SessionTransaction) -> bool:
+    if ancestor.parent is None:
+        return True
+    while transaction is not None:
+        if transaction is ancestor:
+            return True
+        transaction = transaction.parent
+    return False
+
+
+@event.listens_for(Session, "after_soft_rollback")
+def _discard_rolled_back_scheduling_state_changes(
+    session: Session, previous_transaction: SessionTransaction
+) -> None:
+    changes = session.info.get(_PENDING_SCHEDULING_STATE_CHANGES_KEY)
+    if changes:
+        changes[:] = [change for change in changes if not _is_within(change[0], previous_transaction)]
+
+
+@event.listens_for(Session, "after_commit")
+def _keep_committed_scheduling_state_changes(session: Session) -> None:
+    # A savepoint release fires this event too, but only the outermost commit makes a change durable.
+    if session.get_nested_transaction() is None and (
+        changes := session.info.pop(_PENDING_SCHEDULING_STATE_CHANGES_KEY, None)
+    ):
+        session.info[_COMMITTED_SCHEDULING_STATE_CHANGES_KEY] = changes
+
+
+@contextmanager
+def _isolate_scoped_session(session: Session) -> Iterator[None]:
+    """
+    Hand listeners a scoped session other than ``session`` while they run.
+
+    The scheduler, the CLI and backfill commit on the thread's scoped session; without this, a listener
+    using ``create_session()`` or ``@provide_session`` would get that same session and close it.
+    """
+    registry = settings.Session.registry if settings.Session is not None else None
+    if registry is None or not registry.has() or registry() is not session:
+        yield
+        return
+    registry.clear()
+    try:
+        yield
+    finally:
+        if registry.has():
+            registry().close()
+        registry.set(session)
+
+
+@event.listens_for(Session, "after_transaction_end")
+def _notify_scheduling_state_changes(session: Session, transaction: SessionTransaction) -> None:
+    # The root transaction has ended and released its connection, so the commit is complete here.
+    if transaction.parent is not None:
+        return
+    session.info.pop(_PENDING_SCHEDULING_STATE_CHANGES_KEY, None)
+    changes = session.info.pop(_COMMITTED_SCHEDULING_STATE_CHANGES_KEY, None)
+    if not changes:
+        return
+    first_old_states: dict[str, DagSchedulingState] = {}
+    last_new_states: dict[str, DagSchedulingState] = {}
+    for _, dag_id, old_state, new_state in changes:
+        first_old_states.setdefault(dag_id, old_state)
+        last_new_states[dag_id] = new_state
+    with _isolate_scoped_session(session):
+        for dag_id, new_state in last_new_states.items():
+            if first_old_states[dag_id] == new_state:
+                continue
+            try:
+                get_listener_manager().hook.on_dag_scheduling_state_change(
+                    dag_id=dag_id, old_state=first_old_states[dag_id], new_state=new_state
+                )
+            except Exception:
+                log.exception("Error while calling listener")
 
 
 STATICA_HACK = True
