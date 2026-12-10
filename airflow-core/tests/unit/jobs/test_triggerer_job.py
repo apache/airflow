@@ -57,7 +57,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import TypeAdapter
 from sqlalchemy import create_engine, delete, event, func, select, text, update
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DataError, OperationalError
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import NullPool
 from structlog.typing import FilteringBoundLogger
@@ -4331,6 +4331,38 @@ class TestTriggerRunner:
         assert len(first_call.events) == 3
         assert len(second_call.events) == 2
 
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_fails_a_trigger_whose_event_msgpack_refuses(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.events.append(TriggerEventEntry(1, TriggerEvent("ok"), None))
+        trigger_runner.events.append(TriggerEventEntry(2, TriggerEvent("bad \udcff"), None))
+        trigger_runner.failed_triggers.append((3, ValueError("boom")))
+
+        async def encode_and_reply(msg):
+            # Encodes as the real asend does before it writes.
+            _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
+            return messages.TriggerStateSync(to_create=[], to_cancel=set())
+
+        trigger_runner.comms_decoder.asend.side_effect = encode_and_reply
+
+        await trigger_runner.sync_state_to_supervisor(finished_ids=[2])
+
+        sent = trigger_runner.comms_decoder.asend.call_args.args[0]
+        assert [e.trigger_id for e in sent.events] == [1]
+        assert (sent.finished, [trigger_id for trigger_id, _ in sent.failures]) == ([2, 3], [3, 2])
+        assert sent.failures[-1][1][-1].startswith("UnicodeEncodeError")
+        assert not trigger_runner.failed_triggers
+
+    def test_process_trigger_events_escapes_what_msgpack_or_postgres_refuses(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.failed_triggers.append((1, ValueError("bad \udcff \x00")))
+
+        msg = trigger_runner.process_trigger_events(finished_ids=[])
+
+        _RequestFrame(id=1, body=msg.model_dump()).as_bytes()
+        assert msg.failures == [(1, ["ValueError: bad \\udcff \\x00\n"])]
+
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("testing_dag_bundle")
@@ -5840,7 +5872,7 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
 
 
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):
-    """A seq whose event failed to persist is never confirmed, so the broker advance fails out."""
+    """A seq whose event failed to persist for a reason a retry may fix is never confirmed."""
     jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
 
     with mock.patch.object(
@@ -5871,6 +5903,40 @@ def asset_watcher_trigger_id(session):
 def _count_committed_asset_events() -> int:
     with create_session(scoped=False) as other_session:
         return other_session.execute(select(func.count()).select_from(AssetEvent)).scalar_one()
+
+
+@pytest.fixture
+def deferred_task_trigger_id(session):
+    _, _, trigger_orm, task_instance = create_trigger_in_db(
+        session, TimeDeltaTrigger(datetime.timedelta(days=7))
+    )
+    task_instance.state = TaskInstanceState.DEFERRED
+    session.commit()
+    return trigger_orm.id
+
+
+@pytest.mark.backend("postgres")
+def test_an_event_postgres_refuses_fails_only_its_task(
+    jobless_supervisor, session, deferred_task_trigger_id, asset_watcher_trigger_id
+):
+    jobless_supervisor.events.extend(
+        [
+            TriggerEventEntry(deferred_task_trigger_id, TriggerEvent("order-2\x00"), None),
+            TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent("ok"), None),
+        ]
+    )
+
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    ti = session.scalar(select(TaskInstance))
+    assert (ti.state, ti.next_method) == (TaskInstanceState.SCHEDULED, "__fail__")
+    [reason] = ti.next_kwargs["traceback"]
+    assert reason.startswith("The database refused the trigger event: ")
+    assert "CONTEXT" not in reason
+    assert session.get(Trigger, deferred_task_trigger_id).last_error == reason.strip()
+    assert _count_committed_asset_events() == 1
 
 
 @mock.patch("airflow.assets.manager.AssetManager.notify_asset_changed", autospec=True)
@@ -6435,6 +6501,90 @@ class TestTriggerFailureRecording:
             2,
             first_failed_at,
             "ValueError: again",
+        )
+
+    def test_an_event_the_database_refuses_fails_its_trigger_and_the_others_are_stored(
+        self, supervisor, mocker
+    ):
+        submit = mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        incr = mocker.patch("airflow.jobs.triggerer_job_runner.stats.incr", autospec=True)
+        refused = DataError(
+            "UPDATE task_instance SET next_kwargs=%(next_kwargs)s",
+            {},
+            ValueError(
+                "unsupported Unicode escape sequence\nDETAIL:  \\u0000 cannot be converted to text.\n"
+                'CONTEXT:  JSON data, line 1: "order-2...'
+            ),
+        )
+        store = mocker.patch.object(
+            TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=[refused, None]
+        )
+        supervisor.failure_tracker.continue_from(1, 3)
+        events = [
+            TriggerEventEntry(1, TriggerEvent("order-2\x00"), 7),
+            TriggerEventEntry(2, TriggerEvent("ok"), 8),
+        ]
+        supervisor._handle_request(
+            messages.TriggerStateChanges(events=events), log=MagicMock(spec=FilteringBoundLogger), req_id=1
+        )
+
+        # In run_once's order.
+        supervisor.handle_events()
+        supervisor.handle_recovered_triggers()
+        supervisor.handle_failed_triggers()
+
+        reason = (
+            "The database refused the trigger event: ValueError: unsupported Unicode escape sequence\n"
+            "DETAIL:  \\u0000 cannot be converted to text."
+        )
+        assert [c.kwargs["trigger_id"] for c in store.call_args_list] == [1, 2]
+        submit.assert_called_once_with(
+            trigger_id=1,
+            exc=[f"{reason}\n"],
+            triggerer_id=None,
+            failure=RecordedFailure(consecutive_failures=1, error=reason),
+        )
+        clear.assert_not_called()
+        assert supervisor.failure_tracker.consecutive(1) == 1
+        assert list(supervisor.persisted_event_seqs) == [7, 8]
+        assert [c.args[0] for c in incr.call_args_list] == ["triggers.succeeded", "triggers.failed"]
+
+    def test_a_callback_whose_event_the_database_refuses_finishes_as_failed(self, supervisor, mocker):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        store = mocker.patch.object(
+            TriggerRunnerSupervisor,
+            "on_trigger_event",
+            autospec=True,
+            side_effect=[DataError("UPDATE callback", {}, ValueError("refused")), None],
+        )
+        supervisor.trigger_kinds[1] = "callback"
+        supervisor.events.append(
+            TriggerEventEntry(1, TriggerEvent({"state": "success", "body": "a\x00b"}), None)
+        )
+
+        supervisor.handle_events()
+        supervisor.handle_failed_triggers()
+
+        assert store.call_args == mock.call(
+            supervisor,
+            trigger_id=1,
+            event=TriggerEvent(
+                {"state": "failed", "body": "The database refused the trigger event: ValueError: refused"}
+            ),
+        )
+
+    def test_a_callback_whose_trigger_fails_finishes_as_failed(self, supervisor, mocker):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        store = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+        supervisor.trigger_kinds[1] = "callback"
+        error = "UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff': surrogates not allowed"
+        supervisor.failed_triggers.append((1, ["Traceback (most recent call last):\n", f"{error}\n"]))
+
+        supervisor.handle_failed_triggers()
+
+        assert store.call_args == mock.call(
+            supervisor, trigger_id=1, event=TriggerEvent({"state": "failed", "body": error})
         )
 
 
