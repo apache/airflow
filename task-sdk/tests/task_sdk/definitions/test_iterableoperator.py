@@ -840,51 +840,6 @@ class TestIterableOperator:
 
             assert iterable_op.max_workers == 4
 
-    def test_direct_instantiation_rejects_iteration_concurrency(self):
-        """A directly instantiated operator can never reach IterableOperator,
-        so iteration_concurrency must be rejected instead of silently accepted as a dead value."""
-        with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
-            MockOperator(task_id="my_task", iteration_concurrency=4)
-
-    def test_expand_rejects_iteration_concurrency(self):
-        """.expand() produces a plain MappedOperator, never an IterableOperator, so
-        iteration_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
-        with DAG("test_dag"):
-            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
-                MockOperator.partial(task_id="my_task", iteration_concurrency=4).expand(arg1=[1, 2, 3])
-
-    def test_expand_kwargs_rejects_iteration_concurrency(self):
-        """.expand_kwargs() produces a plain MappedOperator, never an IterableOperator, so
-        iteration_concurrency (only meaningful for .iterate()/.iterate_kwargs()) must be rejected."""
-        with DAG("test_dag"):
-            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
-                MockOperator.partial(task_id="my_task", iteration_concurrency=4).expand_kwargs(
-                    [{"arg1": 1}, {"arg1": 2}]
-                )
-
-    def test_iterate_accepts_iteration_concurrency(self):
-        """.iterate() is the one public entry point where iteration_concurrency is meaningful: it
-        produces an IterableOperator, which reads iteration_concurrency out of partial_kwargs as
-        max_workers rather than forwarding it to BaseOperator.__init__."""
-        with DAG("test_dag"):
-            iterable_op = MockOperator.partial(task_id="my_task", iteration_concurrency=4).iterate(
-                arg1=[1, 2, 3]
-            )
-
-            assert isinstance(iterable_op, IterableOperator)
-            assert iterable_op.max_workers == 4
-
-    def test_iterate_kwargs_accepts_iteration_concurrency(self):
-        """.iterate_kwargs() is the list-of-dicts counterpart to .iterate() and must accept
-        iteration_concurrency the same way."""
-        with DAG("test_dag"):
-            iterable_op = MockOperator.partial(task_id="my_task", iteration_concurrency=4).iterate_kwargs(
-                [{"arg1": 1}, {"arg1": 2}]
-            )
-
-            assert isinstance(iterable_op, IterableOperator)
-            assert iterable_op.max_workers == 4
-
     @pytest.mark.parametrize("invalid_value", [0, -1, -10])
     def test_iteration_concurrency_validation_rejects_non_positive_values(self, invalid_value):
         """Test that IterableOperator raises ValueError for iteration_concurrency < 1."""

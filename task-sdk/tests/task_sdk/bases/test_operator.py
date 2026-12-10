@@ -1315,9 +1315,22 @@ class TestIterationConcurrency:
             with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
                 MockOperator.partial(task_id="op", iteration_concurrency=2).expand(arg1=["a", "b"])
 
+    def test_expand_kwargs_rejects_it(self):
+        with DAG("test_dag"):
+            with pytest.raises(TypeError, match=r"only accepted by \.iterate\(\)"):
+                MockOperator.partial(task_id="op", iteration_concurrency=2).expand_kwargs([{"arg1": "a"}])
+
     def test_iterate_reads_it(self):
         with DAG("test_dag"):
             iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate(arg1=["a", "b"])
+
+        assert iterated.max_workers == 2
+
+    def test_iterate_kwargs_reads_it(self):
+        with DAG("test_dag"):
+            iterated = MockOperator.partial(task_id="op", iteration_concurrency=2).iterate_kwargs(
+                [{"arg1": "a"}, {"arg1": "b"}]
+            )
 
         assert iterated.max_workers == 2
 
