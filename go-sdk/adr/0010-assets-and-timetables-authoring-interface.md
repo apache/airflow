@@ -74,6 +74,12 @@ This ADR records the Go spelling of it.
    `time.Duration` and datetimes are `time.Time`.
 9. **`sdk.DagRun` (core ADR-0019 decision 12) gets `PartitionKey *string` and `PartitionDate
    *time.Time`**, nil when the run has no partition.
+10. **Python refs take `python.Kwargs`, an alias of `map[string]any`**, whose doc comment lists the
+    values core ADR-0019 decision 6 accepts: `string`, numbers, `bool`, `nil`, slices,
+    `map[string]any`, `time.Time`, `time.Duration` and any `airflow.AssetExpression`. A ref with any
+    other value carries the error, and `airflow.Dag` panics with it, as for a blank `Literal`.
+11. **The SDK declares a new `supervisor_schema_version`** (core ADR-0019 decision 14), so an older
+    core rejects its bundles instead of failing on the new Dag JSON.
 
 ## Signatures
 
@@ -288,10 +294,11 @@ func WaitForAll() WaitPolicy
 func MinimumCount(n int) WaitPolicy                         // n != 0; negative counts from the expected total
 
 // package python
-type TriggerOptions struct{ Queue string }
-func TimetableRef(path string, kwargs map[string]any) airflow.Timetable           // constructor arguments
-func PartitionMapperRef(path string, kwargs map[string]any) airflow.PartitionMapper
-func TriggerRef(path string, kwargs map[string]any, opts ...TriggerOptions) airflow.Trigger
+type Kwargs = map[string]any                                // constructor arguments
+type TriggerOptions struct{ Queue string }                  // the triggerer queue
+func TimetableRef(path string, kwargs Kwargs) airflow.Timetable
+func PartitionMapperRef(path string, kwargs Kwargs) airflow.PartitionMapper
+func TriggerRef(path string, kwargs Kwargs, opts ...TriggerOptions) airflow.Trigger
 ```
 
 ## Example

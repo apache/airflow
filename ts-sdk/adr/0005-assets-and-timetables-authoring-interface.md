@@ -54,6 +54,13 @@ This ADR records the TypeScript spelling of it.
    offset.** A string without an offset is rejected at build time.
 9. **The `dagRun` of the task context (core ADR-0019 decision 12) gets `partitionKey: string | null`
    and `partitionDate: Date | null`**, null when the run has no partition.
+10. **Python refs take `PythonKwargs`**, which lists the values core ADR-0019 decision 6 accepts, so
+    the compiler rejects any other. In kwargs a datetime is a `Date`, since a string stays a string,
+    and a duration is a `Timedelta` from `timedelta({ hours: 1 })`, since a number stays a number.
+    `Timedelta` is exported from the package root; `executionTimeout` and the other duration fields
+    keep taking seconds.
+11. **The SDK declares a new `supervisor_schema_version`** (core ADR-0019 decision 14), so an older
+    core rejects its bundles instead of failing on the new Dag JSON.
 
 ## Signatures
 
@@ -63,6 +70,13 @@ type JsonObject = { [key: string]: JsonValue };
 type AssetExtra = JsonObject;
 type AssetLike = Asset | AssetRef | AssetAlias;
 type AssetExpression = AssetLike | AssetCondition;
+type PythonValue =
+  | null | boolean | number | string | Date | Timedelta | AssetExpression
+  | PythonValue[] | { [key: string]: PythonValue };
+type PythonKwargs = { [key: string]: PythonValue };
+interface TimedeltaParts { days?: number; hours?: number; minutes?: number; seconds?: number; milliseconds?: number }
+class Timedelta { readonly totalSeconds: number }   // Python's timedelta, for Python kwargs
+function timedelta(parts: TimedeltaParts): Timedelta;
 
 class Asset {
   constructor(options: {
@@ -199,9 +213,9 @@ function waitForAll(): WaitPolicy;
 function minimumCount(n: number): WaitPolicy;   // n != 0; negative counts from the expected total
 
 // @apache-airflow/ts-sdk/python
-function timetableRef(path: string, kwargs?: JsonObject): Timetable;               // constructor arguments
-function partitionMapperRef(path: string, kwargs?: JsonObject): PartitionMapper;
-function triggerRef(path: string, kwargs?: JsonObject, options?: { queue?: string }): TriggerRef;
+function timetableRef(path: string, kwargs?: PythonKwargs): Timetable;             // constructor arguments
+function partitionMapperRef(path: string, kwargs?: PythonKwargs): PartitionMapper;
+function triggerRef(path: string, kwargs?: PythonKwargs, options?: { queue?: string }): TriggerRef;  // queue: triggerer queue
 ```
 
 ## Example
@@ -210,7 +224,7 @@ The calls under "Builders" are standalone to show every option; a real Dag passe
 `schedule`.
 
 ```ts
-import { Asset, AssetAlias, AssetWatcher, Dag, getClient, getContext } from "@apache-airflow/ts-sdk";
+import { Asset, AssetAlias, AssetWatcher, Dag, getClient, getContext, timedelta } from "@apache-airflow/ts-sdk";
 import * as mappers from "@apache-airflow/ts-sdk/mappers";
 import { partitionMapperRef, timetableRef, triggerRef } from "@apache-airflow/ts-sdk/python";
 import * as schedules from "@apache-airflow/ts-sdk/schedules";
@@ -273,7 +287,10 @@ partitionMapperRef("my_plugin.mappers.FiscalQuarter", { start_month: 4 });
 
 // Dags and a task
 new Dag("cron_report", { schedule: "0 3 * * *", queue: "typescript" });
-new Dag("workday_report", { schedule: timetableRef("my_plugin.timetables.Workday", { holidays: "us" }), queue: "typescript" });
+new Dag("workday_report", {
+  schedule: timetableRef("my_plugin.timetables.Workday", { holidays: "us", grace: timedelta({ hours: 1 }) }),
+  queue: "typescript",
+});
 const dag = new Dag("daily_report", { schedule: schedules.asset(both), queue: "typescript" });
 
 dag.task("load", async () => {
