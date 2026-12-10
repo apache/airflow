@@ -24,6 +24,7 @@ import heapq
 import io
 import logging
 import os
+import stat
 from collections.abc import Generator, Iterator
 from contextlib import suppress
 from datetime import datetime
@@ -226,17 +227,23 @@ def _open_below_folder(base_folder: str, path: str) -> IO[str]:
     if not parts:
         raise IsADirectoryError(errno.EISDIR, "Not a log file", path)
     nofollow = getattr(os, "O_NOFOLLOW", 0)
-    directory = getattr(os, "O_DIRECTORY", 0)
-    dir_fd = os.open(base_folder, os.O_RDONLY | directory)
+    # O_PATH (Linux) opens a directory with search permission alone, as a plain open() of the
+    # file below it needs; elsewhere the directories must also be readable.
+    directory = getattr(os, "O_PATH", os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0)
+    dir_fd = os.open(base_folder, directory)
     try:
         for part in parts[:-1]:
-            next_fd = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=dir_fd)
+            next_fd = os.open(part, directory | nofollow, dir_fd=dir_fd)
             os.close(dir_fd)
             dir_fd = next_fd
-        file_fd = os.open(parts[-1], os.O_RDONLY | nofollow, dir_fd=dir_fd)
+        # O_NONBLOCK so that opening a FIFO found at the log file's name does not wait for a writer.
+        file_fd = os.open(parts[-1], os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0), dir_fd=dir_fd)
     finally:
         os.close(dir_fd)
     try:
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise OSError(errno.EINVAL, "Not a regular log file", path)
+        os.set_blocking(file_fd, True)
         return os.fdopen(file_fd, encoding="utf-8")
     except BaseException:
         os.close(file_fd)
