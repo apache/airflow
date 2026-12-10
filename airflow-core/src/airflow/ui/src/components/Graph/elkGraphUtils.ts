@@ -21,6 +21,7 @@ import type { ElkNode, ElkExtendedEdge, ElkShape } from "elkjs";
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
 import type { Direction } from "./DirectionDropdown";
+import { MAPPED_NODE_MIN_WIDTH_PX, getMappedNodeHeight } from "./mappedNodeLayout";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -62,6 +63,8 @@ export type GenerateElkProps = {
   direction: Direction;
   edges: Array<EdgeResponse>;
   font: string;
+  /** Map indexes listed in each expanded mapped task's node, which grows to hold them. */
+  mappedRowCounts?: Record<string, number>;
   nodes: Array<NodeResponse>;
   openGroupIds?: Array<string>;
 };
@@ -294,6 +297,7 @@ export const generateElkGraph = ({
   direction,
   edges: unformattedEdges,
   font,
+  mappedRowCounts,
   nodes,
   openGroupIds,
 }: GenerateElkProps): ElkNode => {
@@ -375,7 +379,10 @@ export const generateElkGraph = ({
       });
     }
 
-    const label = `${node.label}${node.is_mapped ? "[1000]" : ""}${node.children ? ` + ${node.children.length} tasks` : ""}`;
+    // A mapped task carries a group-style "+ 1000 Mapped" toggle in its header, so budget for it.
+    const label = `${node.label}${node.is_mapped ? "[1000]" : ""}${node.children ? ` + ${node.children.length} tasks` : ""}${
+      node.is_mapped && !node.children ? " + 1000 Mapped" : ""
+    }`;
     let width = getTextWidth(label, font) + 16; // 16 for icons
 
     // Budget the inline loop-iteration badge's width too, else it overlaps the "+ N tasks" button.
@@ -384,6 +391,12 @@ export const generateElkGraph = ({
     }
     const hasStateBar = Boolean(node.is_mapped) || Boolean(node.children);
     let height = hasStateBar ? 90 : 80;
+    const mappedRowCount = mappedRowCounts?.[node.id];
+
+    if (mappedRowCount !== undefined) {
+      height = getMappedNodeHeight(mappedRowCount);
+      width = Math.max(width, MAPPED_NODE_MIN_WIDTH_PX);
+    }
 
     if (node.type === "join") {
       width = 10;

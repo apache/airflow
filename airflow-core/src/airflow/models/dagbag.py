@@ -187,18 +187,31 @@ class DBDagBag:
         return count
 
     @staticmethod
-    def _version_from_dag_run(dag_run: DagRun, *, session: Session) -> UUID | None:
+    def _version_from_dag_run(
+        dag_run: DagRun, *, session: Session, latest_version_id: UUID | None = None
+    ) -> UUID | None:
         # A run with no version of its own can only resolve to the latest. Runs carried over from
         # Airflow 2 are like this, as are runs whose version `airflow db clean` has since deleted --
         # the latter keep their bundle version, so they would otherwise resolve to nothing at all.
         if not dag_run.bundle_version or not dag_run.created_dag_version_id:
+            if latest_version_id:
+                return latest_version_id
             if dag_version := DagVersion.get_latest_version(dag_id=dag_run.dag_id, session=session):
                 return dag_version.id
 
         return dag_run.created_dag_version_id
 
-    def get_dag_for_run(self, dag_run: DagRun, session: Session) -> SerializedDAG | None:
-        if version_id := self._version_from_dag_run(dag_run=dag_run, session=session):
+    def get_dag_for_run(
+        self, dag_run: DagRun, session: Session, *, latest_version_id: UUID | None = None
+    ) -> SerializedDAG | None:
+        """
+        Return the serialized Dag of the version ``dag_run`` resolves to.
+
+        :param latest_version_id: The id of the latest version of the Dag, when the caller already read it.
+        """
+        if version_id := self._version_from_dag_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        ):
             return self._get_dag(version_id=version_id, session=session)
         return None
 
