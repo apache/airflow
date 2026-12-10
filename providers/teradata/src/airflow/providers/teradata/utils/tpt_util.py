@@ -223,6 +223,12 @@ def _quote_windows_argument(arg: str) -> str:
             f"Argument {arg!r} contains '%', which cmd.exe expands as an environment variable "
             "reference even inside double quotes; it cannot be passed to a command on a Windows host."
         )
+    if "!" in arg:
+        raise ValueError(
+            f"Argument {arg!r} contains '!', which cmd.exe expands as an environment variable "
+            "reference even inside double quotes when delayed expansion is enabled; it cannot be "
+            "passed to a command on a Windows host."
+        )
     if arg and not any(char in _WINDOWS_CMD_SPECIAL_CHARS for char in arg):
         return arg
     parts = []
@@ -247,14 +253,13 @@ def join_remote_command(args: list[str], remote_os: str) -> str:
 
     On Unix hosts the arguments are quoted with :func:`shlex.join`. On Windows hosts they are
     quoted for ``cmd.exe`` and the Microsoft C runtime argument parser. ``cmd.exe`` expands ``%NAME%``
-    even inside double quotes, so arguments containing ``%`` are refused on Windows hosts.
-    ``!`` is left as is: ``cmd.exe`` only expands it when delayed expansion is enabled, which is
-    off by default.
+    even inside double quotes, and ``!NAME!`` when delayed expansion is enabled, so arguments
+    containing ``%`` or ``!`` are refused on Windows hosts.
 
     :param args: Command and its arguments
     :param remote_os: Remote operating system, as returned by :func:`get_remote_os`
     :return: Command line where each argument reaches the remote program as one argument
-    :raises ValueError: If ``remote_os`` is ``"windows"`` and an argument contains ``%``
+    :raises ValueError: If ``remote_os`` is ``"windows"`` and an argument contains ``%`` or ``!``
     """
     if remote_os == "windows":
         return " ".join(_quote_windows_argument(arg) for arg in args)
