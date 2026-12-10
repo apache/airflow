@@ -37,7 +37,7 @@ from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.common.sql.sensors.sql import SqlSensor, SqlSensorTriggerError
 from airflow.providers.common.sql.triggers.sql import SqlSensorTrigger
 
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_2_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_2_PLUS, AIRFLOW_V_3_5_PLUS
 
 if AIRFLOW_V_3_2_2_PLUS:
     from airflow.sdk.bases.operator import TriggerFailureReason
@@ -487,11 +487,13 @@ class TestSqlSensorDeferrable:
                 "execute_complete", {"event": {"status": "failure", "message": "connection refused"}}, {}
             )
 
-    def test_failure_event_skips_with_soft_fail(self):
-        with pytest.raises(AirflowSkipException):
+    def test_failure_event_with_soft_fail(self):
+        expected = SqlSensorTriggerError if AIRFLOW_V_3_5_PLUS else AirflowSkipException
+        with pytest.raises(expected) as excinfo:
             make_sensor(soft_fail=True).resume_execution(
                 "execute_complete", {"event": {"status": "failure", "message": "connection refused"}}, {}
             )
+        assert excinfo.type is expected
 
     @pytest.mark.skipif(not AIRFLOW_V_3_2_2_PLUS, reason="SqlSensor only defers on Airflow 3 from 3.2.2")
     @pytest.mark.parametrize(
