@@ -228,11 +228,11 @@ export const Graph = () => {
         </Box>
       ) : undefined}
       <ReactFlow
-        colorMode={colorMode}
         defaultEdgeOptions={defaultEdgeOptions}
         edges={edges}
         edgesFocusable={false}
         edgeTypes={edgeTypes}
+        forceColorMode={colorMode}
         maxZoom={1.5}
         minZoom={0.01}
         nodes={nodes}
