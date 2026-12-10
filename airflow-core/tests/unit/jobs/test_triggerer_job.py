@@ -2879,6 +2879,133 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         assert store.objects == {rel: "chunk-1\nchunk-2\n"}
 
+    def test_live_task_trigger_upload_preserves_dead_job_sibling_log(
+        self, session, jobless_supervisor, tmp_path, mocker
+    ):
+        dead, alive = self._add_rows(session, 2, 0)
+        attempt_dir = Path("dag_id=d/run_id=r/task_id=t")
+        dead_rel = (attempt_dir / f"attempt=1.log.trigger.{dead.id}.log").as_posix()
+        live_rel = (attempt_dir / f"attempt=1.log.trigger.{alive.id}.log").as_posix()
+        sibling_worker_rel = (attempt_dir / "attempt=1.log").as_posix()
+        self._write(tmp_path, dead_rel, "dead-job-line\n")
+        self._write(tmp_path, sibling_worker_rel, "worker-line\n")
+
+        store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            live_factory = TriggerLoggingFactory(log_path=live_rel)(
+                [lambda _, __, ed: json.dumps(ed).encode()]
+            )
+            live_factory.log(logging.INFO, "live-line")
+            live_factory.upload_to_remote()
+
+            # Uploading the live trigger before orphan scan runs must not delete the directory or dead log.
+            assert list(store.objects) == [live_rel]
+            assert json.loads(store.objects[live_rel])["event"] == "live-line"
+            assert not (tmp_path / live_rel).exists()
+            assert (tmp_path / dead_rel).read_text() == "dead-job-line\n"
+            assert (tmp_path / sibling_worker_rel).read_text() == "worker-line\n"
+
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id)
+
+        assert store.objects[dead_rel] == "dead-job-line\n"
+        assert not (tmp_path / dead_rel).exists()
+        assert (tmp_path / sibling_worker_rel).read_text() == "worker-line\n"
+
+    def test_trigger_logging_factory_passes_ti_to_non_file_storing_handler(self, tmp_path, mocker):
+        handler = mocker.Mock(spec=["upload", "processors"], processors=())
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=handler)
+        ti = mocker.Mock()
+        rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.5.log"
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            factory = TriggerLoggingFactory(log_path=rel, ti=ti)([lambda _, __, ed: json.dumps(ed).encode()])
+            factory.log(logging.INFO, "stream-line")
+            factory.upload_to_remote()
+            factory.close()
+
+        handler.upload.assert_called_once_with(rel, ti)
+
+    def test_oss_with_delete_local_logs_false_truncates_after_upload_and_avoids_duplicates(
+        self, session, jobless_supervisor, tmp_path, mocker, request
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        (_dead, alive) = self._add_rows(session, 2, 0)
+        store = self.OSSRemoteLogIO(tmp_path, delete_local_copy=False)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+
+        task_rel = f"dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.{alive.id}.log"
+        cb_rel = get_callback_log_relative_path("d", "r", str(uuid.uuid4()))
+        processors = [lambda _, __, ed: json.dumps(ed).encode()]
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            first_task = TriggerLoggingFactory(log_path=task_rel)(processors)
+            first_task.log(logging.INFO, "defer-1")
+            store.quiet_failures = 1
+            first_task.upload_to_remote()
+            assert task_rel not in store.objects
+            assert json.loads((tmp_path / task_rel).read_text().strip())["event"] == "defer-1"
+
+            store.quiet_failures = 0
+            first_task.upload_to_remote()
+            assert (tmp_path / task_rel).read_text() == ""
+
+            second_task = TriggerLoggingFactory(log_path=task_rel)(processors)
+            second_task.log(logging.INFO, "defer-2")
+            second_task.upload_to_remote()
+            assert (tmp_path / task_rel).read_text() == ""
+
+            cb_factory = TriggerLoggingFactory(log_path=cb_rel)(processors)
+            cb_factory.log(logging.INFO, "cb-1")
+            cb_factory.upload_to_remote()
+            assert (tmp_path / cb_rel).read_text() == ""
+
+            # A subsequent orphan scan sees empty files and must not re-upload already-stored lines.
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+
+        task_events = [json.loads(line)["event"] for line in store.objects[task_rel].splitlines()]
+        cb_events = [json.loads(line)["event"] for line in store.objects[cb_rel].splitlines()]
+        assert task_events == ["defer-1", "defer-2"]
+        assert cb_events == ["cb-1"]
+
+    def test_hdfs_with_delete_local_logs_false_keeps_earlier_lines_across_defers_and_restarts(
+        self, session, jobless_supervisor, tmp_path, mocker, request
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        (_dead, alive) = self._add_rows(session, 2, 0)
+        store = self.HdfsRemoteLogIO(tmp_path, delete_local_copy=False)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+
+        task_rel = f"dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.{alive.id}.log"
+        cb_rel = get_callback_log_relative_path("d", "r", str(uuid.uuid4()))
+        processors = [lambda _, __, ed: json.dumps(ed).encode()]
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            first_task = TriggerLoggingFactory(log_path=task_rel)(processors)
+            first_task.log(logging.INFO, "defer-1")
+            first_task.upload_to_remote()
+
+            second_task = TriggerLoggingFactory(log_path=task_rel)(processors)
+            second_task.log(logging.INFO, "defer-2")
+            second_task.upload_to_remote()
+
+            first_cb = TriggerLoggingFactory(log_path=cb_rel)(processors)
+            first_cb.log(logging.INFO, "cb-1")
+            first_cb.upload_to_remote()
+
+            # Simulate restart orphan scan before callback re-runs on the same disk.
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+
+            second_cb = TriggerLoggingFactory(log_path=cb_rel)(processors)
+            second_cb.log(logging.INFO, "cb-2")
+            second_cb.upload_to_remote()
+
+        task_events = [json.loads(line)["event"] for line in store.objects[task_rel].splitlines()]
+        cb_events = [json.loads(line)["event"] for line in store.objects[cb_rel].splitlines()]
+        assert task_events == ["defer-1", "defer-2"]
+        assert cb_events == ["cb-1", "cb-2"]
+
     @pytest.mark.parametrize("to_stdout", [True, False])
     def test_a_full_disk_does_not_stop_the_triggerer(
         self, jobless_supervisor, mocker, tmp_path, cap_structlog, to_stdout

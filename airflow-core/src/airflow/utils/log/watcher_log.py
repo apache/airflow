@@ -212,19 +212,34 @@ def _takes_only_task_logs(handler) -> bool:
     return hasattr(handler, "log_id_template")
 
 
-def _tells_stored(handler) -> bool:
+def handler_tells_stored(handler) -> bool:
     """Return whether the handler uploads files from ``base_log_folder`` and can remove them once stored."""
     return not handler_keeps_no_copy(handler) and all(
         hasattr(handler, name) for name in ("base_log_folder", "delete_local_copy")
     )
 
 
-def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
+def handler_appends(handler) -> bool:
+    """Return whether ``handler`` appends to an existing remote object rather than replacing it."""
+    if hasattr(handler, "replace"):
+        return not bool(handler.replace)
+    return hasattr(handler, "write") or hasattr(handler, "oss_write")
+
+
+# Backwards-compatible alias for internal callers in this module.
+_tells_stored = handler_tells_stored
+
+
+def upload_watcher_log_file(
+    handler, relative_path: str, path: Path, *, truncate_after_store: bool = True
+) -> None:
     """
     Upload one of a watcher's files from ``path``, then empty it, or remove it if ``delete_local_logs`` is set.
 
     The file is emptied or removed here rather than by the handler, because the handler removes the whole
-    directory, which also holds the watcher's other files that may not be stored yet.
+    directory, which also holds the watcher's other files that may not be stored yet. Pass
+    ``truncate_after_store=False`` for replacing handlers (such as HDFS) when keeping the local file intact
+    so subsequent appends upload the full log instead of replacing earlier lines.
     """
     if not _tells_stored(handler):
         handler.upload(relative_path, None)
@@ -235,6 +250,8 @@ def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
         path.unlink(missing_ok=True)
         with suppress(OSError):
             path.parent.rmdir()  # Only succeeds once the directory is empty.
+        return
+    if not truncate_after_store:
         return
     # Empty the file, or remove it if that fails, so a later upload does not store it twice.
     try:
@@ -851,19 +868,30 @@ class WatcherLogs:
 
             live_file = callback_dir / CALLBACK_LOG_FILE_NAME
             relative_path = live_file.relative_to(base).as_posix()
+            keep_live_for_replace = not handler_appends(handler) and not getattr(
+                handler, "delete_local_copy", False
+            )
             if (
                 include_live
                 and live_file.is_file()
                 and _has_lines(live_file)
                 and relative_path not in active_log_paths()
             ):
-                # Atomically move aside with an explicit sequence so coarse mtimes preserve upload order.
-                next_seq = (
-                    max((_staged_seq(p) for p in callback_dir.glob(f"{staged_prefix}*")), default=0) + 1
-                )
-                staged = callback_dir / f"{staged_prefix}{next_seq:06d}.{uuid.uuid4().hex}"
-                with suppress(FileNotFoundError):
-                    os.replace(live_file, staged)
+                if keep_live_for_replace:
+                    # Replacing handlers (such as HDFS) overwrite the remote object with the local file,
+                    # so keep callback.log intact when delete_local_logs is disabled for future re-runs.
+                    try:
+                        upload_watcher_log_file(handler, relative_path, live_file, truncate_after_store=False)
+                    except Exception:
+                        log.exception("Failed to upload an orphaned callback trigger log", path=relative_path)
+                else:
+                    # Atomically move aside with an explicit sequence so coarse mtimes preserve upload order.
+                    next_seq = (
+                        max((_staged_seq(p) for p in callback_dir.glob(f"{staged_prefix}*")), default=0) + 1
+                    )
+                    staged = callback_dir / f"{staged_prefix}{next_seq:06d}.{uuid.uuid4().hex}"
+                    with suppress(FileNotFoundError):
+                        os.replace(live_file, staged)
 
             def _sort_key(p: Path) -> tuple[int, float, str]:
                 try:
