@@ -18,18 +18,13 @@ from __future__ import annotations
 
 import datetime
 
-from sqlalchemy import Boolean, DateTime, Integer, MetaData, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
-from sqlalchemy.orm import Mapped, mapped_column, registry
+from sqlalchemy.orm import Mapped, mapped_column
 
-from airflow.models.base import _get_schema, naming_convention
+from airflow.providers.calendarmanager.models.base import Base, calendarmanager_metadata
 
-# The provider's tables are kept apart from Airflow core's metadata, so they are created and migrated only through
-# this provider's database manager (``airflow db migrate``).
-calendarmanager_metadata = MetaData(schema=_get_schema(), naming_convention=naming_convention)
-_registry = registry(metadata=calendarmanager_metadata)
-Base = _registry.generate_base()
-Base.__allow_unmapped__ = True
+__all__ = ["Base", "HolidayModel", "ScheduleModel", "calendarmanager_metadata"]
 
 # A picked-days schedule can hold thousands of dates: more than MySQL's 64 KB TEXT.
 LongText = Text().with_variant(MEDIUMTEXT(), "mysql")
