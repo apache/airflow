@@ -21,7 +21,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from huggingface_hub import HfApi
+from huggingface_hub import HfApi, sync_bucket
 from huggingface_hub.utils import RepositoryNotFoundError, RevisionNotFoundError
 
 from airflow.exceptions import AirflowNotFoundException
@@ -161,3 +161,10 @@ class HuggingFaceHook(BaseHook):
         if token is not None and "token" not in kwargs:
             kwargs["token"] = token
         return dataset.push_to_hub(repo_id, **kwargs)
+
+    def sync_bucket(self, source: str, destination: str, **kwargs: Any) -> Any:
+        """Synchronize a local directory with a Hugging Face Bucket."""
+        token = self.get_token()
+        if token is not None and "token" not in kwargs:
+            kwargs["token"] = token
+        return sync_bucket(source, destination, **kwargs)

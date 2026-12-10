@@ -18,10 +18,47 @@
 Operators
 =========
 
-The initial public operator API is ``LoadDatasetOperator``,
-``MapDatasetOperator``, ``StreamDatasetOperator``, and
-``PushToHubOperator``. The operators exchange the manifest and split Parquet
-objects described in :doc:`/artifacts`.
+The public operator API includes ``LoadDatasetOperator``,
+``MapDatasetOperator``, ``StreamDatasetOperator``, ``PushToHubOperator``, and
+``HuggingFaceBucketOperator``. Dataset operators exchange the manifest and
+split Parquet objects described in :doc:`/artifacts`.
+
+HuggingFaceBucketOperator
+-------------------------
+
+``HuggingFaceBucketOperator`` synchronizes a local directory with an existing
+Hugging Face Bucket. Set exactly one of ``source`` and ``destination`` to an
+``hf://buckets/<namespace>/<bucket>[/<prefix>]`` URI to upload or download.
+The other argument must be a local directory on the task worker. The operator
+accepts ``include`` and ``exclude`` filename patterns, ``delete`` (default
+``False``), ``dry_run`` (default ``False``), and ``huggingface_conn_id``. When
+``delete=True``, destination files missing from the source are removed; this is
+opt-in. It returns the Bucket URI, not file data or sync metadata, through
+XCom. The Bucket must already exist; creation, deletion, and settings changes
+are outside this operator's scope.
+
+The configured token needs permission to read the Bucket for downloads and
+write to it for uploads.
+Large transfers can take substantial time, so set a task timeout appropriate
+for the expected data size. Local paths refer to the worker filesystem and
+must be accessible to the task process.
+
+.. code-block:: python
+
+   from airflow.providers.huggingface.operators.datasets import HuggingFaceBucketOperator
+
+   upload = HuggingFaceBucketOperator(
+       task_id="upload_checkpoint",
+       source="/worker/checkpoints",
+       destination="hf://buckets/my-org/training/checkpoints",
+       huggingface_conn_id="huggingface_default",
+   )
+   download = HuggingFaceBucketOperator(
+       task_id="download_checkpoint",
+       source="hf://buckets/my-org/training/checkpoints",
+       destination="/worker/evaluation/checkpoints",
+       huggingface_conn_id="huggingface_default",
+   )
 
 LoadDatasetOperator
 -------------------
