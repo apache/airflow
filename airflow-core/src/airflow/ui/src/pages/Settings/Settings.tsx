@@ -25,12 +25,14 @@ import { Select, SegmentedControl, Switch } from "src/system-components";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
 
+import type { DagView } from "src/constants/dagView";
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
 import {
   useClearKeepTaskStateDefault,
   useClearPreventRunningTaskDefault,
   useClearRunDefaultOptions,
   useClearTaskInstanceDefaultOptions,
+  useDefaultDagView,
   useDefaultGraphDirection,
   useDefaultLandingPage,
   useDefaultMatchAnywhere,
@@ -182,6 +184,7 @@ export const Settings = () => {
   const [markTaskOptions, setMarkTaskOptions] = useMarkTaskInstanceDefaultOptions();
   const [defaultTaskInstanceTab, setDefaultTaskInstanceTab] = useDefaultTaskInstanceTab();
   const [defaultLandingPage, setDefaultLandingPage] = useDefaultLandingPage();
+  const [defaultDagView, setDefaultDagView] = useDefaultDagView();
   const [matchAnywhere, setMatchAnywhere] = useDefaultMatchAnywhere();
   const [showRecentTasks, setShowRecentTasks] = useShowDagsListRecentTasks();
 
@@ -198,6 +201,12 @@ export const Settings = () => {
   const landingPageOptions: Array<SelectOption<LandingPageOption>> = [
     { label: translate("settings.general.landingPage.options.dashboard"), value: "dashboard" },
     { label: translate("settings.general.landingPage.options.dags"), value: "dags" },
+  ];
+
+  const dagViewOptions: Array<SelectOption<DagView>> = [
+    { label: translate("settings.general.dagView.options.grid"), value: "grid" },
+    { label: translate("settings.general.dagView.options.graph"), value: "graph" },
+    { label: translate("settings.general.dagView.options.gantt"), value: "gantt" },
   ];
 
   const directionOptions: Array<SelectOption<Direction>> = [
@@ -237,6 +246,14 @@ export const Settings = () => {
             options={landingPageOptions}
             testId="default-landing-page"
             value={defaultLandingPage}
+          />
+          <SelectSetting
+            helper={translate("settings.general.dagView.helper")}
+            label={translate("settings.general.dagView.label")}
+            onChange={setDefaultDagView}
+            options={dagViewOptions}
+            testId="default-dag-view"
+            value={defaultDagView}
           />
         </Section>
         <Section title={translate("settings.search.title")}>

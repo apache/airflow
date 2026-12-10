@@ -318,6 +318,15 @@
     },
     "description": "These preferences are saved in this browser only and apply across the whole app.",
     "general": {
+      "dagView": {
+        "helper": "View shown when you open a Dag. Switching views on a Dag updates this preference.",
+        "label": "Default Dag view",
+        "options": {
+          "gantt": "Gantt",
+          "graph": "Graph",
+          "grid": "Grid"
+        }
+      },
       "landingPage": {
         "helper": "Page shown when you open Airflow.",
         "label": "Landing page",

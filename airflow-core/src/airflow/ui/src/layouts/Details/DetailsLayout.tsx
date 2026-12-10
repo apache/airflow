@@ -37,12 +37,11 @@ import { DagFailingWatchersChip } from "src/components/FailingWatchersChip";
 import { TogglePause } from "src/components/TogglePause";
 import { TriggerDAGButton } from "src/components/TriggerDag/TriggerDAGButton";
 
-import type { DagView } from "src/constants/dagView";
-import { DEFAULT_DAG_VIEW_KEY } from "src/constants/localStorage";
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import { GroupsProvider } from "src/context/groups";
 import { useDagRunsLimit } from "src/hooks/useDagRunsLimit";
+import { useDefaultDagView } from "src/hooks/useUserSettings";
 import { useGridRuns } from "src/queries/useGridRuns.ts";
 import { useAutoRefresh, useContainerWidth } from "src/utils";
 
@@ -105,7 +104,7 @@ export const DetailsLayout = ({ error }: Props) => {
     { enabled: dag?.scheduling_state === "active" },
   );
   const { limit: storedLimit, setLimit } = useDagRunsLimit(dagId);
-  const [dagView, setDagView] = useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
+  const [dagView, setDagView] = useDefaultDagView();
   const effectiveDagView = !Boolean(runId) && dagView === "gantt" ? "grid" : dagView;
   const panelButtonsRef = useRef<HTMLDivElement>(null);
   const panelButtonsWidth = useContainerWidth(panelButtonsRef);

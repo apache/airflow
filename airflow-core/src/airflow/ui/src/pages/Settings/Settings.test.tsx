@@ -26,6 +26,7 @@ import {
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
+  DEFAULT_DAG_VIEW_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
@@ -60,6 +61,11 @@ beforeAll(async () => {
             },
             description: "browser only",
             general: {
+              dagView: {
+                helper: "helper",
+                label: "Default Dag view",
+                options: { gantt: "GANTT-OPT", graph: "GRAPH-OPT", grid: "Grid" },
+              },
               landingPage: {
                 helper: "helper",
                 label: "Landing page",
@@ -137,6 +143,7 @@ describe("Settings page", () => {
     // Selects and the switch expose test ids.
     for (const testId of [
       "default-landing-page",
+      "default-dag-view",
       "default-graph-direction",
       "default-task-instance-tab",
       "clear-prevent-running-task",
@@ -164,14 +171,30 @@ describe("Settings page", () => {
 
     localStorage.setItem(DEFAULT_TASK_INSTANCE_TAB_KEY, JSON.stringify("details"));
     localStorage.setItem(DEFAULT_LANDING_PAGE_KEY, JSON.stringify("dashboard"));
+    localStorage.setItem(DEFAULT_DAG_VIEW_KEY, JSON.stringify("gantt"));
 
     render(<Settings />, { wrapper: BaseWrapper });
 
     expect(screen.getByTestId("default-landing-page")).toHaveTextContent("DASHBOARD-OPT");
+    expect(screen.getByTestId("default-dag-view")).toHaveTextContent("GANTT-OPT");
     expect(screen.getByTestId("default-graph-direction")).toHaveTextContent("DOWN-LABEL");
     expect(screen.getByTestId("default-task-instance-tab")).toHaveTextContent("DETAILS-TAB");
     expect(screen.getByTestId("clear-prevent-running-task")).toHaveAttribute("data-state", "unchecked");
     expect(screen.getByTestId("clear-keep-task-state")).toHaveAttribute("data-state", "checked");
+  });
+});
+
+describe("default Dag view setting", () => {
+  it("defaults to grid and persists the selected view", async () => {
+    const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
+
+    expect(screen.getByTestId("default-dag-view")).toHaveTextContent("Grid");
+    fireEvent.click(screen.getByTestId("default-dag-view"));
+    fireEvent.click(await screen.findByRole("option", { name: "GRAPH-OPT" }));
+    await waitFor(() => expect(localStorage.getItem(DEFAULT_DAG_VIEW_KEY)).toBe(JSON.stringify("graph")));
+    unmount();
+    render(<Settings />, { wrapper: BaseWrapper });
+    expect(screen.getByTestId("default-dag-view")).toHaveTextContent("GRAPH-OPT");
   });
 });
 
