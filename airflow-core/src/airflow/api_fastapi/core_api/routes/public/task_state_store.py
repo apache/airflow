@@ -49,6 +49,7 @@ from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.state.metastore import _get_db_backend
+from airflow.utils.sqlalchemy import with_row_locks
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -304,13 +305,16 @@ def set_task_state_store(
 ) -> None:
     """Set a task state store value. Creates or overwrites the key."""
     stored = session.scalar(
-        select(TaskStateStoreModel.value).where(
-            TaskStateStoreModel.dag_id == scope.dag_id,
-            TaskStateStoreModel.run_id == scope.run_id,
-            TaskStateStoreModel.task_id == scope.task_id,
-            TaskStateStoreModel.region_id == scope.region_id,
-            TaskStateStoreModel.region_index == scope.region_index,
-            TaskStateStoreModel.key == key,
+        with_row_locks(
+            select(TaskStateStoreModel.value).where(
+                TaskStateStoreModel.dag_id == scope.dag_id,
+                TaskStateStoreModel.run_id == scope.run_id,
+                TaskStateStoreModel.task_id == scope.task_id,
+                TaskStateStoreModel.region_id == scope.region_id,
+                TaskStateStoreModel.region_index == scope.region_index,
+                TaskStateStoreModel.key == key,
+            ),
+            session=session,
         )
     )
     check_state_store_reference(body.value, stored)
@@ -337,13 +341,16 @@ def patch_task_state_store(
 ) -> None:
     """Update the value of an existing task state store key."""
     existing = session.execute(
-        select(TaskStateStoreModel.expires_at, TaskStateStoreModel.value).where(
-            TaskStateStoreModel.dag_id == scope.dag_id,
-            TaskStateStoreModel.run_id == scope.run_id,
-            TaskStateStoreModel.task_id == scope.task_id,
-            TaskStateStoreModel.region_id == scope.region_id,
-            TaskStateStoreModel.region_index == scope.region_index,
-            TaskStateStoreModel.key == key,
+        with_row_locks(
+            select(TaskStateStoreModel.expires_at, TaskStateStoreModel.value).where(
+                TaskStateStoreModel.dag_id == scope.dag_id,
+                TaskStateStoreModel.run_id == scope.run_id,
+                TaskStateStoreModel.task_id == scope.task_id,
+                TaskStateStoreModel.region_id == scope.region_id,
+                TaskStateStoreModel.region_index == scope.region_index,
+                TaskStateStoreModel.key == key,
+            ),
+            session=session,
         )
     ).one_or_none()
 
