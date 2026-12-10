@@ -563,7 +563,7 @@ providers/atlassian/jira/tests/unit/atlassian/jira/operators/test_jira.py::3
 providers/atlassian/jira/tests/unit/atlassian/jira/sensors/test_jira.py::1
 providers/celery/tests/integration/celery/test_celery_executor.py::11
 providers/celery/tests/unit/celery/cli/test_celery_command.py::86
-providers/celery/tests/unit/celery/executors/test_celery_executor.py::56
+providers/celery/tests/unit/celery/executors/test_celery_executor.py::55
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::33
 providers/celery/tests/unit/celery/log_handlers/test_log_handlers.py::1
 providers/celery/tests/unit/celery/sensors/test_celery_queue.py::4
