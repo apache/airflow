@@ -42,6 +42,7 @@ from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes import pod_generator
 from airflow.providers.cncf.kubernetes.hooks.kubernetes import KubernetesHook
+from airflow.providers.cncf.kubernetes.operators.job import KubernetesJobOperator
 from airflow.providers.cncf.kubernetes.operators.pod import (
     POD_IDENTIFIER_STATE_KEY,
     KubernetesPodOperator,
@@ -4871,6 +4872,13 @@ class TestKubernetesPodOperatorOpenLineage:
         operator.execute(context)
 
         self.assert_workload_tags(extract_facets(operator), source="PodLaunchingOperator")
+
+    @pytest.mark.parametrize("stage", ["complete", "failure"])
+    def test_job_has_no_pod_tags_with_confirmed_identity(self, make_operator, extract_facets, stage):
+        operator = make_operator(KubernetesJobOperator)
+        operator._capture_openlineage_pod_identity("actual-job-pod", "actual-namespace")
+
+        assert extract_facets(operator, stage) == {}
 
     def test_deferred_spark_reentry_has_no_pod_tags(self, make_operator, context, extract_facets):
         operator = make_operator(
