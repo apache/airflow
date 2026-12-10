@@ -115,17 +115,63 @@ The Dag is fixed: a first task producing a list, then nine mapped stages that ex
 each depending on the whole previous stage. Only the size of a run changes, through its `conf`.
 The total mapped task instances per test case are `dag_run_count * 9 * mapped_task_count`.
 
+## Running task load
+
+`test_running_task_load`, in `test_running_tasks_perf.py`, measures what many running tasks cost the
+metadata database. Every running task writes its heartbeat every few seconds, so this is the write path of a
+deployment with many long-running tasks. Use it for a change to:
+
+- the heartbeat endpoint, or what it writes;
+- an index or a constraint on a column that heartbeats write, such as `last_heartbeat_at` or `updated_at`:
+  a heartbeat that changes an indexed column cannot be a HOT update, and the WAL per heartbeat grows
+  several times;
+- the scheduler's heartbeat-timeout check, which scans the running rows;
+- the storage of `task_instance` in general, such as its columns, fillfactor or partitioning.
+
+It seeds running task instances of `perf_running_tasks_dag`, which stays paused so the scheduler never
+examines its run, in a pool of their own so they leave every slot to the regular load. It then sends real
+`PUT /execution/task-instances/{id}/heartbeat` requests to the API server from `heartbeat_load.py`
+processes, with a token per task instance. Run it with:
+
+```bash
+pytest airflow-core/tests/integration/performance/test_running_tasks_perf.py -s
+```
+
+1. Phase 1 sends heartbeats alone for `PERF_TEST__HEARTBEAT_SECONDS` and reads the Postgres counters of
+   `task_instance`: share of HOT updates, WAL per 1,000 heartbeats, index growth.
+2. The scheduler's heartbeat-timeout query is timed 20 times, with the test case's code.
+3. Phase 2 unpauses `perf_dag` and measures how long its runs take while the heartbeats go on, at a lower
+   rate: the `perf_dag` tasks call the same API server and share the CPUs with the senders.
+
+The test case ends with a `RESULT {...}` line. The rate does not change the share of HOT updates or the WAL
+per heartbeat, so a laptop can show those well below production rates. Keep the rate below what the API
+server answers: the test fails after phase 1 when more than 1% of the heartbeats fail, since an overloaded
+server makes every number meaningless. On a laptop, 500 per second is a safe start.
+
+| Setting                 | Default | Override                          | Effect                                                  |
+|-------------------------|---------|-----------------------------------|---------------------------------------------------------|
+| `running_count`         | `20000` | `PERF_TEST__RUNNING_TASK_COUNT`   | Running task instances that heartbeat.                  |
+| `finished_count`        | `0`     | `PERF_TEST__FINISHED_TASK_COUNT`  | Finished task instances next to them, for the timeout check. |
+| `rate`                  | `500`   | `PERF_TEST__HEARTBEAT_RATE`       | Heartbeats per second, over all senders.                |
+| `window_seconds`        | `120`   | `PERF_TEST__HEARTBEAT_SECONDS`    | Length of phase 1.                                      |
+| `rate_with_load`        | `200`   | `PERF_TEST__HEARTBEAT_RATE_WITH_LOAD` | Heartbeats per second in phase 2, next to `perf_dag`. |
+| `sender_count`          | `4`     | `PERF_TEST__HEARTBEAT_SENDERS`    | `heartbeat_load.py` processes sharing the rate.         |
+
+`perf_dag` in phase 2 takes `PERF_TEST__DAG_RUN_COUNT` and `PERF_TEST__MAPPED_TASK_COUNT`, as above.
+
 ## Adjusting the harness
 
 - The load: edit the numbers at the top of the test function, or override them in the shell.
 - The Dags, the runs or their `conf`: add a scenario in its own `test_*.py`, as a class that subclasses
   `PerformanceHarness` from `harness.py`. Its test functions take the `code_under_test` fixture, create
   their runs with `create_runs` and start the processes with `start_deployment`. `test_perf.py` is the
-  smallest example.
+  smallest example, `test_running_tasks_perf.py` a larger one.
 - Database work that must match a side's schema: a script run with `run_with_code`, like `harness_db.py`.
 - The shape: add a Dag file in `dags/` that reads its sizes from `params`. `create_runs` serializes
   every Dag in the folder. Keep task bodies empty, or the run turns into a worker throughput test.
-- A new kind of load or measurement: keep it in its own module, so the next scenario can reuse it.
+- A new kind of load or measurement: keep it in its own module, so the next scenario can reuse it, like
+  `running_tasks.py` (seeded running tasks, the heartbeat senders) and `db_stats.py` (Postgres counters
+  of any table: HOT updates, dead rows, index growth, WAL).
 
 ## Profiles
 

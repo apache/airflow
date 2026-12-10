@@ -37,11 +37,11 @@ how long each took plus what the dashboard shows. Read its README first.
    ```bash
    breeze shell --backend postgres --integration otel --integration redis
    # inside the shell
-   pytest airflow-core/tests/integration/performance/test_perf.py -s
+   pytest airflow-core/tests/integration/performance/test_perf.py -s  # or test_running_tasks_perf.py
    ```
 
    Without a terminal, for example when an agent runs it, add `-s` so that output is not held
-   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its `test_*.py` file. The
+   back by pytest's capture. Run a single test case with `-k original_code` or `-k new_code`, and a scenario by its file: `test_perf.py` (scheduler load) or `test_running_tasks_perf.py` (many running tasks that heartbeat). The
    first run on a machine raises the Postgres connection limit the profile needs, persists it in
    the breeze volume and restarts the container from inside breeze. If the restart is not
    possible, the test fails with the command to run on the host; ask for it and run again.
