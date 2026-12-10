@@ -820,20 +820,19 @@ class KubernetesPodOperator(BaseOperator):
 
         name, namespace = self._openlineage_pod_identity
         source = getattr(self, "custom_operator_name", None) or self.task_type
-        return OperatorLineage(
-            run_facets={
-                "tags": TagsRunFacet(
-                    tags=[
-                        TagsRunFacetFields(key="airflow.workload.pod.name", value=name, source=source),
-                        TagsRunFacetFields(
-                            key="airflow.workload.pod.namespace",
-                            value=namespace,
-                            source=source,
-                        ),
-                    ],
-                )
-            }
+        tags_facet = TagsRunFacet(
+            tags=[
+                TagsRunFacetFields(key="airflow.workload.pod.name", value=name, source=source),
+                TagsRunFacetFields(
+                    key="airflow.workload.pod.namespace",
+                    value=namespace,
+                    source=source,
+                ),
+            ],
         )
+        if tags_facet is None:
+            return OperatorLineage()
+        return OperatorLineage(run_facets={"tags": tags_facet})
 
     def await_pod_start(self, pod: k8s.V1Pod) -> None:
         try:

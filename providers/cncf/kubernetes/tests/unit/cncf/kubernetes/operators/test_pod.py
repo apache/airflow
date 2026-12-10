@@ -33,8 +33,10 @@ import tenacity
 import time_machine
 from kubernetes.client import ApiClient, CoreV1Api, V1Pod, V1PodSecurityContext, V1PodStatus, models as k8s
 from kubernetes.client.exceptions import ApiException
+from openlineage.client.client import OpenLineageClient
 from openlineage.client.event_v2 import Run
 from openlineage.client.serde import Serde
+from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
@@ -58,6 +60,7 @@ from airflow.providers.cncf.kubernetes.utils.pod_manager import (
     PodPhase,
 )
 from airflow.providers.cncf.kubernetes.utils.xcom_sidecar import PodDefaults
+from airflow.providers.common.compat.openlineage import facet as compat_facet
 from airflow.providers.common.compat.sdk import (
     XCOM_RETURN_KEY,
     AirflowException,
@@ -68,6 +71,7 @@ from airflow.providers.common.compat.sdk import (
     timezone,
 )
 from airflow.providers.openlineage.extractors.base import DefaultExtractor
+from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
 from airflow.utils.session import create_session
 from airflow.utils.types import DagRunType
 
@@ -5104,3 +5108,94 @@ class TestKubernetesPodOperatorOpenLineage:
             operator.get_or_create_pod(operator.build_pod_request_obj.return_value, context)
 
         assert extract_facets(operator, "failure") == {}
+
+    @pytest.mark.parametrize("stage", ["complete", "failure"])
+    @pytest.mark.parametrize("no_op_fields", [False, True])
+    @patch(
+        "airflow.providers.common.compat.openlineage.facet.TagsRunFacet",
+        new=compat_facet.create_no_op,
+    )
+    def test_no_op_tags_are_omitted(self, make_operator, extract_facets, monkeypatch, stage, no_op_fields):
+        operator = make_operator()
+        operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
+        if no_op_fields:
+            monkeypatch.setattr(compat_facet, "TagsRunFacetFields", compat_facet.create_no_op)
+
+        assert extract_facets(operator, stage) == {}
+
+    @pytest.mark.parametrize("failed", [False, True], ids=["complete", "fail"])
+    @pytest.mark.parametrize("no_op", [False, True], ids=["supported-client", "compat-no-op"])
+    @patch.dict("os.environ", {}, clear=True)
+    def test_terminal_events_reach_real_file_transport(
+        self, make_operator, context, monkeypatch, tmp_path, failed, no_op
+    ):
+        config_path = tmp_path / "openlineage.json"
+        config_path.write_text("{}")
+        monkeypatch.setenv("OPENLINEAGE_CONFIG", str(config_path))
+        events_path = tmp_path / "events.jsonl"
+        client = OpenLineageClient(
+            transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
+            config={"tags": {"run": {"client_tag": "configured"}}},
+        )
+        operator = make_operator()
+        operator._capture_openlineage_pod_identity("actual-pod", "actual-namespace")
+        if no_op:
+            monkeypatch.setattr(compat_facet, "TagsRunFacet", compat_facet.create_no_op)
+            monkeypatch.setattr(compat_facet, "TagsRunFacetFields", compat_facet.create_no_op)
+        extractor = DefaultExtractor(operator)
+        lineage = (
+            extractor.extract_on_failure(context["ti"])
+            if failed
+            else extractor.extract_on_complete(context["ti"])
+        )
+        assert lineage is not None
+        original_facets = deepcopy(lineage.run_facets)
+        adapter = OpenLineageAdapter(client)
+        kwargs = dict(
+            run_id="00000000-0000-4000-8000-000000000000",
+            job_name="workload",
+            job_description=None,
+            nominal_start_time=None,
+            nominal_end_time=None,
+            owners=None,
+            tags=None,
+            task=lineage,
+            run_facets={},
+        )
+        try:
+            if failed:
+                adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="failed", **kwargs)
+            else:
+                adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
+        finally:
+            client.close()
+
+        events = [json.loads(line) for line in events_path.read_text().splitlines()]
+        assert len(events) == 1
+        assert events[0]["eventType"] == ("FAIL" if failed else "COMPLETE")
+        emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
+        assert {"key": "client_tag", "value": "configured", "source": "USER"} in emitted_tags
+        assert any(
+            tag["key"] == "openlineage_client_version"
+            and tag["source"] == "OPENLINEAGE_CLIENT"
+            and tag["value"]
+            for tag in emitted_tags
+        )
+        workload_tags = [tag for tag in emitted_tags if tag["key"].startswith("airflow.workload.")]
+        if no_op:
+            assert workload_tags == []
+            assert original_facets == {}
+        else:
+            assert workload_tags == [
+                {
+                    "key": "airflow.workload.pod.name",
+                    "value": "actual-pod",
+                    "source": "KubernetesPodOperator",
+                },
+                {
+                    "key": "airflow.workload.pod.namespace",
+                    "value": "actual-namespace",
+                    "source": "KubernetesPodOperator",
+                },
+            ]
+        assert lineage.run_facets == original_facets
