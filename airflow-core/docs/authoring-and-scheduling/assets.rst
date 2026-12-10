@@ -702,6 +702,25 @@ uses ``StartOfDayMapper`` (which expects a timestamp-like key), no downstream
 partition match can be produced, so the downstream Dag is not triggered for
 that key.
 
+While partitions wait for their upstream events, Airflow keeps pending
+partition-driven Dag runs for them. Each scheduler loop evaluates a bounded batch of
+pending runs and creates a Dag run for every one whose condition is met, oldest first.
+When more runs are pending than one loop evaluates, the scheduler goes through them
+in rotation over several loops, so runs that keep waiting, such as a rollup whose
+window is not complete yet, cannot hold the others back. Across those loops, Dag runs
+are created in rotation order rather than strictly oldest first. New pending runs are
+evaluated in the loop that finds them, in up to half of its batch, and the rest of the
+batch goes on with the rotation. A full rotation goes through the runs that were pending
+when it started, and the runs added since then wait for the next one, so the rotation
+keeps getting back to the older runs while new ones arrive. A pending run that receives
+the event it was waiting for, such as the last input of a rollup or an ``&`` condition,
+is not new: its Dag run is created when the rotation gets to it, which can take up to
+one full rotation. The ``scheduler.asset_partitions.pass_loops`` metric reports about how many
+loops a full rotation takes, and ``scheduler.asset_partitions.oldest_pending_age`` the
+age of the oldest pending run evaluated in the scheduler's last full rotation that
+evaluated one, or 0 once the rotation has none left to evaluate, for example because
+their Dags are paused.
+
 Inside partitioned Dag runs, access the resolved partition through
 ``dag_run.partition_key``. When the consumer's partition mapper can
 resolve the key to a ``datetime``, that value is also available as
@@ -1210,10 +1229,18 @@ which period the window enumerates relative to its anchor.
         ),
     )
 
-Direction applies to rollup windows too — ``RollupMapper`` uses the same window
-classes, so ``DayWindow(direction=Window.Direction.BACKWARD)`` holds a downstream
-run until the twenty-four hours *preceding* midnight of the downstream key have
-all arrived.
+.. Update this note once RollupMapper routing honors window direction;
+   tracked at https://github.com/apache/airflow/issues/77669
+
+.. note::
+
+    Only :class:`~airflow.sdk.FanOutMapper` honors ``direction``. Use the default
+    ``Window.Direction.FORWARD`` with :class:`~airflow.sdk.RollupMapper`. A rollup
+    sends each upstream event to the downstream partition its ``upstream_mapper``
+    returns: the period that contains the key. A ``BACKWARD`` window expects
+    mostly keys from the period before, so those events are counted for the wrong
+    downstream Dag run. With the default ``WaitForAll()`` wait policy, that Dag run
+    never fires.
 
 Custom partition mappers, windows, and timetables in plugins
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

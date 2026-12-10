@@ -41,13 +41,13 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.ext.associationproxy import association_proxy
-from sqlalchemy.orm import Mapped, Session, mapped_column, relationship, selectinload
+from sqlalchemy.orm import Mapped, Session, joinedload, mapped_column, relationship, selectinload
 from sqlalchemy.sql.functions import coalesce
 
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import AssetManager
 from airflow.configuration import conf
-from airflow.models.asset import AssetModel, AssetWatcherModel
+from airflow.models.asset import AssetWatcherModel
 from airflow.models.base import Base, StringID
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
@@ -417,18 +417,23 @@ class Trigger(Base):
         ):
             handle_event_submit(event, task_instance=task_instance, session=session, dag_bag=dag_bag)
 
-        # Query by trigger_id rather than loading the Trigger: its lazy="selectin" task_instance
-        # relationship would add an unused task_instance query (joined to dag_run) to every event.
-        assets = session.scalars(
-            select(AssetModel)
-            .join(AssetWatcherModel, AssetWatcherModel.asset_id == AssetModel.id)
+        # Query the watchers by trigger_id rather than loading them through the Trigger. The watcher's
+        # Trigger is still loaded for asset listeners, but without its lazy="selectin" task_instance
+        # relationship, which would add an unused task_instance query (joined to dag_run) to the event.
+        asset_watchers = session.scalars(
+            select(AssetWatcherModel)
             .where(AssetWatcherModel.trigger_id == trigger_id)
+            .options(
+                joinedload(AssetWatcherModel.asset),
+                joinedload(AssetWatcherModel.trigger).lazyload(cls.task_instance),
+            )
         )
-        for asset in assets:
+        for asset_watcher in asset_watchers:
             AssetManager.register_asset_change(
-                asset=asset.to_serialized(),
+                asset=asset_watcher.asset.to_serialized(),
                 extra={"from_trigger": True, "payload": event.payload},
                 partition_key=event.partition_key if isinstance(event, AssetTriggerEvent) else None,
+                source_asset_watcher=asset_watcher,
                 session=session,
                 callback_sink=callback_sink,
             )

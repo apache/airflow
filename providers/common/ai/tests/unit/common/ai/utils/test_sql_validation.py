@@ -466,12 +466,17 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="snowflake"))
         assert scan.unverifiable_sources
 
-    def test_flags_table_shorthand_as_unverifiable(self):
-        """The TABLE <name> shorthand is mis-parsed by sqlglot, so reject it."""
+    def test_table_shorthand_is_flagged_or_reported_as_a_table(self):
+        """The TABLE <name> shorthand never hides the table it reads.
+
+        Older sqlglot (e.g. 30.29) mis-parses it, so it must be flagged as unverifiable; newer
+        sqlglot (e.g. 30.36) parses it as ``SELECT * FROM <name>``, so the table must be reported
+        for the allow-list to check.
+        """
         scan = collect_table_references(
             parse_sql("TABLE secret UNION SELECT * FROM orders", dialect="postgres")
         )
-        assert scan.unverifiable_sources
+        assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
         "sql",

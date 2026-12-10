@@ -900,6 +900,26 @@ export type ConnectionResponse = {
 };
 
 /**
+ * Connection to test.
+ *
+ * Either only ``connection_id``, to test the stored connection as it is, or a complete
+ * connection, tested exactly as given. A stored connection's secrets are never
+ * combined with a connection supplied in the request.
+ */
+export type ConnectionTestBody = {
+    connection_id: string;
+    conn_type?: string | null;
+    description?: string | null;
+    host?: string | null;
+    login?: string | null;
+    schema?: string | null;
+    port?: number | null;
+    password?: string | null;
+    extra?: string | null;
+    team_name?: string | null;
+};
+
+/**
  * Response returned when a connection test has been enqueued for worker execution.
  */
 export type ConnectionTestQueuedResponse = {
@@ -2840,13 +2860,14 @@ export type TriggerKind = 'task' | 'callback' | 'asset_watcher';
 export type TriggerResponse = {
     id: number;
     classpath: string;
-    /**
-     * @deprecated
-     */
-    kwargs: string;
     created_date: string;
     queue: string | null;
     triggerer_id: number | null;
+    /**
+     * Return empty trigger kwargs, kept for backwards compatibility.
+     * @deprecated
+     */
+    readonly kwargs: string;
 };
 
 /**
@@ -3084,9 +3105,22 @@ export type AuthenticatedMeResponse = {
     id: string;
     username: string;
     /**
+     * Human-readable name of the user, as returned by the auth manager.
+     */
+    display_name: string;
+    /**
      * Teams the user has access to. Null when the environment does not run in multi-team mode.
      */
     teams?: Array<(string)> | null;
+};
+
+/**
+ * Dag run progress counts for a backfill.
+ */
+export type BackfillProgressResponse = {
+    success: number;
+    failed: number;
+    total: number;
 };
 
 /**
@@ -3143,6 +3177,7 @@ export type CalendarDeadlineResponse = {
 export type CalendarTimeRangeCollectionResponse = {
     total_entries: number;
     dag_runs: Array<CalendarTimeRangeResponse>;
+    planned_runs_capped: boolean;
 };
 
 /**
@@ -3168,6 +3203,7 @@ export type ConfigResponse = {
     enable_swagger_ui: boolean;
     require_confirmation_dag_change: boolean;
     default_wrap: boolean;
+    default_match_anywhere: boolean;
     test_connection: string;
     dashboard_alert: Array<UIAlert>;
     show_external_log_redirect: boolean;
@@ -3447,7 +3483,7 @@ export type DurableExecutionResponse = {
  */
 export type DurableTryResponse = {
     try_number: number | null;
-    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+    decision: 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
     external_id: JsonValue;
     status: TaskInstanceState | null;
     submitted_at?: string | null;
@@ -3455,7 +3491,7 @@ export type DurableTryResponse = {
     previous_external_id?: JsonValue;
 };
 
-export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded';
+export type decision = 'submitted' | 'resubmitted' | 'reconnected' | 'already_succeeded' | 'resumed';
 
 /**
  * Duration statistics for a DAG across historical runs.
@@ -3647,6 +3683,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_id?: string | null;
     latest_region_index?: number | null;
     retry_at?: string | null;
+    mapped_count?: number | null;
 };
 
 /**
@@ -4293,6 +4330,12 @@ export type ListBackfillsUiData = {
 
 export type ListBackfillsUiResponse = BackfillCollectionResponse;
 
+export type GetBackfillProgressData = {
+    backfillId: number;
+};
+
+export type GetBackfillProgressResponse = BackfillProgressResponse;
+
 export type DeleteConnectionData = {
     connectionId: string;
 };
@@ -4357,7 +4400,7 @@ export type BulkConnectionsData = {
 export type BulkConnectionsResponse = BulkResponse;
 
 export type TestConnectionData = {
-    requestBody: ConnectionBody;
+    requestBody: ConnectionTestBody;
 };
 
 export type TestConnectionResponse = ConnectionTestResponse;
@@ -5922,6 +5965,21 @@ export type GetTriggerData = {
 
 export type GetTriggerResponse = TriggerDetailResponse;
 
+export type GetTriggerLogsData = {
+    accept?: 'application/json' | 'application/x-ndjson' | '*/*';
+    /**
+     * Number of most recent log lines to return.
+     */
+    tailLines?: number;
+    /**
+     * The continuation token of an earlier response, to get only the lines logged since.
+     */
+    token?: string | null;
+    triggerId: number;
+};
+
+export type GetTriggerLogsResponse = TaskInstancesLogResponse;
+
 export type DeleteVariableData = {
     variableKey: string;
 };
@@ -6239,6 +6297,18 @@ export type GetGanttDataData = {
     endDateGte?: string | null;
     endDateLt?: string | null;
     endDateLte?: string | null;
+    /**
+     * Lowest map index returned for `mapped_task_ids`.
+     */
+    mapIndexGte?: number | null;
+    /**
+     * Highest map index returned for `mapped_task_ids`.
+     */
+    mapIndexLte?: number | null;
+    /**
+     * Also return every try of these mapped tasks' instances, one row per map index.
+     */
+    mappedTaskIds?: Array<(string)> | null;
     runId: string;
     startDateGt?: string | null;
     startDateGte?: string | null;
@@ -6959,6 +7029,25 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/ui/backfills/{backfill_id}/progress': {
+        get: {
+            req: GetBackfillProgressData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: BackfillProgressResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/api/v2/connections/{connection_id}': {
         delete: {
             req: DeleteConnectionData;
@@ -7174,10 +7263,6 @@ export type $OpenApiTs = {
                  */
                 200: ConnectionTestResponse;
                 /**
-                 * Bad Request
-                 */
-                400: HTTPExceptionResponse;
-                /**
                  * Unauthorized
                  */
                 401: HTTPExceptionResponse;
@@ -7185,6 +7270,10 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */
@@ -10154,6 +10243,41 @@ export type $OpenApiTs = {
                  * Validation Error
                  */
                 422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/triggers/{trigger_id}/logs': {
+        get: {
+            req: GetTriggerLogsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: TaskInstancesLogResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
             };
         };
     };

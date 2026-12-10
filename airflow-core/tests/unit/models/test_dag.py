@@ -106,7 +106,7 @@ from airflow.timetables.simple import (
     OnceTimetable,
 )
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.session import create_session
+from airflow.utils.session import create_session, create_session_async
 from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, State, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -398,6 +398,21 @@ class TestDag:
         # Assert directly on the created DagRun object returned from the DB
         assert dr.logical_date == past_logical_date
         assert dr.start_date == frozen_now
+
+    def test_dag_test_succeeds_with_deadline(self, dag_maker):
+        with dag_maker(
+            dag_id="test_dag_test_with_deadline",
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(hours=1),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
 
     def teardown_method(self) -> None:
         clear_db_runs()
@@ -2685,35 +2700,56 @@ my_postgres_conn:
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.parametrize(
-        ("reference_type", "reference_column"),
+        ("reference_type", "reference_column", "state"),
         [
-            pytest.param(DeadlineReference.DAGRUN_LOGICAL_DATE, "logical_date", id="logical_date"),
-            pytest.param(DeadlineReference.DAGRUN_QUEUED_AT, "queued_at", id="queued_at"),
-            pytest.param(DeadlineReference.FIXED_DATETIME(DEFAULT_DATE), "NONE", id="fixed_deadline"),
+            pytest.param(
+                DeadlineReference.DAGRUN_LOGICAL_DATE,
+                "logical_date",
+                DagRunState.QUEUED,
+                id="logical_date",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_QUEUED_AT,
+                "queued_at",
+                DagRunState.QUEUED,
+                id="queued_at",
+            ),
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                "NONE",
+                DagRunState.QUEUED,
+                id="fixed_deadline",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                "start_date",
+                DagRunState.RUNNING,
+                id="start_date",
+            ),
         ],
     )
-    def test_dagrun_deadline(self, reference_type, reference_column, testing_dag_bundle, session):
+    def test_dagrun_deadline(self, reference_type, reference_column, state, testing_dag_bundle, session):
         interval = datetime.timedelta(hours=1)
         dag = DAG(
             dag_id="test_deadline",
-            schedule=datetime.timedelta(days=1),
+            schedule=timedelta(days=1),
             deadline=DeadlineAlert(
                 reference=reference_type,
                 interval=interval,
                 callback=AsyncCallback(empty_callback_for_deadline),
             ),
         )
-
-        # Sync the DAG to the database to create DeadlineAlert records
         scheduler_dag = sync_dag_to_db(dag, session=session)
 
         dr = scheduler_dag.create_dagrun(
             run_id="test_dagrun_deadline",
             run_type=DagRunType.SCHEDULED,
-            state=State.QUEUED,
+            state=state,
             logical_date=TEST_DATE,
             run_after=TEST_DATE,
+            start_date=TEST_DATE if state == DagRunState.RUNNING else None,
             triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
         )
         session.flush()
         dr = session.merge(dr)
@@ -3649,6 +3685,37 @@ class TestDagModel:
         # After clearing the cache the fresh (now team-less) value is returned.
         clear_team_name_cache()
         assert DagModel.get_team_name(dag_id, session=session) is None
+
+    @pytest.mark.asyncio
+    async def test_get_team_name_async_shares_the_cache_of_get_team_name(self, testing_team):
+        session = settings.Session()
+        team_bundle = DagBundleModel(name="async-team-bundle")
+        team_bundle.teams.append(testing_team)
+        no_team_bundle = DagBundleModel(name="async-no-team-bundle")
+        session.add_all([team_bundle, no_team_bundle])
+        session.flush()
+        dag_id = "test_get_team_name_async"
+        orm_dag = DagModel(dag_id=dag_id, bundle_name="async-team-bundle", is_stale=False)
+        session.add(orm_dag)
+        # The async lookup reads on its own connection, so it only sees committed rows.
+        session.commit()
+
+        clear_team_name_cache()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) == "testing"
+
+        # The sync lookup is served from the entry the async one cached.
+        orm_dag.bundle_name = "async-no-team-bundle"
+        session.commit()
+        assert DagModel.get_team_name(dag_id, session=session) == "testing"
+
+        # A cached None is served too, rather than taken for a miss.
+        clear_team_name_cache()
+        assert DagModel.get_team_name(dag_id, session=session) is None
+        orm_dag.bundle_name = "async-team-bundle"
+        session.commit()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) is None
 
     def test_get_dag_id_to_team_name_mapping(self, testing_team):
         session = settings.Session()

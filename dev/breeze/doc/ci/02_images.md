@@ -391,7 +391,7 @@ Every contributor can also pull and run images being result of a specific
 CI run in GitHub Actions. This is a powerful tool that allows to
 reproduce CI failures locally, enter the images and fix them much
 faster. It is enough to download and uncompress the artifact that stores the
-image and run ``breeze ci-image load -i <path-to-image.tar>`` to load the
+image and run ``breeze ci-image load --image-file <path-to-image.tar>`` to load the
 image and mark the image as refreshed in the local cache.
 
 You can see more details and examples in [Breeze](../06_managing_docker_images.rst).
@@ -496,8 +496,8 @@ can be used for CI images:
 | `ADDITIONAL_DEV_APT_DEPS`         |                             | Additional apt dev dependencies installed in the first part of the image                                          |
 | `ADDITIONAL_DEV_APT_ENV`          |                             | Additional env variables defined when installing dev deps                                                         |
 | `AIRFLOW_PIP_VERSION`             | `26.3`                      | `pip` version used.                                                                                               |
-| `AIRFLOW_UV_VERSION`              | `0.13.7`                    | `uv` version used.                                                                                                |
-| `AIRFLOW_PREK_VERSION`            | `0.5.10`                    | `prek` version used.                                                                                              |
+| `AIRFLOW_UV_VERSION`              | `0.13.13`                   | `uv` version used.                                                                                                |
+| `AIRFLOW_PREK_VERSION`            | `0.6.0`                     | `prek` version used.                                                                                              |
 | `AIRFLOW_USE_UV`                  | `true`                      | Whether to use UV for installation.                                                                               |
 | `PIP_PROGRESS_BAR`                | `on`                        | Progress bar for PIP installation                                                                                 |
 

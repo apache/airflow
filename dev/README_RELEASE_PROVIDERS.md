@@ -370,14 +370,9 @@ Other MCP-compatible agentic clients should work as long as the GitHub MCP serve
 the framework loads `SKILL.md` files from the `.claude/skills/` discovery path.
 
 The skill source of truth lives in [`.agents/skills/prepare-providers-documentation/SKILL.md`](../.agents/skills/prepare-providers-documentation/SKILL.md).
-Both Claude Code and OpenAI Codex CLI discover project-local skills via a symlink at
-`.claude/skills/prepare-providers-documentation`. If your local checkout doesn't have that symlink
-(the `.claude/` directory is gitignored), set it up once:
-
-```shell script
-mkdir -p .claude/skills
-ln -s ../../.agents/skills/prepare-providers-documentation .claude/skills/prepare-providers-documentation
-```
+Agents that look in `.claude/skills/` find it through the symlink
+`.claude/skills/prepare-providers-documentation`, which is part of the repository, so a fresh clone
+needs no setup.
 
 Before invoking the skill, set the environment variable ``RELEASE_DATE`` to the date of the release,
 usually current or next day - depending on when you plan to start the release. This can be updated
@@ -1738,6 +1733,18 @@ downloaded from the SVN).
 
 For values for <provider>==<VERSION>rc<X>, refer to the PR/email from Release Manager. For example, in order to test keycloak provider, [PR-60496](https://github.com/apache/airflow/issues/60496) lists ""Provider keycloak: 0.5.0rc1". Hence use "apache-airflow-providers-keycloak==0.5.0rc1" in below steps.
 
+### Testing with an AI agent
+
+If you work with an AI agent that uses [Apache Magpie](https://github.com/apache/magpie), its
+`release-verify-rc` skill follows the Airflow procedure in
+[`.apache-magpie-overrides/release-verify-rc.md`](../.apache-magpie-overrides/release-verify-rc.md).
+Ask it to check your own changes in the release candidate, or to test the wave: every change in the
+testing issue that can run locally, whoever wrote it. The agent picks the changes it can test, downloads
+the RC distributions from PyPI, writes a check for each change, and hands you one Breeze command to run.
+When the checks pass, it drafts the comment for the testing issue and the ticked boxes. Nothing is posted
+until you approve it. Please test and tick your own changes first. If you also tested someone else's
+change, you can tick their box as well, and your comment says how you tested it.
+
 ### Installing in your local virtualenv
 
 You have to make sure you have Airflow 3* installed in your PIP virtualenv
@@ -2157,7 +2164,12 @@ You usually use the `breeze` command to publish the documentation. The command d
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 First - unset GITHUB_TOKEN if you have it set, this workflows reads token from your github repository
 configuration if you login with `gh`, do it only once - you do not have repeat it afterwards.
@@ -2214,6 +2226,11 @@ This should normally not be needed unless there is some problem with the workflo
 > extracts metadata from `provider.yaml` files and PyPI, so it picks up new/updated providers without
 > manual intervention. If you need to rebuild the registry independently, trigger the `registry-build.yml`
 > workflow manually. See [`registry/README.md`](../registry/README.md) for details.
+>
+> These workflows only build: the upload to S3 runs afterwards, in a `Publish artifacts of run <id>` run
+> of [`publish-artifacts-to-s3.yml`](../.github/workflows/publish-artifacts-to-s3.yml) that starts when
+> the build succeeds. `breeze workflow-run publish-docs` waits for it; when you dispatch a workflow by
+> hand, check that run too.
 
 ## Update providers metadata
 
