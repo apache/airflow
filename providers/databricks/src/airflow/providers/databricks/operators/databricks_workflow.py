@@ -306,6 +306,66 @@ class _CreateDatabricksWorkflowOperator(BaseOperator):
             )
 
 
+class DatabricksRepairFailedOperator(BaseOperator):
+    """
+    Repair a failed run of a ``DatabricksWorkflowTaskGroup``.
+
+    Place this operator after the task group. It waits until the Databricks run is finished and, if
+    it failed, repairs it with ``rerun_all_failed_tasks`` and waits for the result. If the run did not
+    fail, the operator succeeds without doing anything.
+
+    :param workflow_task_group: The ``DatabricksWorkflowTaskGroup`` to repair.
+    :param max_repair_attempts: Maximum number of repairs to request.
+    :param polling_period_seconds: Seconds to wait between run state checks.
+    :param trigger_rule: Defaults to ``all_done`` so the run is inspected after all tasks finished.
+    """
+
+    def __init__(
+        self,
+        *,
+        workflow_task_group: DatabricksWorkflowTaskGroup,
+        max_repair_attempts: int = 1,
+        polling_period_seconds: int = 30,
+        trigger_rule: str = "all_done",
+        **kwargs,
+    ):
+        super().__init__(trigger_rule=trigger_rule, **kwargs)
+        self.workflow_task_group = workflow_task_group
+        self.databricks_conn_id = workflow_task_group.databricks_conn_id
+        self.launch_task_id = f"{workflow_task_group.group_id}.launch"
+        self.max_repair_attempts = max_repair_attempts
+        self.polling_period_seconds = polling_period_seconds
+
+    def _wait_for_terminal_state(self, hook: DatabricksHook, run_id: int):
+        state = hook.get_run_state(run_id)
+        while not state.is_terminal:
+            self.log.info("Run %s is in state %s, waiting", run_id, state.life_cycle_state)
+            time.sleep(self.polling_period_seconds)
+            state = hook.get_run_state(run_id)
+        return state
+
+    def execute(self, context: Context) -> Any:
+        launch_metadata = context["ti"].xcom_pull(task_ids=self.launch_task_id)
+        if not launch_metadata:
+            raise AirflowException(f"No run metadata found from task {self.launch_task_id}")
+        run_id = launch_metadata["run_id"]
+        hook = DatabricksHook(self.databricks_conn_id)
+
+        state = self._wait_for_terminal_state(hook, run_id)
+        attempts = 0
+        while not state.is_successful:
+            if attempts >= self.max_repair_attempts:
+                raise AirflowException(
+                    f"Databricks run {run_id} is still failing after {attempts} repair attempt(s): "
+                    f"{state.state_message}"
+                )
+            attempts += 1
+            self.log.info("Repairing run %s (attempt %s of %s)", run_id, attempts, self.max_repair_attempts)
+            hook.repair_run({"run_id": run_id, "rerun_all_failed_tasks": True})
+            state = self._wait_for_terminal_state(hook, run_id)
+        self.log.info("Databricks run %s succeeded after %s repair attempt(s)", run_id, attempts)
+
+
 class DatabricksWorkflowTaskGroup(TaskGroup):
     """
     A task group that takes a list of tasks and creates a databricks workflow.
