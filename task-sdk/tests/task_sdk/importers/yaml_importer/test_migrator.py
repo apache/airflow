@@ -138,7 +138,7 @@ def test_known_version_does_not_warn(recwarn):
     assert not recwarn.list, "exact known versions must not warn"
 
 
-def test_migrate_is_noop_at_head_for_the_real_bundle():
+def test_head_document_is_validated_without_migration():
     body = {"$schema": HEAD_SCHEMA, "dag_id": "d", "tasks": []}
     assert migrator.get_migrator().resolve_and_migrate(body) == DagDocument.model_validate(body)
 
