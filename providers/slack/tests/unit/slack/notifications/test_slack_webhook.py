@@ -129,11 +129,12 @@ class TestSlackNotifier:
             attachments=[{"image_url": "{{ dag.dag_id }}.png"}],
         )
 
-        notifier.context = {
+        context = {
             "dag": create_dag_without_db("test_async_send_slack_webhook_notification_templated"),
             "username": "not-a-root",
         }
-        await notifier
+        notifier.render_template_fields(context)
+        await notifier.async_notify(context)
 
         mock_hook.async_send.assert_called_once_with(
             text="Who am I? not-a-root",
