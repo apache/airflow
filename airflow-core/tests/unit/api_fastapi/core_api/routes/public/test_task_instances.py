@@ -1564,6 +1564,11 @@ class TestGetTaskInstances(TestTaskInstanceEndpoint):
         response = test_client.get("/dags/~/dagRuns/~/taskInstances", params={"region_index": 1})
         assert response.status_code == 400
 
+    def test_task_group_filter_requires_a_specific_dag(self, test_client):
+        response = test_client.get("/dags/~/dagRuns/~/taskInstances", params={"task_group_id": "section_1"})
+        assert response.status_code == 400
+        assert response.json() == {"detail": "task_group_id requires a specific dag_id"}
+
     @pytest.mark.parametrize(
         ("task_instances", "update_extras", "url", "params", "expected_ti", "expected_queries_number"),
         [
