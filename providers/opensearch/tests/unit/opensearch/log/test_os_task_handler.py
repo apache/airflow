@@ -1148,6 +1148,35 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
         offsets = [action["_source"]["offset"] for action in actions]
         assert offsets == sorted(set(offsets))
 
+    def test_lines_without_timestamp_get_distinct_ids_across_rotated_parts(self, bulk):
+        part1 = f"{self.LOG_DIR}/rotated/trigger.000001.log"
+        part2 = f"{self.LOG_DIR}/rotated/trigger.000002.log"
+        self._write(
+            part1,
+            _watcher_line("start", "2026-11-16T10:00:00Z"),
+            "plain line",
+            _watcher_line("no ts", timestamp=None),
+        )
+        self._write(
+            part2,
+            _watcher_line("next", "2026-11-16T10:00:05Z"),
+            "plain line",
+            _watcher_line("no ts", timestamp=None),
+        )
+
+        self.opensearch_io.upload(part1, None)
+        ids_part1 = [action["_id"] for action in self._sent(bulk)]
+        self.opensearch_io.upload(part2, None)
+        ids_part2 = [action["_id"] for action in self._sent(bulk)]
+        self.opensearch_io.upload(part1, None)
+        ids_part1_resend = [action["_id"] for action in self._sent(bulk)]
+
+        # Same lines without a timestamp in a later part get distinct ids instead of replacing the earlier part.
+        assert ids_part1[1] != ids_part2[1]
+        assert ids_part1[2] != ids_part2[2]
+        # Resending the same file derives the same offsets from the lines before them, so ids stay stable.
+        assert ids_part1_resend == ids_part1
+
     @pytest.mark.parametrize(("stored", "removed"), [(True, True), (False, False)])
     def test_delete_local_copy_removes_only_the_stored_file(self, stored, removed):
         # Airflow core can upload a watcher's rotated file in place, next to the live file it is still writing.
@@ -1221,18 +1250,105 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
         # Not raised at the first chunk with a rejected line, so the chunks after it are still sent.
         assert bulk.call_args.kwargs["raise_on_error"] is False
 
-    def test_write_to_opensearch_fails_on_a_rejected_line(self, bulk, caplog):
-        rejected = {"index": {"_id": "id-b", "status": 400, "error": {"type": "mapper_parsing_exception"}}}
-        bulk.return_value = (1, [rejected])
+    @pytest.mark.parametrize(
+        ("errors", "expected_stored"),
+        [
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 400, "error": {"type": "mapper_parsing_exception"}}}],
+                True,
+                id="mapping-conflict-400",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 413, "error": {"type": "content_too_long"}}}],
+                True,
+                id="permanent-4xx",
+            ),
+            pytest.param(
+                [
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 429,
+                            "error": {"type": "es_rejected_execution_exception"},
+                        }
+                    }
+                ],
+                False,
+                id="throttled-429",
+            ),
+            pytest.param(
+                [
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 503,
+                            "error": {"type": "unavailable_shards_exception"},
+                        }
+                    }
+                ],
+                False,
+                id="server-error-503",
+            ),
+            pytest.param(
+                [
+                    {"index": {"_id": "id-a", "status": 400, "error": {"type": "mapper_parsing_exception"}}},
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 500,
+                            "error": {"type": "internal_server_error"},
+                        }
+                    },
+                ],
+                False,
+                id="mixed-permanent-and-retryable",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "error": "missing status"}}],
+                False,
+                id="missing-status",
+            ),
+            pytest.param(
+                [{"unexpected": "shape"}],
+                False,
+                id="non-dict-item-info",
+            ),
+            pytest.param(
+                ["not-a-dict"],
+                False,
+                id="non-dict-error",
+            ),
+        ],
+    )
+    def test_write_to_opensearch_handles_bulk_item_errors(self, bulk, caplog, errors, expected_stored):
+        bulk.return_value = (1, errors)
 
         with caplog.at_level(logging.ERROR):
             stored = self.opensearch_io._write_to_opensearch(
                 [{"event": "a"}, {"event": "b"}], ["id-a", "id-b"]
             )
 
-        assert stored is False
-        assert {"event": "Bulk upload failed for 1 log(s)", "log_level": "error"} in caplog
-        assert {"event": str(rejected), "log_level": "error"} in caplog
+        assert stored is expected_stored
+        assert {"event": f"Bulk upload failed for {len(errors)} log(s)", "log_level": "error"} in caplog
+        for error in errors:
+            assert {"event": str(error), "log_level": "error"} in caplog
+
+    @pytest.mark.parametrize(
+        ("status", "removed"),
+        [
+            pytest.param(400, True, id="permanent-rejection-removes-file"),
+            pytest.param(429, False, id="retryable-429-keeps-file"),
+            pytest.param(503, False, id="retryable-503-keeps-file"),
+        ],
+    )
+    def test_upload_delete_local_copy_depends_on_error_retryability(self, bulk, status, removed):
+        self.opensearch_io.delete_local_copy = True
+        log_file = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
+        bulk.return_value = (0, [{"index": {"_id": "id-a", "status": status, "error": {"type": "err"}}}])
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        assert log_file.exists() is not removed
 
     def test_read_one_triggerer_job(self):
         self.opensearch_io.index_patterns = "airflow-logs-*"
@@ -1255,7 +1371,7 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             },
             size=self.opensearch_io.MAX_LINE_PER_PAGE,
         )
-        assert sources == ["http://localhost:9200"]
+        assert sources == [self.LOG_DIR]
         [log] = logs
         assert [json.loads(line) for line in log.split("\n")] == [
             {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5},
@@ -1267,7 +1383,7 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
             {"event": "polling", "trigger_id": 5, "triggerer_supervisor_id": self.SUPERVISOR_ID, "offset": 1},
         )
 
-        _, [log] = self.opensearch_io.read(f"{self.SUPERVISOR_LOG_DIR}/", None)
+        sources, [log] = self.opensearch_io.read(f"{self.SUPERVISOR_LOG_DIR}/", None)
 
         assert self.opensearch_io.client.search.call_args.kwargs["body"]["query"] == {
             "bool": {
@@ -1277,6 +1393,7 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
                 ]
             }
         }
+        assert sources == [self.SUPERVISOR_LOG_DIR]
         assert json.loads(log) == {"event": "polling", "trigger_id": 5}
 
     def test_read_whole_trigger_keeps_to_watcher_lines(self):
@@ -1301,6 +1418,43 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
                 ]
             }
         }
+
+    def test_read_whole_trigger_groups_lines_by_triggerer_log_dir(self):
+        # Newest first, interleaved across two jobs and a jobless triggerer.
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "job2-second", "trigger_id": 5, "triggerer_job_id": 2, "offset": 4},
+            {"event": "job4-only", "trigger_id": 5, "triggerer_job_id": 4, "offset": 3},
+            {
+                "event": "jobless-only",
+                "trigger_id": 5,
+                "triggerer_supervisor_id": self.SUPERVISOR_ID,
+                "offset": 2,
+            },
+            {"event": "job2-first", "trigger_id": 5, "triggerer_job_id": 2, "offset": 1},
+        )
+
+        sources, logs = self.opensearch_io.read("triggers/trigger_id=5/", None)
+
+        assert sources == [
+            self.LOG_DIR,
+            self.SUPERVISOR_LOG_DIR,
+            "triggers/trigger_id=5/triggerer_job_id=4",
+        ]
+        assert [[json.loads(line)["event"] for line in log.split("\n")] for log in logs] == [
+            ["job2-first", "job2-second"],
+            ["jobless-only"],
+            ["job4-only"],
+        ]
+
+    def test_read_whole_trigger_falls_back_to_host_without_triggerer_field(self):
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "orphan", "trigger_id": 5, "offset": 1},
+        )
+
+        sources, [log] = self.opensearch_io.read("triggers/trigger_id=5/", None)
+
+        assert sources == ["http://localhost:9200"]
+        assert json.loads(log) == {"event": "orphan", "trigger_id": 5}
 
     @pytest.mark.parametrize("log_dir", [LOG_DIR, SUPERVISOR_LOG_DIR, "triggers/trigger_id=5"])
     def test_read_returns_a_line_as_it_was_written(self, bulk, log_dir):

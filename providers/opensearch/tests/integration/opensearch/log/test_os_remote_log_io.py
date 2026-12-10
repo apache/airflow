@@ -203,10 +203,7 @@ class TestOpensearchRemoteLogIOIntegration:
 
     def _read_watcher_events(self, relative_path):
         _, log_messages = self.opensearch_io.read(relative_path, None)
-        if not log_messages:
-            return []
-        [log] = log_messages
-        return [json.loads(line)["event"] for line in log.splitlines()]
+        return [json.loads(line)["event"] for log in log_messages for line in log.splitlines()]
 
     def test_asset_watcher_log_upload_and_read(self, tmp_path, ti):
         """An asset watcher's files, which have no task instance, are stored and read back by trigger id."""
@@ -248,7 +245,13 @@ class TestOpensearchRemoteLogIOIntegration:
         assert self._read_watcher_events(f"{job_2}/") == ["a", "b", "c"]
         assert self._read_watcher_events(f"{job_4}/") == ["d"]
         assert self._read_watcher_events(f"{no_job}/") == ["e"]
-        assert self._read_watcher_events("triggers/trigger_id=5/") == ["a", "b", "c", "d", "e"]
+        sources, whole_logs = self.opensearch_io.read("triggers/trigger_id=5/", None)
+        assert sources == [job_2, job_4, no_job]
+        assert [[json.loads(line)["event"] for line in log.splitlines()] for log in whole_logs] == [
+            ["a", "b", "c"],
+            ["d"],
+            ["e"],
+        ]
         assert self._read_watcher_events("triggers/trigger_id=6/") == []
         assert self.opensearch_io.client.count(index=self.target_index)["count"] == 7
 
@@ -310,5 +313,6 @@ class TestOpensearchRemoteLogIOIntegration:
 
         events = [line["event"] for line in self._read_watcher_lines(5, tail_lines=2000)]
         assert events == [f"line {number}" for number in range(1200) if number != 1]
-        # Not every line was stored, so the file is kept.
-        assert (tmp_path / path).exists()
+        # A mapping conflict is a permanent HTTP 400 rejection, so the rejected line is logged and dropped and
+        # the file counts as stored.
+        assert not (tmp_path / path).exists()

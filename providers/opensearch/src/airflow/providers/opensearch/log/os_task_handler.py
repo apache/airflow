@@ -348,6 +348,19 @@ def _get_timestamp_ns(value: Any) -> int | None:
     return (parsed - _EPOCH) // timedelta(microseconds=1) * 1000
 
 
+def _is_retryable_bulk_error(error: Any) -> bool:
+    """Return whether a bulk item error is retryable (429, 5xx, or an unknown error shape)."""
+    if not isinstance(error, dict) or len(error) != 1:
+        return True
+    info = next(iter(error.values()))
+    if not isinstance(info, dict):
+        return True
+    status = info.get("status")
+    if not isinstance(status, int) or isinstance(status, bool):
+        return True
+    return status == 429 or 500 <= status < 600
+
+
 def _resolve_nested(hit: dict[Any, Any], parent_class=None) -> type[Hit]:
     """
     Resolve nested hits from OpenSearch by iteratively navigating the `_nested` field.
@@ -1129,17 +1142,18 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Return an id for each line made from its content, so that the same line sent again gets the same id.
 
-        Lines alike in content are alike in time too, except lines without one (output that is not JSON), which
-        are counted, so that a repeated one is kept as many times as it was written.
+        Lines with a valid timestamp drop ``offset_field`` and count repeats within the file. Lines without a
+        valid timestamp keep ``offset_field`` in the hash: it comes from the lines before them, so identical
+        lines across rotated parts get distinct ids while resending the same file still yields the same ids.
         """
         seen: Counter[str] = Counter()
         ids = []
         for line in log_lines:
-            content = json.dumps(
-                {key: value for key, value in line.items() if key != self.offset_field},
-                sort_keys=True,
-                default=str,
-            )
+            if _get_timestamp_ns(line.get("timestamp")) is None:
+                hashed = line
+            else:
+                hashed = {key: value for key, value in line.items() if key != self.offset_field}
+            content = json.dumps(hashed, sort_keys=True, default=str)
             seen[content] += 1
             ids.append(hashlib.sha256(f"{content}\n{seen[content]}".encode()).hexdigest())
         return ids
@@ -1166,7 +1180,10 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         self, log_lines: list[dict[str, Any]], doc_ids: Sequence[str] | None = None
     ) -> bool:
         """
-        Write logs to OpenSearch; return `True` on success and `False` on failure.
+        Write logs to OpenSearch; return `True` if stored and `False` on retryable failure.
+
+        Permanent per-line rejections (anything other than 429 or 5xx) are logged and dropped so a file
+        with a mapping conflict does not fail on every retry.
 
         :param log_lines: The parsed log lines to write to OpenSearch.
         :param doc_ids: An id for each line, replacing a document already stored with that id.
@@ -1187,7 +1204,9 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.error("Bulk upload failed for %d log(s)", len(errors))
             for error in errors:
                 self.log.error(error)
-            return False
+            # Only retryable failures (429, 5xx) leave the file unstored; permanent rejections such as
+            # mapping conflicts fail the same way on every retry and are logged and dropped.
+            return not any(_is_retryable_bulk_error(error) for error in errors)
         return True
 
     def read(
@@ -1252,8 +1271,10 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Read an asset watcher's newest ``size`` lines, from one triggerer or, without one, from all of them.
 
-        Returned as one log, oldest line first, which core reads as one file in time order. Each line is returned
-        as it was written, so that core sees it as the same line when it also reads it from a triggerer's disk.
+        Returns one source and log per triggerer, named after its log directory, with each triggerer's lines
+        oldest first. Naming sources with ``triggerer_job_id=<id>`` lets core skip job triggerers when reading
+        the whole trigger directory for triggerers without a job. Each line is returned as it was written, so
+        that core sees it as the same line when it also reads it from a triggerer's disk.
         """
         filters: list[dict[str, Any]] = [{"term": {"trigger_id": trigger_id}}]
         if triggerer_id is None:
@@ -1287,8 +1308,26 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         hits = res.get("hits", {}).get("hits", [])
         if not hits:
             return [], []
-        lines = [json.dumps(self._get_trigger_log_line(hit["_source"], trigger_id)) for hit in reversed(hits)]
-        return [_strip_userinfo(self.host)], ["\n".join(lines)]
+        by_source: dict[str, list[str]] = defaultdict(list)
+        for hit in reversed(hits):
+            source = hit["_source"]
+            log_source = self._get_trigger_log_source(source, trigger_id, triggerer_id)
+            by_source[log_source].append(json.dumps(self._get_trigger_log_line(source, trigger_id)))
+        return list(by_source), ["\n".join(lines) for lines in by_source.values()]
+
+    def _get_trigger_log_source(
+        self, source: dict[str, Any], trigger_id: int, triggerer_id: str | None
+    ) -> str:
+        if triggerer_id is None:
+            if (job_id := source.get(_TRIGGERER_JOB_ID_FIELD)) is not None and job_id != "":
+                triggerer_id = str(job_id)
+            elif (
+                supervisor_id := source.get(_TRIGGERER_SUPERVISOR_ID_FIELD)
+            ) is not None and supervisor_id != "":
+                triggerer_id = str(supervisor_id)
+        if triggerer_id is None:
+            return _strip_userinfo(self.host)
+        return f"triggers/trigger_id={trigger_id}/triggerer_job_id={triggerer_id}"
 
     def _get_trigger_log_line(self, source: dict[str, Any], trigger_id: int) -> dict[str, Any]:
         """Return a watcher's line as it was written: without the fields ``upload`` adds, but its trigger_id."""
