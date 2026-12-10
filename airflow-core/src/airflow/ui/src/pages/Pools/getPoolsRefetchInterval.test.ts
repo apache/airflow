@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PoolResponse } from "openapi/requests/types.gen";
 
-import { getPoolsRefetchInterval } from "./Pools";
+import { getPoolsRefetchInterval } from "./getPoolsRefetchInterval";
 
 const pool = (slots: Partial<PoolResponse>): PoolResponse => ({
   deferred_slots: 0,

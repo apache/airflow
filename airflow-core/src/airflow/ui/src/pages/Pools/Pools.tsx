@@ -41,6 +41,7 @@ import { useAutoRefresh, useDocumentTitle } from "src/utils";
 
 import AddPoolButton from "./AddPoolButton";
 import PoolBarCard from "./PoolBarCard";
+import { getPoolsRefetchInterval } from "./getPoolsRefetchInterval";
 
 const cardDef = (): CardDef<PoolResponse> => ({
   card: ({ row }) => <PoolBarCard key={row.name} pool={row} />,
@@ -48,20 +49,6 @@ const cardDef = (): CardDef<PoolResponse> => ({
     customSkeleton: <Skeleton height="100px" width="100%" />,
   },
 });
-
-// Slot counts only move while tasks use the pools, so poll an idle list 10x less often.
-export const getPoolsRefetchInterval = (
-  pools: Array<PoolResponse> | undefined,
-  interval: number | false,
-): number | false => {
-  if (interval === false) {
-    return false;
-  }
-
-  return pools?.some((pool) => pool.occupied_slots > 0 || pool.scheduled_slots > 0)
-    ? interval
-    : interval * 10;
-};
 
 export const Pools = () => {
   const { t: translate } = useTranslation(["admin", "common"]);
