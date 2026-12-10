@@ -1954,3 +1954,55 @@ def test_adapter_build_job():
             processingType="BATCH", integration="AIRFLOW", jobType="TASK"
         ),
     }
+
+
+@pytest.mark.parametrize("failed", [False, True], ids=["complete", "fail"])
+@pytest.mark.parametrize("none_side", ["operator", "custom", "both"])
+@patch.dict(os.environ, {}, clear=True)
+def test_task_events_preserve_tags_beside_none(tmp_path, failed, none_side):
+    config_path = tmp_path / "openlineage.json"
+    config_path.write_text("{}")
+    os.environ["OPENLINEAGE_CONFIG"] = str(config_path)
+    events_path = tmp_path / "events.jsonl"
+    client = OpenLineageClient(
+        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
+        config={"tags": {"run": {"configured": "present"}}},
+    )
+    workload_tag = tags_run.TagsRunFacetFields("airflow.workload.pod.name", "pod", "KPO")
+    facet = tags_run.TagsRunFacet(tags=[workload_tag])
+    task = OperatorLineage(run_facets={"tags": None if none_side in ("operator", "both") else facet})
+    custom_facets = {"tags": None if none_side in ("custom", "both") else facet}
+    before = deepcopy((task.run_facets, custom_facets))
+    adapter = OpenLineageAdapter(client)
+    kwargs = dict(
+        run_id=str(uuid.uuid4()),
+        job_name="job",
+        job_description=None,
+        nominal_start_time=None,
+        nominal_end_time=None,
+        owners=None,
+        tags=None,
+        task=task,
+        run_facets=custom_facets,
+    )
+    try:
+        if failed:
+            adapter.fail_task(end_time="2024-01-01T00:00:01+00:00", error="failed", **kwargs)
+        else:
+            adapter.complete_task(end_time="2024-01-01T00:00:01+00:00", **kwargs)
+    finally:
+        client.close()
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert len(events) == 1
+    assert events[0]["eventType"] == ("FAIL" if failed else "COMPLETE")
+    emitted_tags = events[0]["run"]["facets"]["tags"]["tags"]
+    assert {"key": "configured", "value": "present", "source": "USER"} in emitted_tags
+    assert any(tag["key"] == "openlineage_client_version" for tag in emitted_tags)
+    emitted_workload = [tag for tag in emitted_tags if tag["key"] == "airflow.workload.pod.name"]
+    assert emitted_workload == (
+        []
+        if none_side == "both"
+        else [{"key": workload_tag.key, "value": workload_tag.value, "source": workload_tag.source}]
+    )
+    assert (task.run_facets, custom_facets) == before

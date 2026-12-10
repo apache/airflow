@@ -763,7 +763,12 @@ def merge_run_facets(
     merged = {**run_facets, **additional_run_facets}
     tags = run_facets.get("tags")
     additional_tags = additional_run_facets.get("tags")
-    if isinstance(tags, tags_run.TagsRunFacet) and isinstance(additional_tags, tags_run.TagsRunFacet):
+    if additional_tags is None:
+        if tags is None:
+            merged.pop("tags", None)
+        else:
+            merged["tags"] = tags
+    elif isinstance(tags, tags_run.TagsRunFacet) and isinstance(additional_tags, tags_run.TagsRunFacet):
         merged["tags"] = attrs.evolve(
             additional_tags, tags=[*(tags.tags or []), *(additional_tags.tags or [])]
         )
