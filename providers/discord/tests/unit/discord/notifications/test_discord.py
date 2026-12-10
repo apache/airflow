@@ -130,4 +130,4 @@ def test_discord_hook_templated(mock_hook, create_dag_without_db):
         }
     )
     mock_hook.return_value.execute.assert_called_once()
-    assert notifier.embed == exp_long_embed_fixture
+    assert mock_hook.return_value.embed == exp_long_embed_fixture

@@ -15,14 +15,17 @@
   "requiredActionState": "Required Action State",
   "response": {
     "created": "Response created at ",
+    "defaultOnTimeout": "If this request times out, {{options}} will be applied.",
     "error": "Response failed",
     "optionsDescription": "Choose your options for this task instance",
     "optionsLabel": "Options",
+    "outcome": "Chosen: {{options}}",
     "received": "Response received at ",
     "respond": "Respond",
     "responded_by_user_name": "Responded by (User Name)",
     "selectAtLeastOne": "Select at least one option",
     "success": "{{taskId}} response successful",
+    "timedOut": "No response before the timeout. Applied: {{options}}",
     "title": "Human Task Instance - {{taskId}}"
   },
   "review": {

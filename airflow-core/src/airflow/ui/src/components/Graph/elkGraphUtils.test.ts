@@ -397,3 +397,36 @@ describe("generateElkGraph — layout options", () => {
     expect(root.layoutOptions).not.toHaveProperty("elk.layered.nodePlacement.strategy");
   });
 });
+
+describe("generateElkGraph — expanded mapped task", () => {
+  const nodes = [
+    buildNode({ id: "load", is_mapped: true, label: "load" }),
+    buildNode({ id: "plain", label: "plain" }),
+  ];
+  const layout = (mappedRowCounts?: Record<string, number>) => {
+    const children = generateElkGraph({
+      direction: "RIGHT",
+      edges: [],
+      font: "12px sans-serif",
+      mappedRowCounts,
+      nodes,
+    }).children as Array<FormattedNode>;
+
+    return Object.fromEntries(children.map((child) => [child.id, child]));
+  };
+
+  it("sizes a mapped task's node for the map indexes it lists", () => {
+    const collapsed = layout();
+    const three = layout({ load: 3 });
+    const ten = layout({ load: 10 });
+
+    expect(ten.load?.height).toBeGreaterThan(three.load?.height ?? 0);
+    expect(three.load?.height).toBeGreaterThan(collapsed.load?.height ?? 0);
+    expect(ten.load?.width).toBeGreaterThanOrEqual(300);
+    expect(ten.plain?.height).toBe(collapsed.plain?.height);
+  });
+
+  it("still leaves room for a row while the page loads", () => {
+    expect(layout({ load: 0 }).load?.height).toBeGreaterThan(layout().load?.height ?? 0);
+  });
+});

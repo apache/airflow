@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import textwrap
 from collections.abc import Generator
 from unittest.mock import patch
@@ -623,3 +624,32 @@ class TestTeamScopedOptionMasking(TestConfigEndpoint):
         )
         assert response.status_code == 200
         assert response.json()["sections"][0]["options"][0]["value"] == OPTION_VALUE_TEAM_PARALLELISM
+
+
+class TestSensitiveOptionSpellings(TestConfigEndpoint):
+    """Other spellings of a sensitive option read its environment variable, so they are masked too."""
+
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            pytest.param("api.auth", "jwt_secret", id="dotted-section"),
+            pytest.param("ap\u0131_auth", "jwt_secret", id="non-ascii-section"),
+            pytest.param("api_auth", "jwt_secret_cmd", id="cmd-fallback"),
+            pytest.param("api_auth", "jwt_secret_secret", id="secret-fallback"),
+        ],
+    )
+    def test_get_config_value_masks_sensitive_option(self, test_client, section, option):
+        # The test client's tokens are signed with this secret, so the variable keeps its value.
+        jwt_secret = conf.get("api_auth", "jwt_secret")
+        with patch.dict(
+            os.environ,
+            {
+                "AIRFLOW__API_AUTH__JWT_SECRET": jwt_secret,
+                "AIRFLOW__API_AUTH__JWT_SECRET_CMD": f"echo {jwt_secret}",
+                "AIRFLOW__API_AUTH__JWT_SECRET_SECRET": "path/to/jwt-secret",
+            },
+        ):
+            response = test_client.get(f"/config/section/{section}/option/{option}", headers=HEADERS_JSON)
+
+        assert response.status_code == 200
+        assert response.json()["sections"][0]["options"][0]["value"] == OPTION_VALUE_SENSITIVE_HIDDEN

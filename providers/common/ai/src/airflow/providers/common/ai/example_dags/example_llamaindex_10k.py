@@ -38,7 +38,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    analyst_input     (HITLEntryOperator)
+    analyst_input     (HITLEntryOperator; Airflow 3.1+)
         -> get_question        (@task)
         -> get_tickers         (@task)
         -> decompose_question  (@task.llm, structured output)
@@ -48,7 +48,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
         -> collect_results      (@task)
         -> synthesize_report    (LLMOperator, UsageLimits + structured output)
         -> format_report        (@task, readable text for reviewer)
-        -> review_report        (ApprovalOperator)
+        -> review_report        (ApprovalOperator; Airflow 3.1+)
 
 **What this makes visible that a notebook hides:**
 
@@ -58,7 +58,9 @@ is supported -- configure via the ``tickers`` Dag parameter.
   is unavailable, only that instance retries.
 * The synthesis step's token budget (``UsageLimits``) and output schema
   (``AnalysisReport``) are auditable in XCom.
-* An analyst reviews the report before it reaches the investment committee.
+* On Airflow 3.1+, an analyst enters the question and reviews the report
+  before it reaches the investment committee. Before 3.1, the question and
+  tickers come from the Dag params and the report is left in XCom.
 
 Before running:
 
@@ -76,7 +78,7 @@ from __future__ import annotations
 import json
 import re
 import urllib.request
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from pydantic import BaseModel
@@ -85,9 +87,13 @@ from pydantic_ai.usage import UsageLimits
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.compat.sdk import dag, task
-from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
-from airflow.sdk import Param
+from airflow.providers.common.compat.sdk import Param, dag, task
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
+
+# Human-in-the-loop operators need Airflow 3.1+. Before that, the question comes from the Dag
+# params and the report is left in XCom for the analyst to read.
+if AIRFLOW_V_3_1_PLUS:
+    from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -261,6 +267,7 @@ DEFAULT_QUESTION = (
 # [START example_llamaindex_10k_index]
 @dag(
     schedule="@weekly",
+    start_date=datetime(2025, 1, 1),
     catchup=False,
     params={
         "tickers": Param(
@@ -331,7 +338,18 @@ example_llamaindex_10k_index()
         "tickers": Param(
             DEFAULT_TICKERS,
             type="string",
-            description="Comma-separated stock tickers (must match indexed companies)",
+            description=(
+                "Comma-separated stock tickers (must match indexed companies). Used only before "
+                "Airflow 3.1; on 3.1+ the analyst enters them in Required Actions."
+            ),
+        ),
+        "question": Param(
+            DEFAULT_QUESTION,
+            type="string",
+            description=(
+                "Financial comparison question. Used only before Airflow 3.1; "
+                "on 3.1+ the analyst enters it in Required Actions."
+            ),
         ),
     },
     tags=["example", "llamaindex", "10k"],
@@ -346,9 +364,12 @@ def example_llamaindex_10k_analysis():
     Dynamic Task Mapping, and the results are synthesized into a structured
     report for human review.
 
+    On Airflow 3.1+ the analyst enters the question and approves the report in the UI.
+    Before 3.1 the question comes from the Dag params and the report is left in XCom.
+
     Task graph::
 
-        analyst_input     (HITLEntryOperator, tickers + question)
+        analyst_input     (HITLEntryOperator, tickers + question; Airflow 3.1+)
             -> get_question        (@task)
             -> get_tickers         (@task)
             -> decompose_question  (@task.llm, structured output)
@@ -358,43 +379,50 @@ def example_llamaindex_10k_analysis():
             -> collect_results      (@task)
             -> synthesize_report    (LLMOperator, UsageLimits + AnalysisReport)
             -> format_report        (@task, readable text for reviewer)
-            -> review_report        (ApprovalOperator)
+            -> review_report        (ApprovalOperator; Airflow 3.1+)
     """
 
     # ------------------------------------------------------------------
     # Step 1: Analyst submits the comparison question via HITL.
     # ------------------------------------------------------------------
     # [START 10k_hitl_entry]
-    analyst_input = HITLEntryOperator(
-        task_id="analyst_input",
-        subject="Enter a 10-K comparison question",
-        params={
-            "tickers": Param(
-                DEFAULT_TICKERS,
-                type="string",
-                description="Comma-separated stock tickers to compare (must match indexed companies)",
-            ),
-            "question": Param(
-                DEFAULT_QUESTION,
-                type="string",
-                description="Financial comparison question across the selected companies",
-            ),
-        },
-        response_timeout=timedelta(hours=1),
-    )
+    analyst_response = None
+    if AIRFLOW_V_3_1_PLUS:
+        analyst_input = HITLEntryOperator(
+            task_id="analyst_input",
+            subject="Enter a 10-K comparison question",
+            params={
+                "tickers": Param(
+                    DEFAULT_TICKERS,
+                    type="string",
+                    description="Comma-separated stock tickers to compare (must match indexed companies)",
+                ),
+                "question": Param(
+                    DEFAULT_QUESTION,
+                    type="string",
+                    description="Financial comparison question across the selected companies",
+                ),
+            },
+            response_timeout=timedelta(hours=1),
+        )
+        analyst_response = analyst_input.output
     # [END 10k_hitl_entry]
 
     @task
-    def get_question(hitl_response: dict) -> str:
-        return hitl_response["params_input"]["question"]
+    def get_question(hitl_response: dict | None, **context) -> str:
+        if hitl_response:
+            return hitl_response["params_input"]["question"]
+        return context["params"]["question"]
 
-    question = get_question(analyst_input.output)
+    question = get_question(analyst_response)
 
     @task
-    def get_tickers(hitl_response: dict) -> str:
-        return hitl_response["params_input"]["tickers"]
+    def get_tickers(hitl_response: dict | None, **context) -> str:
+        if hitl_response:
+            return hitl_response["params_input"]["tickers"]
+        return context["params"]["tickers"]
 
-    tickers = get_tickers(analyst_input.output)
+    tickers = get_tickers(analyst_response)
 
     # ------------------------------------------------------------------
     # Step 2: LLM decomposes the question into company-specific
@@ -537,12 +565,13 @@ Cite specific data points and scores.
     # investment committee.
     # ------------------------------------------------------------------
     # [START 10k_hitl_approval]
-    ApprovalOperator(
-        task_id="review_report",
-        subject="Review 10-K comparison report before sharing",
-        body=review_body,
-        response_timeout=timedelta(hours=24),
-    )
+    if AIRFLOW_V_3_1_PLUS:
+        ApprovalOperator(
+            task_id="review_report",
+            subject="Review 10-K comparison report before sharing",
+            body=review_body,
+            response_timeout=timedelta(hours=24),
+        )
     # [END 10k_hitl_approval]
 
 

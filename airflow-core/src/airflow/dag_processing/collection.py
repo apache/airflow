@@ -334,7 +334,6 @@ def _serialize_dag_capturing_errors(
     from airflow.api_fastapi.app import get_auth_manager_cls
     from airflow.models.dagcode import DagCode
 
-    # Updating serialized DAG can not be faster than a minimum interval to reduce database write rate.
     MIN_SERIALIZED_DAG_UPDATE_INTERVAL = conf.getint(
         "core", "min_serialized_dag_update_interval", fallback=30
     )

@@ -1307,6 +1307,49 @@ class TestS3CreateObjectOperator:
 
         mock_load_string.assert_called_once_with(data, S3_KEY, BUCKET_NAME, False, False, None, None, None)
 
+    @mock_aws
+    @pytest.mark.parametrize(
+        ("data", "extra_args"),
+        [
+            pytest.param("<h1>report</h1>", {"ContentType": "text/html"}, id="content-type-string"),
+            pytest.param(b'{"status": "ok"}', {"ContentType": "application/json"}, id="content-type-bytes"),
+            pytest.param("report", {"CacheControl": "max-age=3600"}, id="cache-control"),
+            pytest.param("report", {"Metadata": {"team": "data"}}, id="metadata"),
+        ],
+    )
+    def test_execute_with_extra_args(self, data, extra_args):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=BUCKET_NAME)
+        operator = S3CreateObjectOperator(
+            task_id="test-s3-create-object-operator",
+            s3_bucket=BUCKET_NAME,
+            s3_key=S3_KEY,
+            data=data,
+            extra_args=extra_args,
+        )
+        operator.execute(None)
+
+        head = conn.head_object(Bucket=BUCKET_NAME, Key=S3_KEY)
+        assert {key: head[key] for key in extra_args} == extra_args
+
+    @mock_aws
+    def test_execute_with_templated_extra_args(self):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=BUCKET_NAME)
+        operator = S3CreateObjectOperator(
+            task_id="test-s3-create-object-operator",
+            s3_bucket=BUCKET_NAME,
+            s3_key=S3_KEY,
+            data="report",
+            extra_args={"Metadata": {"run_id": "{{ run_id }}"}},
+        )
+        operator.render_template_fields({"run_id": "manual__2026-01-01"})
+        operator.execute(None)
+
+        assert conn.head_object(Bucket=BUCKET_NAME, Key=S3_KEY)["Metadata"] == {
+            "run_id": "manual__2026-01-01"
+        }
+
     @pytest.mark.parametrize(("bucket", "key"), (("bucket", "file.txt"), (None, "s3://bucket/file.txt")))
     def test_get_openlineage_facets_on_start(self, bucket, key):
         expected_output = Dataset(
