@@ -140,6 +140,6 @@ def patch_connection_test(
         if not ct.commit_to_connection_table(session=session):
             ct.state = ConnectionTestState.FAILED
             ct.result_message = (
-                f"Connection test succeeded, but connection `{ct.connection_id}` was created by "
-                "another request after this test was queued, so the tested values were not saved."
+                f"Connection test succeeded, but connection `{ct.connection_id}` was created or moved to "
+                "another team after this test was queued, so the tested values were not saved."
             )

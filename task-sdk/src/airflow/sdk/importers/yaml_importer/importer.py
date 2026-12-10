@@ -42,7 +42,7 @@ from airflow.sdk.importers.base import (
     find_file_dag_definitions,
     get_file_suffix,
 )
-from airflow.sdk.importers.yaml_importer.builder import DagBuilder, YamlDagBuildError
+from airflow.sdk.importers.yaml_importer.builder import YamlDagBuildError, build_dag
 from airflow.sdk.importers.yaml_importer.migrator import DAG_SCHEMA_PREFIX
 from airflow.sdk.importers.yaml_importer.parser import YamlDagParseError, parse_documents
 
@@ -120,7 +120,7 @@ class YamlDagImporter(AbstractDagImporter[FileDagDefinition]):
         with definition.import_context():
             for document in documents:
                 try:
-                    dag = DagBuilder(definition=definition, bundle=bundle).build(document)
+                    dag = build_dag(document, definition=definition, bundle=bundle)
                     if dag.dag_id in dags:
                         raise YamlDagBuildError(f"duplicate dag_id {dag.dag_id!r} across documents")
                 except Exception as exc:

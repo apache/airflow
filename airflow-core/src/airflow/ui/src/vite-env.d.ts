@@ -20,6 +20,7 @@
 
 /// <reference types="vite/types/importMeta.d.ts" />
 /// <reference types="vite/client" />
+/// <reference types="@testing-library/jest-dom/vitest" />
 
 interface ImportMeta {
   readonly env: ImportMetaEnv;

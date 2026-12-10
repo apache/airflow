@@ -53,6 +53,8 @@ from airflow.utils.strings import to_boolean
 OAUTH_REQUEST_TIMEOUT = 30  # seconds, avoid hanging tasks on token request
 OAUTH_EXPIRY_BUFFER = 30
 SUPPORTED_GRANT_TYPES = {"refresh_token", "client_credentials", "password"}
+# The connector matches authenticator names case-insensitively, but the hooks compare these exactly.
+LOWERCASE_AUTHENTICATORS = {"oauth", "programmatic_access_token", "workload_identity"}
 LOGOUT_AUTO_DETECTION_PARAM = "enable_server_session_keep_alive_auto_detection"
 # Logout behaviour of connectors before 5.0: keep the server session while async queries
 # started on the connection are still running. Connector 5 plans to change its default.
@@ -257,6 +259,11 @@ class SnowflakeHook(DbApiHook):
     :param account: snowflake account name
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account
@@ -303,6 +310,7 @@ class SnowflakeHook(DbApiHook):
             "database": StringField(lazy_gettext("Database"), widget=BS3TextFieldWidget()),
             "region": StringField(lazy_gettext("Region"), widget=BS3TextFieldWidget()),
             "role": StringField(lazy_gettext("Role"), widget=BS3TextFieldWidget()),
+            "authenticator": StringField(lazy_gettext("Authenticator"), widget=BS3TextFieldWidget()),
             "private_key_file": StringField(lazy_gettext("Private key (Path)"), widget=BS3TextFieldWidget()),
             "private_key_content": PasswordField(
                 lazy_gettext("Private key (Text)"), widget=BS3PasswordFieldWidget()
@@ -340,7 +348,6 @@ class SnowflakeHook(DbApiHook):
             "placeholders": {
                 "extra": json.dumps(
                     {
-                        "authenticator": "snowflake oauth / WORKLOAD_IDENTITY",
                         "private_key_file": "private key",
                         "session_parameters": "session parameters",
                         "client_request_mfa_token": "client request mfa token",
@@ -366,6 +373,7 @@ class SnowflakeHook(DbApiHook):
                 "database": "snowflake db name",
                 "region": "snowflake hosted region",
                 "role": "snowflake role",
+                "authenticator": "snowflake (default), oauth, programmatic_access_token, workload_identity",
                 "private_key_file": "Path of snowflake private key (PEM Format)",
                 "private_key_content": "Content to snowflake private key (PEM format)",
                 "workload_identity_provider": "AWS, AZURE, GCP or OIDC",
@@ -529,8 +537,12 @@ class SnowflakeHook(DbApiHook):
 
         schema = conn.schema or ""
 
-        # authenticator and session_parameters never supported long name
-        authenticator = extra_dict.get("authenticator", "snowflake")
+        authenticator = (
+            self.authenticator or self._get_field(extra_dict, "authenticator") or ""
+        ).strip() or "snowflake"
+        if authenticator.lower() in LOWERCASE_AUTHENTICATORS:
+            authenticator = authenticator.lower()
+        # session_parameters never supported long name
         session_parameters = extra_dict.get("session_parameters")
 
         return {
@@ -542,7 +554,7 @@ class SnowflakeHook(DbApiHook):
             "warehouse": self.warehouse or warehouse,
             "region": self.region or region,
             "role": self.role or role,
-            "authenticator": self.authenticator or authenticator,
+            "authenticator": authenticator,
             "session_parameters": self.session_parameters or session_parameters,
             "application": os.environ.get("AIRFLOW_SNOWFLAKE_PARTNER", "AIRFLOW"),
         }

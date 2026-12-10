@@ -62,10 +62,17 @@ concurrency:
 jobs:
   dependency-review:
     name: Reject vulnerable dependency changes
-    runs-on: ubuntu-slim
+    # A bookkeeping job: the small RunsOn runner, as for `check-run-needed` in ci-amd.yml
+    # (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
+    timeout-minutes: 10
     steps:
       - name: Review dependency changes
-        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294  # v5.0.0
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
         with:
           fail-on-severity: high
           fail-on-scopes: runtime, development, unknown

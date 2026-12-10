@@ -27,6 +27,50 @@
 Changelog
 ---------
 
+23.1.0
+......
+
+.. note::
+    ``GKEKubernetesAsyncHook`` now reuses its API client across ``get_conn()`` calls.
+    Exiting the context no longer closes the client. Direct hook users must call
+    ``await hook.close()`` when finished to release the connection pool and SSL context.
+    Built-in GKE pod and job triggers close the hook during cleanup. Subclasses overriding
+    ``cleanup()`` must call ``await super().cleanup()`` or close the hook themselves.
+
+Features
+~~~~~~~~
+
+* ``Support global and multi-region endpoints in Gemini batch operators (#75969)``
+* ``Add 'GCSObjectStorageProvider' to the google provider, with a 'datafusion' extra, so common-sql can load it for GCS (#77621)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Reuse one API client and cached token in 'GKEKubernetesAsyncHook' across trigger polls instead of building a new client per call, and add 'close()' (#71349)``
+* ``Stop GCS remote logging from adding a blank line on append (#77063)``
+* ``Reuse one Secret Manager client per process in CloudSecretManagerBackend (#78113)``
+* ``Render BigQueryToMySqlOperator dataset and table ids once (#77972)``
+
+Misc
+~~~~
+
+* ``Add type casts and annotations to Google Kubernetes Engine hooks and operators for the Kubernetes client 37 type hints (#77168)``
+* ``Remove the unused 'google-cloud-automl', 'google-cloud-datacatalog' and 'grpcio-gcp' dependencies from the Google provider (#77288)``
+
+Doc-only
+~~~~~~~~
+
+* ``Add multi-zone cluster docs to DataprocCreateClusterOperator (#74910)``
+* ``Fix dead Google Cloud client library links in Google provider docs (#77390)``
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Inject the raw OpenLineage API key into Spark properties (#77627)``
+   * ``Fix bigquery_to_mssql system test failing to pull MSSQL image (#77531)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+   * ``Fix Cloud Composer system test external task sensors (#74786)``
+
 23.0.0
 ......
 

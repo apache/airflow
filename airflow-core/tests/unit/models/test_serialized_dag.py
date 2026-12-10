@@ -656,6 +656,32 @@ class TestSerializedDagModel:
         )
         assert did_write is should_write
 
+    @pytest.mark.parametrize(
+        ("new_bundle_version", "should_write"),
+        [
+            pytest.param("v2", True, id="bundle-version-changed"),
+            pytest.param("v1", False, id="bundle-version-unchanged"),
+        ],
+    )
+    def test_min_update_interval_applies_only_within_bundle_version(
+        self, new_bundle_version, should_write, dag_maker, session
+    ):
+        with dag_maker("dag1", bundle_version="v1") as dag:
+            EmptyOperator(task_id="task1")
+        EmptyOperator(task_id="task2", dag=dag)
+
+        did_write = SDM.write_dag(
+            LazyDeserializedDAG.from_dag(dag),
+            bundle_name="dag_maker",
+            bundle_version=new_bundle_version,
+            min_update_interval=10,
+            session=session,
+        )
+
+        assert did_write is should_write
+        assert ("task2" in SDM.get_dag("dag1", session=session).task_ids) is should_write
+        assert DagVersion.get_latest_version("dag1", session=session).bundle_version == new_bundle_version
+
     def test_prefetch_dag_write_metadata_multiple_dags(self, dag_maker, session):
         """Test that _prefetch_dag_write_metadata returns correct metadata for multiple DAGs."""
         with dag_maker("prefetch_multi_dag1"):

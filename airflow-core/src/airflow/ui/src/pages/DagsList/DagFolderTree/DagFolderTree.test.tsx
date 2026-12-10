@@ -311,7 +311,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     );
 
     expect(teamANodes).toHaveLength(2);
-    expect(teamANodes.map((item) => item.getAttribute("data-value"))).toEqual([
+    expect(teamANodes.map((item) => item.dataset.value)).toEqual([
       "folder:analytics:team_a",
       "folder:ml:team_a",
     ]);
@@ -333,7 +333,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     // ``etl`` exists in both bundles; only the one under ``ml`` is selected.
     const selected = nodes().filter((item) => item.getAttribute("aria-selected") === "true");
 
-    expect(selected.map((item) => item.getAttribute("data-value"))).toEqual(["folder:ml:team_a/etl"]);
+    expect(selected.map((item) => item.dataset.value)).toEqual(["folder:ml:team_a/etl"]);
   });
 
   it("expands down to the selected folder once folders finish loading", () => {
@@ -350,7 +350,7 @@ describe("DagFolderTree (multiple bundles)", () => {
     // ``etl`` exists in both bundles; the one under ``ml`` is the one revealed and selected.
     const selected = nodes().filter((item) => item.getAttribute("aria-selected") === "true");
 
-    expect(selected.map((item) => item.getAttribute("data-value"))).toEqual(["folder:ml:team_a/etl"]);
+    expect(selected.map((item) => item.dataset.value)).toEqual(["folder:ml:team_a/etl"]);
   });
 
   it("keeps a selected bundle collapsed when the folder parameter is empty", () => {
@@ -425,4 +425,29 @@ it("reveals the selected folder when bundle and folder names contain pipes", asy
 
   expect(node("b|c")).toHaveAttribute("aria-selected", "true");
   await waitFor(() => expect(screen.getByTitle("b|c")).toBeVisible());
+});
+
+it("shows and selects a root-only bundle alongside a bundle with folders", async () => {
+  const onSelectFolder = vi.fn();
+
+  render(
+    <DagFolderTree
+      folders={[
+        { bundle_name: "bundle_a", folder: "team_a/etl" },
+        { bundle_name: "bundle_b", folder: "" },
+      ]}
+      onSelectFolder={onSelectFolder}
+      selectedBundle={undefined}
+      selectedFolder={undefined}
+    />,
+    { wrapper: BaseWrapper },
+  );
+
+  expect(node("bundle_a")).toHaveAttribute("aria-expanded", "false");
+  expect(node("bundle_b")).not.toHaveAttribute("aria-expanded");
+
+  fireEvent.click(screen.getByTitle("bundle_b"), { button: 0 });
+  await waitFor(() =>
+    expect(onSelectFolder).toHaveBeenCalledWith({ bundleName: "bundle_b", folder: undefined }),
+  );
 });

@@ -63,6 +63,8 @@ import shutil
 import subprocess
 import sys
 
+from common_prek_utils import git_env_without_repo_overrides
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
 EXAMPLE_MODULE = pathlib.Path("kubernetes-tests/lang_sdk/go_example")
 GO_SDK_MODULE = pathlib.Path("go-sdk")
@@ -73,6 +75,7 @@ def run_tidy_diff(module_dir: pathlib.Path, go_binary: str = "go") -> tuple[int,
     completed = subprocess.run(
         [go_binary, "mod", "tidy", "-diff"],
         cwd=module_dir,
+        env=git_env_without_repo_overrides(),
         capture_output=True,
         text=True,
         check=False,

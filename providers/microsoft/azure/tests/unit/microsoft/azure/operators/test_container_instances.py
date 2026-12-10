@@ -27,6 +27,8 @@ import pytest
 from azure.mgmt.containerinstance.models import (
     Container,
     ContainerGroup,
+    ContainerGroupProperties,
+    ContainerProperties,
     ContainerPropertiesInstanceView,
     ContainerState,
     Event,
@@ -83,7 +85,7 @@ def make_mock_cg_with_missing_events(container_state):
 
 
 def make_mock_container(state: str, exit_code: int, detail_status: str, events: Event | None = None):
-    container = Container(name="hello_world", image="test", resources="test")  # type: ignore[arg-type]
+    container = Container(name="hello_world", properties=ContainerProperties(image="test"))
     container_prop = ContainerPropertiesInstanceView()
     container_state = ContainerState()
     container_state.state = state  # type: ignore[assignment]
@@ -94,7 +96,7 @@ def make_mock_container(state: str, exit_code: int, detail_status: str, events: 
         container_prop.events = events  # type: ignore[assignment]
     container.instance_view = container_prop  # type: ignore[assignment]
 
-    cg = ContainerGroup(containers=[container], os_type="Linux")
+    cg = ContainerGroup(properties=ContainerGroupProperties(containers=[container], os_type="Linux"))
 
     return cg
 

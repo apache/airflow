@@ -27,7 +27,7 @@ import { reasonSentence } from "./loopUtils";
 
 const i18n = i18next.createInstance();
 
-const translate = (key: string, options?: Record<string, unknown>) => i18n.t(`dag:${key}`, options);
+const translate = (key: string, options: Record<string, unknown>) => i18n.t(`dag:${key}`, options);
 
 const buildSummary = (overrides: Partial<LoopSummaryResponse>): LoopSummaryResponse =>
   ({

@@ -427,6 +427,23 @@ describe("useGridTiSummariesStream", () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
+  it("does not re-stream on an interval when auto-refresh is turned off", async () => {
+    // `[api] auto_refresh_interval = 0` turns auto-refresh off, and useAutoRefresh then returns 0.
+    (useAutoRefresh as Mock).mockReturnValue(0);
+
+    const queryClient = new QueryClient();
+    const wrapper = createWrapper(queryClient);
+
+    renderHook(() => useGridTiSummariesStream({ dagId: "dag_1", runIds: ["run_1"], states: ["running"] }), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it("does not re-stream on the interval while the tab is hidden, and resumes when visible", async () => {
     const interval = 30_000;
 

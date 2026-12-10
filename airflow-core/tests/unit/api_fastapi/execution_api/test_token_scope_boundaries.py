@@ -104,6 +104,8 @@ DAG_PROCESSOR_LIFECYCLE_ROUTES = {
 DAG_PROCESSOR_MESSAGE_ROUTES: dict[str, str | None] = {
     # Published by the manager through its own endpoint, not forwarded as a runtime request.
     "DagFileParsingResult": None,
+    "DagCallbacksStarted": None,
+    "DagCallbacksNotFound": None,
     "MaskSecret": None,
     # Bound to a task instance the processor does not have. The supervisor sends the parse process id,
     # which matches no task instance, so the answer is always empty and needs no request.

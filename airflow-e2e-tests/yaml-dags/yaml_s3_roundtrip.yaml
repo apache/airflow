@@ -21,9 +21,10 @@
 # listing to a Go task handler over the "golang" queue, and joins on an
 # EmptyOperator. Between them the four task bodies the importer supports are all
 # exercised: a provider operator (uses), a sensor, a code task (run), and a task
-# with no body at all.
+# with no body at all. Two mapped tasks check the listing per key and write
+# objects per row.
 ---
-$schema: https://airflow.apache.org/schemas/dag/2026-10-30.json
+$schema: https://airflow.apache.org/schemas/dag/2027-02-28.json
 dag_id: yaml_s3_roundtrip
 schedule: "@daily"
 start_date: "2026-01-01"
@@ -76,6 +77,31 @@ tasks:
       bucket: {$t: "{{ params.bucket }}"}
       prefix: {$t: "runs/{{ ds }}/{{ ts_nodash }}/"}
 
+  # Mapped over an upstream output, as .expand(): one sensor instance per listed
+  # key. The expanded key is used literally, and bucket_name is shared.
+  - id: check_listed
+    extends: [s3]
+    uses: airflow.providers.amazon.aws.sensors.s3.S3KeySensor
+    with:
+      bucket_name: {$t: "{{ params.bucket }}"}
+      bucket_key: {$expand: {$x: list_objects}}
+      poke_interval: 5
+      timeout: 60
+
+  # Mapped over literal rows, as .expand_kwargs(): one write per row. A row's
+  # $t renders, and its other values stay literal even on templated fields, so
+  # the first object's body is the braces as written.
+  - id: write_rows
+    extends: [s3]
+    needs: [create_bucket]
+    uses: airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator
+    with:
+      s3_bucket: {$t: "{{ params.bucket }}"}
+      replace: true
+      $expand:
+        - {s3_key: {$t: "rows/{{ ts_nodash }}/first.txt"}, data: "{{ not rendered }}"}
+        - {s3_key: {$t: "rows/{{ ts_nodash }}/second.txt"}, data: second}
+
   # A code task: its queue routes it to the Go TaskHandler.
   - id: summarize
     queue: golang
@@ -85,4 +111,4 @@ tasks:
 
   # No body at all, so the importer makes this an EmptyOperator join.
   - id: done
-    needs: [summarize]
+    needs: [summarize, check_listed, write_rows]

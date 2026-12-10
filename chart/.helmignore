@@ -53,3 +53,5 @@ newsfragments/
 # Reference Kustomize overlays — published in the source tree, explicitly NOT
 # distributed inside the chart .tgz (see kustomize-overlays/README.rst).
 kustomize-overlays/
+# Sources of the separately published PgBouncer images — not used by the chart.
+dockerfiles/

@@ -126,6 +126,7 @@ export const AssetEvents = () => {
       <AssetEventsTable
         data={assetEventsData}
         isLoading={isLoading}
+        prefixSearch={assetNameSearch !== "" && !advancedSearch.enabled}
         setOrderBy={handleOrderByChange}
         setTableUrlState={setTableURLState}
         tableUrlState={tableURLState}

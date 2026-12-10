@@ -27,6 +27,29 @@
 Changelog
 ---------
 
+5.2.1
+.....
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix EdgeExecutor purge deadlocks that crash the scheduler (#77496)``
+* ``Return 404 for missing task logs in the Edge worker API (#72908)``
+
+Misc
+~~~~
+
+* ``Bump eslint-plugin-perfectionist to 5.14.0 in the Edge3 web UI (#77397)``
+* ``Bump @typescript-eslint/eslint-plugin, @typescript-eslint/parser, @typescript-eslint/utils and typescript-eslint to 8.72.2, eslint to 10.15.0, eslint-plugin-react-refresh to 0.5.8, prettier to 3.10.1, vite to 8.3.8 (#77329)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 5.2.0
 .....
 

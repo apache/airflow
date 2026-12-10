@@ -67,7 +67,10 @@ class TestPublishDocsTagValidation:
             result = self._invoke(runner, "providers/2026-04-26")
 
         assert result.exit_code == 0
-        mock_trigger.assert_called()
+        # The site is refreshed only once the run uploading the docs has finished too.
+        publish_call, *other_calls = mock_trigger.call_args_list
+        assert publish_call.kwargs["follow_up_workflow"] == "publish-artifacts-to-s3.yml"
+        assert all("follow_up_workflow" not in call.kwargs for call in other_calls)
         # Only one gh api call (tag check), no branch check needed
         mock_run_gh_command.assert_called_once()
 

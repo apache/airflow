@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -41,8 +42,27 @@ from airflow_breeze.commands.release_management_commands import (
     publish_docs_to_s3,
 )
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils import shared_options
+from airflow_breeze.utils.path_utils import (
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
+)
 from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish
+
+
+@mock.patch("airflow_breeze.commands.release_management_commands.execute_command_in_shell", autospec=True)
+def test_generate_constraints_uses_container_lockfile(mock_execute):
+    shell_params = ShellParams(airflow_constraints_mode="constraints-no-providers")
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) in shell_params.compose_file.split(os.pathsep)
+    mock_execute.return_value.returncode = 0
+
+    release_management_commands.run_generate_constraints(shell_params, output=None)
+
+    container_params = mock_execute.call_args.args[0]
+    compose_files = container_params.compose_file.split(os.pathsep)
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) not in compose_files
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH) in compose_files
 
 
 @pytest.mark.parametrize(

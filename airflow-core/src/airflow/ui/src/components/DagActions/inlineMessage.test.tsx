@@ -36,7 +36,7 @@ const translate = ((key: string, opts?: { count?: number }) => {
   };
 
   return map[key] ?? key;
-}) as TFunction;
+}) as unknown as TFunction;
 
 const makeBackfills = (partitionKeys: Array<string | null>) =>
   partitionKeys.map((partitionKey) => ({

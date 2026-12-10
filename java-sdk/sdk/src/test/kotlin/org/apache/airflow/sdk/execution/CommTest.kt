@@ -40,6 +40,11 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.msgpack.core.MessagePack
 import org.msgpack.core.buffer.ArrayBufferInput
+import org.msgpack.value.Value
+import org.msgpack.value.ValueFactory.newBoolean
+import org.msgpack.value.ValueFactory.newInteger
+import org.msgpack.value.ValueFactory.newMapBuilder
+import org.msgpack.value.ValueFactory.newString
 import java.io.ByteArrayOutputStream
 import java.time.Duration
 import java.time.OffsetDateTime
@@ -112,53 +117,32 @@ class CommsTest {
     Assertions.assertEquals(expected, actual)
   }
 
+  private fun bodyFrame(
+    type: String,
+    vararg fields: Pair<String, Value>,
+  ): (Int) -> ByteArray =
+    { id ->
+      val body =
+        newMapBuilder()
+          .apply { fields.forEach { (key, value) -> put(newString(key), value) } }
+          .put(newString("type"), newString(type))
+          .build()
+      val out = ByteArrayOutputStream()
+      MessagePack.newDefaultPacker(out).use { packer ->
+        packer.packArrayHeader(3)
+        packer.packInt(id)
+        packer.packValue(body)
+        packer.packNil()
+      }
+      out.toByteArray()
+    }
+
   private fun responseFrame(
     id: Int,
     key: String = "return_value",
-  ): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(3)
-      packer.packString("type")
-      packer.packString("XComResult")
-      packer.packString("key")
-      packer.packString(key)
-      packer.packString("value")
-      packer.packInt(1)
-      packer.packNil()
-    }
-    return out.toByteArray()
-  }
+  ): ByteArray = bodyFrame("XComResult", "key" to newString(key), "value" to newInteger(1))(id)
 
-  private fun unknownTypeFrame(id: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(1)
-      packer.packString("type")
-      packer.packString("SomeFutureMessage")
-      packer.packNil()
-    }
-    return out.toByteArray()
-  }
-
-  private fun okResponseFrame(id: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(2)
-      packer.packString("type")
-      packer.packString("OKResponse")
-      packer.packString("ok")
-      packer.packBoolean(true)
-      packer.packNil()
-    }
-    return out.toByteArray()
-  }
+  private fun okResponseFrame(id: Int): ByteArray = bodyFrame("OKResponse", "ok" to newBoolean(true))(id)
 
   // The supervisor answers a request that yields no result with a bare `[id]` frame.
   private fun emptyResponseFrame(id: Int): ByteArray {
@@ -211,21 +195,6 @@ class CommsTest {
       }
       out.toByteArray()
     }
-
-  private fun taskStateStoreResultFrame(id: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(2)
-      packer.packString("type")
-      packer.packString("TaskStateStoreResult")
-      packer.packString("value")
-      packer.packString("job-42")
-      packer.packNil()
-    }
-    return out.toByteArray()
-  }
 
   private fun readRequest(fromClient: ByteChannel): RawFrame =
     runBlocking {
@@ -290,38 +259,6 @@ class CommsTest {
     comm.close()
 
     return Triple(requests.single().rawBody as Map<*, *>, outcome.getOrNull(), outcome.exceptionOrNull())
-  }
-
-  private fun dagRunStateResultFrame(id: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(2)
-      packer.packString("type")
-      packer.packString("DagRunStateResult")
-      packer.packString("state")
-      packer.packString("running")
-      packer.packNil()
-    }
-    return out.toByteArray()
-  }
-
-  private fun dagResultFrame(id: Int): ByteArray {
-    val out = ByteArrayOutputStream()
-    MessagePack.newDefaultPacker(out).use { packer ->
-      packer.packArrayHeader(3)
-      packer.packInt(id)
-      packer.packMapHeader(3)
-      packer.packString("type")
-      packer.packString("DagResult")
-      packer.packString("dag_id")
-      packer.packString("downstream")
-      packer.packString("is_paused")
-      packer.packBoolean(true)
-      packer.packNil()
-    }
-    return out.toByteArray()
   }
 
   private suspend fun ByteChannel.writeFrame(payload: ByteArray) {
@@ -579,7 +516,9 @@ class CommsTest {
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun getDagRunStateReadsTheState() {
     val (body, state, failure) =
-      transportRoundTrip(::dagRunStateResultFrame) { it.getDagRunState("downstream", "run") }
+      transportRoundTrip(
+        bodyFrame("DagRunStateResult", "state" to newString("running")),
+      ) { it.getDagRunState("downstream", "run") }
 
     Assertions.assertNull(failure, "getDagRunState should return normally, got $failure")
     Assertions.assertEquals("running", state)
@@ -592,7 +531,14 @@ class CommsTest {
   @DisplayName("isDagPaused reads is_paused out of a DagResult")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun isDagPausedReadsTheFlag() {
-    val (body, paused, failure) = transportRoundTrip(::dagResultFrame) { it.isDagPaused("downstream") }
+    val (body, paused, failure) =
+      transportRoundTrip(
+        bodyFrame(
+          "DagResult",
+          "dag_id" to newString("downstream"),
+          "is_paused" to newBoolean(true),
+        ),
+      ) { it.isDagPaused("downstream") }
 
     Assertions.assertNull(failure, "isDagPaused should return normally, got $failure")
     Assertions.assertEquals(true, paused)
@@ -640,6 +586,28 @@ class CommsTest {
   }
 
   @Test
+  @DisplayName("setXCom keeps a null value on the wire so the supervisor stores a null XCom")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun setXComKeepsNullValueOnTheWire() {
+    val details =
+      StartupDetails().also {
+        it.ti =
+          TaskInstance().also { ti ->
+            ti.dagId = "d"
+            ti.taskId = "t"
+            ti.runId = "r"
+          }
+      }
+    val (body, failure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = null) }
+
+    Assertions.assertNull(failure, "setXCom should return normally on an empty response, got $failure")
+    Assertions.assertEquals("SetXCom", body["type"])
+    Assertions.assertEquals("return_value", body["key"])
+    Assertions.assertTrue(body.containsKey("value"), "value must be sent even when null: $body")
+    Assertions.assertNull(body["value"])
+  }
+
+  @Test
   @DisplayName("setVariable sends the description when one is given")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun setVariableSendsDescription() {
@@ -669,6 +637,20 @@ class CommsTest {
     Assertions.assertInstanceOf(ApiError::class.java, failure)
   }
 
+  @Test
+  @DisplayName("getXCom sends a null map index, which the server resolves by the task's definition")
+  @Timeout(value = 30, unit = TimeUnit.SECONDS)
+  fun getXComSendsNullMapIndex() {
+    val (body, failure) =
+      roundTrip({ responseFrame(it) }) {
+        it.getXCom(dagId = "dag", runId = "run", taskId = "upstream")
+      }
+
+    Assertions.assertNull(failure, "getXCom should return normally on XComResult, got $failure")
+    Assertions.assertEquals("GetXCom", body["type"])
+    Assertions.assertNull(body["map_index"])
+  }
+
   private val tiId: UUID = UUID.fromString("0199a5d6-1c2e-7c6a-9c1e-7a2f7f0d1e42")
 
   private fun currentTaskInstance() = StartupDetails().also { it.ti = TaskInstance().also { ti -> ti.id = tiId } }
@@ -678,7 +660,10 @@ class CommsTest {
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun taskStateStoreGetUnwrapsResult() {
     var value: Any? = null
-    val (body, failure) = roundTrip(::taskStateStoreResultFrame, currentTaskInstance()) { value = it.taskStateStore.get("job_id") }
+    val (body, failure) =
+      roundTrip(bodyFrame("TaskStateStoreResult", "value" to newString("job-42")), currentTaskInstance()) {
+        value = it.taskStateStore.get("job_id")
+      }
 
     Assertions.assertNull(failure, "get should return normally on TaskStateStoreResult, got $failure")
     Assertions.assertEquals("GetTaskStateStore", body["type"])
@@ -871,7 +856,7 @@ class CommsTest {
         val healthy = async { comm.communicate<XComResult>(GetVariable().also { it.key = "b" }) }
         fromClient.readOneRequest()
 
-        toClient.writeFrame(unknownTypeFrame(0))
+        toClient.writeFrame(bodyFrame("SomeFutureMessage")(0))
         toClient.writeFrame(responseFrame(1))
 
         Assertions.assertInstanceOf(

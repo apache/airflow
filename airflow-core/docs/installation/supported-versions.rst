@@ -59,11 +59,10 @@ They are based on the official release schedule of Python and Kubernetes, nicely
    For example for Python 3.6 it means that we drop support in main right after 23.12.2021, and the first
    MAJOR or MINOR version of Airflow released after will not have it.
 
-2. The "oldest" supported version of Python/Kubernetes is the default one. "Default" is only meaningful
-   in terms of "smoke tests" in CI PRs which are run using this default version and default reference
-   image available in Docker Hub. Currently the ``apache/airflow:latest`` and ``apache/airflow:2.10.2`` images
-   are Python 3.8 images, however, in the first MINOR/MAJOR release of Airflow released after 2024-10-14,
-   they will become Python 3.9 images.
+2. The oldest supported versions of Python and Kubernetes are the defaults for PR smoke tests.
+   The default Python version for published Docker images is selected separately. See the
+   `Docker image reference <https://airflow.apache.org/docs/docker-stack/index.html#docker-image-for-apache-airflow>`_
+   for the default and for tags that select a specific Python version.
 
 3. We support a new version of Python/Kubernetes in main after they are officially released, as soon as we
    make them work in our CI pipeline (which might not be immediate due to dependencies catching up with

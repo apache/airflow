@@ -52,6 +52,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.sdk import DAG, BaseOperator, TaskGroup
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
 from airflow.sdk.exceptions import AirflowConfigException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import (
     AbstractDagImporter,
@@ -1627,6 +1628,30 @@ class TestBundlePathSysPath:
 
         assert str(tmp_path) not in dag.description
         assert sys.path == syspath_before
+
+
+class TestBundleDagBagParsingContext:
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_dag_id"),
+        [
+            pytest.param("my-bundle", "from_my-bundle", id="sets-bundle-name"),
+            pytest.param(None, "from_None", id="clears-stale-bundle-name"),
+        ],
+    )
+    @mock.patch.dict(os.environ, {_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME: "stale-bundle"})
+    def test_bundle_name_in_parsing_context(self, tmp_path, bundle_name, expected_dag_id):
+        dag_file = tmp_path / "bundle_name_dag.py"
+        dag_file.write_text(
+            "from airflow.sdk import DAG, get_parsing_context\n"
+            "\n"
+            "dag = DAG(f'from_{get_parsing_context().bundle_name}', schedule=None)\n"
+        )
+
+        dagbag = BundleDagBag(dag_folder=str(dag_file), bundle_path=tmp_path, bundle_name=bundle_name)
+
+        assert list(dagbag.dags) == [expected_dag_id]
+        assert os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME) == bundle_name
+        sys.path.remove(str(tmp_path))
 
 
 @pytest.fixture

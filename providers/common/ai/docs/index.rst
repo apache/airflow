@@ -115,6 +115,7 @@ waits for the result, use that vendor's provider.
     Supported services <supported_services>
     Operators and decorators <operators/index>
     Toolsets <toolsets/index>
+    Sandboxes <sandbox/index>
     Agent frameworks <frameworks/index>
     Document and RAG pipelines <rag_pipelines>
     Reliability and operations <operations>
@@ -161,7 +162,7 @@ apache-airflow-providers-common-ai package
 AI/LLM hooks and operators for Airflow pipelines using `pydantic-ai <https://ai.pydantic.dev/>`__.
 
 
-Release: 1.2.0
+Release: 1.3.0
 
 Provider package
 ----------------
@@ -230,7 +231,7 @@ Extra                 Dependencies
 ``anthropic``         ``pydantic-ai-slim[anthropic]>=2.66.0``, ``anthropic>=1.15.0,<2``
 ``bedrock``           ``pydantic-ai-slim[bedrock]>=2.46.0``
 ``google``            ``pydantic-ai-slim[google]>=2.66.0``, ``google-genai>=2.30.0``
-``openai``            ``pydantic-ai-slim[openai]>=2.46.0``, ``openai>=2.47.0``
+``openai``            ``pydantic-ai-slim[openai]>=2.66.0``, ``openai>=3.31.0``
 ``typesafe``          ``typesafe-sdk>=0.6.0``
 ``mcp``               ``pydantic-ai-slim[mcp]>=2.46.0``
 ``modal``             ``apache-airflow-providers-modal``, ``modal>=1.5.2``
@@ -243,10 +244,10 @@ Extra                 Dependencies
 ``islo``              ``islo>=0.3.19``
 ``avro``              ``fastavro>=1.10.0; python_version < "3.14"``, ``fastavro>=1.12.1; python_version >= "3.14"``
 ``parquet``           ``pyarrow>=18.0.0; python_version < '3.14'``, ``pyarrow>=22.0.0; python_version >= '3.14'``
-``sql``               ``apache-airflow-providers-common-sql>=3.1.0``, ``sqlglot>=30.0.0``
-``common.sql``        ``apache-airflow-providers-common-sql>=3.1.0``
+``sql``               ``apache-airflow-providers-common-sql>=3.2.0``, ``sqlglot>=30.0.0``
+``common.sql``        ``apache-airflow-providers-common-sql>=3.2.0``
 ``langchain``         ``langchain>=1.0.0``
-``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.6.0``, ``llama-index-llms-openai>=0.6.8``
+``llamaindex``        ``dataclasses-json>=0.6.7``, ``llama-index-core>=0.14.5``, ``llama-index-embeddings-openai>=0.7.0``, ``llama-index-llms-openai>=0.8.4``
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
@@ -260,5 +261,5 @@ Downloading official packages
 You can download officially released packages and verify their checksums and signatures from the
 `Official Apache Download site <https://downloads.apache.org/airflow/providers/>`_
 
-* `The apache-airflow-providers-common-ai 1.2.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0.tar.gz.sha512>`__)
-* `The apache-airflow-providers-common-ai 1.2.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.2.0-py3-none-any.whl.sha512>`__)
+* `The apache-airflow-providers-common-ai 1.3.0 sdist package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0.tar.gz>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0.tar.gz.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0.tar.gz.sha512>`__)
+* `The apache-airflow-providers-common-ai 1.3.0 wheel package <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0-py3-none-any.whl>`_ (`asc <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0-py3-none-any.whl.asc>`__, `sha512 <https://downloads.apache.org/airflow/providers/apache_airflow_providers_common_ai-1.3.0-py3-none-any.whl.sha512>`__)

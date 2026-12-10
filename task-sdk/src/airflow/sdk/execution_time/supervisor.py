@@ -65,10 +65,13 @@ import structlog
 from pydantic import BaseModel, TypeAdapter
 
 from airflow.sdk._shared.logging.structlog import reconfigure_logger
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetResponse,
     ConnectionResponse,
+    LoopDecisionPayload,
     TaskInstance,
     TaskInstanceState,
     TerminalStateNonSuccess,
@@ -1164,7 +1167,10 @@ class WatchedSubprocess:
         else:
             err_resp = self._serialize_response(error) if error else None
             frame = _ResponseFrame(id=request_id, error=err_resp)
-        self.stdin.sendall(frame.as_bytes())
+        self._send_frame(frame.as_bytes())
+
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        self.stdin.sendall(data)
 
     def _deserialize_request(self, body: dict[str, Any] | None) -> dict[str, Any] | None:
         if self._subprocess_schema_version is None or body is None:
@@ -1453,6 +1459,8 @@ class WatchedSubprocess:
             # to EOF case
             try:
                 need_more = socket_handler(key.fileobj)
+            except BlockingIOError:
+                need_more = True
             except (BrokenPipeError, ConnectionResetError):
                 need_more = False
 
@@ -1682,6 +1690,7 @@ class ActivitySubprocess(WatchedSubprocess):
     failed_heartbeats: int = attrs.field(default=0, init=False)
 
     _task_end_time_monotonic: float | None = attrs.field(default=None, init=False)
+    _overtime_killed: bool = attrs.field(default=False, init=False)
     _rendered_map_index: str | None = attrs.field(default=None, init=False)
 
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
@@ -1807,6 +1816,13 @@ class ActivitySubprocess(WatchedSubprocess):
         # self._monitor_subprocess() will set the exit code when the process has finished
         # If it hasn't, assume it's failed
         self._exit_code = self._exit_code if self._exit_code is not None else 1
+        if self._exit_code != 0 and self._has_reported_state and not self._overtime_killed:
+            self.process_log.warning(
+                "Task process exited with a non-zero code after reporting its state; "
+                "the exit code does not change the reported state",
+                exit_code=self._exit_code,
+                reported_state=self._terminal_state,
+            )
 
         try:
             self.update_task_state_if_needed()
@@ -1876,7 +1892,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     when=msg.end_date or datetime.now(tz=UTC),
                     rendered_map_index=self._rendered_map_index,
                     retry_reason=msg.retry_reason,
-                    loop_decision=msg.loop_decision,
+                    loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
                 )
             elif isinstance(msg, SucceedTask):
                 self.client.task_instances.succeed(
@@ -1885,7 +1901,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     task_outlets=msg.task_outlets,
                     outlet_events=msg.outlet_events,
                     rendered_map_index=self._rendered_map_index,
-                    loop_decision=msg.loop_decision,
+                    loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
                     external_clear_target=msg.external_clear_target,
                 )
             elif isinstance(msg, RetryTask):
@@ -1999,13 +2015,21 @@ class ActivitySubprocess(WatchedSubprocess):
         if self._task_end_time_monotonic is None:
             return
         if (time.monotonic() - self._task_end_time_monotonic) > TASK_OVERTIME_THRESHOLD:
-            log.warning(
+            reported = self._has_reported_state
+            self.process_log.warning(
                 "Task success overtime reached; terminating process. "
-                "Modify `task_success_overtime` setting in [core] section of "
+                + ("The exit code from this kill does not change the reported state. " if reported else "")
+                + "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
                 ti_id=self.id,
+                reported_state=self._terminal_state if reported else None,
             )
+            self._overtime_killed = True
             self.kill(signal.SIGTERM, force=True)
+
+    @property
+    def _has_reported_state(self) -> bool:
+        return self._terminal_state not in (None, SERVER_TERMINATED)
 
     def _execution_timeout_due_in(self) -> float:
         """Seconds until the supervisor must stop an overrunning task, or infinity if there is nothing to enforce."""
@@ -2101,19 +2125,17 @@ class ActivitySubprocess(WatchedSubprocess):
         """
         The final state of the TaskInstance.
 
-        By default, this will be derived from the exit code of the task
-        (0=success, failed otherwise) but can be changed by the subprocess
-        sending a TaskState message, as long as the process exits with 0.
-
-        A nonzero exit code can override the worker outcome here. Deliver reports
-        using the message state, not this inferred state.
+        If the task reported a state, or the server stopped the task, that state is
+        returned whatever the exit code, even if its delivery to the server failed.
+        Otherwise it is derived from the exit code: 0 is success, anything else is
+        failed or up for retry.
 
         Not valid before the process has finished.
         """
-        if self._terminal_state in (SERVER_TERMINATED, TaskInstanceState.UP_FOR_RETRY):
+        if self._terminal_state is not None:
             return self._terminal_state
         if self._exit_code == 0:
-            return self._terminal_state or TaskInstanceState.SUCCESS
+            return TaskInstanceState.SUCCESS
 
         # Any non zero exit code indicates a failure
         # If retries are configured, mark as UP_FOR_RETRY
@@ -2524,8 +2546,8 @@ class ActivitySubprocess(WatchedSubprocess):
 def in_process_api_server():
     from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI
 
-    api = InProcessExecutionAPI(serve_while_debugger_paused=True)
-    return api
+    # Its only caller is this process's own client, so it never needs older API versions.
+    return InProcessExecutionAPI(only_version=API_VERSION, serve_while_debugger_paused=True)
 
 
 _IN_PROCESS_RESPONSE_SINK: ContextVar[deque[BaseModel | None] | None] = ContextVar(
@@ -2895,6 +2917,8 @@ def make_buffered_socket_reader(
             if len(buffer):
                 with suppress(StopIteration):
                     gen.send(buffer)
+                # EOF can be seen again (e.g. by a select taken before the socket was drained).
+                buffer = bytearray()
             return False
 
         buffer.extend(read_buffer[:n_received])
@@ -3098,6 +3122,37 @@ def _configure_logging(log_path: str, client: Client) -> tuple[FilteringBoundLog
     return logger, log_file_descriptor
 
 
+def _redact_loop_decision(
+    decision: LoopDecisionPayload | None, log: FilteringBoundLogger
+) -> LoopDecisionPayload | None:
+    """
+    Mask a loop gate's reason, then cut it to the byte limit, before it is stored and shown in the UI.
+
+    The supervisor holds every value the task registered with ``MaskSecret``, so it masks the reason
+    of a gate written in any language. Masking runs first, so a secret that crosses the limit is masked
+    whole and no fragment of it survives the cut.
+    """
+    if decision is None or decision.reason is None:
+        return decision
+    reason = str(redact(decision.reason))
+    # Imported here: the module loads the authoring classes, which the supervisor otherwise never needs.
+    from airflow.sdk.definitions._internal.loop import LOOP_DECISION_REASON_MAX_BYTES
+
+    # A language SDK runtime is not told the limit, and a mask longer than the secret it hides can push
+    # a reason past it. Cutting here keeps the API server from rejecting the gate.
+    encoded = reason.encode()
+    if len(encoded) > LOOP_DECISION_REASON_MAX_BYTES:
+        log.warning(
+            "Loop decision reason exceeds the byte limit and is cut to it",
+            reason_bytes=len(encoded),
+            max_reason_bytes=LOOP_DECISION_REASON_MAX_BYTES,
+        )
+        reason = encoded[:LOOP_DECISION_REASON_MAX_BYTES].decode(errors="ignore")
+    if reason == decision.reason:
+        return decision
+    return decision.model_copy(update={"reason": reason})
+
+
 def _fail_task_before_runtime(
     *, ti: TaskInstance, client: Client, logger: FilteringBoundLogger, error: TaskLaunchError
 ) -> int:
@@ -3109,7 +3164,6 @@ def _fail_task_before_runtime(
     retryable *error* puts the task up for retry while it has retries left. Returns the process exit
     code, 1.
     """
-    from airflow.sdk._shared.secrets_masker import redact
     from airflow.sdk.log import upload_to_remote
 
     try:

@@ -20,9 +20,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-# Installed only in the agent framework CI job (scripts/in_container/run_agent_framework_tests.sh).
-pytest.importorskip("llama_index.core")
-
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 
 

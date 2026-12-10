@@ -35,6 +35,27 @@
 Changelog
 ---------
 
+1.22.1
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix Variable deprecation warning from cached PythonVirtualenvOperator tasks (#76911)``
+
+Misc
+~~~~
+
+* ``Import 'determine_kwargs' from the common compat package in 'PythonSensor' to avoid a deprecated import (#77178)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+
 1.22.0
 ......
 

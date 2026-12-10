@@ -37,11 +37,11 @@ on:  # yamllint disable-line rule:truthy
         type: string
         required: true
       amdRunners:
-        description: "Amd64 runners (e.g. [\"ubuntu-22.04\", \"ubuntu-24.04\"])"
+        description: "Amd64 runner labels as a JSON list (the merge job runs on them too)"
         type: string
         required: true
       armRunners:
-        description: "Arm64 runners (e.g. [\"ubuntu-22.04\", \"ubuntu-24.04\"])"
+        description: "Arm64 runner labels as a JSON list"
         type: string
         required: true
     secrets:
@@ -84,6 +84,9 @@ jobs:
         uses: ./.github/actions/breeze
       - name: Free space
         run: breeze ci free-space --answer yes
+        # A self-hosted runner is a fresh instance sized for the build; this cleanup is for the
+        # shared public runners only.
+        if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
       - name: "Login to hub.docker.com"
@@ -158,8 +161,14 @@ jobs:
   merge-images:
     timeout-minutes: 5
     name: "Merge: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-    runs-on: ["ubuntu-22.04"]
+    # regctl below is the linux-amd64 build.
+    runs-on: ${{ fromJSON(inputs.amdRunners) }}
     needs: [build-images]
+    # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     env:
       AIRFLOW_VERSION: ${{ inputs.airflowVersion }}
       PYTHON_MAJOR_MINOR_VERSION: ${{ inputs.pythonVersion }}
@@ -178,6 +187,9 @@ jobs:
         uses: ./.github/actions/breeze
       - name: Free space
         run: breeze ci free-space --answer yes
+        # A self-hosted runner is a fresh instance sized for the build; this cleanup is for the
+        # shared public runners only.
+        if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
       - name: "Login to hub.docker.com"
@@ -221,15 +233,31 @@ jobs:
           chmod 755 ${HOME}/bin/regctl
           echo "${HOME}/bin" >>${GITHUB_PATH}
       - name: "Merge regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        id: merge-regular
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist
       - name: "Merge slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        id: merge-slim
         run: >
           breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --slim-images
+      # After both merges, so a failure to sign does not keep an image from being published. Each one
+      # only after its own merge succeeded: otherwise the tag would still name the previous image.
+      - name: "Attest regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        if: ${{ !cancelled() && steps.merge-regular.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
+      - name: "Attest slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
+        if: ${{ !cancelled() && steps.merge-slim.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:slim-${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
+          subject-name: "docker.io/${{ github.repository }}"
       - name: "Docker logout"
         run: docker logout
         if: always()

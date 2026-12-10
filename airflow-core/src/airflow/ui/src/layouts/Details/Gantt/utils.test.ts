@@ -31,7 +31,9 @@ import {
   GANTT_TIME_AXIS_TICK_COUNT,
   gridSummariesToTaskIdMap,
   getGanttSegmentTo,
+  isSelectedGanttTry,
   transformGanttData,
+  transformMappedGanttData,
 } from "./utils";
 
 describe("buildGanttTimeAxisTicks", () => {
@@ -477,5 +479,80 @@ describe("transformGanttData", () => {
     expect(result).toHaveLength(2);
     expect(result[0]?.tryNumber).toBe(1);
     expect(result[1]?.tryNumber).toBe(2);
+  });
+});
+
+const tryRow = (mapIndex: number, tryNumber: number) => ({
+  end_date: "2024-03-14T10:05:00+00:00",
+  id: `load-${mapIndex}-${tryNumber}`,
+  map_index: mapIndex,
+  queued_dttm: null,
+  scheduled_dttm: null,
+  start_date: "2024-03-14T10:00:00+00:00",
+  state: tryNumber === 1 ? ("failed" as const) : ("success" as const),
+  task_display_name: "load",
+  task_id: "load",
+  try_number: tryNumber,
+});
+
+describe("mapped task rows", () => {
+  const mappedRows: Array<GridTask> = [0, 1].map((mapIndex) => ({
+    depth: 1,
+    id: `load::${mapIndex}`,
+    is_mapped: false,
+    label: `[${mapIndex}]`,
+    mapIndex,
+    mapParent: "load",
+  }));
+  const mappedTries = [tryRow(0, 1), tryRow(1, 1), tryRow(1, 2), { ...tryRow(1, 1), task_id: "other" }];
+
+  it("draws every try of a map index in that index's row", () => {
+    const items = transformMappedGanttData({ mappedRows, mappedTries });
+
+    expect(items.map((item) => [item.rowId, item.tryNumber])).toEqual([
+      ["load::0", 1],
+      ["load::1", 1],
+      ["load::1", 2],
+    ]);
+    expect(items.every((item) => item.isMapped === true && item.taskId === "load")).toBe(true);
+  });
+
+  it("puts the bars in the row they were moved to, apart from the task's own", () => {
+    const items = transformMappedGanttData({ mappedRows, mappedTries });
+    const own: GanttDataItem = { taskId: "load", x: [0, 1], y: "load" };
+    const segments = buildGanttRowSegments(
+      [{ depth: 0, id: "load", is_mapped: true, label: "load" }, ...mappedRows],
+      [own, ...items],
+    );
+
+    expect(segments.map((row) => row.length)).toEqual([1, 1, 2]);
+  });
+
+  it("links a bar to its map index, and names a try only when it is not the newest", () => {
+    const items = transformMappedGanttData({ mappedRows, mappedTries });
+    const maxTryByKey = buildMaxTryByKey(items);
+    const [, firstTry, newestTry] = items.map((item) =>
+      getGanttSegmentTo({
+        dagId: "dag",
+        item,
+        maxTryByKey,
+        pathname: "/dags/dag/runs/run",
+        runId: "run",
+        searchParams: new URLSearchParams("region_id=stale&region_index=1"),
+      }),
+    );
+
+    expect(firstTry).toEqual({ pathname: "/dags/dag/runs/run/tasks/load/mapped/1", search: "try_number=1" });
+    expect(newestTry).toEqual({ pathname: "/dags/dag/runs/run/tasks/load/mapped/1", search: "" });
+  });
+
+  it("selects the try the url names, else the newest", () => {
+    const items = transformMappedGanttData({ mappedRows, mappedTries }).filter((item) => item.mapIndex === 1);
+    const maxTryByKey = buildMaxTryByKey(items);
+    const selected = (selectedTryNumber: string | null) =>
+      items.map((item) => isSelectedGanttTry({ item, maxTryByKey, selectedTryNumber }));
+
+    expect(selected(null)).toEqual([false, true]);
+    expect(selected("1")).toEqual([true, false]);
   });
 });

@@ -269,7 +269,9 @@ def test_a_retry_after_answer_is_not_slept_on_and_resent(status):
         def do_GET(self):
             hits.append(self.path)
             self.send_response(status)
-            self.send_header("Retry-After", "2")
+            # Twice the bound on elapsed below, so a slow first request on a loaded
+            # machine is not mistaken for the wait being slept out.
+            self.send_header("Retry-After", "10")
             self.send_header("Content-Length", "0")
             self.end_headers()
 
@@ -292,7 +294,7 @@ def test_a_retry_after_answer_is_not_slept_on_and_resent(status):
         server.shutdown()
 
     assert len(hits) == 1
-    assert elapsed < 2
+    assert elapsed < 5
 
 
 class TestCredentials:

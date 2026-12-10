@@ -3034,6 +3034,32 @@ class TestSQLInsertRowsOperator:
             (5, "Norris", "Chuck", 84),
         ]
 
+    @mock.patch.object(SQLInsertRowsOperator, "get_db_hook")
+    def test_insert_rows_operator_reads_columns_after_preoperator(self, mock_get_db_hook):
+        mock_hook = MagicMock(spec=DbApiHook)
+        mock_hook.dialect.get_column_names.return_value = ["index", "name"]
+        mock_get_db_hook.return_value = mock_hook
+
+        operator = SQLInsertRowsOperator(
+            task_id="test_task",
+            conn_id="default_conn",
+            schema="hollywood",
+            table_name="actors",
+            preoperator="CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))",
+            rows=[(1, "Stallone"), (2, "Statham")],
+        )
+
+        operator.execute({})
+
+        mock_hook.assert_has_calls(
+            [
+                mock.call.run("CREATE TABLE hollywood.actors (index INT, name VARCHAR(50))"),
+                mock.call.dialect.get_column_names("hollywood.actors"),
+            ]
+        )
+        _, kwargs = mock_hook.insert_rows.call_args
+        assert kwargs["target_fields"] == ["index", "name"]
+
 
 class TestSQLBulkLoadOperator:
     def _construct_operator(self, table, tmp_file, **kwargs):

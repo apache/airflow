@@ -131,6 +131,7 @@ CI_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--reported-file",
                 "--draft-changes-file",
                 "--run-url",
+                "--pull-request",
                 "--github-repository",
             ],
         },

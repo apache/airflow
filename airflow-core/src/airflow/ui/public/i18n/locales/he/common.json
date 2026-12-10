@@ -34,6 +34,7 @@
     "deadlines": "מועדים",
     "jobs": "עבודות",
     "requiredActions": "פעולות נדרשות",
+    "triggers": "מפעילים",
     "xcoms": "XComs"
   },
   "collapseAllExtra": "כווץ תוכן JSON",
@@ -205,6 +206,7 @@
     },
     "save": "שמור"
   },
+  "moreTabs": "עוד",
   "nav": {
     "admin": "ניהול",
     "assets": "נכסים",
@@ -271,6 +273,7 @@
     "asset_triggered": "מופעל על-ידי נכס",
     "backfill": "השלמה למפרע",
     "manual": "הפעלה ידנית",
+    "operator_triggered": "מופעל על-ידי אופרטור",
     "scheduled": "מתוזמן"
   },
   "scroll": {
@@ -452,6 +455,7 @@
   "switchDag": "החלף $t(dag_one)",
   "switchDagRun": "החלף $t(dagRun_one)",
   "switchMapIndex": "החלף $t(mapIndex)",
+  "switchTask": "החלף $t(task_one)",
   "table": {
     "completedAt": "הושלם בתאריך",
     "createdAt": "נוצר בתאריך",
@@ -627,6 +631,9 @@
     "tokenShownOnce": "אסימון זה יוצג פעם אחת בלבד. העתק אותו עכשיו."
   },
   "total": "סה״כ {{state}}",
+  "trigger_one": "מפעיל",
+  "trigger_other": "מפעילים",
+  "trigger_two": "מפעילים",
   "triggered": "הופעל",
   "tryNumber": "מספר ניסיון",
   "unpause": "בטל השהיה",

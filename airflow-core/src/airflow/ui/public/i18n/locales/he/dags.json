@@ -97,6 +97,7 @@
       "downstream": "במורד הזרם",
       "existingTasks": "נקה משימות קיימות",
       "future": "בעתיד",
+      "includeDependentDags": "נקה משימות ב-Dags תלויים",
       "keepTaskState": "שמור את מצב המשימה והמשך",
       "laterIterations": "איטרציות מאוחרות יותר",
       "onlyFailed": "נקה משימות שנכשלו בלבד",

@@ -166,7 +166,12 @@ AMD_ONLY_GATE_BLOCK = """  gate:
     # runs when it skips build-info (such as ci-passed), or the name of any job is closed by the
     # fork CI monitor ("Gate protection" in that document).
     name: "Fork CI gate"
-    runs-on: ["ubuntu-slim"]
+    # The same small runner as `check-run-needed`, for the same reason.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 5
     permissions:
       contents: read

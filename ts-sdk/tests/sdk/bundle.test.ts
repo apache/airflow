@@ -86,6 +86,19 @@ describe("Bundle", () => {
     );
   });
 
+  it("lists the tasks of a Dag that cannot be read, which fails again where it is used", () => {
+    const dag = new Dag("broken");
+    const group = dag.taskGroup("g");
+    group.task("a", async () => 1)();
+    group.task("b", async () => 1)();
+    group.loop({ maxIterations: 2 });
+    const bundle = new Bundle(dag);
+    expect(bundleDagTaskIds(bundle)).toEqual(
+      new Map([["broken", ["g.a", "g.b", "g.__loop_gate"]]]),
+    );
+    expect(() => finalizeBundleDags(bundle)).toThrow(/has to end in exactly one task/);
+  });
+
   it("rejects registering the same dagId in separate calls", () => {
     const bundle = new Bundle();
     bundle.register(new Dag("example_dag"));

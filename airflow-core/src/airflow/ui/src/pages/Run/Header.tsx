@@ -50,7 +50,17 @@ import { hasDagRunConfig, useDurationFormat } from "src/utils";
 
 import { DeadlineStatus } from "./DeadlineStatus";
 
-export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
+/**
+ * The card when the run itself could not be loaded.
+ *
+ * Nothing about the run is in hand, so the identity comes from the URL — the same fallback
+ * `pages/Dag/Header.tsx` uses for a Dag that has not loaded.
+ */
+export const HeaderError = ({ error, runId }: { readonly error?: unknown; readonly runId: string }) => (
+  <HeaderCard error={error} icon={<FiBarChart />} stats={[]} title={runId} type="dagRun" />
+);
+
+export const Header = ({ dagRun, error }: { readonly dagRun: DAGRunResponse; readonly error?: unknown }) => {
   // The grid's bulk actions replace these while task instances are selected there.
   const hasGridSelection = useHasGridSelection();
   const { t: translate } = useTranslation();
@@ -86,6 +96,8 @@ export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
             />
           </>
         }
+        error={error}
+        errorClosable
         icon={<FiBarChart />}
         state={dagRun.state}
         stats={[

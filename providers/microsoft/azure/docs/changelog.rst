@@ -27,6 +27,47 @@
 Changelog
 ---------
 
+.. note::
+  The Azure Service Bus connection now keeps its connection string in the password field, labeled
+  "Connection String" in the connection form, where it is masked like any other password. The schema
+  field, which held it before and is returned unmasked, is now labeled "Legacy Connection String"
+  and is still used when Connection String is empty. Move the connection string of existing
+  connections to Connection String and clear Legacy Connection String.
+
+  The hooks read the password field first, and log a warning when both fields are set. A connection
+  that has a value in the password field as well as its connection string in the schema field now
+  uses the password value. The form never showed the password field for this connection type, so this
+  is unlikely, but a connection defined through an environment variable, a secrets backend or the CLI
+  could have one; clear it, or move the connection string to the password field.
+
+15.5.0
+......
+
+Features
+~~~~~~~~
+
+* ``Raise 'ThrottledRequestError' carrying 'Retry-After' for throttled Microsoft Graph responses (#77955)``
+* ``Support reading a trigger's logs by trigger id from Azure Blob Storage remote logs (#76560)``
+* ``Add 'AzureDuckDBHook' and a 'duckdb_azure' connection type to query Azure Blob Storage, Data Lake Storage Gen2 and OneLake with DuckDB, via a new 'duckdb' extra (#75819)``
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fix ObjectStoragePath on Azure for wasb and full-URL connections by deriving the account name and host from the connection host instead of an ignored 'account_url' (#77376)``
+* ``Fail closed in WASB log handler when existing-log read fails (#74996)``
+* ``Fix ADLS connections to treat a bare host as the storage account name when opening 'abfs' paths (#68344)``
+* ``Fix unclosed sessions on concurrent first use of the MS Graph hook (#77202)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add test for storage_options override in Azure ObjectStoragePath get_fs (#77377)``
+   * ``Show some more details about durable execution benefits on the task logs page (#76833)``
+
 15.4.0
 ......
 

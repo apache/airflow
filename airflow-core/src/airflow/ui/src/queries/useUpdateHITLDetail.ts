@@ -25,7 +25,6 @@ import {
   UseDagRunServiceGetDagRunKeyFn,
   useDagServiceGetDagsUiKey,
   useDagRunServiceGetDagRunsKey,
-  UseGanttServiceGetGanttDataKeyFn,
   useTaskInstanceServiceGetHitlDetailsKey,
   useTaskInstanceServiceGetHitlDetailKey,
   useTaskInstanceServiceGetHitlDetailTryDetailKey,
@@ -39,7 +38,7 @@ import { toaster } from "src/system-components";
 import { createErrorToaster, getApiErrorDetail, getErrorStatus } from "src/utils";
 import type { HITLResponseParams } from "src/utils/hitl";
 
-import { gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
+import { ganttQueryKey, gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 
 export const useUpdateHITLDetail = ({
   dagId,
@@ -71,7 +70,7 @@ export const useUpdateHITLDetail = ({
       [useTaskInstanceServiceGetHitlDetailsKey],
       [useTaskInstanceServiceGetHitlDetailKey, { dagId, dagRunId }],
       [useTaskInstanceServiceGetHitlDetailTryDetailKey, { dagId, dagRunId }],
-      UseGanttServiceGetGanttDataKeyFn({ dagId, runId: dagRunId }),
+      ganttQueryKey(dagId, dagRunId),
       ...tiPerAttemptQueryKeys,
     ];
 

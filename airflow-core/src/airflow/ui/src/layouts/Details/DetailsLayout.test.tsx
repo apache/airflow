@@ -16,20 +16,22 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { PropsWithChildren } from "react";
+import { useState, type PropsWithChildren } from "react";
 
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
 import type * as OpenApiQueries from "openapi/queries";
 
+import { DEFAULT_DAG_VIEW_KEY } from "src/constants/localStorage";
 import type * as Utils from "src/utils";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { DetailsLayout } from "./DetailsLayout";
 
-const { mockUseDagRunServiceGetDagRun, mockUseGridRuns } = vi.hoisted(() => ({
+const { mockPanelButtons, mockUseDagRunServiceGetDagRun, mockUseGridRuns } = vi.hoisted(() => ({
+  mockPanelButtons: vi.fn(),
   mockUseDagRunServiceGetDagRun: vi.fn(() => ({ data: undefined })),
   mockUseGridRuns: vi.fn(() => ({
     data: [{ run_id: "run_2" }, { run_id: "run_1" }, { run_id: "lookahead_run" }],
@@ -56,8 +58,27 @@ vi.mock("react-resizable-panels", () => ({
   useGroupRef: () => ({ current: null }),
 }));
 
+const mockLocalStorageStore = new Map<string, unknown>();
+const mockSetLocalStorage = vi.fn((key: string, value: unknown) => {
+  mockLocalStorageStore.set(key, value);
+});
+
 vi.mock("usehooks-ts", () => ({
-  useLocalStorage: (_storageKey: string, initialValue: unknown) => [initialValue, vi.fn()],
+  useLocalStorage: (storageKey: string, initialValue: unknown) => {
+    const [storedValue, setStoredValue] = useState(() =>
+      mockLocalStorageStore.has(storageKey) ? mockLocalStorageStore.get(storageKey) : initialValue,
+    );
+    const setValue = (nextValue: unknown) => {
+      const resolved =
+        typeof nextValue === "function" ? (nextValue as (prev: unknown) => unknown)(storedValue) : nextValue;
+
+      mockSetLocalStorage(storageKey, resolved);
+      mockLocalStorageStore.set(storageKey, resolved);
+      setStoredValue(resolved);
+    };
+
+    return [storedValue, setValue];
+  },
 }));
 
 vi.mock("openapi/queries", async (importOriginal) => ({
@@ -82,15 +103,26 @@ vi.mock("./Graph", () => ({ Graph: () => null }));
 vi.mock("./Grid", () => ({ Grid: () => null }));
 vi.mock("./Grid/useGridCrosshairHover", () => ({ useGridCrosshairHover: vi.fn() }));
 vi.mock("./NavTabs", () => ({ NavTabs: () => null }));
-vi.mock("./PanelButtons", () => ({ PanelButtons: () => null }));
+vi.mock("./PanelButtons", () => ({
+  PanelButtons: (props: unknown) => {
+    mockPanelButtons(props);
+
+    return null;
+  },
+}));
 vi.mock("./runLimitConfig", () => ({ getEffectiveLimit: (limit: number) => limit }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockLocalStorageStore.clear();
+});
 
 it("positions a selected run that is only present as the page look-ahead row", () => {
   render(
     <BaseWrapper>
       <MemoryRouter initialEntries={["/dags/test_dag/runs/lookahead_run"]}>
         <Routes>
-          <Route element={<DetailsLayout tabs={[]} />} path="/dags/:dagId/runs/:runId" />
+          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
         </Routes>
       </MemoryRouter>
     </BaseWrapper>,
@@ -105,4 +137,87 @@ it("positions a selected run that is only present as the page look-ahead row", (
     undefined,
     { enabled: true },
   );
+});
+
+it("falls back to grid when stored dagView is gantt and no runId is present without mutating localStorage", () => {
+  mockLocalStorageStore.set(DEFAULT_DAG_VIEW_KEY, "gantt");
+
+  const { unmount } = render(
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag"]}>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>,
+  );
+
+  expect(mockPanelButtons).toHaveBeenCalledWith(expect.objectContaining({ dagView: "grid" }));
+  expect(mockSetLocalStorage).not.toHaveBeenCalled();
+  expect(mockLocalStorageStore.get(DEFAULT_DAG_VIEW_KEY)).toBe("gantt");
+
+  unmount();
+
+  render(
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag/runs/run_1"]}>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>,
+  );
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "gantt" }));
+});
+
+it("retains gantt view selection when navigating back to a run after visiting a runless subroute", () => {
+  const { unmount } = render(
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag/runs/run_1"]}>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>,
+  );
+
+  const lastCallProps = mockPanelButtons.mock.calls.at(-1)?.[0] as {
+    setDagView: (view: string) => void;
+  };
+
+  act(() => {
+    lastCallProps.setDagView("gantt");
+  });
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "gantt" }));
+
+  unmount();
+
+  const { unmount: unmountRunless } = render(
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag"]}>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>,
+  );
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "grid" }));
+  expect(mockLocalStorageStore.get(DEFAULT_DAG_VIEW_KEY)).toBe("gantt");
+
+  unmountRunless();
+
+  render(
+    <BaseWrapper>
+      <MemoryRouter initialEntries={["/dags/test_dag/runs/run_2"]}>
+        <Routes>
+          <Route element={<DetailsLayout />} path="/dags/:dagId/runs/:runId" />
+        </Routes>
+      </MemoryRouter>
+    </BaseWrapper>,
+  );
+
+  expect(mockPanelButtons).toHaveBeenLastCalledWith(expect.objectContaining({ dagView: "gantt" }));
 });

@@ -26,7 +26,8 @@ import type { DagSchedulingState } from "openapi/requests/types.gen";
 import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_RECENT_TASKS_KEY } from "src/constants/localStorage";
 import { failedDag, pausedDag, successDag } from "src/mocks/handlers/dags";
 import { server } from "src/mocks/server";
-import { AppWrapper, preloadAppRoutes } from "src/utils/AppWrapper";
+import { AppWrapper } from "src/utils/AppWrapper";
+import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
 beforeAll(() => preloadAppRoutes(["/dags"]));
 
@@ -499,6 +500,7 @@ describe("Dags list auto-refresh", () => {
 });
 
 const isBefore = (first: HTMLElement, second: HTMLElement) =>
+  // eslint-disable-next-line no-bitwise -- compareDocumentPosition returns a bitmask
   Boolean(first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 describe("Dag folder toggle", () => {
@@ -528,5 +530,46 @@ describe("Dag folder toggle", () => {
     fireEvent.click(showButton);
 
     expect(await screen.findByText(/folders\.title|^folders$/iu)).toBeInTheDocument();
+  });
+
+  it("hides the folder panel and toggle for a single flat bundle", async () => {
+    let foldersFetched = false;
+
+    server.use(
+      http.get("/ui/dags/folders", () => {
+        foldersFetched = true;
+
+        return HttpResponse.json({ folders: [{ bundle_name: "dags-folder", folder: "" }], total_entries: 1 });
+      }),
+    );
+
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    await screen.findByTestId("add-filter-button");
+    await waitFor(() => {
+      expect(foldersFetched).toBe(true);
+      expect(screen.queryByRole("button", { name: /folders\.hide|hide folders/iu })).not.toBeInTheDocument();
+    });
+    expect(screen.queryByRole("button", { name: /folders\.show|show folders/iu })).not.toBeInTheDocument();
+    expect(screen.queryByText(/folders\.title|^folders$/iu)).not.toBeInTheDocument();
+  });
+
+  it("shows the folder panel when multiple flat bundles exist", async () => {
+    server.use(
+      http.get("/ui/dags/folders", () =>
+        HttpResponse.json({
+          folders: [
+            { bundle_name: "bundle_a", folder: "" },
+            { bundle_name: "bundle_b", folder: "" },
+          ],
+          total_entries: 2,
+        }),
+      ),
+    );
+
+    render(<AppWrapper initialEntries={["/dags"]} />);
+
+    expect(await screen.findByText(/folders\.title|^folders$/iu)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /folders\.hide|hide folders/iu })).toBeInTheDocument();
   });
 });

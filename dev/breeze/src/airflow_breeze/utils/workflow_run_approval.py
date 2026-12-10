@@ -43,7 +43,7 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import requests
@@ -649,6 +649,61 @@ class PullRequestResult:
     failed: bool = False
 
 
+def split_runs_by_pilot_join(
+    runs: list[dict[str, Any]], *, pr: dict[str, Any], config: GateConfig
+) -> list[list[dict[str, Any]]]:
+    """Partition waiting runs at the author's pilot join time when they span both sides."""
+    if not runs:
+        return []
+    if len(runs) == 1:
+        return [runs]
+    joined_at = config.find_pilot_join_after(
+        (pr.get("user") or {}).get("login") or "", parse_github_time(pr["created_at"])
+    )
+    if joined_at is None:
+        return [runs]
+    pre_join = [run for run in runs if parse_github_time(run["created_at"]) < joined_at]
+    post_join = [run for run in runs if parse_github_time(run["created_at"]) >= joined_at]
+    return [group for group in (pre_join, post_join) if group]
+
+
+def decide_for_run_group(
+    *,
+    api: GitHubApi,
+    pr: dict[str, Any],
+    runs: list[dict[str, Any]],
+    config: GateConfig,
+    approved_run_ids: set[int],
+) -> tuple[list[int], ApprovalDecision]:
+    """Evaluate a time-consistent slice of a PR's waiting runs and filter eligible run IDs."""
+    run_created_at = max(parse_github_time(run["created_at"]) for run in runs)
+    decision = decide_for_pull_request(api=api, pr=pr, ci_run_at=run_created_at, config=config)
+    group_run_ids = [run["id"] for run in runs]
+    if not decision.approve:
+        return group_run_ids, decision
+    eligible_run_ids = find_runs_started_for_current_pr(
+        api=api,
+        pr=pr,
+        runs=runs,
+        decision_labels=decision.decision_labels,
+        not_before=decision.not_before,
+    )
+    if not eligible_run_ids:
+        return (
+            group_run_ids,
+            ApprovalDecision(
+                approve=False,
+                reasons=[
+                    "its waiting runs started before the PR was opened, retargeted "
+                    "or changed a label its decision depends on"
+                ],
+                estimate=decision.estimate,
+                note=decision.note,
+            ),
+        )
+    return [run_id for run_id in eligible_run_ids if run_id not in approved_run_ids], decision
+
+
 def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[PullRequestResult]:
     """
     Decide on the runs created since ``created_since``.
@@ -673,6 +728,7 @@ def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[Pul
     for pr in api.get_open_pull_requests():
         head_repository = pr["head"]["repo"]["full_name"] if pr["head"].get("repo") else ""
         pull_requests.setdefault((head_repository, pr["head"]["ref"], pr["head"]["sha"]), []).append(pr)
+    gate_config: GateConfig | None = None
     results = []
     for (head_repository, head_branch, head_sha), head_runs in runs_by_head.items():
         run_ids = [run["id"] for run in head_runs]
@@ -689,48 +745,42 @@ def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[Pul
         approved_run_ids: set[int] = set()
         for pr in matching_prs:
             failed = False
-            decision: ApprovalDecision | None = None
+            group_decisions: list[tuple[list[int], ApprovalDecision]] = []
+            last_estimate: CiMinutesEstimate | None = None
             try:
                 if stakeholder is not None:
                     decision = decide_trusted_approval(stakeholder=stakeholder)
+                    group_decisions = [
+                        ([run_id for run_id in run_ids if run_id not in approved_run_ids], decision)
+                    ]
                 elif len(matching_prs) > 1:
                     # The runs cannot be told apart by PR, so one PR's decision must not approve them all.
                     decision = ApprovalDecision(
                         approve=False, reasons=["its head commit is the head of several open PRs"]
                     )
+                    group_decisions = [(run_ids, decision)]
                 else:
-                    decision = decide_for_pull_request(api=api, pr=pr)
-                pr_run_ids = run_ids
-                # A trusted repository's runs do not depend on the base branch or labels they started with.
-                if decision.approve and stakeholder is None:
-                    pr_run_ids = find_runs_started_for_current_pr(
-                        api=api,
-                        pr=pr,
-                        runs=head_runs,
-                        decision_labels=decision.decision_labels,
-                        not_before=decision.not_before,
-                    )
-                    if not pr_run_ids:
-                        decision = ApprovalDecision(
-                            approve=False,
-                            reasons=[
-                                "its waiting runs started before the PR was opened, retargeted "
-                                "or changed a label its decision depends on"
-                            ],
-                            estimate=decision.estimate,
-                            note=decision.note,
+                    if gate_config is None:
+                        gate_config = load_config(FORK_CI_GATE_CONFIG_PATH)
+                    for run_group in split_runs_by_pilot_join(head_runs, pr=pr, config=gate_config):
+                        group_run_ids, decision = decide_for_run_group(
+                            api=api,
+                            pr=pr,
+                            runs=run_group,
+                            config=gate_config,
+                            approved_run_ids=approved_run_ids,
                         )
-                        pr_run_ids = run_ids
-                if decision.approve:
-                    pr_run_ids = [run_id for run_id in pr_run_ids if run_id not in approved_run_ids]
-                apply_decision(api=api, pr=pr, run_ids=pr_run_ids, decision=decision)
-                if decision.approve:
-                    approved_run_ids.update(pr_run_ids)
+                        if decision.estimate is not None:
+                            last_estimate = decision.estimate
+                        group_decisions.append((group_run_ids, decision))
+                apply_run_decisions(api=api, pr=pr, group_decisions=group_decisions)
+                for group_run_ids, decision in group_decisions:
+                    if decision.approve:
+                        approved_run_ids.update(group_run_ids)
             except (requests.RequestException, subprocess.CalledProcessError) as e:
                 # One failing PR must not stop the others; the failure is reported through ``failed``.
                 failed = True
                 console_print(f"[warning]PR #{pr['number']}: processing failed: {escape(str(e))}[/]")
-                pr_run_ids = run_ids
                 # Without the label a PR that keeps failing drops out of the query window unnoticed.
                 try:
                     has_label = has_need_workflow_approval_label(pr)
@@ -744,25 +794,31 @@ def process_waiting_runs(api: GitHubApi, *, created_since: datetime) -> list[Pul
                         description="Waits for a maintainer: the automatic check failed",
                     )
                     if not has_label or status_changed:
-                        clear_if_runs_were_approved(api, pr=pr, run_ids=pr_run_ids)
+                        clear_if_runs_were_approved(api, pr=pr, run_ids=run_ids)
                 except requests.RequestException as label_error:
                     console_print(
                         f"[warning]PR #{pr['number']}: adding the label failed: {escape(str(label_error))}[/]"
                     )
-                decision = ApprovalDecision(
-                    approve=False,
-                    reasons=[build_failure_reason(e)],
-                    estimate=decision.estimate if decision else None,
+                group_decisions = [
+                    (
+                        run_ids,
+                        ApprovalDecision(
+                            approve=False,
+                            reasons=[build_failure_reason(e)],
+                            estimate=last_estimate,
+                        ),
+                    )
+                ]
+            for group_run_ids, decision in group_decisions:
+                results.append(
+                    PullRequestResult(
+                        pr_number=pr["number"],
+                        head_sha=head_sha,
+                        run_ids=group_run_ids,
+                        decision=decision,
+                        failed=failed,
+                    )
                 )
-            results.append(
-                PullRequestResult(
-                    pr_number=pr["number"],
-                    head_sha=head_sha,
-                    run_ids=pr_run_ids,
-                    decision=decision,
-                    failed=failed,
-                )
-            )
     return results
 
 
@@ -796,7 +852,11 @@ def find_runs_started_for_current_pr(
 
 
 def decide_for_pull_request(
-    *, api: GitHubApi, pr: dict[str, Any], now: datetime | None = None
+    *,
+    api: GitHubApi,
+    pr: dict[str, Any],
+    ci_run_at: datetime | None = None,
+    config: GateConfig | None = None,
 ) -> ApprovalDecision:
     merge_sha = fetch_merge_commit(
         github_repository=api.github_repository, pr_number=pr["number"], head_sha=pr["head"]["sha"]
@@ -809,16 +869,17 @@ def decide_for_pull_request(
         changed_files = get_changed_files(merge_sha)
     except ValueError:
         return ApprovalDecision(approve=False, reasons=["its changed files could not be listed"])
-    config = load_config(FORK_CI_GATE_CONFIG_PATH)
-    # A pilot's PR created before they joined is gated from its first run created after joining; its
-    # runs from before, and every run until the join instant has passed, stay with the rules below.
+    if config is None:
+        config = load_config(FORK_CI_GATE_CONFIG_PATH)
+    # A pilot's PR created before they joined is gated from its first run at or after joining; its
+    # runs from before stay with the rules below.
     joined_at = config.find_pilot_join_after(
         (pr.get("user") or {}).get("login") or "", parse_github_time(pr["created_at"])
     )
-    if joined_at is not None and joined_at > (now or datetime.now(UTC)):
+    if joined_at is not None and (ci_run_at is None or joined_at > ci_run_at):
         joined_at = None
     if pr["base"]["ref"] == AUTO_APPROVABLE_BASE_BRANCH and is_gated_to_fork_ci(
-        pr=pr, github_repository=api.github_repository, config=config, ci_run_at=joined_at
+        pr=pr, github_repository=api.github_repository, config=config, ci_run_at=ci_run_at
     ):
         decision = decide_gated_approval(changed_files=changed_files)
         decision.not_before = joined_at
@@ -893,42 +954,74 @@ def has_need_workflow_approval_label(pr: dict[str, Any]) -> bool:
     return any(label["name"] == NEED_WORKFLOW_APPROVAL_LABEL for label in pr.get("labels", []))
 
 
-def apply_decision(
-    *, api: GitHubApi, pr: dict[str, Any], run_ids: list[int], decision: ApprovalDecision
+def apply_run_decisions(
+    *,
+    api: GitHubApi,
+    pr: dict[str, Any],
+    group_decisions: list[tuple[list[int], ApprovalDecision]],
 ) -> None:
+    """Apply per-group run approvals alongside one coordinated PR label, status, and comment state."""
+    if not group_decisions:
+        return
     pr_number = pr["number"]
     has_label = has_need_workflow_approval_label(pr)
-    console_print(f"[info]PR #{pr_number}: {format_estimate(decision.estimate)}[/]")
-    if decision.approve:
+    for _, decision in group_decisions:
+        console_print(f"[info]PR #{pr_number}: {format_estimate(decision.estimate)}[/]")
+    for group_run_ids, decision in group_decisions:
+        if not decision.approve:
+            continue
         console_print(
-            f"[success]Approving runs {run_ids} of PR #{pr_number}: {escape('; '.join(decision.reasons))}[/]"
+            f"[success]Approving runs {group_run_ids} of PR #{pr_number}: {escape('; '.join(decision.reasons))}[/]"
         )
-        for run_id in run_ids:
+        for run_id in group_run_ids:
             api.approve_run(run_id)
+    waiting = [
+        (group_run_ids, decision) for group_run_ids, decision in group_decisions if not decision.approve
+    ]
+    note_decision = next(
+        (decision for _, decision in reversed(group_decisions) if decision.note is not None),
+        group_decisions[-1][1],
+    )
+    if not waiting:
         if has_label:
             api.remove_label(pr_number, NEED_WORKFLOW_APPROVAL_LABEL)
-        post_note(api, pr_number=pr_number, decision=decision)
+        post_note(api, pr_number=pr_number, decision=note_decision)
         return
-    # Reasons can contain contributor-chosen file names, which must not be read as Rich markup.
-    console_print(f"[warning]PR #{pr_number} needs a maintainer: {escape('; '.join(decision.reasons))}[/]")
-    label_added = decision.add_approval_label and not has_label
+    for _, decision in waiting:
+        # Reasons can contain contributor-chosen file names, which must not be read as Rich markup.
+        console_print(
+            f"[warning]PR #{pr_number} needs a maintainer: {escape('; '.join(decision.reasons))}[/]"
+        )
+    add_label = any(decision.add_approval_label for _, decision in waiting)
+    label_added = add_label and not has_label
     if label_added:
         api.add_label(pr_number, NEED_WORKFLOW_APPROVAL_LABEL)
-    elif has_label and not decision.add_approval_label:
+    elif has_label and not add_label:
         api.remove_label(pr_number, NEED_WORKFLOW_APPROVAL_LABEL)
+    status_decision = next(
+        (decision for _, decision in waiting if decision.add_approval_label), waiting[0][1]
+    )
     status_changed = update_approval_status(
         api,
         sha=pr["head"]["sha"],
         state="pending",
-        description=build_status_description("Waits for a maintainer", decision.reasons),
+        description=build_status_description("Waits for a maintainer", status_decision.reasons),
     )
-    if (label_added or status_changed) and clear_if_runs_were_approved(api, pr=pr, run_ids=run_ids):
-        post_note(api, pr_number=pr_number, decision=decision)
+    waiting_run_ids = [run_id for group_run_ids, _ in waiting for run_id in group_run_ids]
+    if (label_added or status_changed) and clear_if_runs_were_approved(api, pr=pr, run_ids=waiting_run_ids):
+        post_note(api, pr_number=pr_number, decision=note_decision)
         return
+    comment = next((decision.comment for _, decision in waiting if decision.comment is not None), None)
     # Once per PR: every later push would otherwise repeat it while the change stays.
-    if decision.comment is not None and not api.has_bot_comment(pr_number, CI_CHANGE_MARKER):
-        api.create_comment(pr_number, decision.comment)
-    post_note(api, pr_number=pr_number, decision=decision)
+    if comment is not None and not api.has_bot_comment(pr_number, CI_CHANGE_MARKER):
+        api.create_comment(pr_number, comment)
+    post_note(api, pr_number=pr_number, decision=note_decision)
+
+
+def apply_decision(
+    *, api: GitHubApi, pr: dict[str, Any], run_ids: list[int], decision: ApprovalDecision
+) -> None:
+    apply_run_decisions(api=api, pr=pr, group_decisions=[(run_ids, decision)])
 
 
 def post_note(api: GitHubApi, *, pr_number: int, decision: ApprovalDecision) -> None:
@@ -951,6 +1044,10 @@ def format_estimate(estimate: CiMinutesEstimate | None) -> str:
     return f"~{estimate.job_minutes} job-min, ~{estimate.wall_clock_minutes} min wall clock"
 
 
+def format_run_ids(run_ids: list[int]) -> str:
+    return ", ".join(str(run_id) for run_id in run_ids) or "none"
+
+
 def write_step_summary(results: list[PullRequestResult], github_repository: str) -> None:
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary_path:
@@ -960,8 +1057,8 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
         "",
         "Estimates are for `Tests (AMD)` on public runners.",
         "",
-        "| PR | Head | Decision | Estimated CI time | Reasons |",
-        "|---|---|---|---|---|",
+        "| PR | Head | Runs | Decision | Estimated CI time | Reasons |",
+        "|---|---|---|---|---|---|",
     ]
     for result in results:
         if result.failed:
@@ -974,7 +1071,8 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
             decision = "waits for a maintainer"
         lines.append(
             f"| [#{result.pr_number}](https://github.com/{github_repository}/pull/{result.pr_number}) "
-            f"| `{result.head_sha[:10]}` | {decision} | {format_estimate(result.decision.estimate)} "
+            f"| `{result.head_sha[:10]}` | {format_run_ids(result.run_ids)} | {decision} "
+            f"| {format_estimate(result.decision.estimate)} "
             f"| {escape_markdown('; '.join(result.decision.reasons))} |"
         )
     for result in results:
@@ -984,7 +1082,7 @@ def write_step_summary(results: list[PullRequestResult], github_repository: str)
         lines.extend(
             [
                 "",
-                f"### #{result.pr_number}: expected jobs",
+                f"### #{result.pr_number} (runs {format_run_ids(result.run_ids)}): expected jobs",
                 "",
                 "| Job group | Estimated job-minutes | Critical path (min) |",
                 "|---|---|---|",

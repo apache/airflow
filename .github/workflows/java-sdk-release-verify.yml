@@ -67,7 +67,17 @@ jobs:
   source-release:
     name: Source release builds cleanly
     if: github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Runs the pull request's code, so it takes RunsOn as selective checks would: for pull requests
+    # from apache/airflow branches, not from forks (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -124,7 +134,17 @@ jobs:
   artifact:
     name: Staged artifacts pass the reviewer checklist
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    # Runs the pull request's code, so it takes RunsOn as selective checks would: for pull requests
+    # from apache/airflow branches, not from forks (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' &&
+      !contains(github.event.pull_request.labels.*.name, 'use public runners') &&
+      !contains(github.event.pull_request.labels.*.name, 'non committer build') &&
+      (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository) && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=4+8/ram=16+32') || 'ubuntu-latest' }}
+    timeout-minutes: 60
     steps:
       - name: Checkout tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1

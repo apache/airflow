@@ -71,7 +71,13 @@ jobs:
   # variable USE_PUBLIC_RUNNERS is "true".
   build-info:
     name: "Build info"
-    runs-on: ["ubuntu-slim"]
+    # The smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool queues for tens of
+    # minutes at busy times, and the upgrade check that dispatches a mirror-only run waits for all of it
+    # (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 10
     if: github.repository == 'apache/airflow' && github.ref == 'refs/heads/main'
     permissions:
@@ -263,7 +269,7 @@ jobs:
       (needs.mirror.outputs.moved-past-pins == 'true' ||
       needs.publish-os-deps-images.outputs.moved-os-deps-images == 'true') &&
       (github.event_name == 'schedule' || inputs.trigger-upgrade-check)
-    runs-on: ["ubuntu-slim"]
+    runs-on: ${{ format(fromJSON(needs.build-info.outputs.runner-type)[0], '2+4', '8+16') }}
     timeout-minutes: 10
     permissions:
       actions: write

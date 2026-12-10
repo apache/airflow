@@ -133,6 +133,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--github-repository",
                 "--builder",
                 "--use-uv",
+                "--use-pinned-os-deps-images",
             ],
         },
         {
@@ -287,7 +288,12 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
         },
     ],
     "breeze exec": [
-        {"name": "Drops in the interactive shell of active airflow container"},
+        {
+            "name": "Project selection",
+            "options": [
+                "--project-name",
+            ],
+        },
     ],
     "breeze run": [
         {
@@ -409,6 +415,7 @@ DEVELOPER_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--base-ref",
                 "--full",
                 "--json",
+                "--run",
             ],
         },
     ],

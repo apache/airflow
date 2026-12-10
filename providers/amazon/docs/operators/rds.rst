@@ -202,6 +202,31 @@ To stop an Amazon RDS DB instance or cluster you can use
     :start-after: [START howto_operator_rds_stop_db]
     :end-before: [END howto_operator_rds_stop_db]
 
+.. _howto/operator:RdsResyncIntegrationOperator:
+
+Resynchronize tables from Aurora PostgreSQL to Amazon S3 Tables
+===============================================================
+
+Use :class:`~airflow.providers.amazon.aws.operators.rds.RdsResyncIntegrationOperator` to reload tables
+in an existing integration. Pass table selectors in ``tables``, or set ``full_resync=True`` to reload
+all tables selected by the integration's data rules. This integration is in preview. See the
+`Aurora resync guide <https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/s3tables-integration.resyncing.html>`__.
+
+.. exampleinclude:: /../../amazon/tests/system/amazon/aws/example_rds_resync_integration.py
+    :language: python
+    :dedent: 4
+    :start-after: [START howto_operator_rds_resync_integration]
+    :end-before: [END howto_operator_rds_resync_integration]
+
+By default, the task waits for the integration to return to ``active``. Individual tables have their
+own replication status. If RDS accepts the request without reporting ``syncing``, the task fails
+without retrying. A waiter or deferral failure also ends the task without retrying. Clearing the task can submit
+another reload.
+
+The worker requires botocore 1.44.18 or later and ``rds:ResyncIntegration``. Waiting requires
+``rds:DescribeIntegrations``. In deferrable mode, install the Amazon provider's ``aiobotocore`` extra
+on the triggerer. Use separate environments if it requires an older botocore than the worker.
+
 Sensors
 -------
 

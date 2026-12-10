@@ -26,6 +26,36 @@ import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { JsonValue } from "./client-types.js";
 import type { TaskClient } from "./client.js";
+import type { LoopContext } from "./loop.js";
+
+/** How a Dag run was created, as `DagRun.runType` names it. */
+export type DagRunType =
+  | "backfill"
+  | "scheduled"
+  | "manual"
+  | "operator_triggered"
+  | "asset_triggered"
+  | "asset_materialization";
+
+/** The Dag run that the current task instance belongs to. */
+export interface DagRun<TConf = Readonly<Record<string, JsonValue>>> {
+  /** Identifier of the Dag being run. */
+  readonly dagId: string;
+  /** Identifier of the Dag run. */
+  readonly runId: string;
+  /** Logical date of the Dag run, or `null` when the run has none. */
+  readonly logicalDate: Date | null;
+  /** Start of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalStart: Date | null;
+  /** End of the Dag run data interval, or `null` when the run has none. */
+  readonly dataIntervalEnd: Date | null;
+  /** Earliest time the Dag run can start, set even when the run has no logical date. */
+  readonly runAfter: Date;
+  /** How the Dag run was created, such as `"scheduled"` or `"manual"`. */
+  readonly runType: DagRunType;
+  /** `conf` of the Dag run, or `{}` when the run has none. */
+  readonly conf: TConf;
+}
 
 /** Runtime metadata for the current task invocation. */
 export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
@@ -39,22 +69,44 @@ export interface TaskContext<TConf = Readonly<Record<string, JsonValue>>> {
   readonly tryNumber: number;
   /** -1 for non-mapped tasks, 0..N-1 for mapped instances. */
   readonly mapIndex: number;
-  /** `conf` of the Dag run, or `{}` when the run has none. */
-  readonly conf: TConf;
+  /** The Dag run that this task instance belongs to. */
+  readonly dagRun: DagRun<TConf>;
   /**
    * AbortSignal that fires when Airflow terminates the task subprocess
-   * with SIGTERM or SIGINT.
+   * with SIGTERM or SIGINT, or when the task's `executionTimeout` passes.
    *
    * Pass this signal to `fetch()`, timers, or any other API that accepts an
-   * abort signal for cooperative cancellation and cleanup.
+   * abort signal for cooperative cancellation and cleanup. On a timeout its
+   * `reason` is a {@link TaskTimeoutError}.
    */
   readonly signal: AbortSignal;
+}
+
+/**
+ * The task ran past its `executionTimeout`.
+ *
+ * It is the `reason` of `getContext().signal` at the timeout, so work given
+ * the signal rejects with it. The task then has until Airflow sends SIGTERM,
+ * `killed_task_cleanup_time` after the timeout, to clean up before it fails,
+ * and retries if it has retries.
+ */
+export class TaskTimeoutError extends Error {
+  constructor(public readonly timeoutSeconds: number) {
+    super(
+      timeoutSeconds < 0
+        ? `Task not run: its execution timeout is negative (${timeoutSeconds} seconds)`
+        : `Task timed out after ${timeoutSeconds} seconds`,
+    );
+    this.name = "TaskTimeoutError";
+  }
 }
 
 /** What the runtime puts in scope for the duration of one handler call. */
 export interface TaskScope {
   readonly ctx: TaskContext;
   readonly client: TaskClient;
+  /** Reads the loop the task is in; absent for a task outside any loop. */
+  readonly loop?: () => Promise<LoopContext>;
 }
 
 // Keyed on a global symbol, as the serve latch is: two resolved copies of the
@@ -80,9 +132,10 @@ export function runInTaskScope<T>(scope: TaskScope, fn: () => T): T {
   return scopeStorage().run(scope, fn);
 }
 
-type ScopeAccessor = "getContext" | "getClient";
+type ScopeAccessor = "getContext" | "getClient" | "getLoop";
 
-function currentScope(accessor: ScopeAccessor): TaskScope {
+/** Internal: the scope of the running task, or a throw naming `accessor` outside one. */
+export function getTaskScope(accessor: ScopeAccessor): TaskScope {
   const scope = scopeStorage().getStore();
   if (!scope) {
     throw new Error(
@@ -103,17 +156,17 @@ function currentScope(accessor: ScopeAccessor): TaskScope {
  * }
  * ```
  *
- * The generic `TConf` lets callers narrow `conf` when the shape is known:
+ * The generic `TConf` lets callers narrow `dagRun.conf` when the shape is known:
  *
  * ```ts
- * const { conf } = getContext<{ date: string }>();
+ * const { conf } = getContext<{ date: string }>().dagRun;
  * // conf is { date: string }
  * ```
  *
  * @throws when called outside a task handler.
  */
-export function getContext<TConf = TaskContext["conf"]>(): TaskContext<TConf> {
-  return currentScope("getContext").ctx as TaskContext<TConf>;
+export function getContext<TConf = DagRun["conf"]>(): TaskContext<TConf> {
+  return getTaskScope("getContext").ctx as TaskContext<TConf>;
 }
 
 /**
@@ -123,7 +176,7 @@ export function getContext<TConf = TaskContext["conf"]>(): TaskContext<TConf> {
  * ```ts
  * async function transform() {
  *   const client = getClient();
- *   return await client.getXCom<number>({ key: "return_value", taskId: "extract" });
+ *   return await client.getXCom<number>({ taskId: "extract" });
  * }
  * ```
  *
@@ -135,7 +188,7 @@ export function getContext<TConf = TaskContext["conf"]>(): TaskContext<TConf> {
  * @throws when called outside a task handler.
  */
 export function getClient(): TaskClient {
-  return currentScope("getClient").client;
+  return getTaskScope("getClient").client;
 }
 
 /**

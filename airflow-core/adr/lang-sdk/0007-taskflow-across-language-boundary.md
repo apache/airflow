@@ -26,8 +26,9 @@ Accepted
 > **Note:** The inbound half of this decision — the argument-binding spec — is implemented in
 > [apache/airflow#69757](https://github.com/apache/airflow/pull/69757) (Python and server side).
 > The Go SDK runtime that consumes the spec lands in
-> [#70209](https://github.com/apache/airflow/pull/70209), and per-map-index bindings for mapped
-> stubs in [#70570](https://github.com/apache/airflow/pull/70570). Decision G is forward-looking
+> [#70209](https://github.com/apache/airflow/pull/70209). Per-map-index bindings for mapped stubs
+> are designed in [ADR-0016](0016-mapped-tasks-across-lang-sdks.md), which resolves them on the
+> worker instead of at `ti_run`. Decision G is forward-looking
 > and not yet implemented; it is recorded here because the wire contract was designed to admit it.
 >
 > **Amended by [ADR-0016](0016-mapped-tasks-across-lang-sdks.md):** it defines the bindings of a mapped stub task, and supports three forms rejected below,
@@ -287,7 +288,7 @@ binding contract engages. An argless stub whose *signature* would violate one of
 
 Deferred rather than rejected: mapped (`.expand()`) stubs capture no spec and keep today's
 ignored-argument behavior until
-[#70570](https://github.com/apache/airflow/pull/70570); `value_schema` for mapped bindings is
+[ADR-0016](0016-mapped-tasks-across-lang-sdks.md) is implemented; `value_schema` for mapped bindings is
 tracked in [#70523](https://github.com/apache/airflow/issues/70523).
 
 ### Alternatives Considered

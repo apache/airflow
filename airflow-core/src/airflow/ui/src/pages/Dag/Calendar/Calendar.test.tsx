@@ -62,8 +62,6 @@ vi.mock("./HourlyCalendarView", () => ({
   ),
 }));
 
-vi.mock("./CalendarLegend", () => ({ CalendarLegend: () => undefined }));
-
 // Renders the current query string so tests can assert on URL changes.
 const LocationDisplay = () => <span data-testid="search">{useLocation().search}</span>;
 
@@ -88,7 +86,7 @@ const renderCalendar = (search = "") =>
     </BaseWrapper>,
   );
 
-describe("Calendar URL params", () => {
+describe("Calendar", () => {
   beforeEach(() => {
     mocks.getCalendar.mockReset();
     mocks.getDeadlines.mockReset();
@@ -149,5 +147,40 @@ describe("Calendar URL params", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "calendar.navigation.nextYear" }));
     expect(screen.getByTestId("search")).toHaveTextContent("calendar-date=2027-07-26");
+  });
+
+  it.each(["daily", "hourly"])("shows the capped planned runs notice inside the %s legend", (granularity) => {
+    mocks.getCalendar.mockReturnValue({
+      data: {
+        dag_runs: [{ count: 60, date: "2026-07-26T00:00:00Z", state: "planned" }],
+        planned_runs_capped: true,
+      },
+      error: undefined,
+      isLoading: false,
+    });
+
+    renderCalendar(`?calendar-granularity=${granularity}&calendar-date=2026-07-26`);
+
+    const notice = screen.getByText("calendar.plannedRunsCapped");
+
+    expect(screen.getByTestId("calendar-legend")).toContainElement(notice);
+  });
+
+  it.each([
+    { capped: false, state: "planned" },
+    { capped: true, state: "success" },
+  ])("hides the notice when capped=$capped and state=$state", ({ capped, state }) => {
+    mocks.getCalendar.mockReturnValue({
+      data: {
+        dag_runs: [{ count: 60, date: "2026-07-26T00:00:00Z", state }],
+        planned_runs_capped: capped,
+      },
+      error: undefined,
+      isLoading: false,
+    });
+
+    renderCalendar("?calendar-date=2026-07-26");
+
+    expect(screen.queryByText("calendar.plannedRunsCapped")).not.toBeInTheDocument();
   });
 });

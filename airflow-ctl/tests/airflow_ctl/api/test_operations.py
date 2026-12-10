@@ -58,6 +58,7 @@ from airflowctl.api.datamodels.generated import (
     ConnectionBody,
     ConnectionCollectionResponse,
     ConnectionResponse,
+    ConnectionTestBody,
     ConnectionTestResponse,
     CreateAssetEventsBody,
     DAGCollectionResponse,
@@ -113,6 +114,7 @@ from airflowctl.api.datamodels.generated import (
     TaskResponse,
     TaskStateStoreCollectionResponse,
     TaskStateStoreResponse,
+    TeamName,
     TriggerDAGRunPostBody,
     VariableBody,
     VariableCollectionResponse,
@@ -128,7 +130,7 @@ from airflowctl.api.operations import (
     _build_query_params,
     _tolerant_model,
 )
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from pydantic import NonNegativeInt
@@ -1202,19 +1204,41 @@ class TestConnectionsOperations:
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
-        response = client.connections.test(connection=self.connection)
+        response = client.connections.test(connection=ConnectionTestBody(connection_id=self.connection_id))
         assert response == connection_test_response
 
-    def test_test_uses_schema_alias_in_request_body(self):
-        # The exact body matters beyond the alias: the server fills unset fields from the stored
-        # connection, keyed off ``model_fields_set``. Sending them as null makes a stored host/port
-        # read as "changed" and the request is rejected with 400; a connection without a host gets
-        # tested with its credentials wiped.
-        connection = ConnectionBody(
-            connection_id=self.connection_id,
-            conn_type=self.conn_type,
-            schema=self.schema_,
-        )
+    @pytest.mark.parametrize(
+        ("connection", "expected_body"),
+        [
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id"), {"connection_id": "conn_id"}, id="stored"
+            ),
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id", team_name=TeamName("team_a")),
+                {"connection_id": "conn_id", "team_name": "team_a"},
+                id="stored-in-a-team",
+            ),
+            pytest.param(
+                ConnectionTestBody.model_validate(
+                    {"connection_id": "conn_id", "conn_type": "http", "schema": "https"}
+                ),
+                {
+                    "connection_id": "conn_id",
+                    "conn_type": "http",
+                    "description": None,
+                    "host": None,
+                    "login": None,
+                    "schema": "https",
+                    "port": None,
+                    "password": None,
+                    "extra": None,
+                    "team_name": None,
+                },
+                id="complete-with-unset-fields-as-null",
+            ),
+        ],
+    )
+    def test_test_request_body(self, connection, expected_body):
         connection_test_response = ConnectionTestResponse(
             status=True,
             message="message",
@@ -1222,18 +1246,27 @@ class TestConnectionsOperations:
 
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/api/v2/connections/test"
-            request_body = json.loads(request.content.decode())
-            assert request_body == {
-                "connection_id": self.connection_id,
-                "conn_type": self.conn_type,
-                "schema": self.schema_,
-            }
-            assert "schema_" not in request_body
+            assert json.loads(request.content.decode()) == expected_body
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = client.connections.test(connection=connection)
         assert response == connection_test_response
+
+    @pytest.mark.parametrize("team_name", [None, TeamName("team_a")], ids=["no-team", "team"])
+    def test_test_rejects_conn_type_without_the_rest_of_the_connection(self, team_name):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("No request should be sent")
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        with pytest.raises(
+            AirflowCtlException, match="Send only connection_id to test the stored connection"
+        ):
+            client.connections.test(
+                connection=ConnectionTestBody(
+                    connection_id=self.connection_id, conn_type=self.conn_type, team_name=team_name
+                )
+            )
 
 
 class TestDagOperations:

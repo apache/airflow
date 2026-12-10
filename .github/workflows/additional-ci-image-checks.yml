@@ -98,4 +98,4 @@ jobs:
       - name: "Check that image builds quickly"
         # Synchronize to be a little bit shorter than above timeout-minutes to make sure that
         # if the build takes too long the job will fail with logs. 33 minutes * 60 s = 1980 seconds
-        run: breeze shell --max-time 1980 --platform "${PLATFORM}"
+        run: breeze shell --max-time 1980 --platform "${PLATFORM}" --no-use-pinned-os-deps-images

@@ -30,6 +30,7 @@ from sqlalchemy.orm import Session
 
 from airflow._shared.serialization import CLASSNAME, FORBIDDEN_XCOM_KEYS
 from airflow._shared.timezones.timezone import utc, utcnow
+from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
 from airflow.api_fastapi.core_api.routes.public import hitl as hitl_routes
 from airflow.models.dag import DagModel
 from airflow.models.dagbundle import DagBundleModel
@@ -243,6 +244,33 @@ def sample_hitl_detail(sample_ti: TaskInstance, session: Session) -> HITLDetail:
         defaults=["Approve"],
         multiple=False,
         params={"input_1": 1},
+        assignees=None,
+    )
+    session.add(hitl_detail_model)
+    session.commit()
+
+    return hitl_detail_model
+
+
+@pytest.fixture
+def sample_hitl_detail_with_schema(sample_ti: TaskInstance, session: Session) -> HITLDetail:
+    hitl_detail_model = HITLDetail(
+        ti_id=sample_ti.id,
+        options=["Approve", "Reject"],
+        subject="This is subject",
+        body="this is body",
+        defaults=["Approve"],
+        multiple=False,
+        # As Param.serialize() stores it. The schema carries its own "default" and "description".
+        params={
+            "replicas": {
+                "value": 3,
+                "description": "How many replicas to start",
+                "schema": {"type": "integer", "minimum": 1, "maximum": 10, "default": 3, "description": "n"},
+                "source": "task",
+            },
+            "note": {"value": "", "description": None, "schema": {"type": "string"}, "source": "task"},
+        },
         assignees=None,
     )
     session.add(hitl_detail_model)
@@ -477,6 +505,36 @@ def sample_update_payload() -> dict[str, Any]:
     return {"chosen_options": ["Approve"], "params_input": {"input_1": 2}}
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails",
+        f"/dags/{DAG_ID}/dagRuns/test/taskInstances/{TASK_ID}/-1/hitlDetails/tries/0",
+        f"/dags/{DAG_ID}/dagRuns/test/hitlDetails",
+        "/dags/~/dagRuns/~/hitlDetails",
+    ],
+)
+@pytest.mark.parametrize(("task_instance_readable", "expected_status"), [(False, 403), (True, 200)])
+@pytest.mark.usefixtures("sample_hitl_detail")
+@mock.patch(
+    "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+    autospec=True,
+)
+def test_hitl_get_requires_task_instance_read(
+    mock_is_authorized_dag, test_client, url, task_instance_readable, expected_status
+):
+    """The responses embed the task instance, so they need the access the task instance routes need."""
+    mock_is_authorized_dag.side_effect = lambda _self, *, method, user, access_entity=None, details=None: (
+        task_instance_readable or access_entity is not DagAccessEntity.TASK_INSTANCE
+    )
+
+    assert test_client.get(url).status_code == expected_status
+    assert any(
+        call.kwargs["access_entity"] is DagAccessEntity.TASK_INSTANCE
+        for call in mock_is_authorized_dag.call_args_list
+    )
+
+
 class TestUpdateHITLDetailEndpoint:
     def test_response_rejects_attempt_archived_after_lookup(
         self,
@@ -666,6 +724,68 @@ class TestUpdateHITLDetailEndpoint:
         )
         assert response.status_code == 400
         assert "Invalid options" in response.json()["detail"]
+
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        ("params_input", "expected_detail"),
+        [
+            pytest.param(
+                {"replicas": 50, "note": "load test"},
+                "Invalid input for param replicas: 50 is greater than the maximum of 10",
+                id="value-outside-schema",
+            ),
+            pytest.param(
+                {"replicas": "five", "note": "load test"},
+                "Invalid input for param replicas: 'five' is not of type 'integer'",
+                id="value-of-wrong-type",
+            ),
+            pytest.param(
+                {"replicas": 5},
+                "params_input ['replicas'] does not match params ['note', 'replicas'].",
+                id="missing-param",
+            ),
+            pytest.param(
+                {"replicas": 5, "note": "load test", "color": "red"},
+                "params_input ['color', 'note', 'replicas'] does not match params ['note', 'replicas'].",
+                id="unknown-param",
+            ),
+        ],
+    )
+    def test_should_respond_400_for_invalid_params_input(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+        expected_detail: str,
+    ) -> None:
+        """Write-side validation rejects a params_input that HITLOperator.validate_params_input would fail."""
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 400
+        assert response.json()["detail"].startswith(expected_detail)
+
+    @pytest.mark.usefixtures("sample_hitl_detail_with_schema", "park_sample_ti")
+    @pytest.mark.parametrize(
+        "params_input",
+        [
+            pytest.param({"replicas": 5, "note": "load test"}, id="valid-values"),
+            pytest.param({}, id="no-params-input"),
+        ],
+    )
+    def test_should_accept_params_input_that_passes_its_schema(
+        self,
+        test_client: TestClient,
+        sample_ti_url_identifier: str,
+        params_input: dict[str, Any],
+    ) -> None:
+        response = test_client.patch(
+            f"{sample_ti_url_identifier}/hitlDetails",
+            json={"chosen_options": ["Approve"], "params_input": params_input},
+        )
+        assert response.status_code == 200
+        assert response.json()["params_input"] == params_input
 
     @pytest.mark.usefixtures("sample_hitl_detail", "park_sample_ti")
     def test_should_validate_against_row_refreshed_under_lock(

@@ -32,8 +32,9 @@ rules:
   #
   # The audit's own threat model -- a privileged workflow loading a local action
   # out of a checkout untrusted code could have altered first -- does not reach
-  # us either, since no Airflow workflow runs on `pull_request_target` or
-  # `workflow_run`. Revisit if the symlinks go away and ASF Infra teaches the
-  # allowlist about `$/`.
+  # us either: no Airflow workflow runs on `pull_request_target`, and those that
+  # run on `workflow_run` load local actions only from commits on `main`, never
+  # from a pull request. Revisit if the symlinks go away and ASF Infra teaches
+  # the allowlist about `$/`.
   self-repository:
     disable: true

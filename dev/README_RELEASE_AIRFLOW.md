@@ -379,13 +379,15 @@ and mark those as well. You can accomplish this by running the following command
 ./dev/airflow-github needs-categorization 2.3.2 HEAD
 ```
 
-You are likely want to cherry-pick some of the latest doc changes in order to bring clarification and
-explanations added to the documentation. Usually you can see the list of such changes via:
+To find documentation changes to consider for backporting, run these commands from
+the repository root. Replace `vX-Y-test` in both commands with your target release
+test branch.
 
 ```shell
 git fetch upstream
-git log --oneline upstream/v3-2-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
-git log --oneline --decorate upstream/v2-2-stable..upstream/main -- docs/apache-airflow docs/docker-stack/ | grep -vf /tmp/merged
+git log --oneline upstream/vX-Y-test | sed -n 's/.*\((#[0-9]*)\)$/\1/p' > /tmp/merged
+git log --oneline --decorate upstream/vX-Y-test..upstream/main -- \
+  airflow-core/docs/ docker-stack-docs/ task-sdk/docs/ | grep -vf /tmp/merged
 ```
 
 Those changes that are "doc-only" changes should be marked with `type:doc-only` label so that they
@@ -852,13 +854,19 @@ The command does the following:
 3. Triggers S3 to GitHub Sync
 
 ```shell script
-breeze workflow-run publish-docs --ref <tag> --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref <tag> --workflow-branch main --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
 
 # Example for RC
-breeze workflow-run publish-docs --ref ${VERSION_RC} --site-env staging apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --site-env staging apache-airflow docker-stack task-sdk
 ```
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
+
+The `--workflow-branch main` parameter is required: Airflow is tagged on a `v3-*-test` branch, which has
+no publishing workflows of its own, so its docs are built and published by the workflows of `main`.
+These workflows build refs from Airflow 3.4 onwards. Refs of older releases, including `-docs` branches
+made from them, lack Breeze options and scripts that the workflows use, so they cannot be republished
+this way unless those are backported to the ref first.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -882,8 +890,8 @@ building it. (don't forget to add --skip-write-to-stable-folder if you are publi
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --site-env staging \
-  --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
+breeze workflow-run publish-docs --ref 3.4.0 --workflow-branch main --site-env staging \
+  --apply-commits <commit-sha-1>,<commit-sha-2> \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
 ```
@@ -1654,8 +1662,12 @@ disagree with the version:
 The providers are pinned rather than resolved: every `apache-airflow-providers-*` is named with
 `==` at the newest version PyPI can install, so the constraints record what is actually published
 instead of whatever the resolver settles on. A candidate takes the wave's `rcN` versions along with
-it - a pre-release only wins by sorting above every final release, so a provider without a
-candidate in the wave keeps its release. A final never pins a candidate, which is what makes it
+it - a pre-release only wins by sorting above every final release, by being uploaded after the
+provider's last final release, and by being the provider's most recently uploaded candidate that
+has no final release of its own. So a provider without a candidate in the wave keeps its release,
+and an abandoned candidate (say `2.0.0rc1`, left behind while `1.22.0` or `1.23.0rc1` was
+uploaded after it) is passed over even though its version sorts higher - and it does not count as
+pending for a final either. A final never pins a candidate, which is what makes it
 impossible for a released constraints file to carry an `rc` pin - and it fails instead of passing
 one over: a provider whose newest version on PyPI is a candidate must be released or yanked first
 (see [Release or yank the outstanding provider candidates](#release-or-yank-the-outstanding-provider-candidates)).
@@ -1724,14 +1736,20 @@ The command does the following:
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 ```shell script
 # Example for final release
-breeze workflow-run publish-docs --ref ${VERSION} --site-env live apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION} --workflow-branch main --site-env live apache-airflow docker-stack task-sdk
 ```
 
-The `--ref` parameter should be the tag of the final version you are publishing.
+The `--ref` parameter should be the tag of the final version you are publishing. As for the release
+candidate, `--workflow-branch main` is required.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -1996,7 +2014,7 @@ In this case the process is as follows:
 In case you are releasing latest released version of Airflow (which should be most of the cases), run this:
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    apache-airflow
 ```
@@ -2004,7 +2022,7 @@ breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
 In case you are releasing an older version of Airflow, you should skip writing to the stable folder
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    --skip-write-to-stable-folder \
    apache-airflow

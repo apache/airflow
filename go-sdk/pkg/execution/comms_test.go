@@ -21,8 +21,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -763,4 +766,139 @@ func TestCoordinatorCommCommunicateContextAlreadyDone(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
 	assert.Equal(t, 0, requestBuf.Len(), "no request frame should have been sent")
+}
+
+// chunkWriter takes each Write one byte at a time and yields between bytes, so that two writes
+// that are not serialised interleave, as they can on a socket that accepts a frame in pieces.
+type chunkWriter struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (w *chunkWriter) Write(p []byte) (int, error) {
+	for _, b := range p {
+		w.mu.Lock()
+		w.buf.WriteByte(b)
+		w.mu.Unlock()
+		runtime.Gosched()
+	}
+	return len(p), nil
+}
+
+// frames splits what was written into frames, and fails the test if it is not a sequence of
+// whole frames.
+func (w *chunkWriter) frames(t *testing.T) []IncomingFrame {
+	t.Helper()
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	r := bytes.NewReader(w.buf.Bytes())
+	var frames []IncomingFrame
+	for r.Len() > 0 {
+		frame, err := readFrame(r)
+		require.NoError(t, err)
+		frames = append(frames, frame)
+	}
+	return frames
+}
+
+// TestCoordinatorCommSerialisesConcurrentWrites pins that requests sent from several goroutines
+// at once reach the supervisor as whole frames, each with the id and body it was sent with, even
+// when the writer takes a frame in pieces.
+func TestCoordinatorCommSerialisesConcurrentWrites(t *testing.T) {
+	const goroutines, requests = 8, 20
+	w := &chunkWriter{}
+	comm := NewCoordinatorComm(&bytes.Buffer{}, w, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var wg sync.WaitGroup
+	for g := range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := range requests {
+				id := int64(g*requests + r)
+				assert.NoError(t, comm.SendRequest(id, map[string]any{
+					"type": "GetVariable",
+					"key":  fmt.Sprintf("key-%d-%s", id, strings.Repeat("x", 64)),
+				}))
+			}
+		}()
+	}
+	wg.Wait()
+
+	frames := w.frames(t)
+	require.Len(t, frames, goroutines*requests)
+	seen := make(map[int64]bool, len(frames))
+	for _, frame := range frames {
+		assert.Equal(t,
+			fmt.Sprintf("key-%d-%s", frame.ID, strings.Repeat("x", 64)),
+			rawToMap(t, frame.Body)["key"],
+		)
+		seen[frame.ID] = true
+	}
+	assert.Len(t, seen, goroutines*requests)
+}
+
+// TestCoordinatorCommSendFinalIsTheLastFrame pins that a request sent alongside the final frame
+// reaches the supervisor before it or fails with ErrCommClosed.
+func TestCoordinatorCommSendFinalIsTheLastFrame(t *testing.T) {
+	const goroutines, requests = 8, 200
+	w := &chunkWriter{}
+	comm := NewCoordinatorComm(&bytes.Buffer{}, w, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	var wg sync.WaitGroup
+	started := make(chan struct{}, goroutines)
+	for g := range goroutines {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for r := range requests {
+				err := comm.SendRequest(
+					int64(1+g*requests+r),
+					map[string]any{"type": "GetVariable", "key": "k"},
+				)
+				if r == 0 {
+					started <- struct{}{}
+				}
+				if err != nil {
+					assert.ErrorIs(t, err, ErrCommClosed)
+					return
+				}
+			}
+		}()
+	}
+	for range goroutines {
+		<-started
+	}
+	require.NoError(t, comm.SendFinal(0, map[string]any{"type": "TaskState", "state": "failed"}))
+	wg.Wait()
+
+	frames := w.frames(t)
+	last := frames[len(frames)-1]
+	assert.Equal(t, int64(0), last.ID)
+	assert.Equal(t, "TaskState", rawToMap(t, last.Body)["type"])
+	for _, frame := range frames[:len(frames)-1] {
+		assert.Equal(t, "GetVariable", rawToMap(t, frame.Body)["type"])
+	}
+}
+
+// TestCoordinatorCommCommunicateFailsAfterSendFinal pins that a client call after the final frame
+// fails with ErrCommClosed and sends nothing.
+func TestCoordinatorCommCommunicateFailsAfterSendFinal(t *testing.T) {
+	respR, respW := io.Pipe()
+	t.Cleanup(func() {
+		respR.Close()
+		respW.Close()
+	})
+	var requestBuf bytes.Buffer
+	comm := NewCoordinatorComm(respR, &requestBuf, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	require.NoError(t, comm.SendFinal(0, map[string]any{"type": "TaskState", "state": "failed"}))
+	written := requestBuf.Len()
+
+	// Bounded so that a request that is sent anyway fails the test instead of waiting for a reply.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, err := comm.Communicate(ctx, map[string]any{"type": "GetVariable", "key": "k"})
+	assert.ErrorIs(t, err, ErrCommClosed)
+	assert.Equal(t, written, requestBuf.Len(), "no request frame should have been sent")
 }

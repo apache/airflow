@@ -59,6 +59,7 @@ export type LayoutNode = ElkNode & NodeResponse;
 
 type LayoutProps = {
   direction: Direction;
+  mappedRowCounts?: Record<string, number>;
   openGroupIds: Array<string>;
   versionNumber?: number;
 } & StructureDataResponse;
@@ -66,6 +67,7 @@ type LayoutProps = {
 export const useGraphLayout = ({
   direction = "RIGHT",
   edges,
+  mappedRowCounts,
   nodes,
   openGroupIds = [],
   versionNumber,
@@ -79,6 +81,7 @@ export const useGraphLayout = ({
         direction,
         edges,
         font,
+        mappedRowCounts,
         nodes,
         openGroupIds,
       });
@@ -109,5 +112,5 @@ export const useGraphLayout = ({
 
       return { edges: formattedEdges, nodes: flattenedData.nodes };
     },
-    queryKey: ["graphLayout", nodes, openGroupIds, versionNumber, edges, direction],
+    queryKey: ["graphLayout", nodes, openGroupIds, versionNumber, edges, direction, mappedRowCounts],
   });

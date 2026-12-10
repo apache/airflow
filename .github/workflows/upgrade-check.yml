@@ -41,7 +41,11 @@ jobs:
   build-info:
     name: >-
       [${{ inputs.target-branch }}] Build info
-    runs-on: ["ubuntu-slim"]
+    # The smallest RunsOn runner, not `ubuntu-slim`, for the reason given on `mirror-base-images`.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -80,7 +84,13 @@ jobs:
     timeout-minutes: 30
     name: >-
       [${{ inputs.target-branch }}] Mirror hardened base images
-    runs-on: ["ubuntu-slim"]
+    # The smallest RunsOn runner, not `ubuntu-slim`: the ASF-wide `ubuntu-slim` pool queues for tens of
+    # minutes at busy times, and the upgrade waits for this job, which in turn waits for the whole mirror
+    # run (see "Runners" in dev/breeze/doc/ci/05_workflows.md).
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-slim' }}
     permissions:
       actions: write
       contents: read
@@ -198,7 +208,7 @@ jobs:
           [${{ inputs.target-branch }}] Notify Slack on success
         if: success() && steps.find-pr.outputs.pr-url != ''
         uses: >-
-          slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d
+          slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}
@@ -227,7 +237,7 @@ jobs:
           [${{ inputs.target-branch }}] Notify Slack on failure
         if: failure()
         uses: >-
-          slackapi/slack-github-action@dcb1066f776dd043e64d0e8ba94ca15cc7e1875d
+          slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa
         with:
           method: chat.postMessage
           token: ${{ env.SLACK_BOT_TOKEN }}

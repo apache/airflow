@@ -54,6 +54,18 @@ def _patch_declaration(monkeypatch, declaration):
     monkeypatch.setattr("airflow.sdk.execution_time.coordinator.get_coordinator_manager", lambda: manager)
 
 
+def test_mapped_run_placeholders_are_checked_as_arguments(mock_bundle, monkeypatch):
+    _patch_declaration(
+        monkeypatch,
+        TaskHandlerDeclaration(
+            [TaskHandlerParam(name="region", required=True), TaskHandlerParam(name="row", required=True)]
+        ),
+    )
+    result = _build(mock_bundle, "- {id: t, run: {region: eu, row: {$: expand}, $expand: [{row: 1}]}}")
+    assert result.success, result.errors
+    assert result.dags[0].get_task("t").is_mapped
+
+
 def test_no_declaration_available_skips_and_builds(mock_bundle):
     result = _build(mock_bundle, "- {id: t, run: {region: eu}}")
     assert result.success, result.errors

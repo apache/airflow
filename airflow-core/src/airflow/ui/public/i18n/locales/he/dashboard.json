@@ -58,6 +58,7 @@
   "history": "היסטוריה",
   "importErrors": {
     "bundle": "חבילה",
+    "copyStackTrace": "העתק את עקבת המחסנית",
     "dagImportError_one": "שגיאה בטעינת Dag",
     "dagImportError_other": "שגיאות בטעינת Dag",
     "dagImportError_two": "שגיאות בטעינת Dag",
@@ -76,6 +77,7 @@
   "stats": {
     "activeDags": "Dags פעילים",
     "failedDags": "Dags נכשלו",
+    "failingTriggers": "מפעילים שנכשלים",
     "queuedDags": "Dags בתור",
     "requiredActions": "פעולות נדרשות",
     "runningDags": "Dags בריצה",

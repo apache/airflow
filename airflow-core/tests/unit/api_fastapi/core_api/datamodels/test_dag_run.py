@@ -77,6 +77,23 @@ class TestDateWindowOrder:
         body = model_cls(partition_date_start=_DATE_A, partition_date_end=_DATE_B)
         assert body.partition_date_start < body.partition_date_end
 
+    @pytest.mark.parametrize(
+        ("start", "end"),
+        [
+            pytest.param(_DATE_A.replace(tzinfo=None), _DATE_B, id="naive_start"),
+            pytest.param(_DATE_A, _DATE_B.replace(tzinfo=None), id="naive_end"),
+        ],
+    )
+    def test_raises_validation_error_when_only_one_bound_has_timezone(self, model_cls, start, end):
+        with pytest.raises(ValidationError, match="must both include a timezone offset or both omit it"):
+            model_cls(partition_date_start=start, partition_date_end=end)
+
+    def test_accepts_two_naive_bounds(self, model_cls):
+        body = model_cls(
+            partition_date_start=_DATE_A.replace(tzinfo=None), partition_date_end=_DATE_B.replace(tzinfo=None)
+        )
+        assert body.partition_date_start < body.partition_date_end
+
 
 _CONF_BODIES = [
     pytest.param(TriggerDAGRunPostBody, "conf", {"logical_date": None}, id="trigger"),

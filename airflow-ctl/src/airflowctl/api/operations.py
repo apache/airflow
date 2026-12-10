@@ -54,6 +54,7 @@ from airflowctl.api.datamodels.generated import (
     ConnectionBody,
     ConnectionCollectionResponse,
     ConnectionResponse,
+    ConnectionTestBody,
     ConnectionTestResponse,
     CreateAssetEventsBody,
     DAGCollectionResponse,
@@ -101,7 +102,7 @@ from airflowctl.api.datamodels.generated import (
     XComResponseNative,
     XComUpdateBody,
 )
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from airflowctl.api.client import Client
@@ -630,13 +631,22 @@ class ConnectionsOperations(BaseOperations):
 
     def test(
         self,
-        connection: ConnectionBody,
+        connection: ConnectionTestBody,
     ) -> ConnectionTestResponse | ServerResponseError:
-        """Test a connection."""
-        self.response = self.client.post(
-            "connections/test",
-            json=connection.model_dump(mode="json", by_alias=True, exclude_none=True),
-        )
+        """
+        Test a connection.
+
+        With only ``connection_id`` (and maybe ``team_name``) set, the server tests the stored
+        connection. Otherwise it tests exactly this connection, so the fields left unset are sent as null.
+        """
+        body = connection.model_dump(mode="json", by_alias=True, exclude_none=True)
+        if "conn_type" in body and body.keys() <= {"connection_id", "team_name", "conn_type"}:
+            raise AirflowCtlException(
+                "Send only connection_id to test the stored connection, or the full connection to test."
+            )
+        if not body.keys() <= {"connection_id", "team_name"}:
+            body = connection.model_dump(mode="json", by_alias=True)
+        self.response = self.client.post("connections/test", json=body)
         return validate_response(self.response.content, ConnectionTestResponse)
 
 

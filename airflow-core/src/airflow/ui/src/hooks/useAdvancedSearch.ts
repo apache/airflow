@@ -53,6 +53,11 @@ export const useAdvancedSearch = (key: string) => {
   return { enabled, onToggle };
 };
 
+// Whether an arg built by ``useAdvancedSearchArg`` searches by prefix (the toggle is off and the search
+// has a value), for tables to explain an empty result.
+export const isPrefixSearch = (arg: Partial<Record<string, string>>) =>
+  Object.keys(arg).some((key) => key.endsWith("PrefixPattern"));
+
 type AdvancedSearchArgOptions<TPrefix extends string, TPattern extends string> = {
   patternApiKey: TPattern;
   prefixApiKey: TPrefix;

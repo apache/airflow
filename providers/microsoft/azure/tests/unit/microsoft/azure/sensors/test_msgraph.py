@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from http import HTTPStatus
 from os.path import dirname
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 import time_machine
+from httpx import Headers
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models.trigger import Trigger
@@ -36,6 +38,7 @@ from airflow.providers.common.compat.sdk import (
     timezone,
 )
 from airflow.providers.common.compat.standard.triggers import TimeDeltaTrigger
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.operators.msgraph import MSGraphAsyncOperator
 from airflow.providers.microsoft.azure.sensors.msgraph import MSGraphSensor
 from airflow.providers.microsoft.azure.triggers.msgraph import MSGraphTrigger
@@ -171,6 +174,26 @@ class TestMSGraphSensor:
             assert events[2].payload["status"] == "success"
             assert events[2].payload["type"] == "builtins.dict"
             assert events[2].payload["response"] == json.dumps(status[1])
+
+    def test_execute_when_throttled(self):
+        response = mock_json_response(429, {"error": {"code": "TooManyRequests"}})
+        response.headers = Headers({"Retry-After": "120"})
+
+        with patch_hook_and_request_adapter(response):
+            sensor = MSGraphSensor(
+                task_id="check_workspaces_status",
+                conn_id="powerbi",
+                url="myorg/admin/workspaces/scanStatus/{scanId}",
+                path_parameters={"scanId": "0a1b1bf3-37de-48f7-9863-ed4cda97a9ef"},
+                retry_delay=5,
+                timeout=5,
+            )
+
+            with pytest.raises(ThrottledRequestError) as exc_info:
+                execute_operator(sensor)
+
+        assert exc_info.value.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert exc_info.value.retry_after == 120
 
     def test_template_fields(self):
         sensor = MSGraphSensor(

@@ -29,12 +29,13 @@ from typing import (
 )
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
-from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, AirflowException, BaseOperator, TaskDeferred
+from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, BaseOperator, TaskDeferred
 from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.triggers.msgraph import (
     MSGraphTrigger,
     ResponseSerializer,
+    failure_from_event,
 )
 from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 from airflow.triggers.base import StartTriggerArgs
@@ -115,7 +116,7 @@ def build_start_trigger_args(
 def default_event_handler(event: dict[Any, Any] | None = None, **context) -> Any:
     if event:
         if event.get("status") == "failure":
-            raise AirflowException(event.get("message"))
+            raise failure_from_event(event)
 
         return event.get("response")
 
@@ -174,7 +175,9 @@ class MSGraphAsyncOperator(BaseOperator):
         `KiotaRequestAdapterHook` are bytes, then those will be base64 encoded into a string.
     :param event_handler: Function to process the event returned from `MSGraphTrigger`.  By default, when the
         event returned by the `MSGraphTrigger` has a failed status, an AirflowException is being raised with
-        the message from the event, otherwise the response from the event payload is returned.
+        the message from the event, otherwise the response from the event payload is returned.  A throttled
+        request's failure event also holds its ``status_code`` and ``retry_after``, and is raised as a
+        ThrottledRequestError.
     :param serializer: Class which handles response serialization (default is ResponseSerializer).
         Bytes will be base64 encoded into a string, so it can be stored as an XCom.
     :param durable: Keep progress in the task state store, so that a retry, for instance after a worker

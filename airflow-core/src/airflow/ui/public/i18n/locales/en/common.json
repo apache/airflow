@@ -275,6 +275,7 @@
   "search": {
     "advanced": {
       "description": "Match anywhere in the value (substring search). Slower on large deployments because it can't use the default B-tree index. See the docs section on custom metadata indexes for details.",
+      "noResultsHint": "Search only matches the start of a value by default. If you expected results, turn on match anywhere for your search. It can be slow on large deployments because it can't use the default database indexes.",
       "title": "Match anywhere",
       "toggleLabel": "Toggle match-anywhere search"
     }

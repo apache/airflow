@@ -411,6 +411,10 @@
         "4.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "4.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "amazon": {
@@ -841,6 +845,14 @@
         "9.40.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-12T17:24:26Z"
+        },
+        "9.41.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
+        },
+        "9.42.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "anthropic": {
@@ -871,6 +883,10 @@
         "1.2.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:24:28Z"
+        },
+        "1.2.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
         }
     },
     "apache.arrow": {
@@ -1107,6 +1123,10 @@
         "6.3.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:24:31Z"
+        },
+        "6.3.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
         }
     },
     "apache.cassandra": {
@@ -1249,6 +1269,10 @@
         "3.10.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:24:32Z"
+        },
+        "3.10.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "apache.drill": {
@@ -1921,6 +1945,10 @@
         "4.14.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:15Z"
+        },
+        "4.15.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "apache.hive": {
@@ -2561,6 +2589,10 @@
         "3.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "3.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "apache.kylin": {
@@ -3207,6 +3239,12 @@
             "date_released": "2026-10-13T11:24:46Z"
         }
     },
+    "apache.polaris": {
+        "0.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
+        }
+    },
     "apache.spark": {
         "1.0.0": {
             "associated_airflow_version": "2.0.0",
@@ -3463,6 +3501,14 @@
         "6.3.4": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:15Z"
+        },
+        "6.3.5": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
+        },
+        "6.4.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "apache.tinkerpop": {
@@ -3517,6 +3563,10 @@
         "1.2.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:16Z"
+        },
+        "1.3.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "apprise": {
@@ -4283,6 +4333,10 @@
         "4.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "4.0.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "clickhousedb": {
@@ -4877,6 +4931,14 @@
         "11.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "11.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "12.0.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "cohere": {
@@ -5037,6 +5099,14 @@
         "1.1.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-01T20:42:39Z"
+        },
+        "1.2.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "1.3.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "common.compat": {
@@ -5309,6 +5379,10 @@
         "1.11.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "1.11.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "common.messaging": {
@@ -5367,6 +5441,10 @@
         "2.1.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:25:02Z"
+        },
+        "2.2.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "common.sql": {
@@ -5665,6 +5743,14 @@
         "3.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "3.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "3.2.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "databricks": {
@@ -6007,6 +6093,14 @@
         "7.24.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "7.25.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "7.26.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "datadog": {
@@ -6395,6 +6489,10 @@
         "4.11.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "4.12.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
         }
     },
     "dingding": {
@@ -7093,6 +7191,14 @@
         "5.1.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "5.2.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
+        },
+        "5.2.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "elasticsearch": {
@@ -7839,6 +7945,14 @@
         "3.11.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "3.11.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "3.12.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "facebook": {
@@ -8167,6 +8281,10 @@
         "3.16.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "3.16.3": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
         }
     },
     "git": {
@@ -8273,6 +8391,10 @@
         "1.0.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:25:18Z"
+        },
+        "1.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "github": {
@@ -8817,6 +8939,14 @@
         "22.9.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "23.0.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "23.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "grpc": {
@@ -9173,6 +9303,10 @@
         "4.8.4": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:16Z"
+        },
+        "4.8.5": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "http": {
@@ -9423,6 +9557,20 @@
         "6.4.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "6.4.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
+        }
+    },
+    "huggingface": {
+        "0.1.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "0.1.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "ibm.db2": {
@@ -10259,6 +10407,14 @@
         "0.12.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "0.13.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
+        },
+        "0.14.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "microsoft.azure": {
@@ -10661,6 +10817,14 @@
         "15.3.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "15.4.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
+        },
+        "15.5.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "microsoft.mssql": {
@@ -10855,6 +11019,10 @@
         "4.7.3": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "4.8.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "microsoft.psrp": {
@@ -11629,6 +11797,10 @@
         "6.8.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "6.8.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "neo4j": {
@@ -11977,6 +12149,10 @@
         "4.13.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:25:43Z"
+        },
+        "4.13.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "openai": {
@@ -12099,6 +12275,10 @@
         "2.2.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:14Z"
+        },
+        "3.0.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "openfaas": {
@@ -12467,6 +12647,14 @@
         "2.21.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-01T18:30:01Z"
+        },
+        "2.21.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "2.21.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "opensearch": {
@@ -15693,6 +15881,10 @@
         "3.2.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "3.2.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
         }
     },
     "snowflake": {
@@ -16055,6 +16247,10 @@
         "6.21.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "6.22.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "sqlite": {
@@ -16479,6 +16675,10 @@
         "7.0.2": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "7.0.3": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "standard": {
@@ -16649,6 +16849,14 @@
         "1.21.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-24T19:09:12Z"
+        },
+        "1.22.0": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:51Z"
+        },
+        "1.22.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "tableau": {
@@ -17373,6 +17581,10 @@
         "7.0.0": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-11-09T18:29:09Z"
+        },
+        "7.0.1": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-12-08T20:01:59Z"
         }
     },
     "vertica": {
@@ -17539,6 +17751,10 @@
         "4.4.1": {
             "associated_airflow_version": "3.4.0",
             "date_released": "2026-10-13T11:26:19Z"
+        },
+        "4.4.2": {
+            "associated_airflow_version": "3.4.0",
+            "date_released": "2026-11-23T19:17:52Z"
         }
     },
     "vespa": {

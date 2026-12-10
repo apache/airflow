@@ -44,6 +44,7 @@ type AssetEventProps = {
   readonly assetId?: number;
   readonly data?: AssetEventCollectionResponse;
   readonly isLoading?: boolean;
+  readonly prefixSearch?: boolean;
   readonly setOrderBy?: (order: string) => void;
   readonly setTableUrlState?: (state: TableState) => void;
   readonly showFilters?: boolean;
@@ -55,6 +56,7 @@ export const AssetEvents = ({
   assetId,
   data,
   isLoading,
+  prefixSearch,
   setOrderBy,
   setTableUrlState,
   showFilters = false,
@@ -95,6 +97,7 @@ export const AssetEvents = ({
         modelName="common:assetEvent"
         noRowsMessage={translate("noAssetEvents")}
         onStateChange={setTableUrlState}
+        prefixSearch={prefixSearch}
         presentationActions={
           setOrderBy === undefined ? undefined : (
             <Select.Root

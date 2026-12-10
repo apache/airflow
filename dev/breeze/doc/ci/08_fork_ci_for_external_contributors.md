@@ -63,10 +63,10 @@ Goals:
   against their own fork, no manual workflow dispatch, no sorting through workflow files.
 - Project CI (`apache/airflow` runners) does not run for gated pull requests. The decision is
   made by one function with one configuration file.
-- A single scheduled reconciler owns the lifecycle of gated pull requests: labelling, drafting,
-  undrafting, the state comment, the nudge after workflows are enabled, closing after
-  inactivity, and closing a pull request that tampered with the gate to get project CI. It is
-  idempotent, so missed or duplicated scheduled runs are harmless.
+- A single reconciler, run on a schedule and for each push to a gated pull request, owns the
+  lifecycle of gated pull requests: labelling, drafting, undrafting, the state comment, the nudge
+  after workflows are enabled, closing after inactivity, and closing a pull request that tampered
+  with the gate to get project CI. It is idempotent, so missed or duplicated runs are harmless.
 - Maintainers and contributors see the fork CI state where they already look: a commit status
   on the pull request head, red / yellow / green, linking to the run in the fork.
 - A contributor can verify their whole setup locally with `breeze ci audit` before pushing.
@@ -80,8 +80,10 @@ Non-goals:
 - The one-time reset of the open pull request backlog (AIP-120 §9.1). The design makes it a
   configuration change, but it is decided separately.
 - Any change to how committer, collaborator or exempted-organisation pull requests are tested.
-- Event-driven mutation of pull requests. Nothing in this design uses `pull_request_target`.
-  All writes come from the scheduled reconciler.
+- Writes decided from a pull request event. Nothing in this design uses `pull_request_target`. A
+  push starts a targeted run of the reconciler early through `workflow_run` and `workflow_dispatch`
+  (see "Targeted runs"), which runs `main`'s workflow and gate script and no pull request code. The
+  reconciler then decides every write from the current state of GitHub, as on a schedule.
 
 ## Overview
 
@@ -93,7 +95,8 @@ Four pieces, in dependency order:
    and one configuration file. Used by the gate job and by the reconciler.
 2. **Project CI gate** — a `gate` job at the head of `ci-amd.yml`.
 3. **Fork mode CI** — a push trigger plus fork-aware selective checks.
-4. **Reconciler** — `breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml` on a schedule.
+4. **Reconciler** — `breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml` on a schedule and
+   for each push to a gated pull request.
 
 Plus `breeze ci audit` for the contributor's local setup, and documentation.
 
@@ -116,9 +119,11 @@ and exempted organisations are not gated and follow the usual project CI flow.
   request its author opened as a draft, or converted to one, stays a draft when fork CI passes and
   gets no `ready for maintainer review`: the author marks it ready for review next.
 - **`CI passed`** is what merging waits for, by hand or with auto-merge. A green fork run sets it
-  only on a current base ([Tested base](#tested-base)) and only when the pull request does not change
-  CI-defining files ([Trusting a green fork run](#trusting-a-green-fork-run)). Otherwise project CI
-  sets it.
+  only on a current base ([Tested base](#tested-base)). Otherwise project CI sets it.
+- **`needs project ci`** is added as soon as the head commit changes CI-defining files, whatever
+  fork CI is doing: a fork run of such a commit can never count, so the pull request waits for a
+  maintainer to review the CI change and add `use project ci`
+  ([Trusting a green fork run](#trusting-a-green-fork-run)).
 - **`use project ci`** moves a single pull request to project CI at any point; `use fork ci` moves
   it back ([Override labels](#override-labels)). Adding the label does not start project CI: it
   runs on the next push, or when a maintainer closes and reopens the pull request, and waits for a
@@ -254,10 +259,10 @@ Consequences for the other components:
 - A pull request carrying both `fork ci required` and `use project ci` is *released*: the
   reconciler removes `fork ci required`, undrafts it if the bot drafted it, edits the state
   comment to say project CI is in use, and posts a `success` status with the description
-  "Project CI in use (label `use project ci`)". Project CI then runs on the next push, or when
-  a maintainer closes and reopens the pull request. From that run on, and until project CI has
-  passed on the head commit, the pull request cannot merge: its `CI passed` status is `pending`
-  (see "The `CI passed` check").
+  "No action needed: moved to project CI". Project CI then runs on the next push, or when a
+  maintainer closes and reopens the pull request. From that run on, and until project CI has passed
+  on the head commit, the pull request cannot merge: its `CI passed` status is `pending` (see "The
+  `CI passed` check").
 - Both override labels on one pull request resolve to project CI and are reported to Slack as
   a conflict.
 
@@ -300,12 +305,13 @@ added `[pilot]` instant, an `enabled_since` moved later, or `enabled` switched o
 `enabled_since` is still in the past; contributors use the next day at 00:00 UTC. Moving
 `enabled_since` earlier is the backlog reset and is allowed. A base branch without the file,
 such as a release branch the file is backported to, has no gate yet, so its entries are not
-checked against it. In CI the hook fetches the pull
-request's base branch to compare with, because the shallow checkout has none; a push in a
-contributor's fork has no base branch, so it fetches `apache/airflow`'s `main`. Without any
-base to compare with, the hook fails rather than comparing the change with itself. A merge
-after that instant still leaves the window open; the
-closure is reported to Slack as an attention item, and the maintainer reopens the pull
+checked against it. The hook fetches a pull request's base branch to compare with. When fork CI
+merges a push with its upstream base, the hook compares with that exact base commit. For a
+fork push without that merge or a local run, Breeze's `AIRFLOW_BRANCH` identifies the upstream
+branch to compare with. When a comparison revision is required and unavailable, the hook fails.
+Push, scheduled, and manual runs in `apache/airflow` validate the checked-out configuration and
+its agreement with `.asf.yaml`. A merge after the configured instant still leaves the window
+open. The closure is reported to Slack as an attention item, and the maintainer reopens the pull
 request with `use project ci`.
 
 Leaving is a pull request that removes the line. Pull requests already labelled
@@ -331,7 +337,8 @@ directly with the runner's `python3` without installing breeze. The reconciler i
 
 ## Project CI gate
 
-`ci-amd.yml` gets a first job, `gate`, on `ubuntu-slim`:
+`ci-amd.yml` gets a first job, `gate`, on the smallest RunsOn runner in `apache/airflow` and on
+`ubuntu-slim` in forks (see "Runners" in [05_workflows.md](05_workflows.md)):
 
 1. Sparse checkout of `.github/fork-ci-gate.toml` and
    `dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py` from the base branch
@@ -344,11 +351,11 @@ directly with the runner's `python3` without installing breeze. The reconciler i
    fork's default branch is the contributor's to change outside the pull request, and so is the
    pushed branch's later tip, which a re-run of an earlier push would check out by `github.ref`; a
    gate there that skips every job would produce a green run for a commit nothing in the pull
-   request shows. A gate change in the pushed commit is in the pull request's files and makes the
-   green run `green_unverified`. While the default branch has no gate yet, which is the case
-   until the gate merges, a push in `apache/airflow` takes the gate from the pushed commit
-   instead. Only committers can push there, and otherwise every pushed branch would run the
-   full project CI as `base_without_gate`.
+   request shows. A gate change in the pushed commit is in the pull request's files and puts the
+   pull request in `needs_project_ci`, so its fork run is not used. While the default branch has no
+   gate yet, which is the case until the gate merges, a push in `apache/airflow` takes the gate
+   from the pushed commit instead. Only committers can push there, and otherwise every pushed
+   branch would run the full project CI as `base_without_gate`.
 2. For pull requests, one read-only API call for the current labels
    (`gh api repos/apache/airflow/pulls/<n> --jq '.labels[].name'`), so override labels added
    after the event are seen on a re-run. If that call fails, the gate job fails and nothing
@@ -427,8 +434,8 @@ run's event, and fails when it cannot read them.
 
 Both rules use the same list as "Trusting a green fork run", so a gated pull request whose runs are
 approved automatically is also one whose green fork run is trusted, and one that changes CI is both
-left waiting for approval and labelled `needs project ci` once its fork run is green, unless its
-author keeps it a draft. The gate
+left waiting for approval and labelled `needs project ci` on the first monitor run that sees its
+head commit, unless its author keeps it a draft. The gate
 tampering check still applies to every run a maintainer approves by hand.
 
 The approval reads only API metadata and the git objects of the merge commit; it never checks out or
@@ -443,7 +450,7 @@ leave them to a maintainer.
 eligibility function as the canonical set. In a fork every push therefore triggers the
 workflow and the gate lets it run. In `apache/airflow` the gate skips pushes to `main` and to
 ad-hoc branches exactly as the old trigger list did, so the only observable change there is a
-gate-only run (seconds on `ubuntu-slim`, no other jobs) for such pushes. The workflow's
+gate-only run (seconds on a small runner, no other jobs) for such pushes. The workflow's
 concurrency group includes the event name for runs that are not pull requests, so such a
 push run on `main` does not cancel the scheduled canary running on the same ref.
 
@@ -534,13 +541,16 @@ which is how contributors run CI in forks today via pull requests against their 
 
 ## Reconciler
 
-`breeze ci fork-ci-reconcile` is the only writer. It runs on a schedule and is idempotent: its
-inputs are the current state of GitHub, its outputs are the minimal set of mutations to reach
-the desired state. It never depends on having seen an earlier event.
+`breeze ci fork-ci-reconcile` is the only writer. A scheduled run reconciles every gated pull
+request, and a targeted run, started for a push, only the pull requests it names (see "Targeted
+runs"). Both are idempotent: their inputs are the current state of GitHub, their outputs are the
+minimal set of mutations to reach the desired state. Neither depends on having seen an earlier
+event.
 
 ### Discovery
 
-Each run performs two passes.
+Each scheduled run performs two passes. A targeted run reads only its pull requests, by number, and
+labels the ones that are newly gated as pass 1 would.
 
 **Pass 1, discovery.** GraphQL search for open pull requests in `apache/airflow` updated in
 the last 24 hours without the `fork ci required` label, plus any open pull request carrying
@@ -608,43 +618,51 @@ request is the author's draft: a draft whose last convert-to-draft event was not
 `fork_ci_reconcile.py` holds this table, and `test_projection_table` checks it. The table follows
 one rule: a draft waits for the author, `ready for maintainer review` waits for a maintainer
 review, and `needs project ci` waits for a maintainer to review the CI change and add
-`use project ci`. Drafts do not count towards the open pull request limit, so marking a draft ready
-needs a free slot: GitHub refuses it for an author at the limit, whoever tries, maintainers
-included. The state comment of a green author's draft therefore tells the author to close or finish
-one of their other open pull requests first.
+`use project ci`. `needs_project_ci` is decided from the head commit's changed files, and from
+whether another gated pull request to a different base has the same head commit, before the fork
+is looked at, so it holds whatever fork CI is doing (see "Trusting a green fork run"). Drafts do
+not count towards the open pull request limit, so marking a draft ready needs a free slot: GitHub
+refuses it for an author at the limit, whoever tries, maintainers included. The state comment of
+a green author's draft therefore tells the author to close or finish one of their other open pull
+requests first.
 
-| State | Next | Draft | `ready for maintainer review` | `needs project ci` |
+The "Turn" column is the first line of the state comment and the `Fork CI / Tests (AMD)`
+description (see "State comment").
+
+| State | Turn | Draft | `ready for maintainer review` | `needs project ci` |
 |---|---|---|---|---|
-| setup_required | Author enables the workflow | draft | remove | remove |
-| awaiting_push | Author pushes | draft | remove | remove |
-| failed | Author fixes and pushes | unchanged | remove | remove |
-| running | Nobody, fork CI runs | unchanged | remove | remove |
-| green | Maintainer reviews | undraft | add | remove |
-| green, author's draft | Author marks it ready | unchanged | remove | remove |
-| green_unverified | Maintainer reviews the CI change and adds `use project ci` | undraft | remove | add |
-| green_unverified, author's draft | Author marks it ready | unchanged | remove | remove |
-| released | Usual review with project CI | undraft, except the author's draft | unchanged | remove |
-| ungated | Usual review with project CI | undraft, except the author's draft | unchanged | remove |
-| closed | Author sets up fork CI and reopens | unchanged | remove | remove |
-| gate_modified | Author restores the gate and reopens, or maintainer adds `use project ci` | unchanged | remove | remove |
-| gate_bypassed | Maintainer reopens and adds `use project ci` | unchanged | remove | remove |
+| setup_required | Author's turn: enable CI in your fork | draft | remove | remove |
+| awaiting_push | Author's turn: push a new commit | draft | remove | remove |
+| failed | Author's turn: fix the failed jobs | unchanged | remove | remove |
+| failed, the run could not start | Author's turn: check your fork's Actions settings | unchanged | remove | remove |
+| running | No action needed: CI is running in the fork | unchanged | remove | remove |
+| green | Maintainers' turn: review | undraft | add | remove |
+| green, base too old | Author's turn: rebase and push | undraft | add | remove |
+| green, author's draft | Author's turn: mark it ready for review (on a base too old: rebase and push) | unchanged | remove | remove |
+| needs_project_ci | Maintainers' turn: review and add `use project ci` | undraft | remove | add |
+| needs_project_ci, author's draft | Author's turn: mark it ready for review | unchanged | remove | remove |
+| released | No action needed: moved to project CI | undraft, except the author's draft | unchanged | remove |
+| ungated | No action needed: the base branch uses project CI | undraft, except the author's draft | unchanged | remove |
+| closed | Author's turn: enable CI in your fork, then reopen | unchanged | remove | remove |
+| gate_modified | Author's turn: remove the change to the fork CI gate | unchanged | remove | remove |
+| gate_bypassed | Maintainers' turn: check the project CI run that should not have run | unchanged | remove | remove |
 
 The reconciler never undrafts the author's draft. It does not draft a closed pull request either,
 since the draft-state job runs after the close and GitHub refuses to draft a closed pull request.
 
 | Observed fork state | Commit status | Comment |
 |---|---|---|
-| **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: how to enable, with the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines, and `breeze ci audit`; on transition from any other state but `closed` (the workflow stopped running after it worked): also post a **new** comment saying why it stopped |
-| **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | on transition from setup_required: post a **new** comment asking to push again (an edit would not notify) |
-| **running**: run in progress | `pending` (yellow), link to the run | update state and run link |
-| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run; for a startup failure the description says the run could not start | update with the run link and the jobs that did not pass; for a startup failure the text says no job ran and points to the fork's Actions settings |
-| **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: ready for review, run link; on the author's draft: mark it ready for review when it is |
-| **green_unverified**: conclusion success, but the pull request changes CI-defining files (see "Trusting a green fork run") | `pending` (yellow), link to the run | update: a maintainer must run project CI; on the author's draft: mark it ready for review, then a maintainer runs project CI |
-| **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment; reopening restarts the clock |
-| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: project CI is in use; `fork ci required` is removed |
-| **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use; `fork ci required` is removed |
-| **gate_modified**: the pull request changes the fork CI gate (see "Gate protection") | `error` (red), link to the pull request's changed files | post a **new** comment explaining why, then close; checked after gate tampering, before the fork state |
-| **gate_bypassed**: a recorded project CI run of the pull request's branch bypassed the gate (see "Gate tampering") | `error` (red), link to the project CI run that should not have happened | post a **new** comment explaining why, then close; takes precedence over every row above |
+| **setup_required**: workflow state is `disabled_fork`, `disabled_manually` or `disabled_inactivity`, or the fork has no `ci-amd.yml` | `error` (red), link to the fork's Actions page for `ci-amd.yml` | create or update: the exact `gh repo sync <fork> --branch main` and `gh workflow enable ci-amd.yml -R <fork>` lines followed by `git commit --allow-empty --only -m "Trigger CI"` and `git push`, and under "More" the browser alternative and `breeze ci audit`; on transition from any other state but `closed` or `needs_project_ci` (the workflow stopped running after it worked): also post a **new** comment, "Author's turn: enable CI in your fork again", saying why it stopped |
+| **awaiting_push**: enabled, no run for the head SHA | `pending` (yellow), link to the fork's Actions page | update: names the head commit and gives the lines that push an empty commit, since a push without a new commit starts no run; on transition from setup_required: post a **new** comment, "Author's turn: push a new commit" (an edit would not notify) |
+| **running**: run in progress | `pending` (yellow), link to the run | update: names the head commit; the run link is under "More" |
+| **failed**: conclusion is failure, cancelled, timed out or startup failure | `failure` (red), link to the run | update with the jobs that did not pass and `gh run rerun <run id> --failed -R <fork>` for a failure that does not come from the change; for a startup failure the text says no job ran and points to the fork's Actions settings |
+| **green**: conclusion success and the pull request does not change CI-defining files | `success` (green), link to the run | update: maintainers review; on a base too old, the author rebases with the exact commands and maintainers can review meanwhile; on the author's draft: the author marks it ready for review when it is |
+| **needs_project_ci**: the head commit changes CI-defining files, or another gated pull request to a different base has the same head commit, whatever the fork shows (see "Trusting a green fork run") | `pending` (yellow), link to the pull request's changed files | update: says why fork CI cannot verify the pull request (its CI-defining change, or for a shared head commit the one fork CI result it holds for two bases) and that the fork run's job checks show for information only; a maintainer reviews it, adds `use project ci`, then closes and reopens; on the author's draft: the author marks it ready for review first |
+| **closed**: setup_required or awaiting_push for `close_after_days` without human comments | unchanged | close with a new comment, "Author's turn: enable CI in your fork, then reopen"; reopening restarts the clock |
+| **released**: the pull request carries `use project ci` | `success` (green), link to the pull request's checks | update: the label alone starts nothing, so a maintainer closes and reopens unless a push has started project CI; `fork ci required` is removed |
+| **ungated**: the base branch has no gate, for example after retargeting to an older release branch | `success` (green), link to the pull request's checks | update: project CI is in use and starts on the next push, or when a maintainer closes and reopens; `fork ci required` is removed |
+| **gate_modified**: the pull request changes the fork CI gate (see "Gate protection") | `error` (red), link to the pull request's changed files | post a **new** comment, "Author's turn: remove the change to the fork CI gate, then reopen", explaining why, then close; checked after gate tampering, before the fork state |
+| **gate_bypassed**: a recorded project CI run of the pull request's branch bypassed the gate (see "Gate tampering") | `error` (red), link to the project CI run that should not have happened | post a **new** comment, "Maintainers' turn: check the project CI run that should not have run", explaining why, then close; takes precedence over every row above |
 
 Rules that sit under the table:
 
@@ -671,7 +689,7 @@ Rules that sit under the table:
 - **Deleted head repository** is verified via the GitHub REST API to rule out transient API
   errors. If confirmed unavailable, it is reported as unknown (see below) and otherwise left alone.
 - **The close clock** starts at the `since` timestamp recorded for the current state and
-  resets on any state change or new commit push. Before closing after `close_after_days` (in
+  resets on any state change, new commit push or retarget. Before closing after `close_after_days` (in
   `setup_required` or `awaiting_push`), the reconciler checks for recent human activity
   (including issue comments, reviews, inline diff comments, and suggestions); closure is deferred
   as long as human discussion has occurred within `close_after_days`. Closing for inactivity records
@@ -700,30 +718,47 @@ sources whose selective checks compute the outputs, the files that install breez
 generate the gitignored `generated/provider_dependencies.json`, and the script runs with its
 directory first on `sys.path`, so any module added there would run as well. Other CI
 scripts, Dockerfiles and prek configuration change only what a selected job does, so they are
-reviewed with the rest of the diff and do not hold the pull request back. When a new head commit turns green, the reconciler lists the pull request's
-changed files once (`GET /repos/apache/airflow/pulls/<n>/files`) and then reads the head commit
-again: the files endpoint lists the current head, so when the head moved meanwhile nothing is
-decided or recorded for the old commit, and the next run decides for the new one. If any file is under `.github/`,
-`dev/breeze/src/` or `scripts/ci/prek/`, is `dev/breeze/pyproject.toml`, `dev/breeze/uv.lock` or
-`scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap so the rest cannot be
-seen, the state is `green_unverified` instead of `green`. The pull request is not drafted (a
-draft the reconciler made earlier is undone, as for `green`), but it gets no review label, the
-status is pending, and it is labelled `needs project ci` so maintainers can list these pull
-requests, review the change and add `use project ci`. A draft the author made gets no label
-until the author marks it ready for review. Without `CI passed` it cannot be merged until then. It is not posted to Slack:
-the label already lists these pull requests, and a post for every new green commit would bury
-the CI breakages that channel is for.
-The reconciler removes `needs project ci` as soon as the state is anything else. A renamed file
-counts with both its old and its new path, so moving a workflow out of `.github/` is a change
-to `.github/` too.
+reviewed with the rest of the diff and do not hold the pull request back.
 
-The decision is read back from the `Fork CI / Tests (AMD)` commit status on the head commit,
-which only `apache/airflow`'s own tokens can write, so it is made once per commit and cannot be
-forged through a comment. The changed files depend on the base branch as well, so a decision
-recorded before the pull request was last retargeted (a `BaseRefChangedEvent` in the timeline
-newer than the status) is made again, and the status is written again to date it. A commit status
-belongs to the commit, so it cannot hold one decision per base: when another gated pull
-request with a different base has the same head commit, both are `green_unverified` and wait
+A run of such a commit can never be trusted, so the reconciler does not wait for it. For each new
+head commit, after the gate tampering and gate protection checks and before it looks at the fork,
+it lists the pull request's changed files (`GET /repos/apache/airflow/pulls/<n>/files`) and then
+reads the pull request again: the files endpoint lists the current head and base, so when either
+moved meanwhile nothing is decided or recorded, and the next run decides for the new ones. One
+listing serves both this check and gate protection when both need it in the same run. If any file
+is under `.github/`, `dev/breeze/src/` or `scripts/ci/prek/`, is `dev/breeze/pyproject.toml`,
+`dev/breeze/uv.lock` or `scripts/ci/install_breeze.sh`, or the list reaches GitHub's 3000-file cap
+so the rest cannot be seen, the state is `needs_project_ci`, whatever the fork shows. The fork result
+is not used for that head commit, and the fork run's job statuses still show for information only:
+the pull request is not drafted for missing fork CI setup or a
+missing push (a draft the reconciler made earlier is undone, as for `green`), it is never closed for
+inactivity, and the reconciler reports no `CI run started` from the fork run for it. A
+`CI run started` it reported before the commit entered this state stays. `CI passed` fails, saying
+that a maintainer adds `use project ci` after review (see "The `CI passed` check"). It gets no review
+label, the status is pending and links the changed files, and it is labelled `needs project ci` so
+maintainers can list these pull requests, review the change and add `use project ci`. A draft the
+author made gets no label until the author marks it ready for review. With `CI passed` failing it
+cannot be merged until then. It is not posted to Slack: the label already lists these pull requests, and a
+post for every new commit would bury the CI breakages that channel is for.
+The reconciler removes `needs project ci` as soon as the state is anything else, for example after
+a push that no longer changes these files. A renamed file counts with both its old and its new path,
+so moving a workflow out of `.github/` is a change to `.github/` too.
+
+The answer is recorded in the state comment's marker with the head commit (`"changes_ci": true` or
+`false`), the way `gate_checked` is, so the files are listed once per head commit. The changed files
+depend on the base branch as well, so an answer recorded before the pull request was last retargeted
+(a `BaseRefChangedEvent` in the timeline newer than the marker's `since`) is listed again, and the
+state starts again with a new `since`, so later runs reuse the new answer. Only the earliest bot
+comment with a marker counts (see "Discovery"). Still, a green fork run counts only on the word of
+the `Fork CI / Tests (AMD)` status, which only `apache/airflow`'s own tokens write, never of a
+comment: unless that status already records `green` for the head commit, written after the last
+retarget, the files are listed again before the state becomes `green`. A marker written before the
+field existed lists the files once, and the answer is recorded with the next state comment the
+reconciler writes; a failed run whose jobs cannot be read keeps the old comment, so the files are
+listed again on the next run. A green run's tested base is compared again after a retarget too
+("Tested base"), and the status is written again to date that. A commit status belongs to the
+commit, so it cannot hold one result per base: when another gated pull request with a different
+base has the same head commit, both are `needs_project_ci` whatever their fork runs show and wait
 for a maintainer, reported to Slack once.
 
 This is a guard against the cheapest way to fake a green run, not a guarantee. Any change can
@@ -834,7 +869,8 @@ The gate decides where a pull request's CI runs, so a pull request whose CI runs
 not change it: the change would decide where its own CI runs, and a maintainer reviewing it later
 would be reviewing a pull request that already escaped the gate. For every pull request the
 tampering check applies to (`external` and `pilot`), the reconciler lists the changed files once
-per head commit, counting a renamed file under both paths, and closes the pull request
+per head commit, with the listing the CI-defining files check uses, counting a renamed file under
+both paths, and closes the pull request
 with a comment explaining why when it changes any of:
 
 - `dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py`, the reconciler modules
@@ -853,8 +889,8 @@ with a comment explaining why when it changes any of:
   passed, so a job skipped in a gated run and renamed to `CI passed` would satisfy the merge
   ruleset), or the workflow-level `on`, `defaults`, `env`, `permissions` and `concurrency` (the
   head and merge-base versions are parsed and those parts compared, so other changes to the
-  workflow are left to the green-trust check; a head version that does not parse as a workflow,
-  uses YAML aliases, or cannot be compared counts as a change).
+  workflow are left to the CI-defining files check of "Trusting a green fork run"; a head version
+  that does not parse as a workflow, uses YAML aliases, or cannot be compared counts as a change).
 
 A changed-file listing at GitHub's 3000-file cap may leave out a gate file, so such a pull
 request is closed as one whose gate change cannot be checked.
@@ -885,10 +921,29 @@ an HTML marker the reconciler parses:
 <!-- fork-ci-gate: {"state": "awaiting_push", "sha": "abc123", "since": "2026-09-19T10:00:00Z"} -->
 ```
 
-followed by the human text for the current state. Editing does not notify, which is the
-point: state churn is silent. The moments that need the author's attention, such as the nudge
-after enabling workflows, the close after inactivity and the close for
-gate tampering, are new comments.
+followed by the human text for the current state. Its first line says whose turn it is, in bold:
+"Author's turn", "Maintainers' turn" or "No action needed", a colon and the one thing to do. Then
+come a paragraph for the author, with the exact command when there is one, and one for
+maintainers. The rest (setup alternatives, the tested base, the run link and, while CI runs in the
+fork, why it does) is under a collapsed "More", and the AI-attribution footer follows it. `TURNS` in
+`fork_ci_messages.py` holds the first line and both paragraphs for every state, the author's draft
+and a base too old for `CI passed`; `find_turn_case` picks the entry, and the state comment, the
+`Fork CI / Tests (AMD)` description and the `pending` `CI passed` asking to rebase all read it, so
+they agree. A `pending` `CI passed` of a green run on an old base is rewritten when its description
+differs, for example after a failed re-run revoked it. The new comments and the notes on CI file
+changes open with the same kind of line.
+
+The reconciler does not edit the state comment of a `released` or `ungated` pull request again, since
+it no longer carries `fork ci required`. Its first line therefore states where CI runs, not a step,
+and the paragraphs say how project CI starts if it has not.
+
+Editing does not notify, which is the point: state churn is silent. The moments that need the
+author's attention, such as the nudge after enabling workflows, the close after inactivity and the
+close for gate tampering, are new comments.
+
+A commit status belongs to the commit, not the pull request. When two gated pull requests have the
+same head commit and different turns, `Fork CI / Tests (AMD)` shows the turn of the one reconciled
+last, and the state comment of each shows its own turn.
 
 All comment texts live in `dev/breeze/src/airflow_breeze/utils/fork_ci_messages.py` as
 templates so wording can be reviewed in one place. Every comment ends with the AI-attribution
@@ -902,8 +957,8 @@ A fork run that ends in `startup_failure` never ran a job: GitHub rejected the w
 running it, most often because the fork's Actions settings do not allow the actions or reusable
 workflows it uses, sometimes because the workflow file is invalid. The run has no jobs, so there
 are no job statuses either, and GitHub's error is only on the run page. It is handled as `failed`,
-but `Fork CI / Tests (AMD)` says "Fork CI run could not start - check your fork's Actions
-settings", and the state comment explains what to check instead of asking to fix failures.
+but `Fork CI / Tests (AMD)` says "Author's turn: check your fork's Actions settings", and the state
+comment explains what to check instead of asking to fix failures.
 
 For a failed run that started, the state comment lists the jobs that did not pass, each linking
 to the job in the fork, at most 10 of them, failed jobs before timed-out and cancelled ones; the
@@ -916,7 +971,9 @@ one per reconciler run. Job names come from the contributor's workflow, so each 
 span with backticks and line breaks replaced. When the jobs cannot be read and the state comment
 already shows this head commit as `failed`, it is left as it is until the next run, rather than
 dropping the list; otherwise the `failed` state is posted without the list, so the comment does
-not keep describing a running or earlier run, and the next run tries the read again. A read that
+not keep describing a running or earlier run, and the next run tries the read again. With the list
+the comment gives `gh run rerun <run id> --failed -R <fork>`: a re-run keeps its check suite, so the
+reconciler sees it as `running` and then as the result of the new attempt. A read that
 failed after its retries is not repeated in
 the same run, whether the job statuses or the state comment made it, so persistent server errors
 cost each failed pull request one sequence of retries a run, not two.
@@ -926,20 +983,23 @@ cost each failed pull request one sequence of retries a run, not two.
 The reconciler posts a commit status with context `Fork CI / Tests (AMD)` on the pull
 request head SHA in `apache/airflow` (`POST /repos/apache/airflow/statuses/<sha>`). That is
 how the state becomes visible without opening the pull request: red for `setup_required`
-and `gate_bypassed` (`error`) and `failed` (`failure`), yellow for `awaiting_push` and
-`running` (`pending`), green for `green` (`success`). `target_url` is the run in the fork
-when one exists and the fork's Actions page for `ci-amd.yml` otherwise, so a maintainer can
-open the fork run in one click; for `gate_bypassed` it is the project CI run that was
-observed. The `description` is a short sentence under 140 characters that always ends with
-where to look next. For `running`, `failed`, `green` and `green_unverified` it is followed by the
-fork run's passed and cancelled jobs, such as "Fork CI passed - see Details (127 jobs passed)" or
-"Fork CI failed - see Details (97 jobs passed, 31 cancelled)", since neither is posted as statuses
-of their own (see "Job statuses"). The counts are taken from the jobs the run read for its job
-statuses, or else from the marker of a completed run whose jobs are all reported, so a status
-write that failed after the state comment recorded the run still gets them; otherwise the status
-keeps the counts it shows, and they are never carried over from another state. The reconciler
+and `gate_bypassed` (`error`) and `failed` (`failure`), yellow for `awaiting_push`,
+`running` and `needs_project_ci` (`pending`), green for `green` (`success`). `target_url` is the run
+in the fork when one exists and the fork's Actions page for `ci-amd.yml` otherwise, so a maintainer
+can open the fork run in one click; for `gate_bypassed` it is the project CI run that was
+observed, and for `needs_project_ci` the pull request's changed files. The `description` is the
+first line of the state comment, under 140 characters, so it says whose turn it is. For `running`,
+`failed` and `green` it is followed by the fork run's passed and cancelled jobs, such as
+"Maintainers' turn: review (127 jobs passed)" or "Author's turn: fix the failed jobs (97 jobs
+passed, 31 cancelled)", since neither is posted as statuses of their own (see "Job statuses").
+The counts are taken from the jobs the run read for its job statuses, or else from the marker of a
+completed run whose jobs are all reported, so a status write that failed after the state comment
+recorded the run still gets them; otherwise the status keeps the counts it shows, and they are never carried over from another state. The reconciler
 reads the state back from the description without the counts, and accepts counts only on those
-four states.
+three states. The descriptions of `running`, `failed`, `green` and `gate_bypassed` from before they
+said whose turn it is are recognised too: an open pull request carries one until the next run
+rewrites it, and a closed one until it is reopened, keeping its green decision, its job counts and
+the link to the run that bypassed the gate.
 
 Statuses are immutable and per SHA. The reconciler compares the desired `(state,
 target_url, description)` with the current one fetched in the pass 2 query and posts only on
@@ -1065,14 +1125,17 @@ requests a minute and 500 an hour. Assuming about 35 reported jobs for an averag
   run (see "The `CI run started` check"), so they do not raise the total; at about 11 pull
   request runs an hour they take about 1 write a run.
 
-A run gets the hourly budget for the time between the previous monitor run's start and its own,
-not one twelfth of it. Both are read from the monitor's runs (`GET
-/repos/apache/airflow/actions/workflows/fork-ci-monitor.yml/runs`, runs still waiting in its
-concurrency group left out), so they are the same boundary of each run, setup included, and not
-from the record the monitor carries between runs, which a failed run or a failed Slack post leaves
-unchanged although that run may have posted statuses. A re-run counts from its previous
-attempt's start (`GET /repos/apache/airflow/actions/runs/<id>/attempts/<n>`), so the time earlier
-attempts had is not credited again. GitHub
+A scheduled run gets the hourly budget for the time between the previous scheduled run's start and
+its own, not one twelfth of it. Both are read from the monitor's scheduled runs (`GET
+/repos/apache/airflow/actions/workflows/fork-ci-monitor.yml/runs?event=schedule`, runs still
+waiting in its concurrency group left out), so they are the same boundary of each run, setup
+included, and not from the record the monitor carries between runs, which a failed run or a failed
+Slack post leaves unchanged although that run may have posted statuses. A re-run counts from its
+previous attempt's start (`GET /repos/apache/airflow/actions/runs/<id>/attempts/<n>`), so the time
+earlier attempts had is not credited again. The monitor's other runs are not boundaries: a targeted
+run posts no job statuses (see "Targeted runs"), the dispatch job's run writes nothing, and a run
+started by hand, not being listed, gets one cron interval's share like a run whose previous run
+cannot be read, which the next scheduled run counts again. GitHub
 starts scheduled workflows later than their cron: on 2026-11-15 the 5-minute monitor ran every 9
 to 10 minutes, so a fixed 13 writes a run (160 an hour at the cron's cadence) posted only about 82
 an hour, and four full-matrix fork runs at once took about six hours to catch up. Runs queued
@@ -1083,9 +1146,10 @@ limit. When the previous run cannot be read, a run gets one cron interval's shar
 
 The per-run caps and the run counts before a Slack note are derived from `MONITOR_INTERVAL` in
 `fork_ci_reconcile.py`, which must match the monitor's cron (a test checks it), so changing the
-cadence keeps the hourly totals above. The cadence was lowered from 15 to 5 minutes because fork CI
-reaches a pull request only when the monitor runs: a fork run's start, failure or success showed up
-to 15 minutes late, plus GitHub's delay of scheduled workflows. Unchanged pull requests cost no
+cadence keeps the hourly totals above. The cadence was lowered from 15 to 5 minutes because a fork
+run's failure or success, and its start when no targeted run sees it, reach a pull request only
+when a scheduled run sees them: they showed up to 15 minutes late, plus GitHub's delay of scheduled
+workflows. Unchanged pull requests cost no
 writes, so the faster cadence adds reads, about 45 a run, well within the token's quotas, and
 runner time: each run takes about two minutes on a GitHub-hosted runner, mostly installing
 Breeze, so the monitor uses about 24 runner minutes an hour instead of 8.
@@ -1112,10 +1176,21 @@ request never runs project CI, so the reconciler reports it instead: when the st
 commit is `green`, it posts a `CI passed` commit status with state `success`, linking the fork
 run.
 
-- Only `success` is posted. Without the status a gated pull request cannot merge, which is what a
-  pending or failing one would say, and it never competes with project CI's own check.
-- `green_unverified` gets no `CI passed`: the fork run used CI files the pull request changed, so
-  it is not evidence. Once a maintainer adds `use project ci`, project CI reports the check.
+- From a fork run, only `success` is posted. Without the status a gated pull request cannot merge,
+  and it never competes with project CI's own check.
+- `needs_project_ci` gets a `failure` `CI passed`, linking the changed files: "Changes CI files: a
+  maintainer adds `use project ci` after review", or "Needs project CI: ..." for a head commit shared
+  with a gated pull request to another base. A fork run uses the CI files the pull request changes,
+  so it is not evidence, and without any status GitHub lists the required check as expected and
+  waiting, which reads as CI still running. The failure says instead that the pull request waits for
+  a maintainer and that the author has nothing to fix. It replaces any earlier status of the commit,
+  such as a `success` the fork earned before a retarget, in the run that decides the state; a
+  `success` that project CI earned is kept. Adding `use project ci` turns it to `pending` ("Waiting
+  for project CI (use project ci)"), in the run that releases the pull request and in the pass over
+  labelled pull requests below, and project CI then reports the check. If the head commit stops
+  needing project CI without the label, for example when the other pull request sharing it closes,
+  the failure becomes `pending` ("Waiting for fork CI to pass for this commit") until the fork run is
+  green.
 - A `green` run whose base is not current gets a `pending` `CI passed` asking to rebase, and one
   whose base could not be compared gets none (see "Tested base").
 - When the head commit leaves `green`, for example a re-run in the fork that fails, a `success`
@@ -1129,7 +1204,7 @@ run.
   `success` that project CI earned is kept. A labelled pull request that gets a new head commit can already carry a fork `success`
   posted for another gated pull request on that commit, while project CI's check run does not exist
   until it runs; the pass over labelled pull requests below overwrites that one.
-- Every monitor run also searches the open pull requests carrying the label, as they have left the
+- Every scheduled run also searches the open pull requests carrying the label, as they have left the
   state machine, and keeps the status in line with project CI. It only writes when the head commit
   already has a `CI passed` status: the project check run alone decides otherwise, and a `pending`
   the monitor created would block the pull request after project CI passed. The project CI result is
@@ -1137,7 +1212,8 @@ run.
   exactly `CI passed` exists; a run that has no such job and reports `CI passed (run cancelled)` or
   `CI passed (project CI not run)` is ignored and does not hide an older run's result (a re-run
   keeps its check suite, so one that has both is judged by its `CI passed` job). While that
-  job has not succeeded, a `success` is overwritten with `pending`; once it has, the monitor posts
+  job has not succeeded, a `success`, or the `failure` that asked for the label, is overwritten with
+  `pending`; once it has, the monitor posts
   `success` ("Project CI passed for this commit"). Adding the label does not start project CI (see
   "Override labels"): the pull request stays blocked until a maintainer starts it and it passes,
   and then until the next monitor run posts the `success`, which can take about 5 minutes.
@@ -1157,7 +1233,9 @@ run.
   before posting a fork `success` the monitor also reads the pull request itself, and the open
   pull requests of the same head branch (the listing that finds fork pull requests), and skips the
   post when one now carries the label or the head commit is new. A duplicate pull request from
-  another branch at the same commit is not found this way.
+  another branch at the same commit is not found this way. A targeted run writes nothing for a pull
+  request whose fork run is green, since it does not read that list; the next scheduled run decides
+  it.
 - The protection is eventual, not atomic. Nothing reacts to the label when it is added
   (`pull_request_target` is not used, see "Goals and non-goals"), so a fork `success` posted
   before the label stays until the next monitor run that completes: normally within one cadence
@@ -1181,17 +1259,21 @@ run.
 
 ### The `CI run started` check
 
-Fork CI reports to the pull request only when the scheduled monitor runs, about every 5 minutes
-and later when GitHub delays scheduled workflows, and until then a gated pull request shows only
-skipped checks. The gate cannot say more itself: it runs on the contributor's `pull_request`
-event with a read-only token. Instead both CI rulesets in `.asf.yaml` also require a
+Fork CI reports to the pull request only when the monitor runs, and until then a gated pull request
+shows only skipped checks. A push to a gated pull request starts a targeted run once the push's
+`Tests (AMD)` run is created in `apache/airflow` (see "Targeted runs"); the fork run's end, and its
+start when no targeted run sees it, wait for a scheduled run, about every 5 minutes and later when
+GitHub delays scheduled workflows. The gate cannot say more itself: it runs on the contributor's
+`pull_request` event with a read-only token. Instead both CI rulesets in `.asf.yaml` also require a
 `CI run started` check, which nothing reports when a commit is pushed, so GitHub lists it on every
 pull request as expected and waiting for its status. The reconciler reports it, as a commit status
 with state `success` linking the run:
 
 - for a gated pull request, once the fork has a run of `ci-amd.yml` for the head commit, whatever
-  its state; the fork run is linked, so the contributor can follow it before the state comment
-  appears.
+  its state; the fork run is linked, so the contributor can follow it before it ends. For a head
+  commit in `needs_project_ci` the reconciler reports none from the fork, but one it reported before
+  the commit entered that state stays; otherwise project CI reports it once a maintainer adds
+  `use project ci` and it runs.
 - for every other open pull request, once project CI has a `pull_request` run for the head commit
   that is not waiting for a maintainer's approval. Which workflow runs project CI depends on the
   base branch: `ci-amd.yml` on `main` and the release branches it was backported to,
@@ -1204,9 +1286,10 @@ with state `success` linking the run:
   last commit listed is not the head, as after a rebase that keeps old commit dates, two REST calls
   read the head commit's statuses and its `pull_request` runs instead.
 
-Folding the check into the scheduled monitor costs no runner per push, at the price of a pull
-request waiting for the next monitor run before it can merge, which a CI run takes longer than
-anyway. Each new head commit needs one write, taken first out of the per-run budget of job
+For the other pull requests, folding the check into the scheduled runs costs no runner per push, at
+the price of a pull request waiting for the next scheduled run before it can merge, which a CI run
+takes longer than anyway. Each new head commit needs one write, taken first out of the per-run
+budget of job
 statuses (see "Job statuses"), since merging waits for it; at most `MAX_CI_RUN_STARTED_PER_RUN` (6) such
 writes per run, so job statuses keep at least half of the budget, and after the check became required the open pull
 requests are caught up a batch at a time. A release branch has no monitor of its own, but `main`'s monitor covers pull
@@ -1292,6 +1375,56 @@ A merged run leaves the same gap as project CI: a `pull_request` run is not repe
 branch moves, so the merged result at merge time is not the one it tested either. The 200-commit
 limit bounds that gap, which project CI does not.
 
+### Up-to-date project CI results
+
+Project CI has the same gap without a bound: a green `pull_request` run keeps counting however far
+`main` moves after it, and a re-run tests the same merge. A pull request approved long after its
+last run can merge on a result that `main` has invalidated, for example by adding a static check
+the pull request fails. After the other passes, the reconciler checks every open pull request that
+is not a draft and has no `fork ci required` (`report_ci_up_to_date`), approved or not, so that the
+status is there before an approval lets auto-merge go ahead.
+
+Once per run it computes a cutoff time (`find_rebase_cutoff`), the later of:
+
+- when the commit `MAX_BEHIND_COMMITS - 1` behind the tip of `main` landed
+  (`GET /repos/apache/airflow/commits?sha=main&per_page=1&page=200`);
+- when the rebase floor merged: the newest pull request merged to `main` with the
+  `must rebase` label (`LABEL_MUST_REBASE`), found by a search for
+  `is:pr is:merged base:main label:"must rebase"`. A maintainer adds the label to a change that
+  makes older green runs wrong to merge on, such as a new static check; most changes to the CI
+  workflows or the hook configuration do not, and do not move the floor. Labelling needs triage
+  rights, so a contributor cannot move it.
+
+A `pull_request` run tests the merge with the tip of `main` at its start, so a run started before
+the cutoff did not test the commit that set it. The commit behind is dated by its committer
+date, the merge time for a pull request merged on GitHub, and the floor by its `mergedAt`. The result of a pull request is its latest project
+CI `pull_request` run whose `CI passed` job ran on the head commit; runs cancelled or skipped report
+that job under another name and do not count, and neither does a run still in progress. For a
+pull request to `main` whose result is green and started before the cutoff, `CI passed` gets a
+commit status `failure` with "Author's turn: rebase onto main and push - <why>", linking the
+contribution workflow's "When CI passed asks to rebase". The description names the kind of reason,
+not a count, so it does not change as `main` moves. GitHub requires both the check run and the
+commit status of a required name to pass, so the status blocks the merge without a new required
+check. The status turns to the project CI success when no open pull request to `main` has the
+head commit any more; a push gets a new head commit, which the status does not follow.
+
+A commit status belongs to the commit, so pull requests sharing a head commit get one decision
+(`decide_up_to_date_status`): a rebase request while one of them targets `main` with a stale
+result. The result is judged by the earliest green run of the head commit, not the latest: runs of
+a pull request to another branch on the same head commit, open or since closed, cannot be told
+apart from those of the one to `main`, as a fork run does not list its pull requests. This asks for
+a rebase rather than letting a stale result through, and a new run on the same head commit, for
+example after a reopen, does not lift the request: the push it asks for does. A head commit whose checks could
+not be read is left alone for all of its pull requests.
+
+The search lists the head commit's checks and status. When the last commit it lists is not the
+head (see `find_project_ci_run_url`), they are read from REST instead. The pass over
+`use project ci` leaves a rebase request to this one. Writes are limited to
+`MAX_UP_TO_DATE_PER_RUN` per run, and an error on one pull request is listed for Slack without
+stopping the others. A draft that is made ready and approved within one monitor interval can still
+merge before the check. Gated pull requests are not covered: their `CI passed` comes from the fork
+run, checked once when it turns green ("Tested base").
+
 ### Unknown failures and attention items go to Slack
 
 The reconciler is defensive per pull request: an exception while processing one pull request
@@ -1310,7 +1443,12 @@ message holds only the items the previous run did not report. The workflow keeps
 only once Slack accepted the message, so a failed post is retried by the next run. An item that
 goes away and comes back is posted again; a lost cache entry re-posts everything once. The
 message for a run that failed before writing its message is posted for the first of consecutive
-failed runs only. A dry run saves nothing, so it never suppresses the next message.
+failed runs only. A dry run saves nothing, so it never suppresses the next message. A targeted run
+sees only its pull requests, so it adds the items it posts to the record and keeps the rest of the
+record, the counts of consecutive runs included, until the next scheduled run replaces it. Targeted
+runs mark a reported failure apart from scheduled runs, so the first of consecutive failed targeted
+runs is posted, until a targeted run succeeds, however many pushes start one, and a failing targeted
+run does not hide a failing scheduled run.
 
 Attention items are expected outcomes that a maintainer should still see: a pull request
 closed for gate tampering, and a pull request carrying both override labels. They are listed
@@ -1337,26 +1475,55 @@ green unless the reconciler could not talk to GitHub at all.
 
 ### Budget
 
-Per run, with ~700 gated pull requests: ~28 GraphQL calls for pass 2, ~14 for fork state,
+Per scheduled run, with ~700 gated pull requests: ~28 GraphQL calls for pass 2, ~14 for fork state,
 ~1 for pass 1, plus one REST call per pull request in `setup_required`, a few paginated REST
 calls for the recent `pull_request` runs, one REST call per base branch for its workflow
 files, a jobs call and a compare call only per long `ci-amd.yml` run of a gated pull request,
-one changed-files call and one or two compare calls per head commit that turns green, plus one
-mutation per actual state change. Job statuses add a jobs call and a status call per pull request with a fork run in
-progress or a completed run not yet reported, and up to two status mutations per job, at most
-the run's share of `JOB_STATUSES_PER_HOUR`; see "Write budget". Pull requests that pass 1 labelled and
-the search does not list yet add one GraphQL call per 25. Well inside
-the `GITHUB_TOKEN` limits at a 5-minute cadence. The reconciler logs its call counts so the
-budget stays observable.
+one changed-files listing and one pull request read per new head commit (and retarget) of every
+gated pull request, shared with gate protection, one more of each per head commit that turns green
+unless its status already records `green`, one or two compare calls per head commit that turns
+green, plus one mutation per actual state change. Job statuses add a jobs call and a status call
+per pull request with a fork run in progress or a completed run not yet reported, and up to two
+status mutations per job, at most the run's share of `JOB_STATUSES_PER_HOUR`; see "Write budget".
+Pull requests that pass 1 labelled and the search does not list yet add one GraphQL call per 25.
+The up-to-date check adds one REST call and one GraphQL call per 100 labelled pull requests for
+the cutoff, one GraphQL call per 50 open pull requests, and three REST calls per pull request whose head commit the search does not list. Well inside the `GITHUB_TOKEN` limits at a 5-minute cadence. The reconciler logs its call counts so
+the budget stays observable.
+
+Two cases list the changed files more often. A pull request whose fork state cannot be read gets
+no new marker, so its files are listed again on every run until the fork can be read; a change to
+CI-defining files is still labelled meanwhile. The first run after the `changes_ci` marker field
+was introduced lists the files once for every gated pull request, and edits each state comment to
+record the answer.
+
+A pull request push from a fork adds, in the dispatch job, one REST call listing the pull requests
+of the head branch, and for each a GraphQL call reading its base branch's gate files and a REST
+call reading its labels, plus one reading the `Tests (AMD)` run for a pilot's older pull request;
+when one is gated, two REST calls listing the monitor's scheduled runs and its runs started by
+`workflow_dispatch`, and a dispatch. The targeted
+run then reads its pull requests by number (one GraphQL call), searches for the other open pull
+requests with each of their head commits (one GraphQL call, and one more to read any it lists),
+reads their fork state (one, plus one per re-read while it waits for the fork run), the workflow
+state of a fork without a run, the recent `pull_request` runs for the tampering check (a few
+paginated REST calls), one changed-files listing and one pull request read per new head commit,
+shared by gate protection and the CI-defining files check, and writes only what changed.
 
 ## Monitor workflow
 
 `.github/workflows/fork-ci-monitor.yml`:
 
-- `on: schedule: cron '*/5 * * * *'` (`MONITOR_INTERVAL`) and `workflow_dispatch` with a `dry-run`
-  input.
-- Two jobs, each with its own `permissions` block and a justification comment; the workflow
+- `on: schedule: cron '*/5 * * * *'` (`MONITOR_INTERVAL`), `workflow_dispatch` with a `dry-run`
+  input and a `pull-requests` input (numbers separated by spaces), and `workflow_run` for
+  `Tests (AMD)` with `types: [requested]`.
+- Three jobs, each with its own `permissions` block and a justification comment; the workflow
   grants nothing by default.
+- The `dispatch-for-gated-push` job runs only for the `workflow_run` event of a `pull_request` run
+  whose head repository is a fork that still exists. See "Targeted runs" below. It gets `actions:
+  write` (reading the `Tests (AMD)` run's creation time, listing the monitor's runs that have not
+  started, and dispatching this workflow), `contents: read` (the gate files of each base branch) and
+  `pull-requests: read`, and runs on `ubuntu-latest`: for scheduled jobs in `apache/airflow`,
+  `ubuntu-slim` waited longer for a runner than `ubuntu-latest` in 80 of 121 hours, with an hourly
+  median difference of 1 second (p90 150 seconds).
 - The `reconcile` job: `actions: write, contents: read, pull-requests: write, statuses: write`.
   Comments and labels on pull requests are covered by `pull-requests: write`; the commit status
   needs `statuses: write`; the gate tampering check lists runs and their jobs, and the
@@ -1372,18 +1539,26 @@ budget stays observable.
   the undraft, so a failed undraft keeps the label and the next run retries it. Pull requests
   whose change failed are posted to Slack once while the same set keeps failing. It validates
   every entry before acting on it, runs even when only the reconciler's Slack post failed, and
-  runs with an empty list too, so a failure set that cleared is recorded as cleared. It is
+  runs with an empty list too, so a failure set that cleared is recorded as cleared. For a targeted
+  run it runs only when there are draft changes, posts only the failures the record does not hold,
+  and leaves the record to the scheduled runs. It is
   skipped on a dry run. The draft state is advisory: the commit statuses
   keep a pull request from merging, so a failed draft change does not weaken the gate.
 - `runs-on: ubuntu-latest` (the breeze setup action frees disk space with `sudo` and `docker`,
   which `ubuntu-slim` does not provide), `timeout-minutes: 20`, `concurrency: fork-ci-monitor`
-  with `cancel-in-progress: false` so runs never overlap.
+  with `cancel-in-progress: false` so runs never overlap (see "Targeted runs" for the run that
+  waits). The dispatch job's run has a concurrency group of its own, as it writes nothing.
 - Steps: restoring the reported items from the Actions cache into `$RUNNER_TEMP`, checkout
   `main` with `persist-credentials: false`, `./.github/actions/breeze`, `breeze ci fork-ci-reconcile` with `GH_TOKEN`,
   then the Slack post step guarded by `has-alerts` and skipped on a dry run, whose alerts
   describe changes it did not make, a second Slack step that reports the first of consecutive
   runs failing before they could write their message, and saving what Slack accepted to the
-  cache.
+  cache. A targeted run saves the record with its new items added, and records whether its own
+  failure was reported in a marker of its own (`FAILURE_MARKER`).
+- `run-name` tells the kinds of runs apart in the list of runs, so that the timing of each kind can
+  be read on its own: `Scheduled run`, `Full run started by hand`, `Targeted run for pull requests
+  <numbers>`, `Dispatch job for a push from <fork>`, and `Skipped: not a push to a pull request
+  from a fork` for a `Tests (AMD)` run that the dispatch job does not run for.
 - Every `gh` call times out after 120 seconds, and a rate limit or a GitHub server error
   (HTTP 5xx, such as a GraphQL search ending in 504) is retried with backoff up to four
   attempts, without waiting after the last one. Creating a comment is not retried after a
@@ -1393,6 +1568,130 @@ The workflow does not exit early when `enabled` is false, because both pilots re
 With `enabled = false`, an empty `[pilot]` and no `use fork ci` labels, every pull request
 classifies as `gate_disabled` or better, so the reconciler finds nothing to label and makes
 no mutations. That makes it safe to merge before the AIP vote.
+
+### Targeted runs
+
+The monitor workflow runs in three ways:
+
+- A **scheduled run**, from the cron, reconciles every gated pull request. A **full run** started by
+  hand without `pull-requests` does the same, and counts as a scheduled run in this section.
+- The **dispatch job** runs for each `Tests (AMD)` run of a push from a fork and starts a targeted
+  run for the pull requests the gate leaves to fork CI. It writes nothing else.
+- A **targeted run**, with the `pull-requests` input, reconciles only those pull requests.
+
+A push to a pull request from a fork creates its `Tests (AMD)` run in `apache/airflow`, and GitHub
+sends `workflow_run` with `requested` for it while the run still waits for approval. The dispatch
+job then:
+
+1. Checks out `fork_ci_gate.py` from `main`, and nothing of the pull request.
+2. Lists the open pull requests of the run's head branch whose head is the run's commit (the
+   listing that finds fork pull requests; `pull_requests` of a fork's run is empty). For each, one
+   GraphQL call reads `.github/fork-ci-gate.toml` of its base branch and whether the base branch has
+   `fork_ci_gate.py`, and the job decides as the pull request's gate job does: a base branch with
+   neither file runs project CI (`base_without_gate`), one with only one of them fails the gate job,
+   and otherwise the gate script decides with the base branch's configuration and the inputs the
+   gate job uses, the `Tests (AMD)` run included. The script is `main`'s, which the reconciler
+   decides with too, not the base branch's that the gate job runs: this job's token can start
+   workflows, so it runs no code from other branches. The decision is the `project-ci` line the
+   script writes to `GITHUB_OUTPUT`, which is what the gate job's outputs carry. The values from the
+   event reach the script only through the environment, and the commit, run and pull request
+   numbers are validated first. A pull request it cannot decide, because its base branch has only
+   one gate file, or reading the gate files or running the script failed, gets a warning and is
+   left to the scheduled runs; the job goes on with the next one.
+3. Dispatches this workflow with the pull requests whose gate leaves them to fork CI
+   (`project-ci=false`: `external`, `pilot`, `label_fork_ci`), and those of a targeted run that has
+   not started, as the `pull-requests` input, unless a full run has not started yet (see below).
+
+When listing the pull requests of the push or the monitor's runs fails, the job warns and leaves the
+push to the scheduled runs, as it does for a pull request it cannot decide. A failed dispatch fails
+the run instead: the push then lost its targeted run, and the failed runs in the list of runs count
+those pushes.
+
+The targeted run runs `breeze ci fork-ci-reconcile --pull-request <n>` for each and reuses
+everything a scheduled run does for a pull request: discovery labels a newly gated one, using the
+gate configuration of its base branch, and classification, the tampering and gate checks,
+`apply_plan`, the deletion of gated runs, the draft-state job and the Slack post are the same. A
+new contributor whose fork has `ci-amd.yml` disabled or missing gets the setup comment from this
+run. A pull request it cannot read, or names twice, is handled as in a scheduled run: left for the
+next run, and reconciled once.
+
+The dispatch job lists only the pull requests of one head branch, while another gated pull request
+to a different base with the same head commit makes both `needs_project_ci` whatever the fork
+shows (see "Trusting a green fork run"). The targeted run therefore searches for the open pull
+requests whose head is each of its head commits, from any branch: GitHub's listings of a commit's
+pull requests leave out pull requests from forks, and a search for the commit lists them. It reads
+those it finds and labels a newly gated one, but reconciles only its own; the scheduled runs
+reconcile the others. When the search fails, it leaves its pull requests to the scheduled runs. A
+pull request whose head moved to the commit moments before can be missing from the search, whose
+index can lag; the next scheduled run then decides both.
+
+What a targeted run cannot judge it leaves to the scheduled runs:
+
+- **A fork run not listed yet.** A targeted run could read the fork before the fork lists its run of
+  the same push, which would look like `awaiting_push`: draft the pull request and, after
+  `setup_required`, ask to push again. When the fork's workflow is active but lists no run of the
+  head commit, the run reads the fork again every 15 seconds for up to 30 seconds
+  (`FORK_RUN_WAIT`), and then leaves the pull request alone. `setup_required` needs no wait. The
+  fork run comes first: of 227 pushes to gated pull requests from 2026-10-31 to 2026-12-02, the fork
+  created its run before the push's `Tests (AMD)` run in 226, 4 seconds before at the median, and 3
+  seconds after it in the other. A targeted run reads the fork at least 16 seconds after the
+  `Tests (AMD)` run is created: two runner waits, at least 1 second each for the monitor's
+  `ubuntu-latest` jobs, the monitor's setup before its Reconcile step, at least 14 seconds (n=450
+  each), and the dispatch job's own steps. The wait therefore covers only a
+  fork that lists its run late, which these numbers do not measure, and a fork that never runs the
+  push, for which it holds the concurrency group for nothing.
+- **A green fork run.** Whether it may count for `CI passed` depends on whether a pull request
+  carrying `use project ci` has the same head commit, which only a scheduled run lists (see "The
+  `CI passed` check"), so a targeted run writes nothing for that pull request.
+- **A `CI passed` that project CI keeps**: `Project CI passed for this commit`,
+  `Waiting for project CI (use project ci)`, or a request to rebase a project CI result (see
+  "Up-to-date project CI results"). It is there for a pull request whose CI runs in
+  `apache/airflow` and has the same head commit, which a targeted run does not read, and the
+  scheduled runs' passes over those pull requests write it again over any fork CI status. A
+  targeted run leaves it as it is and writes the rest.
+- **Job statuses.** It gets no budget, so only scheduled runs spend it and only they are boundaries
+  of it (see "Write budget").
+- **The records** of a scheduled run's reported failure (see "Unknown failures and attention
+  items go to Slack") and of failed draft changes (see "Monitor workflow"). A targeted run marks
+  only its own reported failure, and adds the items it posts to the record of reported items.
+- **Everything about other pull requests**: discovery of the rest, `CI run started` of pull
+  requests whose CI runs in `apache/airflow`, the pass over those carrying `use project ci`, and
+  the check that their project CI results tested a recent `main` (see "Up-to-date project CI
+  results").
+
+All runs that reconcile share the `fork-ci-monitor` group, so one writer works at a time and the
+draft-state job of a run finishes before the next run reconciles. Concurrency groups set on jobs
+instead would have let the next run reconcile while the previous run's draft-state job still waited
+for a runner, which on 2026-12-02 ended 47 seconds (p50, up to 237, n=25) after its reconcile job.
+GitHub keeps one running and one pending run in a group, and a new pending run cancels the older
+one. A targeted run would therefore cancel a scheduled run that waits, so the dispatch job does not
+dispatch while a scheduled run, or a full run started by hand, has not started: that run starts
+after the push and reconciles every gated pull request. A targeted run that waits would be cancelled
+by the next dispatch, as in a burst of pushes, so the dispatch job reads the pull requests of a
+targeted run that has not started from its name (`Targeted run for pull requests <numbers>`) and
+dispatches them together with its own. The run it starts replaces the cancelled one and reconciles
+both pushes. A scheduled run created after a targeted run that waits cancels it too, and reconciles
+its pull requests when it starts. Two races remain:
+
+- The dispatch job lists the monitor's runs and then dispatches. A scheduled run created between the
+  two waits in the group and is cancelled by the targeted run. The pushed pull requests are
+  reconciled by the targeted run; the others wait for the next scheduled run, one cadence later.
+- Two dispatch jobs that both list the monitor's runs before either dispatches each take over the
+  same waiting targeted run, and the second dispatch cancels the run of the first. The pull requests
+  of the first push wait for the next scheduled run that starts.
+
+In the first race the other pull requests wait one cadence longer than they would without targeted
+runs; in the second the pull requests wait for the next scheduled run that starts, as they would
+without them. `queue: max` would keep every pending run instead, and run them in order. Every run
+holds the group from its start to the end of its draft-state job, runner waits included: a
+scheduled run 202 seconds at the median (n=300, 2026-11-29 to 2026-12-02). One targeted run per
+gated push adds one such hold per push, and with every run kept a scheduled run waits behind all
+the targeted runs queued before it, without a bound. Once every external pull request is gated,
+that is up to one hold per `Tests (AMD)` run of a pull request from a fork: 198 on 2026-12-01 (UTC),
+16 in its busiest hour, counted as the runs that
+`GET /repos/apache/airflow/actions/workflows/ci-amd.yml/runs?event=pull_request&created=2026-12-01`
+lists with a head repository other than `apache/airflow`. The dispatch job's run is not in the group: it would
+otherwise wait in it, or cancel a scheduled run that waits, for every pull request push from a fork.
 
 ## `breeze ci audit`
 
@@ -1512,8 +1811,8 @@ as a failed check rather than a crash.
 - The tampering check trusts nothing from the pull request's tree. Its inputs are the
   workflow runs and jobs GitHub recorded, the changed paths of each run's commit and the
   workflow files on the base branch.
-- A green fork run is trusted only for pull requests that do not change what fork CI runs;
-  see "Trusting a green fork run".
+- A fork run is never used for a head commit that changes what fork CI runs; see "Trusting a green
+  fork run".
 - Job statuses carry names from the contributor's workflow under their own `Fork CI job / <name>`
   prefix, so they cannot post the reconciler's own contexts or `CI passed`; see "Job statuses".
 - Workflow runs of a gated pull request are approved without a maintainer only when it changes no
@@ -1521,16 +1820,29 @@ as a failed check rather than a crash.
   any run starts; see "Approving gated runs".
 - The reconciler runs on `main` with `pull-requests: write` and never checks out or executes
   pull request content. Its inputs are API data; its comment templates are static.
+- The monitor's `workflow_run` trigger reacts to a contributor's push, with `main`'s workflow and
+  this repository's token, as `mark-workflow-runs-approved.yml` does. The dispatch job checks out
+  only `main`'s gate script, reads the base branch's gate configuration as data, passes the event's
+  values to the script through the environment, validates the commit, run and pull request
+  numbers, and makes one write: dispatching the monitor with the numbers of gated pull requests,
+  which the reconciler parses as integers again.
 - Fork runs get the fork's `GITHUB_TOKEN` only. Nothing in project CI trusts a fork run's
   result beyond reading its public status.
 
 ## Known limitations
 
-- Drafting, the setup comment and the commit status arrive within one cadence (5 minutes) of the
-  event they reflect, plus GitHub's delay of scheduled workflows, not instantly. The fork runs in
-  another repository, so no event in `apache/airflow` reports its start or end; a `workflow_run`
-  trigger on project CI's gate run would only cover a push, at the cost of a monitor run per
-  pull request push.
+- A push to a gated pull request is reconciled by a targeted run, which starts once the push's
+  `Tests (AMD)` run is created, waits for two runners, one for the dispatch job and one for the
+  reconcile job, and waits behind a monitor run in progress: a scheduled run took 202 seconds from
+  its creation to its end at the median (n=300, 2026-11-29 to 2026-12-02), its reconcile job 135
+  seconds once it had a runner (n=25, 2026-12-02). The fork runs in another repository, so no event
+  in `apache/airflow` reports its end. That, a pull request whose fork lists no run within 30
+  seconds, one whose fork run is already green, one whose targeted run was cancelled (see
+  "Targeted runs"), and changes that come from labels or the passing of time wait for the next
+  scheduled run: one cadence (5 minutes) plus GitHub's delay of scheduled workflows, which on
+  2026-11-23 created the monitor's scheduled runs 11.4 minutes apart on average and up to 33.5
+  (124 runs). Every pull request push from a fork costs a short `ubuntu-latest` job to check
+  whether the gate leaves it to fork CI, and each gated one a targeted run.
 - The workflows API lists workflows from the fork's default branch. A fork whose `main`
   predates `ci-amd.yml` reports it missing; the setup comment covers this with
   `gh repo sync`.
@@ -1571,18 +1883,37 @@ as a failed check rather than a crash.
   the conflicting-labels alert, the close clock reset (including a reopen after an inactivity
   close), a fork with a name other than `airflow`, marker round-trips, status
   desired-vs-current comparison, the unknown-failure collection, green trust (a change to
-  CI-defining files keeps the status pending without drafting the pull request, decided once
-  per commit), the tested base (`CI passed` only on a current base, the marker and comment naming
-  the base, compared again for a new commit, a retarget or a marker without a base) and the gate
-  tampering check: a tampered run on an earlier commit is caught after a clean push, each
-  signal alone does not close, short runs and gate-only jobs do not count, an in-progress
+  CI-defining files is `needs_project_ci` whatever the fork does, keeps the status pending without
+  drafting the pull request, is decided once per head commit and base from the marker, is confirmed
+  by the status before a green run counts, and shares
+  one file listing with gate protection), the tested base (`CI passed` only on a current base,
+  the marker and comment naming the base, compared again for a new commit, a retarget or a marker
+  without a base) and the gate tampering check: a tampered run on an earlier commit is caught
+  after a clean push, each signal alone does not close, short runs and gate-only jobs do not count, an in-progress
   non-gate job, a removed, duplicated or long-running gate job and an injected workflow with a
   job that ran do, an added workflow whose jobs all skipped does not,
   runs before the last `use project ci` removal or the last reopen are ignored, an
   uncheckable 300-file change set is reported, `label_fork_ci` pull requests are exempt and
   `pilot` pull requests are checked. Discovery labels a pilot participant's
-  new pull request with `enabled = false` and leaves their older ones alone. GraphQL and REST
-  are mocked with `autospec`; no network.
+  new pull request with `enabled = false` and leaves their older ones alone. A targeted run touches
+  only its pull requests and searches only for the other pull requests with their head commits,
+  makes neither the pass over pull requests with `use project ci` nor the up-to-date check, counts a
+  gated pull request of another branch to another base with the same head commit and leaves its
+  pull requests when that search fails, leaves a `CI passed` that project CI keeps, reconciles one
+  named twice once, labels a new one and posts its setup comment, does nothing for one the gate
+  leaves to project CI, waits for a fork run, leaves one whose fork run is not listed after the
+  wait or is green, reports a fork that
+  becomes unreadable while it waits, leaves pull requests it cannot read, posts no job status, and
+  adds the items it posts to the record of reported items and keeps the rest of it. GraphQL and
+  REST are mocked with `autospec`; no network. The monitor workflow's own steps run with bash
+  against a fake `gh` that answers a GET by its query fields: the dispatch job decides with the base
+  branch's gate files and the outputs the gate script writes, does nothing for a push without an
+  open pull request at its commit, does not dispatch while a full run has not started, whatever
+  status in `NOT_STARTED_RUN_STATUSES` it has, takes over the pull requests of a targeted run that
+  has not started, is not held by dispatch job runs, and warns on a failed listing but fails on a
+  failed dispatch; the draft-state job of a targeted run posts only the failures the record does not
+  hold; and a targeted run leaves the record of failed draft changes to the scheduled runs. A test
+  also ties the `workflow_run` trigger to the name of `ci-amd.yml`.
 - `dev/breeze/tests/test_selective_checks.py`: fork mode cases (changed files from compare,
   300-file fallback, committer build forced false, full-matrix not forced).
 - `dev/breeze/tests/test_ci_audit.py`: each check with mocked `gh` and `git remote -v`

@@ -40,8 +40,9 @@ For Breeze (local development):
 
 * `Docker Desktop <https://www.docker.com/products/docker-desktop/>`__
 * `Podman <https://podman.io/>`__ is a license-friendly alternative to Docker Desktop, but it is
-  **not yet fully supported** by Breeze. Breeze will detect Podman and print a warning, and you
-  may run into issues that do not occur with Docker. Docker Desktop is recommended unless you are
+  **not yet fully supported** by Breeze. Breeze stops when it detects Podman unless you switch on
+  experimental support with ``breeze setup config --podman``, and you may run into issues that do
+  not occur with Docker. Docker Desktop is recommended unless you are
   comfortable troubleshooting Podman-specific problems yourself. Track full support in
   `#54894 <https://github.com/apache/airflow/issues/54894>`_.
 * `Docker Compose <https://docs.docker.com/compose/install/>`__
@@ -96,6 +97,18 @@ Run these commands from the root of your cloned Airflow repository:
 
     # For VS Code
     uv run dev/ide_setup/setup_vscode.py
+
+.. note::
+   If your default Python is newer than the versions Airflow supports (or an existing ``.venv``
+   was created with it), ``setup_idea.py`` may fail while building dependencies such as ``pyodbc``
+   that have no prebuilt wheels for it. ``setup_idea.py`` prints the supported versions when it
+   starts. Pass one of them explicitly, for example:
+
+   .. code-block:: bash
+
+       uv run dev/ide_setup/setup_idea.py --python 3.14
+
+   This recreates the ``.venv`` and ``dev/breeze/.venv`` virtual environments with that Python version.
 
 4. Create a branch for your change
 

@@ -5554,6 +5554,26 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         response_tis = response.json()["task_instances"]
         assert sorted((ti["task_id"], ti["map_index"]) for ti in response_tis) == expected
 
+    def test_clear_lists_task_instances_in_the_order_they_ran(self, test_client, dag_maker, session):
+        dag_id = "clear_in_execution_order"
+        with dag_maker(session=session, dag_id=dag_id, start_date=DEFAULT_DATETIME_1, serialized=True):
+            for task_id in ("a", "b", "c", "d"):
+                BaseOperator(task_id=task_id)
+        dr = dag_maker.create_dagrun(run_id="run1", logical_date=DEFAULT_DATETIME_1)
+        started = {"c": 1, "a": 2, "d": 3, "b": 4}
+        for ti in dr.get_task_instances(session=session):
+            ti.start_date = DEFAULT_DATETIME_1 + timedelta(minutes=started[ti.task_id])
+            ti.state = State.SUCCESS
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{dag_id}/clearTaskInstances",
+            json={"dry_run": True, "only_failed": False, "dag_run_id": dr.run_id},
+        )
+
+        assert response.status_code == 200
+        assert [ti["task_id"] for ti in response.json()["task_instances"]] == ["c", "a", "d", "b"]
+
 
 class TestPostClearTaskInstancesDependentDags(TestTaskInstanceEndpoint):
     LOGICAL_DATE = datetime(2026, 10, 1)

@@ -26,7 +26,7 @@ sbx (Docker Sandboxes, local)
     See :ref:`howto/stability`.
 
 :class:`~airflow.providers.common.ai.sandbox.SbxSandboxBackend` runs each sandbox
-in a Docker Sandboxes microVM by driving the ``sbx`` CLI. Each sandbox is a real
+in a `Docker Sandboxes <https://docs.docker.com/ai/sandboxes/>`__ microVM by driving the ``sbx`` CLI. Each sandbox is a real
 microVM with its own kernel.
 
 .. warning::

@@ -62,7 +62,6 @@ EXPECTED_TOP_LEVEL: frozenset[str] = frozenset(
         "README.md",
         "RELEASE_NOTES.rst",
         "charts",
-        "dockerfiles",
         "files",
         "reproducible_build.yaml",
         "templates",

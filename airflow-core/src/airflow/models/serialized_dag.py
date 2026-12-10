@@ -290,8 +290,8 @@ class SerializedDagModel(Base):
     This feature is controlled by:
 
     * ``[core] min_serialized_dag_update_interval = 30`` (s):
-      serialized DAGs are updated in DB when a file gets processed by scheduler,
-      to reduce DB write rate, there is a minimal interval of updating serialized DAGs.
+      minimum interval between updates of a serialized Dag within the same bundle version,
+      to reduce DB write rate. A new bundle version is always written.
     * ``[dag_processor] refresh_interval = 300`` (s):
       interval of deleting serialized DAGs in DB when the files are deleted, suggest
       to use a smaller interval such as 60
@@ -435,6 +435,49 @@ class SerializedDagModel(Base):
         dag_data["dag"]["deadline"] = list(uuid_mapping.keys())
 
         return uuid_mapping
+
+    @classmethod
+    def _resolve_deadline_references(
+        cls, deadlines: list[str | dict], dag_id: str, session: Session
+    ) -> list[dict]:
+        """
+        Swap deadline UUIDs for the alert definitions they point to.
+
+        Stored Dag data only keeps the UUIDs of its deadline alerts, so a Dag rebuilt from it
+        has no definitions to compare against.
+
+        :param deadlines: The Dag's deadline alerts, as definitions or UUID references
+        :param dag_id: The Dag the alerts are stored for
+        :param session: ORM Session
+        :return: The deadline alert definitions
+        """
+        stored_alerts = session.scalars(
+            select(DeadlineAlertModel)
+            .join(cls, DeadlineAlertModel.serialized_dag_id == cls.id)
+            .where(
+                cls.dag_id == dag_id,
+                DeadlineAlertModel.id.in_(
+                    [UUID(deadline) for deadline in deadlines if isinstance(deadline, str)]
+                ),
+            )
+        )
+        alerts = {str(alert.id): alert for alert in stored_alerts}
+        definitions = []
+        for deadline in deadlines:
+            if not isinstance(deadline, str):
+                definitions.append(deadline)
+                continue
+            if (alert := alerts.get(deadline)) is None:
+                raise ValueError(f"Deadline alert {deadline} is not stored for this Dag")
+            definitions.append(
+                {
+                    DeadlineAlertFields.NAME: alert.name,
+                    DeadlineAlertFields.REFERENCE: alert.reference,
+                    DeadlineAlertFields.INTERVAL: alert.interval,
+                    DeadlineAlertFields.CALLBACK: alert.callback_def,
+                }
+            )
+        return definitions
 
     @classmethod
     def _try_reuse_deadline_uuids(
@@ -637,7 +680,7 @@ class SerializedDagModel(Base):
         :param bundle_name: bundle name of the DAG
         :param bundle_version: bundle version of the DAG
         :param version_data: optional structured data associated with this version
-        :param min_update_interval: minimal interval in seconds to update serialized DAG
+        :param min_update_interval: minimum interval in seconds between updates within the same bundle version
         :param dag_source_code: Source code read by the Dag importer; read from ``fileloc`` when not given
         :param session: ORM Session
         :param _prefetched: Pre-fetched metadata to skip per-DAG queries; used by bulk callers
@@ -649,15 +692,15 @@ class SerializedDagModel(Base):
                 dag.dag_id, DagWriteMetadata(last_updated=None, dag_hash=None, dag_version=None)
             )
 
-        # Checks if (Current Time - Time when the DAG was written to DB) < min_update_interval
-        # If Yes, does nothing
-        # If No or the DAG does not exists, updates / writes Serialized DAG to DB
-        if min_update_interval is not None:
-            if (
-                _prefetched.last_updated is not None
-                and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
-            ):
-                return False
+        # Never throttle a new bundle version: DagModel and DagCode already point at it.
+        if (
+            min_update_interval is not None
+            and _prefetched.last_updated is not None
+            and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
+            and _prefetched.dag_version is not None
+            and _prefetched.dag_version.bundle_version == bundle_version
+        ):
+            return False
 
         log.debug("Checking if DAG (%s) changed", dag.dag_id)
         serialized_dag_hash = _prefetched.dag_hash
@@ -673,6 +716,10 @@ class SerializedDagModel(Base):
             dag = dag.model_copy(update={"data": copy.deepcopy(dag.data)})
             # Try to reuse existing deadline UUIDs if the deadline definitions haven't changed.
             # This preserves the hash and avoids unnecessary SerializedDagModel recreations.
+            if any(isinstance(deadline, str) for deadline in dag.data["dag"]["deadline"]):
+                dag.data["dag"]["deadline"] = cls._resolve_deadline_references(
+                    dag.data["dag"]["deadline"], dag.dag_id, session
+                )
             existing_serialized_dag = session.scalar(
                 select(cls).where(cls.dag_id == dag.dag_id).order_by(cls.created_at.desc()).limit(1)
             )

@@ -25,19 +25,26 @@ This module contains AWS Athena hook.
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Iterator
+from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.amazon.aws.exceptions import WaiterTerminalFailure
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
-from airflow.providers.common.compat.sdk import AirflowException
+from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
 from airflow.providers.common.sql.hooks.lineage import send_sql_hook_lineage
 
 if TYPE_CHECKING:
+    import pyarrow as pa
     from botocore.paginate import PageIterator
 
 MULTI_LINE_QUERY_LOG_PREFIX = "\n\t\t"
+ARROW_STREAM_CONTENT_TYPE = "application/vnd.apache.arrow.stream"
+_ATHENA_MODEL_UPGRADE_GUIDANCE = (
+    "Run pip install --upgrade 'boto3>=1.44.17' 'botocore>=1.44.17' in the worker environment "
+    "to upgrade to an SDK with a compatible Athena model."
+)
 
 
 def query_params_to_string(params: dict[str, str | Collection[str]]) -> str:
@@ -113,14 +120,15 @@ class AthenaHook(AwsBaseHook):
         result_configuration: dict[str, Any] | None = None,
         client_request_token: str | None = None,
         workgroup: str = "primary",
+        engine_version: str | None = None,
     ) -> str:
         """
-        Run a Trino/Presto query on Athena with provided config.
+        Run a query on Athena with provided config.
 
         .. seealso::
             - :external+boto3:py:meth:`Athena.Client.start_query_execution`
 
-        :param query: Trino/Presto query to run.
+        :param query: Query to run.
         :param query_context: Context in which query need to be run.
         :param result_configuration: Dict with path to store results in and
             config related to encryption. Leave it unset for a workgroup with
@@ -128,7 +136,16 @@ class AthenaHook(AwsBaseHook):
         :param client_request_token: Unique token created by user to avoid
             multiple executions of same query.
         :param workgroup: Athena workgroup name, when not specified, will be ``'primary'``.
+        :param engine_version: Athena engine version to run this query on, instead of the
+            engine version of the workgroup, for example ``DuckDB``. ``AUTO`` is not supported,
+            and a workgroup that enforces its configuration rejects any engine version other
+            than its own. Leading and trailing whitespace is stripped. Pass ``None`` to use the
+            workgroup's engine version. An override requires a loaded Athena model that supports
+            ``EngineVersion`` in ``StartQueryExecution``.
         :return: Submitted query execution ID.
+        :raises TypeError: If ``engine_version`` is neither a string nor ``None``.
+        :raises ValueError: If ``engine_version`` is blank.
+        :raises RuntimeError: If the loaded Athena model lacks override support.
         """
         params = {
             "QueryString": query,
@@ -139,9 +156,25 @@ class AthenaHook(AwsBaseHook):
             params["ResultConfiguration"] = result_configuration
         if client_request_token:
             params["ClientRequestToken"] = client_request_token
+        if engine_version is not None:
+            if not isinstance(engine_version, str):
+                raise TypeError("engine_version must be a string or None for the workgroup default.")
+            engine_version = engine_version.strip()
+            if not engine_version:
+                raise ValueError("engine_version cannot be blank. Use None for the workgroup default.")
+
+        client = self.get_conn()
+        if engine_version is not None:
+            operation = client.meta.service_model.operation_model("StartQueryExecution")
+            if "EngineVersion" not in operation.input_shape.members:
+                raise RuntimeError(
+                    "The loaded Athena model does not support EngineVersion in StartQueryExecution. "
+                    + _ATHENA_MODEL_UPGRADE_GUIDANCE
+                )
+            params["EngineVersion"] = engine_version
         if self.log_query:
             self.log.info("Running Query with params:\n%s", query_params_to_string(params))
-        response = self.get_conn().start_query_execution(**params)
+        response = client.start_query_execution(**params)
         query_execution_id = response["QueryExecutionId"]
         self.log.info("Query execution id: %s", query_execution_id)
         send_sql_hook_lineage(
@@ -291,6 +324,93 @@ class AthenaHook(AwsBaseHook):
         }
         paginator = self.get_conn().get_paginator("get_query_results")
         return paginator.paginate(**result_params)
+
+    def get_query_results_arrow(self, query_execution_id: str) -> pa.Table | None:
+        """
+        Fetch the results of a succeeded query as an Apache Arrow table.
+
+        Reads the whole result into memory. For a result that may not fit, use
+        :meth:`get_query_results_arrow_reader`, which reads one record batch at a time.
+        Athena returns results as Apache Arrow only for queries that run on DuckDB in a
+        workgroup that uses managed query results. Requires ``pyarrow``, which the ``parquet``
+        extra of this provider installs, a loaded Athena model that includes
+        ``GetQueryResultStream``, and the ``athena:GetQueryExecution`` and ``athena:GetQueryResultStream``
+        permissions.
+
+        :param query_execution_id: Id of submitted athena query
+        :return: Query results if the query succeeded, or *None* otherwise.
+        :raises ValueError: If Athena returns the results in another format than an Arrow
+            IPC stream. Use :meth:`get_query_results` for those queries.
+        :raises botocore.exceptions.ClientError: If Athena rejects the call.
+        :raises botocore.exceptions.IncompleteReadError: If botocore detects a short response
+            using ``Content-Length``.
+        :raises OSError: If PyArrow detects a short record batch body while reading the stream.
+        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
+        """
+        with self.get_query_results_arrow_reader(query_execution_id) as reader:
+            if reader is None:
+                return None
+            return reader.read_all()
+
+    @contextmanager
+    def get_query_results_arrow_reader(
+        self, query_execution_id: str
+    ) -> Iterator[pa.RecordBatchReader | None]:
+        """
+        Open a context manager for the Apache Arrow record batches of a succeeded query.
+
+        Reads the Arrow IPC stream that ``GetQueryResultStream`` returns one record batch at a
+        time, so the whole result does not have to fit in memory. Exiting the context closes the
+        response, including when the caller stops reading early. Athena returns results as Apache
+        Arrow for queries that run on DuckDB in a workgroup that uses managed query results.
+        Requires ``pyarrow``, which the ``parquet`` extra of this provider installs,
+        a loaded Athena model that includes ``GetQueryResultStream``, and the
+        ``athena:GetQueryExecution`` and ``athena:GetQueryResultStream`` permissions.
+
+        :param query_execution_id: Id of submitted athena query
+        :yield: A reader of the query results if the query succeeded, or *None* otherwise.
+        :raises ValueError: If Athena returns the results in another format than an Arrow
+            IPC stream. Use :meth:`get_query_results` for those queries.
+        :raises botocore.exceptions.ClientError: If Athena rejects the call.
+        :raises botocore.exceptions.IncompleteReadError: While reading batches if botocore
+            detects a short response using ``Content-Length``.
+        :raises OSError: While reading batches if PyArrow detects a short record batch body.
+        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
+        """
+        try:
+            from pyarrow import ipc
+        except ImportError as e:
+            raise AirflowOptionalProviderFeatureException(
+                "pyarrow is required to read Athena query results as Apache Arrow. "
+                "Install it with: pip install 'apache-airflow-providers-amazon[parquet]'"
+            ) from e
+        client = self.get_conn()
+        if "GetQueryResultStream" not in client.meta.service_model.operation_names:
+            raise RuntimeError(
+                "The loaded Athena model does not support GetQueryResultStream. "
+                + _ATHENA_MODEL_UPGRADE_GUIDANCE
+            )
+
+        query_state = self.check_query_status(query_execution_id)
+        if query_state not in self.SUCCESS_STATES:
+            self.log.error(
+                'Query is in "%s" state. Cannot fetch Arrow results. Query execution ID: %s',
+                query_state,
+                query_execution_id,
+            )
+            yield None
+            return
+        response = client.get_query_result_stream(QueryExecutionId=query_execution_id)
+        with closing(response["Body"]) as body:
+            content_type = response.get("ContentType")
+            if content_type != ARROW_STREAM_CONTENT_TYPE:
+                raise ValueError(
+                    f"Athena returned the results of query execution ID {query_execution_id} with "
+                    f"content type {content_type!r}, not as an Arrow IPC stream. "
+                    "Read them with get_query_results instead."
+                )
+            with ipc.open_stream(body) as reader:
+                yield reader
 
     def poll_query_status(
         self, query_execution_id: str, max_polling_attempts: int | None = None, sleep_time: int | None = None

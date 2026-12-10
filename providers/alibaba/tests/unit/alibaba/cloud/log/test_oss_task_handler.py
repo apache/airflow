@@ -24,7 +24,9 @@ from unittest import mock
 from unittest.mock import PropertyMock
 
 import pytest
+from alibabacloud_oss_v2 import exceptions as oss_exceptions
 
+from airflow.providers.alibaba.cloud.hooks.oss import OSSHook
 from airflow.providers.alibaba.cloud.log.oss_task_handler import OSSRemoteLogIO, OSSTaskHandler
 from airflow.providers.common.compat.sdk import timezone
 from airflow.utils.state import TaskInstanceState
@@ -310,3 +312,91 @@ class TestOSSTaskHandler:
         self.oss_task_handler._read(self.ti, self.ti.try_number)
 
         mock_log_exists.assert_called_once()
+
+
+class _AccessDenied(oss_exceptions.BaseError):
+    fmt = "AccessDenied"
+
+
+class TestOSSRemoteLogIORead:
+    STORED = {
+        "airflow/logs/dag/1.log": "task\n",
+        "airflow/logs/dag/1.log.trigger.4.log": "trigger on job 4\n",
+        "airflow/logs/dag/1.log.trigger.7.log": "trigger on job 7\n",
+        "airflow/logs/dag/10.log": "another try\n",
+    }
+
+    def _read_stored(self, tmp_path, stored, list_error=None):
+        io = OSSRemoteLogIO(
+            base_log_folder=tmp_path,
+            remote_base=f"oss://{MOCK_BUCKET_NAME}/airflow/logs",
+            delete_local_copy=False,
+        )
+        hook = mock.create_autospec(OSSHook, instance=True)
+        hook.key_exist.side_effect = lambda bucket, key: key in stored
+        hook.list_keys.side_effect = list_error or (
+            lambda bucket, prefix: [k for k in reversed(stored) if k.startswith(prefix)]
+        )
+        hook.read_key.side_effect = lambda bucket, key: stored[key]
+        with mock.patch.object(OSSRemoteLogIO, "hook", new=hook):
+            return io.read("dag/1.log", None)
+
+    def test_read_includes_the_trigger_logs_stored_beside_the_task_log(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, self.STORED)
+
+        assert messages == ["dag/1.log", "dag/1.log.trigger.4.log", "dag/1.log.trigger.7.log"]
+        assert logs == ["task\n", "trigger on job 4\n", "trigger on job 7\n"]
+
+    def test_read_reads_the_task_log_when_listing_fails(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, self.STORED, list_error=_AccessDenied())
+
+        assert messages == ["Could not list OSS objects under dag/1.log: AccessDenied", "dag/1.log"]
+        assert logs == ["task\n"]
+
+    @pytest.mark.parametrize("list_error", [None, _AccessDenied()])
+    def test_read_of_nothing_stored(self, tmp_path, list_error):
+        _, logs = self._read_stored(tmp_path, {}, list_error=list_error)
+
+        assert logs is None
+
+    def test_read_raises_an_error_that_is_not_from_oss(self, tmp_path):
+        with pytest.raises(ValueError, match="No auth_type"):
+            self._read_stored(tmp_path, self.STORED, list_error=ValueError("No auth_type"))
+
+
+class TestOSSRemoteLogIOReadFolder:
+    STORED = {
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=3/trigger.log": "job 3\n",
+        "airflow/logs/triggers/trigger_id=7/triggerer_job_id=4/trigger.log": "job 4\n",
+        "airflow/logs/triggers/trigger_id=70/triggerer_job_id=3/trigger.log": "another trigger\n",
+    }
+
+    def _read_stored(self, tmp_path, path):
+        io = OSSRemoteLogIO(
+            base_log_folder=tmp_path,
+            remote_base=f"oss://{MOCK_BUCKET_NAME}/airflow/logs",
+            delete_local_copy=False,
+        )
+        hook = mock.create_autospec(OSSHook, instance=True)
+        hook.key_exist.side_effect = lambda bucket, key: key in self.STORED
+        hook.list_keys.side_effect = lambda bucket, prefix: [
+            k for k in reversed(self.STORED) if k.startswith(prefix)
+        ]
+        hook.read_key.side_effect = lambda bucket, key: self.STORED[key]
+        with mock.patch.object(OSSRemoteLogIO, "hook", new_callable=PropertyMock, return_value=hook):
+            return io.read(path, None)
+
+    def test_read_of_a_folder_reads_every_object_under_it(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, "triggers/trigger_id=7/")
+
+        assert messages == [
+            "triggers/trigger_id=7/triggerer_job_id=3/trigger.log",
+            "triggers/trigger_id=7/triggerer_job_id=4/trigger.log",
+        ]
+        assert logs == ["job 3\n", "job 4\n"]
+
+    def test_read_of_an_empty_folder(self, tmp_path):
+        messages, logs = self._read_stored(tmp_path, "triggers/trigger_id=8/")
+
+        assert messages == ["triggers/trigger_id=8/"]
+        assert logs is None

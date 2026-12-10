@@ -16,12 +16,12 @@
 # under the License.
 from __future__ import annotations
 
-import asyncio
 import datetime
 import inspect
 import os
 import re
 import sys
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, NamedTuple
 from unittest import mock
 
@@ -33,13 +33,14 @@ from fastapi.testclient import TestClient
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
-from airflow.api_fastapi.app import create_app
+from airflow.api_fastapi.app import _AuthManagerState, create_app
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.models import Connection
 from airflow.providers.git.bundles.git import GitDagBundle
 from airflow.providers.standard.operators.empty import EmptyOperator
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import clear_db_connections, parse_and_sync_to_db
 
@@ -218,6 +219,27 @@ class EventLoopQuery(NamedTuple):
     site: str
 
 
+class EventLoopAuthCall(NamedTuple):
+    """A sync auth manager check run on the event loop, as ``<async def site> -> <check>``."""
+
+    site: str
+
+
+@dataclass
+class AuthManagerCalls:
+    on_event_loop: list[EventLoopAuthCall] = field(default_factory=list)
+    total: int = 0
+
+
+AUTH_CHECK_PREFIXES = (
+    "is_authorized_",
+    "batch_is_authorized_",
+    "filter_authorized_",
+    "get_authorized_",
+    "authorize_",
+)
+
+
 def _get_coroutine_site() -> str:
     """Return ``<path>:<line> <function>`` of the innermost ``async def`` on the call stack."""
     frame = sys._getframe(1)
@@ -243,10 +265,7 @@ def event_loop_queries():
     def before_cursor_execute(conn, cursor, statement, parameters, context, executemany):
         if conn.dialect.is_async:
             return
-        # Only the event loop thread has a running loop; threadpool workers raise here.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
+        if not is_on_event_loop():
             return
         queries.append(EventLoopQuery(statement, _get_coroutine_site()))
 
@@ -255,6 +274,33 @@ def event_loop_queries():
         yield queries
     finally:
         event.remove(Engine, "before_cursor_execute", before_cursor_execute)
+
+
+@pytest.fixture
+def event_loop_auth_calls(test_client, monkeypatch):
+    """
+    Collect the auth manager checks called, and which of them ran on the event loop thread.
+
+    Routes reach the checks through both ``app.state`` and ``get_auth_manager()``, and other tests can
+    replace that singleton, so it is pinned to the app's auth manager.
+    """
+    auth_manager = test_client.app.state.auth_manager
+    monkeypatch.setattr(_AuthManagerState, "instance", auth_manager)
+    calls = AuthManagerCalls()
+
+    def record(name, check):
+        def wrapper(*args, **kwargs):
+            calls.total += 1
+            if is_on_event_loop():
+                calls.on_event_loop.append(EventLoopAuthCall(f"{_get_coroutine_site()} -> {name}"))
+            return check(*args, **kwargs)
+
+        return wrapper
+
+    for name in dir(auth_manager):
+        if name.startswith(AUTH_CHECK_PREFIXES):
+            monkeypatch.setattr(auth_manager, name, record(name, getattr(auth_manager, name)))
+    return calls
 
 
 @pytest.fixture

@@ -20,19 +20,23 @@ import csv
 import glob
 import io
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
 )
 
 if TYPE_CHECKING:
     from docx.oxml.exceptions import InvalidXmlError
+    from docx.oxml.text.paragraph import CT_P
+    from docx.oxml.text.run import CT_R
+    from docx.oxml.xmlchemy import BaseOxmlElement
     from docx.table import Table, _Cell
-    from docx.text.paragraph import Paragraph
+    from docx.types import ProvidesStoryPart
 
     from airflow.sdk import Context
 
@@ -55,6 +59,110 @@ _DOCX_TABLE_MAX_COLUMNS = 1000
 # characters. The count includes about 3 characters of separators per cell, so padded empty
 # cells count too. 1M characters is about 6000 rows of 10 columns; longer tables are skipped.
 _DOCX_TABLE_MAX_CHARS = 1_000_000
+
+# Unlike the table limits above, these end the whole document: the text read so far is kept and
+# the rest is left out with a warning. Each paragraph, run, hyperlink, table, row and cell, and each
+# text, tab and break element in a run, is handled in Python at up to about 10 us even when it holds
+# no text, so each is counted as an element. The largest of about 2,300 real documents has 102,000.
+_DOCX_MAX_CHARS = 10_000_000
+_DOCX_MAX_ELEMENTS = 1_000_000
+
+
+class _DocxLimitReachedError(Exception):
+    """Stop reading a DOCX. Not a ValueError, which only skips the table being read."""
+
+
+class _DocxBudget:
+    """
+    Read the paragraphs of a DOCX, counting characters and elements against the document limits.
+
+    python-docx finds the children of the body, a cell, a paragraph and a run with an XPath union
+    such as ``w:r | w:hyperlink``, which libxml2 merges in quadratic time: 40,000 ``w:t`` and
+    ``w:tab`` pairs in one run took about 1 s, and a body of alternating ``w:p`` and ``w:tbl``
+    grows the same way. So the children are walked here with ``iterchildren``, in the same
+    document order, and each run element gives the text python-docx gives it.
+    """
+
+    def __init__(self) -> None:
+        from docx.oxml.ns import nsmap, qn
+        from docx.table import Table
+        from lxml import etree
+
+        self._table_cls = Table
+        self.chars = 0
+        self.elements = 0
+        # Set when a table is skipped or reading stops, so the text is not the whole document.
+        self.truncated = False
+        self._p_tag = qn("w:p")
+        self._tbl_tag = qn("w:tbl")
+        self._r_tag = qn("w:r")
+        self._hyperlink_tag = qn("w:hyperlink")
+        self._run_content_tags = tuple(
+            qn(tag) for tag in ("w:br", "w:cr", "w:noBreakHyphen", "w:ptab", "w:t", "w:tab")
+        )
+        # Rows and their cells are walked before any is read: once to find the column count of a
+        # table without w:tblGrid, and once per row to sum the w:gridSpan of its cells.
+        self._count_rows_and_cells = etree.XPath("count(w:tr) + count(w:tr/w:tc)", namespaces=nsmap)
+
+    def charge(self, *, chars: int = 0, elements: int = 0) -> None:
+        self.chars += chars
+        self.elements += elements
+        if self.chars > _DOCX_MAX_CHARS:
+            raise _DocxLimitReachedError(f"its text exceeds {_DOCX_MAX_CHARS} characters")
+        if self.elements > _DOCX_MAX_ELEMENTS:
+            raise _DocxLimitReachedError(
+                f"it has more than {_DOCX_MAX_ELEMENTS} elements, "
+                "such as paragraphs, runs, tables, rows and cells"
+            )
+
+    def charge_table(self, table: Table) -> None:
+        self.charge(elements=1 + int(self._count_rows_and_cells(table._tbl)))
+
+    def iter_blocks(self, element: BaseOxmlElement, parent: ProvidesStoryPart) -> Iterator[CT_P | Table]:
+        """Yield the paragraphs and tables of the body or a cell, like ``iter_inner_content()``."""
+        for child in element.iterchildren(self._p_tag, self._tbl_tag):
+            yield self._table_cls(child, parent) if child.tag == self._tbl_tag else child
+
+    def get_paragraph_text(self, p: CT_P) -> str:
+        """Return the text of a paragraph, like ``Paragraph.text``."""
+        self.charge(elements=1)
+        parts = []
+        for child in p.iterchildren(self._r_tag, self._hyperlink_tag):
+            self.charge(elements=1)
+            if child.tag == self._r_tag:
+                parts.append(self._get_run_text(child))
+                continue
+            for run in child.iterchildren(self._r_tag):
+                self.charge(elements=1)
+                parts.append(self._get_run_text(run))
+        text = "".join(parts)
+        self.charge(chars=len(text))
+        return text
+
+    def _get_run_text(self, run: CT_R) -> str:
+        parts = []
+        for item in run.iterchildren(*self._run_content_tags):
+            self.charge(elements=1)
+            parts.append(str(item))
+        return "".join(parts)
+
+
+# The most page ranges a log line or error lists; a fully scanned 500-page PDF is one range.
+_MAX_PAGE_RANGES_SHOWN = 5
+
+
+def _format_page_numbers(pages: list[int]) -> str:
+    """Format ascending page numbers as ranges, for example ``pages 1-3, 7``, listing the first few."""
+    ranges: list[tuple[int, int]] = []
+    for page in pages:
+        if ranges and page == ranges[-1][1] + 1:
+            ranges[-1] = (ranges[-1][0], page)
+        else:
+            ranges.append((page, page))
+    shown = [str(a) if a == b else f"{a}-{b}" for a, b in ranges[:_MAX_PAGE_RANGES_SHOWN]]
+    if len(ranges) > _MAX_PAGE_RANGES_SHOWN:
+        shown.append("...")
+    return f"{'page' if len(pages) == 1 else 'pages'} {', '.join(shown)}"
 
 
 class DocumentLoaderOperator(BaseOperator):
@@ -111,8 +219,8 @@ class DocumentLoaderOperator(BaseOperator):
         ignores files whose name starts with a dot.
     :param metadata_fields: Extra key-value pairs merged into every
         document's ``metadata`` dict. Auto-extracted fields such as
-        ``file_name``, ``file_path``, ``row_index``, ``item_index``, and
-        ``page_number`` take precedence over keys with the same name.
+        ``file_name``, ``file_path``, ``row_index``, ``item_index``,
+        ``page_number``, and ``has_text`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
         ``.txt``/``.md``/``.csv``/``.json``/``.jsonl`` and for the bytes path.
         Defaults to ``"utf-8"``.
@@ -125,6 +233,11 @@ class DocumentLoaderOperator(BaseOperator):
         when it is a single dict, or to each JSON Lines record. When ``None``
         (default), the operator flattens dicts into ``"k: v, k: v"`` text
         (same shape as the CSV parser).
+    :param on_empty_page: What to do with a PDF page that has no text layer, such as a
+        scanned page. ``"skip"`` (default) leaves it out; ``"keep"`` returns it with empty
+        ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
+        ``"fail"`` fails the task without retrying. With ``"skip"`` and ``"keep"``, a
+        warning lists such pages. PDF pages with text have ``has_text: True``.
     """
 
     template_fields: Sequence[str] = (
@@ -159,9 +272,12 @@ class DocumentLoaderOperator(BaseOperator):
         encoding: str = "utf-8",
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
+        on_empty_page: Literal["skip", "keep", "fail"] = "skip",
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if on_empty_page not in ("skip", "keep", "fail"):
+            raise ValueError(f"on_empty_page must be 'skip', 'keep' or 'fail', got {on_empty_page!r}.")
         if source_path is not None and source_bytes is not None:
             raise ValueError("Provide exactly one of 'source_path' or 'source_bytes', not both.")
         if source_path is None and source_bytes is None:
@@ -178,6 +294,7 @@ class DocumentLoaderOperator(BaseOperator):
         self.encoding = encoding
         self.encoding_errors = encoding_errors
         self.json_text_field = json_text_field
+        self.on_empty_page = on_empty_page
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         # Provision -- whether an argument was supplied at all -- is settled in __init__.
@@ -316,7 +433,7 @@ class DocumentLoaderOperator(BaseOperator):
         source_hint = f"<bytes:{ext}>"
 
         if backend == "pypdf":
-            return self._parse_pdf_stream(io.BytesIO(raw))
+            return self._parse_pdf_stream(io.BytesIO(raw), source_hint=source_hint)
         if backend == "python-docx":
             return self._parse_docx_stream(io.BytesIO(raw), source_hint=source_hint)
 
@@ -342,7 +459,7 @@ class DocumentLoaderOperator(BaseOperator):
             return self._parse_json_lines(file_path)
         if backend == "pypdf":
             with file_path.open("rb") as fh:
-                return self._parse_pdf_stream(fh)
+                return self._parse_pdf_stream(fh, source_hint=str(file_path))
         if backend == "python-docx":
             with file_path.open("rb") as fh:
                 return self._parse_docx_stream(fh, source_hint=str(file_path))
@@ -452,7 +569,7 @@ class DocumentLoaderOperator(BaseOperator):
 
         return {"text": text, "metadata": metadata}
 
-    def _parse_pdf_stream(self, stream: BinaryIO) -> list[dict[str, Any]]:
+    def _parse_pdf_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:
         try:
             from pypdf import PdfReader
         except ImportError as e:
@@ -460,10 +577,26 @@ class DocumentLoaderOperator(BaseOperator):
 
         reader = PdfReader(stream)
         documents = []
-        for page_num, page in enumerate(reader.pages):
+        empty_pages = []
+        for page_num, page in enumerate(reader.pages, start=1):
             text = page.extract_text() or ""
             if text.strip():
-                documents.append({"text": text, "metadata": {"page_number": page_num + 1}})
+                documents.append({"text": text, "metadata": {"page_number": page_num, "has_text": True}})
+                continue
+            empty_pages.append(page_num)
+            if self.on_empty_page == "keep":
+                documents.append({"text": "", "metadata": {"page_number": page_num, "has_text": False}})
+        if empty_pages:
+            message = (
+                f"{source_hint}: no text layer on {len(empty_pages)} of {len(reader.pages)} pages "
+                f"({_format_page_numbers(empty_pages)}), for example scanned pages"
+            )
+            if self.on_empty_page == "fail":
+                # A scanned page won't grow a text layer on retry, so skip retries.
+                raise AirflowFailException(f"{message}. Set on_empty_page='keep' to pass them on for OCR.")
+            self.log.warning(
+                "%s; %s.", message, "kept with has_text=False" if self.on_empty_page == "keep" else "skipped"
+            )
         return documents
 
     def _parse_docx_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:
@@ -483,21 +616,26 @@ class DocumentLoaderOperator(BaseOperator):
             raise AirflowOptionalProviderFeatureException(e)
 
         doc = Document(stream)
+        budget = _DocxBudget()
         blocks = []
-        for block in doc.iter_inner_content():
-            if isinstance(block, Table):
-                rows = self._get_docx_table_rows_or_none(
-                    block, Table, _Cell, InvalidXmlError, source_hint=source_hint
-                )
-                if rows is None:
-                    continue
-                text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
-            else:
-                text = block.text
-            if text.strip():
-                blocks.append(text)
-        text = "\n\n".join(blocks)
-        return [{"text": text, "metadata": {}}]
+        try:
+            for block in budget.iter_blocks(doc.element.body, doc):
+                if isinstance(block, Table):
+                    rows = self._get_docx_table_rows_or_none(
+                        block, Table, _Cell, InvalidXmlError, budget=budget, source_hint=source_hint
+                    )
+                    if rows is None:
+                        continue
+                    text = "\n".join(f"| {' | '.join(cells)} |" for cells in rows)
+                else:
+                    text = budget.get_paragraph_text(block)
+                if text.strip():
+                    blocks.append(text)
+        except _DocxLimitReachedError as e:
+            self.log.warning("Stopped reading %s because %s; the rest is left out.", source_hint, e)
+            budget.truncated = True
+        metadata = {"truncated": True} if budget.truncated else {}
+        return [{"text": "\n\n".join(blocks), "metadata": metadata}]
 
     def _get_docx_table_rows_or_none(
         self,
@@ -506,11 +644,12 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> list[list[str]] | None:
         try:
             return self._get_docx_table_rows(
-                table, table_cls, cell_cls, invalid_xml_error_cls, source_hint=source_hint
+                table, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
             )
         except (ValueError, invalid_xml_error_cls) as e:
             # ValueError covers a w:vMerge continuation that does not line up with a cell above,
@@ -520,6 +659,7 @@ class DocumentLoaderOperator(BaseOperator):
             # parses without huge_tree, so libxml2 refuses a file nested more than 256 elements
             # deep (83 tables) and the recursion stays far below Python's limit.
             self.log.warning("Skipping a table in %s: %r", source_hint, e)
+            budget.truncated = True
             return None
 
     def _get_docx_table_rows(
@@ -529,8 +669,10 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> list[list[str]]:
+        budget.charge_table(table)
         # w:gridBefore and w:gridAfter come straight from the XML and can be any integer, so the
         # empty cells added for them only fill the row up to the column count.
         try:
@@ -582,12 +724,15 @@ class DocumentLoaderOperator(BaseOperator):
                             f"w:vMerge continuation of cell {index} does not line up with a cell above it"
                         )
                     text = above[offset][0]
+                    # The repeated text was counted where it was read, but appears again here.
+                    budget.charge(chars=len(text))
                 else:
                     text = self._get_docx_cell_text(
                         cell_cls(tc, table),
                         table_cls,
                         cell_cls,
                         invalid_xml_error_cls,
+                        budget=budget,
                         source_hint=source_hint,
                     )
                 current[offset] = (text, span)
@@ -596,9 +741,13 @@ class DocumentLoaderOperator(BaseOperator):
                 cells += [text] + [""] * (span - 1)
                 offset += span
             cells += [""] * grid_after
+            # The padding and the extra columns of a w:gridSpan are built as empty cells, so they
+            # count as cells too; the w:tc elements were counted with the table.
+            budget.charge(elements=len(cells) - len(tcs))
             # Merges starting in a row that is left out for being empty still continue below it.
             above = current
             if any(cells):
+                budget.charge(chars=3 * len(cells))
                 char_count += sum(map(len, cells)) + 3 * len(cells)
                 if char_count > _DOCX_TABLE_MAX_CHARS:
                     raise ValueError(
@@ -614,21 +763,22 @@ class DocumentLoaderOperator(BaseOperator):
         cell_cls: type[_Cell],
         invalid_xml_error_cls: type[InvalidXmlError],
         *,
+        budget: _DocxBudget,
         source_hint: str,
     ) -> str:
         parts = []
-        for item in cell.iter_inner_content():
+        for item in budget.iter_blocks(cell._tc, cell):
             if isinstance(item, table_cls):
                 rows = self._get_docx_table_rows_or_none(
-                    item, table_cls, cell_cls, invalid_xml_error_cls, source_hint=source_hint
+                    item, table_cls, cell_cls, invalid_xml_error_cls, budget=budget, source_hint=source_hint
                 )
                 if rows is None:
                     continue
                 text = "; ".join(" / ".join(cells) for cells in rows)
             else:
                 if TYPE_CHECKING:
-                    assert isinstance(item, Paragraph)
-                text = " ".join(item.text.split())
+                    assert isinstance(item, CT_P)
+                text = " ".join(budget.get_paragraph_text(item).split())
             if text:
                 parts.append(text)
         return " ".join(parts)

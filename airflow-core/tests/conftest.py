@@ -128,9 +128,18 @@ if TYPE_CHECKING:
 
 
 @pytest.fixture(autouse=True)
-def _clear_in_process_api_cache():
-    """Clear the cached InProcessExecutionAPI after each test to prevent state leakage."""
+def _reset_in_process_api():
+    """
+    Remove what a test added to the cached InProcessExecutionAPI, and keep the API itself.
+
+    Building a new one per test costs seconds, and about 50 MiB that the process never gives back.
+    """
     yield
     supervisor_module = sys.modules.get("airflow.sdk.execution_time.supervisor")
-    if supervisor_module is not None:
-        supervisor_module.in_process_api_server.cache_clear()
+    if supervisor_module is None:
+        return
+    in_process_api_server = supervisor_module.in_process_api_server
+    if in_process_api_server.cache_info().currsize:
+        from airflow.api_fastapi.common.dagbag import dag_bag_from_app
+
+        in_process_api_server().app.dependency_overrides.pop(dag_bag_from_app, None)

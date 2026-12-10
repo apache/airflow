@@ -559,6 +559,32 @@ class TestCli:
         with pytest.raises(argparse.ArgumentTypeError):
             cli_config.positive_int(allow_zero=True)("-1")
 
+    def test_writable_text_file_dash_returns_stdout(self):
+        assert cli_config.writable_text_file("-") is sys.stdout
+
+    def test_writable_text_file_opens_path_as_utf8(self, tmp_path):
+        path = tmp_path / "out.json"
+        with cli_config.writable_text_file(str(path)) as file:
+            assert file.encoding == "UTF-8"
+            file.write("héllo")
+        assert path.read_text(encoding="utf-8") == "héllo"
+
+    @pytest.mark.parametrize("name", ["missing/out.json", ""], ids=["missing-parent", "directory"])
+    def test_writable_text_file_rejects_unopenable_path(self, tmp_path, name):
+        with pytest.raises(argparse.ArgumentTypeError, match="can't open"):
+            cli_config.writable_text_file(str(tmp_path / name))
+
+    @pytest.mark.parametrize(
+        "arg",
+        [
+            pytest.param(cli_config.ARG_VAR_EXPORT, id="variables-export"),
+            pytest.param(cli_config.ARG_CONN_EXPORT, id="connections-export"),
+        ],
+    )
+    def test_export_file_args_avoid_deprecated_file_type(self, arg):
+        # argparse.FileType warns when constructed on Python 3.14+, so every CLI command printed it.
+        assert arg.kwargs["type"] is cli_config.writable_text_file
+
     def test_variables_import_help_message_consistency(self):
         """
         Test that ARG_VAR_IMPORT help message accurately reflects supported file formats.
