@@ -853,6 +853,62 @@ class TestGetAssets(TestAssets):
         assert len(response_data["assets"]) == expected_num
 
     @pytest.mark.parametrize(
+        ("dag_ids", "expected_uris"),
+        [
+            ("dag2", set()),
+            ("dag1,dag2", {"s3://folder/key"}),
+            ("dag2,dag3", {"somescheme://asset/key"}),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    @provide_session
+    def test_filter_assets_by_dag_ids_matches_only_readable_dags(
+        self,
+        mock_get_authorized_dag_ids,
+        test_client,
+        dag_ids,
+        expected_uris,
+        testing_dag_bundle,
+        *,
+        session,
+    ):
+        session.execute(delete(DagModel))
+        session.commit()
+        bundle_name = "testing"
+
+        asset1 = AssetModel("s3://folder/key")
+        asset2 = AssetModel("gcp://bucket/key")
+        asset3 = AssetModel("somescheme://asset/key")
+        session.add_all(
+            [
+                asset1,
+                asset2,
+                asset3,
+                AssetActive.for_asset(asset1),
+                AssetActive.for_asset(asset2),
+                AssetActive.for_asset(asset3),
+                DagModel(dag_id="dag1", bundle_name=bundle_name),
+                DagModel(dag_id="dag2", bundle_name=bundle_name),
+                DagModel(dag_id="dag3", bundle_name=bundle_name),
+                DagScheduleAssetReference(dag_id="dag1", asset=asset1),
+                DagScheduleAssetReference(dag_id="dag2", asset=asset2),
+                TaskOutletAssetReference(dag_id="dag3", task_id="task1", asset=asset3),
+            ],
+        )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag1", "dag3"}
+
+        response = test_client.get(f"/assets?dag_ids={dag_ids}")
+
+        assert response.status_code == 200
+        response_data = response.json()
+        assert {asset["uri"] for asset in response_data["assets"]} == expected_uris
+        assert response_data["total_entries"] == len(expected_uris)
+
+    @pytest.mark.parametrize(
         ("dag_ids", "uri_pattern", "expected_num"),
         [("dag1,dag2", "folder", 1), ("dag3", "nothing", 0), ("dag2,dag3", "key", 2)],
     )
