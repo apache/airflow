@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The 10-K examples check each filing against the 10-K spec before embedding it."""
+"""The 10-K examples check each filing against the 10-K spec before embedding it, in a module both share."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ import importlib
 from unittest.mock import patch
 
 import pytest
+
+from airflow.providers.common.ai.example_dags import edgar_filings
 
 # EDGAR's list of a company's recent filings, newest first: an 8-K came after the latest 10-K.
 SUBMISSIONS = {
@@ -71,19 +73,25 @@ def _as_text(item: str) -> str:
     return " ".join(f"Item {item}. {title} {text * 4}".replace("&#8217;", "\u2019").split())
 
 
-@pytest.fixture(params=["example_llamaindex_10k", "example_langchain_10k"])
-def example(request):
-    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{request.param}")
+@pytest.fixture
+def example():
     with (
-        patch.object(module, "_resolve_ticker", autospec=True, return_value=(320193, "Apple Inc.")),
-        patch.object(module, "_edgar_get_json", autospec=True, return_value=SUBMISSIONS),
+        patch.object(edgar_filings, "_resolve_ticker", autospec=True, return_value=(320193, "Apple Inc.")),
+        patch.object(edgar_filings, "_edgar_get_json", autospec=True, return_value=SUBMISSIONS),
     ):
-        yield module
+        yield edgar_filings
+
+
+@pytest.mark.parametrize("name", ["example_llamaindex_10k", "example_langchain_10k"])
+def test_both_examples_fetch_filings_through_the_shared_module(name):
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
+
+    assert module.fetch_filing is edgar_filings.fetch_filing
 
 
 def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example):
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()) as get_text:
-        documents = example._fetch_filing("AAPL")
+        documents = example.fetch_filing("AAPL")
 
     get_text.assert_called_once_with(
         "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
@@ -109,7 +117,7 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
 def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(example, caplog):
     # Embedding it would index the filing's cover pages and boilerplate in place of its risk factors.
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html(without="1A")):
-        documents = example._fetch_filing("AAPL")
+        documents = example.fetch_filing("AAPL")
 
     assert documents is None
     assert caplog.messages == [

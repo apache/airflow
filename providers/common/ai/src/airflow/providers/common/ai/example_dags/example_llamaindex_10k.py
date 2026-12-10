@@ -70,7 +70,7 @@ Before running:
 
 1. Create an LLM connection ``pydanticai_default`` for synthesis and
    decomposition, and ``llamaindex_default`` for embedding and retrieval.
-2. Update ``EDGAR_USER_AGENT`` with your name and email (SEC requires a
+2. Update ``EDGAR_USER_AGENT`` in ``edgar_filings.py`` with your name and email (SEC requires a
    descriptive User-Agent header on all EDGAR API requests).
 3. Run ``example_llamaindex_10k_index`` once to fetch filings and build
    the vector indexes.
@@ -79,19 +79,12 @@ Before running:
 
 from __future__ import annotations
 
-import html
-import json
-import logging
-import re
-import urllib.request
 from datetime import datetime, timedelta
-from pathlib import Path
-from typing import Any
 
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.edgar_filings import fetch_filing
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -111,16 +104,6 @@ LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
-
-# What each filing must meet before it is embedded: its metadata, and the items it must
-# contain, which are the items embedded. See document_spec.py.
-SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
-
-log = logging.getLogger(__name__)
-
-# SEC EDGAR requires a descriptive User-Agent header with a contact email
-# on every request.  Update this before running in production.
-EDGAR_USER_AGENT = "Apache Airflow Example dev@airflow.apache.org"
 
 # ---------------------------------------------------------------------------
 # Structured output models
@@ -152,100 +135,6 @@ class AnalysisReport(BaseModel):
 
 
 # [END 10k_structured_output]
-
-# ---------------------------------------------------------------------------
-# SEC EDGAR helpers
-# ---------------------------------------------------------------------------
-
-
-def _edgar_get_json(url: str) -> Any:
-    """GET a JSON endpoint from SEC EDGAR (public, no auth)."""
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": EDGAR_USER_AGENT, "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read())
-
-
-def _edgar_get_text(url: str) -> str:
-    """GET an HTML/text document from SEC EDGAR."""
-    req = urllib.request.Request(url, headers={"User-Agent": EDGAR_USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read().decode("utf-8", errors="replace")
-
-
-def _strip_html_tags(html_text: str) -> str:
-    """Remove HTML tags and decode entities, such as ``&#160;`` in ``Item&#160;1A``, returning plain text."""
-    text = re.sub(r"<[^>]+>", " ", html_text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
-
-
-def _resolve_ticker(ticker: str) -> tuple[int, str]:
-    """Look up a company's CIK number and name from its stock ticker.
-
-    Returns (cik, company_name).
-    """
-    data = _edgar_get_json("https://www.sec.gov/files/company_tickers.json")
-    for entry in data.values():
-        if entry["ticker"].upper() == ticker.upper():
-            return int(entry["cik_str"]), entry["title"]
-    raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
-
-
-def _find_latest_annual_report(cik: int) -> dict[str, str]:
-    """
-    Find the latest annual report the 10-K spec allows, a 10-K or a 10-KT, for a company.
-
-    Returns its URL, document name, form type, filing date, and the date its fiscal year ended.
-    """
-    padded = f"{cik:010d}"
-    recent = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")["filings"]["recent"]
-    for i, form in enumerate(recent["form"]):
-        if form in SPEC.vocabularies["form_type"]:
-            accession = recent["accessionNumber"][i].replace("-", "")
-            primary_doc = recent["primaryDocument"][i]
-            return {
-                "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
-                "file_name": primary_doc,
-                "form_type": form,
-                "filing_date": recent["filingDate"][i],
-                "fiscal_period_end": recent["reportDate"][i],
-            }
-    raise ValueError(f"No 10-K or 10-KT filing found for CIK {padded}")
-
-
-def _fetch_filing(ticker: str) -> list[dict] | None:
-    """
-    Fetch a company's latest annual report and cut it into the items the 10-K spec requires.
-
-    Returns one labeled document per item, or None when the filing breaks the spec: embedding a
-    filing whose items cannot be found would index its cover pages and boilerplate instead.
-    """
-    cik, company_name = _resolve_ticker(ticker)
-    filing = _find_latest_annual_report(cik)
-    metadata = {
-        "cik": f"{cik:010d}",
-        "ticker": ticker,
-        "company": company_name,
-        "form_type": filing["form_type"],
-        "fiscal_period_end": filing["fiscal_period_end"],
-        "filing_date": filing["filing_date"],
-        "file_name": filing["file_name"],
-    }
-    text = _strip_html_tags(_edgar_get_text(filing["url"]))
-    report = SPEC.check([{"text": text, "metadata": metadata}], by_section=True)
-    if problems := report["problems"]:
-        log.warning(
-            "Held back %s's %s (%s): %s",
-            ticker,
-            filing["form_type"],
-            filing["file_name"],
-            "; ".join(problems[filing["file_name"]]),
-        )
-        return None
-    return report["ok"]
-
 
 # ---------------------------------------------------------------------------
 # System prompts
@@ -309,7 +198,7 @@ def example_llamaindex_10k_index():
         result = []
         for ticker in tickers:
             # A company whose filing breaks the spec is left out, so it keeps its last good index.
-            if (documents := _fetch_filing(ticker)) is not None:
+            if (documents := fetch_filing(ticker)) is not None:
                 result.append(
                     {
                         "documents": documents,
