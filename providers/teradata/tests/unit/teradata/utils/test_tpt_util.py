@@ -1081,3 +1081,17 @@ def test_join_remote_command_windows_refuses_percent(argument):
 
     with pytest.raises(ValueError, match="contains '%'"):
         join_remote_command(["tdload", argument], "windows")
+
+
+@pytest.mark.parametrize("argument", ["!USERNAME!", "hello!", "out_!a! b.csv"])
+def test_join_remote_command_windows_refuses_exclamation_mark(argument):
+    from airflow.providers.teradata.utils.tpt_util import join_remote_command
+
+    with pytest.raises(ValueError, match="contains '!'"):
+        join_remote_command(["tdload", argument], "windows")
+
+
+def test_join_remote_command_unix_keeps_exclamation_mark():
+    from airflow.providers.teradata.utils.tpt_util import join_remote_command
+
+    assert join_remote_command(["tdload", "hello!"], "unix") == "tdload 'hello!'"
