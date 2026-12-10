@@ -49,7 +49,7 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
    accepts the same two types, and the generated schema field, the config value check and the
    serializer are widened to match. A string is sent as the string, which the Dag processor turns
    into a timetable (core ADR-0019 decision 8). An empty or blank string is still rejected at
-   build time.
+   build time, and so is `Schedules.none()` as the timetable of `assetOrTime` or `assetAndTime`.
 6. **On the annotation surface, `@Airflow.Schedule` marks a static, no-argument method that returns
    a `Timetable`**, since annotation attributes take only constants. The `schedule` attribute of
    `@Airflow.Dag` keeps taking a cron expression or preset. The processor rejects a class that sets
