@@ -510,6 +510,16 @@ class TestVariableAccessor:
 
         mock_mask_secret.assert_called_once_with(raw, "bad_var")
 
+    def test_var_json_invalid_json_from_backend_raises(self, mock_supervisor_comms):
+        """Invalid JSON from a backend raises JSONDecodeError, not VARIABLE_NOT_FOUND."""
+        mock_supervisor_comms.send.return_value = VariableResult(key="bad_var", value="not-valid-json")
+        accessor = VariableAccessor(deserialize_json=True)
+
+        with pytest.raises(json.JSONDecodeError):
+            accessor.bad_var
+        with pytest.raises(json.JSONDecodeError):
+            accessor.get("bad_var", default="fallback")
+
 
 class TestCurrentContext:
     def test_current_context_roundtrip(self):
@@ -1389,6 +1399,14 @@ class TestAsyncVariableContext:
 
         assert result == expected_value
         mock_supervisor_comms.asend.assert_called()
+
+    @pytest.mark.asyncio
+    async def test_async_get_variable_invalid_json_raises(self, mock_supervisor_comms):
+        """Invalid JSON from a backend raises JSONDecodeError, not VARIABLE_NOT_FOUND."""
+        mock_supervisor_comms.asend.return_value = VariableResult(key="bad_var", value="not-valid-json")
+
+        with pytest.raises(json.JSONDecodeError):
+            await _async_get_variable("bad_var", deserialize_json=True)
 
     @pytest.mark.asyncio
     async def test_async_get_variable_from_secrets_backend(self, mock_supervisor_comms):
