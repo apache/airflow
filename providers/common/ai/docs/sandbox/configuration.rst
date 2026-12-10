@@ -276,8 +276,8 @@ sandbox no secret at all.
 Choose the spec at run time
 ---------------------------
 
-When a field other than an environment value has to depend on the run, such as
-``block_network`` chosen by a parameter, pass a function as ``spec`` instead of a
+When a field other than an environment value has to depend on the run, such as the
+host the sandbox may reach chosen by a parameter, pass a function as ``spec`` instead of a
 ``SandboxSpec``. ``AgentOperator`` calls it when the task runs, on the worker, with the
 task context as its only argument, and provisions the sandbox with the
 ``SandboxSpec`` it returns. This works with every backend, including those that cannot
@@ -288,10 +288,12 @@ be attached to:
     :start-after: [START howto_sandbox_spec_callable]
     :end-before: [END howto_sandbox_spec_callable]
 
-The ``sbx`` backend can only enforce ``block_network=True`` when you declare
+On ``sbx`` the allowlist narrows a host policy that is already ``deny-all``, so declare
 ``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
-Without it, the function returning ``block_network=True`` fails the task before
-anything is created.
+Without it, a function returning a spec with ``allow_egress_to`` or
+``block_network=True`` fails the task before anything is created. ``sbx`` has no
+per-sandbox ``block_network``, so returning ``block_network=False`` on a ``deny-all``
+host does not open the network.
 
 The function can read anything the context holds, including a connection. Here, on
 OpenSandbox, it hands the sandbox a credential and lets it reach only the API's
