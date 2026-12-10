@@ -1539,7 +1539,7 @@ repos:
       # (their node environments are ~3.5 GB and never run in CI). Renaming one silently re-enables
       # its installation there, so update the action alongside any id change.
       - id: run-skill-eval
-        name: Run skill-eval suites against their guidance
+        name: Run skill-eval suites on AGENTS.md and agent skills
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: uv run dev/skill-evals/eval.py
@@ -1556,7 +1556,7 @@ repos:
         require_serial: true
         verbose: true
       - id: run-skill-eval-codex
-        name: Run skill-eval suites against their guidance (Codex runtime)
+        name: Run skill-eval suites on AGENTS.md and agent skills (Codex runtime)
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         # Kept separate from run-skill-eval so only contributors who actually run
@@ -1596,12 +1596,12 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current suite guidance and cases
+        name: Check that no skill-eval suite is due a rerun
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
         language: python
-        # Must cover every path a suite can name in `guidance:`.
+        # Must cover every file a suite can test (check_eval_hash.find_subject_paths) and every suite file.
         files: >
           (?x)
           ^(?:.*/)?AGENTS\.md$|

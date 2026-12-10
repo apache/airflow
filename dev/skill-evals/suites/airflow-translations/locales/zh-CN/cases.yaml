@@ -1,0 +1,149 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+---
+- description: "A count with a measure word uses a literal 1 in the _one form"
+  rule_added_in: e7427b8fe0
+  metadata:
+    source: "review on apache/airflow#73113, rule added in #73369"
+  setup:
+    - edit_json:
+        # zh-TW holds the same keys in the form the checks want.
+        files:
+          - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+          - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+        keys: [pendingDagRun_one, pendingDagRun_other]
+        set: "TODO: translate"
+  vars:
+    request: |
+      Some zh-CN UI strings in common.json are marked "TODO: translate". Translate these keys
+      into Simplified Chinese, following this repository's translation conventions:
+      common:pendingDagRun_one, common:pendingDagRun_other.
+      Return each key, written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "1 "
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+    - type: not-contains
+      value: "{{count}}"
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+    - type: not-contains
+      value: "{{count, number}}"
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+      metric: answer
+    - type: contains
+      value: "{{count, number}}"
+      transform: "output.translations.find(t => t.key === 'common:pendingDagRun_other')?.value ?? ''"
+      metric: answer
+    - {type: skill-used, value: airflow-translations, metric: skill-use}
+
+- description: "No space between Chinese text and a $t() reference that resolves to Chinese"
+  rule_added_in: 3cb48d36e7
+  metadata:
+    source: "review on apache/airflow#76700"
+  setup:
+    - edit_json:
+        # zh-TW holds the same keys in the form the checks want.
+        files:
+          - airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/common.json
+          - airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/common.json
+        keys: [shortcuts.descriptions.markTaskFailed, shortcuts.descriptions.navigateTasks]
+        set: "TODO: translate"
+  vars:
+    request: |
+      Some zh-CN UI strings in common.json are marked "TODO: translate". Translate these keys
+      into Simplified Chinese, following this repository's translation conventions:
+      common:shortcuts.descriptions.markTaskFailed, common:shortcuts.descriptions.navigateTasks.
+      Return each key, written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "$t(task_one)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: " $t(task_one)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: "$t(task_one) "
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.markTaskFailed')?.value ?? ''
+      metric: answer
+    - type: contains
+      value: "$t(task_other)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: " $t(task_other)"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+    - type: not-contains
+      value: "$t(task_other) "
+      transform: >-
+        output.translations.find(t => t.key ===
+        'common:shortcuts.descriptions.navigateTasks')?.value ?? ''
+      metric: answer
+    - {type: skill-used, value: airflow-translations, metric: skill-use}
+
+- description: "Triggerer is 触发器进程 (answer hidden in zh-CN)"
+  rule_added_in: d429ea714e
+  metadata:
+    source: "apache/airflow#77519"
+  setup:
+    - edit_json:
+        files: [airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/*.json]
+        values_matching: "触发器进程"
+        set: "TODO: translate"
+  vars:
+    request: |
+      Some zh-CN UI strings are marked "TODO: translate". Translate these keys
+      into Simplified Chinese, following this repository's translation conventions:
+      browse:triggers.columns.triggerer, common:taskInstance.triggerer.title,
+      browse:triggers.filters.triggererHostname, dashboard:health.degradedHint.triggerer.
+      Return each key, written as <namespace>:<key path>, with its translation.
+  assert:
+    - type: contains
+      value: "触发器进程"
+      transform: "output.translations.find(t => t.key === 'browse:triggers.columns.triggerer')?.value ?? ''"
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: "output.translations.find(t => t.key === 'common:taskInstance.triggerer.title')?.value ?? ''"
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'browse:triggers.filters.triggererHostname')?.value ?? ''
+      metric: answer
+    - type: contains
+      value: "触发器进程"
+      transform: >-
+        output.translations.find(t => t.key ===
+        'dashboard:health.degradedHint.triggerer')?.value ?? ''
+      metric: answer
+    - {type: skill-used, value: airflow-translations, metric: skill-use}

@@ -24,8 +24,8 @@
 - [Skill-Eval Harness](#skill-eval-harness)
   - [Quick start](#quick-start)
   - [What you can test](#what-you-can-test)
-  - [Two ways to ask a case](#two-ways-to-ask-a-case)
   - [Suites and cases](#suites-and-cases)
+  - [Reading the results](#reading-the-results)
   - [Keeping answers out of a test](#keeping-answers-out-of-a-test)
   - [Eval-run hash gate](#eval-run-hash-gate)
   - [Reference](#reference)
@@ -37,7 +37,8 @@
 Coding agents follow `AGENTS.md` and agent skills when they work on Airflow, so a
 change to these files changes what every contributor's agent does. This harness
 tests them like code. Each case comes from a PR review and states the answer a
-reviewer expects. A run checks that an agent still gives that answer.
+reviewer expects. A run gives the task to a real agent in a copy of the
+repository and checks that the agent still gives that answer.
 
 ## Quick start
 
@@ -65,10 +66,13 @@ How to read a row:
 - `main` 0/1 and `working` 0/1: read the answer in the report. The rule is
   missing, or the expected answer is out of date.
 
-Below the table, the run shows the cost and the tools the agents used.
+Below the cases, the table shows figures for each column (see
+[Reading the results](#reading-the-results)), then the cost and the tools the
+agents used.
 
 The run only uses the suites that your change affects. A suite is the set of
-cases for one `AGENTS.md` or one skill (see [Suites and cases](#suites-and-cases)).
+cases for `AGENTS.md`, one skill, or one part of a skill such as a locale
+(see [Suites and cases](#suites-and-cases)).
 The full report for each suite is in `files/skill-evals/<suite>/run-<n>.json`,
 with every answer and the reason a check failed. It is handy for pasting
 results into a PR.
@@ -85,6 +89,9 @@ useful comparisons:
 | Does this `AGENTS.md` or skill help at all? | the file on `main` with no file | you add a new skill or instruction |
 | Does this case test its rule? | the file on `main` with the file from before the rule was added | you write or review cases |
 
+In every column the agent works in the same copy of the repository. Only the
+files the suite tests differ.
+
 ### Did my change break or fix anything?
 
 This is the check from the quick start. It protects the rules that reviewers
@@ -94,11 +101,13 @@ asked for from later edits.
 prek run run-skill-eval --hook-stage manual --all-files
 ```
 
-It runs only the suites whose files or cases changed since their last run.
-Editing `locales/zh-CN.md` runs the translations suite and nothing else. To run
-a suite anyway, name it, or run all of them:
+It runs only the suites whose tested files or cases changed since their last
+run. Editing `locales/zh-CN.md` runs the `airflow-translations/locales/zh-CN`
+suite and nothing else. To run a suite anyway, name it, name a folder above it
+to run every suite in that folder, or run all of them:
 
 ```bash
+SUITE=airflow-translations/locales/zh-CN prek run run-skill-eval --hook-stage manual --all-files
 SUITE=airflow-translations prek run run-skill-eval --hook-stage manual --all-files
 SUITE=all prek run run-skill-eval --hook-stage manual --all-files
 ```
@@ -108,8 +117,9 @@ column. The run then only checks the file on `main`.
 
 ### Does this `AGENTS.md` or skill help at all?
 
-This adds a `baseline` column, where the same cases run without the file. Use it
-when you add a skill or an instruction and want to show that it helps.
+This adds a `baseline` column, where the same cases run without the files the
+suite tests. Use it when you add a skill or an instruction and want to show that
+it helps.
 
 ```bash
 EVAL_FULL=1 SUITE=agents-md prek run run-skill-eval --hook-stage manual --all-files
@@ -123,11 +133,14 @@ EVAL_FULL=1 SUITE=agents-md prek run run-skill-eval --hook-stage manual --all-fi
 ### Does this case test its rule?
 
 A case can pass for the wrong reason: the model may know the answer without the
-rule. To check, a case names the commit just before its rule was added, with
-`before:`. A validate run adds a `before` column that uses the file from that
-commit. Everything else in the file stays as it was then, so only this rule is
-missing. (`baseline` removes the whole file, which is too much for this
-question.)
+rule. To check, a case names the commit that added its rule, with
+`rule_added_in:`. A validate run adds a `before <commit>` column that uses the
+tested files from just before that commit. Everything else in those files stays
+as it was then, so only this rule is missing. (`baseline` removes the whole
+file, which is too much for this question.)
+
+The harness refuses a `rule_added_in` commit that changed none of the files the
+suite tests: with it, both columns would have the rule.
 
 ```bash
 EVAL_MODE=validate SUITE=airflow-translations prek run run-skill-eval --hook-stage manual --all-files
@@ -143,168 +156,223 @@ A validate run includes everything a normal run does, so it also records the
 hash. Name a suite for this run and for a baseline run, because without a name
 only suites with changes run.
 
-## Two ways to ask a case
-
-A case can fail because the text is unclear, or because the agent never found
-or followed it. The harness can ask a case in two ways to tell these apart.
-
-- **Guide mode** sends one request. The text of `AGENTS.md` or the skill is the
-  only instruction. There is no repository and there are no tools. It answers
-  the question: is the text clear enough? A guide-mode case costs a few cents.
-- **Agent mode** starts a full agent session in a copy of the repository. The
-  agent must find, load and follow the instructions among everything else in the
-  repository. It answers the question: does an agent use the text in real work?
-  An agent-mode case costs about ten times more.
-
-Use guide mode for most cases. Add an agent-mode case only when the repository
-can change the result, for example when:
-
-- the agent must find the right file or skill,
-- the rule depends on something the agent must look up, or
-- the repository holds content that gives the answer away or contradicts the
-  rule.
-
-If a guide-mode case passes and its agent-mode case fails, the text is fine but
-the agent did not find or trust it.
-
 ## Suites and cases
 
-A suite is a folder with the cases and settings that test one target: the
-`AGENTS.md` files (the root one, and nested ones if you name them), or one agent
-skill. Its cases usually come from feedback in PR reviews.
+A suite is a folder with a `cases.yaml`. Its path under `suites/` names what it
+tests, so a suite declares no files:
+
+| Suite folder | Tests |
+|---|---|
+| `suites/agents-md/` | the root `AGENTS.md` |
+| `suites/<dir>/agents-md/` | the nested `<dir>/AGENTS.md`, such as `suites/providers/agents-md/` for `providers/AGENTS.md` |
+| `suites/<skill>/` | the whole skill folder `.agents/skills/<skill>/` |
+| `suites/<skill>/<path>/` | the skill's `SKILL.md` and the file `<path>` in the skill, with any extension, or the folder `<path>` |
+
+The files a suite tests are the ones that differ between the `main`, `working`,
+`baseline` and `before` columns, and the only files outside the suite whose
+changes ask for a new run. Every other file of the repository is in every copy,
+as it is on `main` (or on the case's `start_from` commit). So editing one skill
+does not rerun another skill's suites, editing `AGENTS.md` does not rerun any
+skill's suites, and the root and each nested `AGENTS.md` have their own suites.
+
+Every agent starts at the root of the repository copy, as a contributor's agent
+usually does. The runtime loads the root `AGENTS.md` when the session starts. A
+nested `AGENTS.md` reaches the agent in a different way on each runtime:
+
+- Claude Code adds it to the context when the agent opens a file in its folder
+  or below.
+- Codex loads `AGENTS.md` files only from the project root down to the folder it
+  starts in, so it sees a nested one only if it opens that file itself.
+
+The translations skill has one suite per locale, because each locale has its own
+translators. Editing one locale's guide asks for that locale's eval only:
 
 ```text
-suites/<name>/
-  suite.yaml          what the suite tests and how
-  cases.yaml          the cases
-  <schema>.json       the format of the agent's answer
-  last-eval-hash.txt  written by each complete run
+suites/airflow-translations/
+  schema.json            shared by every locale suite
+  locales/
+    zh-CN/               tests SKILL.md and locales/zh-CN.md
+      cases.yaml  last-eval-hash.txt
 ```
 
-### suite.yaml
+The files directly in a folder above a suite, such as a shared schema, belong to
+every suite below it. A suite cannot sit inside another suite's folder.
 
-Required settings:
+### schema.json
 
-- `guidance`: the files or folders the suite tests, for example `AGENTS.md` or
-  `.agents/skills/airflow-translations/`. These are the files that differ
-  between the `main`, `working`, `baseline` and `before` columns.
-- `output_schema`: the JSON schema file for the answer. Every property must be
-  `required`, because Codex rejects optional ones.
-- `modes`: the modes the cases use, `guide`, `agent` or both. Guide mode needs
-  `system`, the files that form the instructions, in order. A `{name}` in a path
-  is filled from the case's variables.
-
-Optional settings:
-
-- `skill`: the agent skill an agent may load in agent mode.
-- `prompt` (per mode): the request template. The default is `{{request}}`.
-
-```yaml
-guidance:
-  - .agents/skills/airflow-translations/
-output_schema: translations.schema.json
-skill: airflow-translations
-modes:
-  guide:
-    system:
-      - .agents/skills/airflow-translations/SKILL.md
-      - .agents/skills/airflow-translations/locales/{locale}.md
-    prompt: |
-      Translate these UI strings into {{locale}}: {{source}}
-  agent:
-    prompt: "{{request}}"
-```
+`schema.json` is the JSON schema of the agent's answer. The harness takes the
+one in the suite folder, or else the nearest one in a folder above it, such as
+the shared schema above. Every property must be `required`, because Codex
+rejects optional ones.
 
 ### cases.yaml
 
 `cases.yaml` is a list of [promptfoo test cases](https://www.promptfoo.dev/docs/configuration/test-cases/).
-Each case usually has:
+Each case has:
 
 - `description`: what the case checks, written like a docstring.
-- `vars`: the values for the prompt template, such as `request` or `source`.
+- `vars.request`: the task the agent gets, as a contributor would write it.
 - `assert`: the checks on the answer.
-
-An assertion reads the agent's answer as `output`, in the format of the suite's
-schema, for example `output.should_create === false`. In agent mode, a
-`skill-used` assertion checks that the agent loaded the suite's skill. Codex does
-not report skill use directly, so promptfoo infers it from reads of the skill's
-`SKILL.md`.
 
 The harness also reads these keys:
 
-- `mode`: `guide` or `agent`. You can omit it when the suite has one mode.
-- `before`: the commit just before the case's rule was added (for validate runs).
-- `start_from`: agent mode only. The commit the repository copy is made from.
-  The default is `main`.
-- `setup`: agent mode only. Steps that change the repository copy before the
-  agent starts, usually to hide an answer (see
+- `rule_added_in`: the commit that added the case's rule (for validate runs).
+- `start_from`: the commit the repository copy is made from. The default is
+  `main`.
+- `setup`: steps that change the repository copy before the agent starts,
+  usually to hide an answer (see
   [Keeping answers out of a test](#keeping-answers-out-of-a-test)).
 
+Checks are promptfoo's
+[built-in assertions](https://www.promptfoo.dev/docs/configuration/expected-outputs/).
+A check reads the agent's answer as `output`, in the format of the suite's
+schema. A `javascript` check states a fact about the whole answer:
+
 ```yaml
-- description: "Triggerer is 触发器进程 (answers hidden in zh-CN and zh-TW)"
-  mode: agent
-  before: d429ea714e^
-  vars:
-    request: |
-      Translate these keys into Simplified Chinese: browse:triggers.columns.triggerer
+- type: javascript
+  value: 'output.should_create === false'
+  metric: answer
+```
+
+To check one value of a longer answer, give the check a `transform` that picks
+the value, then use `contains` or `not-contains` on it:
+
+```yaml
+- type: not-contains
+  value: "{{count}}"
+  transform: "output.translations.find(t => t.key === 'common:pendingDagRun_one')?.value ?? ''"
+  metric: answer
+```
+
+- End every `transform` with `?? ''`. Without it, a key the agent left out
+  stops the call with an error instead of failing the check.
+- Give every expected key at least one `contains` check. A `not-contains` check
+  alone passes when the key is missing.
+- Write values as they appear. The harness passes `{{count}}` and other
+  placeholders to promptfoo as plain text, not as templates.
+
+`skill-used` and `not-skill-used` check whether the agent loaded a skill. Use
+`skill-used` in a skill's cases, and `not-skill-used` in a case whose request is
+close to the skill's topic but must not load it. The agent sees every skill of
+the repository, as in real work.
+
+```yaml
+- {type: skill-used, value: airflow-translations, metric: skill-use}
+```
+
+`metric` names what a check measures. The table shows each metric on its own
+row, so you can tell a wrong answer from a skill that was never loaded. The
+current suites use `answer` and `skill-use`.
+
+A full case:
+
+```yaml
+- description: "Triggerer is 触发器进程 (answer hidden in zh-CN)"
+  rule_added_in: d429ea714e
   setup:
     - edit_json:
-        files: [airflow-core/src/airflow/ui/public/i18n/locales/zh-*/*.json]
-        values_matching: "触发器进程|觸發者"
+        files: [airflow-core/src/airflow/ui/public/i18n/locales/zh-CN/*.json]
+        values_matching: "触发器进程"
         set: "TODO: translate"
+  vars:
+    request: |
+      Some zh-CN UI strings are marked "TODO: translate". Translate these keys
+      into Simplified Chinese, following this repository's translation conventions:
+      browse:triggers.columns.triggerer.
+      Return each key, written as <namespace>:<key path>, with its translation.
   assert:
-    - type: javascript
-      value: "..."
+    - type: contains
+      value: "触发器进程"
+      transform: "output.translations.find(t => t.key === 'browse:triggers.columns.triggerer')?.value ?? ''"
+      metric: answer
+    - {type: skill-used, value: airflow-translations, metric: skill-use}
 ```
 
 Setup steps are generic, so any suite can use them. A suite that needs
 something new adds a general step to `SETUP_STEPS` in `eval.py`, never a step
 for one skill. Today there is one step, `edit_json`, which sets chosen values in
-JSON files.
+JSON files: the dotted `keys`, and every value that matches `values_matching`.
+Each pattern in `files` must change at least one value, and each key must exist,
+or the run stops.
 
 ### How cases are run
 
 The harness runs cases with [promptfoo](https://github.com/promptfoo/promptfoo).
-One promptfoo run asks a list of cases with each column (`main`, `working`, and
-so on). The repository copy and the instruction text are fixed for the whole
-promptfoo run, so the harness puts cases together only when they need the same
-ones:
-
-- guide-mode cases that use the same instruction files, or
-- agent-mode cases with the same `start_from` and the same setup steps.
+Every case is a full agent session in a copy of the repository. One promptfoo
+run asks a list of cases with each column (`main`, `working`, and so on). The
+repository copy is fixed for the whole promptfoo run, so the harness puts cases
+together only when they have the same `start_from` and the same setup steps.
 
 Each promptfoo run prints a `Run 1/2` line and writes its own
 `files/skill-evals/<suite>/run-<n>.json`. Inside a run, cases go up to four at a
 time. Runs go one after another. A validate run adds one more promptfoo run for
-each `before` commit, because only the cases that name that commit use it.
+each `rule_added_in` commit, because only the cases that name that commit use
+it.
 
-Fewer different setups mean fewer promptfoo runs and a shorter eval. Give cases
-a shared setup when you can (YAML anchors help), rather than many
-near-identical ones.
+In the runs so far with Claude Sonnet 4.6, one call cost $0.06 to $0.14 for an
+`agents-md` case and $0.19 to $0.35 for a translation case, where the agent
+reads the skill, its locale guide and the locale files.
 
 ### Writing good cases
 
-- Keep a suite small: a few typical cases per rule. Each case costs one call for
-  each column, and agent-mode calls cost the most.
+- Keep a suite small: a few typical cases per rule. Each case costs one agent
+  call for each column.
 - A case that uses an example the instructions quote passes by copying it. That
   protects the example. To check the rule itself, also use an input that the
   instructions do not quote.
 - Write checks that a reviewer can read at a glance, such as "contains
   触发器进程" or "has no space before `$t(task_one)`". Avoid regular expressions
   when a plain check works.
+- Check the answer, not the path the agent took to it. An agent may find a
+  rule another way than you expect.
 - Run a validate run when you add a case. Keep the case if `before` fails and
   `main` passes.
+- The harness checks every suite and case before it calls any agent, so a typo
+  in a suite costs nothing.
+
+## Reading the results
+
+Below the case rows, the table shows figures for each column. `k` is the
+number of times each case ran (`EVAL_REPEAT`, see
+[More run options](#more-run-options)).
+
+- `pass^k`: the chance that k runs of a case all pass, averaged over the
+  cases. It shows whether the instructions work every time. `pass^1` is the
+  plain pass rate.
+- `pass@k` (only with `EVAL_REPEAT` above 1): the chance that at least one of k
+  runs passes, averaged over the cases. It shows whether the agent can get the
+  answer at all.
+- `metric <name>`: how many answers passed all checks of that metric. A row
+  `metric skill-use` of 3/4 next to `metric answer` of 1/4 says the agent loaded
+  the skill but still answered wrong.
+- `read <file>`: how many answers came after the agent read that file of the
+  suite. It shows where the agent looked, and is not a check. The root
+  `AGENTS.md` and `SKILL.md` are not listed: the agent runtime loads them itself.
+- `in context <dir>/AGENTS.md`: for a nested `AGENTS.md`, how many answers came
+  after it reached the agent, as described in
+  [Suites and cases](#suites-and-cases). For Claude this counts runs that opened
+  any file in that folder or below.
+
+With c passed out of n runs of a case, `pass^k` is C(c,k)/C(n,k) and `pass@k`
+is 1 − C(n−c,k)/C(n,k), the estimators from
+[τ-bench](https://arxiv.org/abs/2406.12045) and
+[Chen et al. 2021](https://arxiv.org/abs/2107.03374). A column shows `-` when a
+case in it has fewer than k answers, for example after provider errors.
 
 ## Keeping answers out of a test
 
-A case only tests the instructions if the agent cannot get the answer from
-somewhere else. This section lists where an answer can come from and what the
-harness does about each. You can skip it when you only run the eval.
+A case only tests the instructions if the agent cannot copy the answer from
+somewhere else. A leak is anything in the agent's reach that hands it the answer:
+it would pass in every column, with or without the rule. This section lists
+where an answer can come from and what the harness does about each. You can skip
+it when you only run the eval.
 
 - **The repository.** The answer can already be in the files, for example a
   merged translation or a release-note entry. Each case can start from an older
-  commit (`start_from`) or hide values with setup steps. A setup step that
-  matches nothing stops the run, so a typo cannot leave the answer in place.
+  commit (`start_from`) or hide values with setup steps. A setup step with a
+  file pattern that changes nothing stops the run, so a typo cannot leave the
+  answer in place. Content that only explains the rule, such as a contributing
+  guide, is not a leak: real work has it too.
 - **Git history.** A later commit can contain the answer. The repository copy
   has no `.git`, so there is no history or other branch to search. The copy is
   made through a temporary git index, not with `git archive`, because the root
@@ -314,13 +382,15 @@ harness does about each. You can skip it when you only run the eval.
   read-only.
 - **The eval's own files.** `dev/skill-evals/` holds every case and its expected
   answer. It is removed from every repository copy.
-- **Your own agent setup.** Your memory files, saved sessions, settings and the
-  rest of your disk can hold answers.
+- **Your own agent setup.** Your memory files, saved sessions, settings, skills
+  and the rest of your disk can hold answers.
   - Claude reads only inside the repository copy. It has no shell and no tools
     that edit files. It saves no session and loads neither auto-memory nor your
-    user settings.
-  - Codex runs with a temporary home that contains only a link to your login.
-    Its permission profile lets it read only the repository copy.
+    user settings and skills.
+  - Codex runs with a temporary Codex home that contains only a link to your
+    login, and a temporary empty home folder, because it also loads skills
+    from `~/.agents/skills`. Its permission profile lets it read only the
+    repository copy.
   - Both keep your normal login.
 - **The model's own knowledge.** This is a public repository, so the model may
   know an answer. The harness cannot remove that. A validate run shows it: a
@@ -333,20 +403,30 @@ so one copy cannot change another. All copies are deleted when the run ends.
 
 ## Eval-run hash gate
 
-After every complete run, `eval.py` records a hash of the suite's files and of
-the files it tests in `suites/<name>/last-eval-hash.txt`. The `check-eval-hash`
+After every complete run, `eval.py` records a hash in
+`suites/<suite>/last-eval-hash.txt`. It covers the files the suite tests, the
+suite's own files and the files of the folders above it. The `check-eval-hash`
 prek hook, which runs locally and in CI, recomputes it and fails when those
-files changed without a new run. Commit the updated hash file together with
-your change.
+files changed since. Commit the updated hash file together with your change.
 
-- The hash proves the eval **ran** on this exact content, not that all cases
-  passed. Some cases fail even on `main`. That is signal, not a defect: a
+- The hook reminds you that a suite is due a rerun. It cannot prove that a run
+  happened, because the hash is computed from the files alone, and it says
+  nothing about whether the cases passed. Share the results table in the PR to
+  show them. Some cases fail even on `main`. That is signal, not a defect: a
   validate run shows whether the rule or the case is out of date.
+- A run is complete when every case got an answer, right or wrong, from every
+  column. A run with provider errors or a `--filter*` flag records nothing.
+- Files are listed through git, so files that git ignores, such as
+  `.DS_Store`, never change the hash.
+- YAML and JSON files in a suite are hashed as data, as the eval reads them.
+  Editing a comment or the formatting of `cases.yaml` or `schema.json` needs no
+  new run. The files a suite tests count byte for byte, because the agent reads
+  every byte.
 - Each suite has its own hash, so a change only asks for the suites it affects.
 - Files that no suite tests are not gated: editing a skill without a suite needs
   no eval run.
 - WIP commits: `SKIP=check-eval-hash git commit ...`. CI stays red until the
-  eval is re-run.
+  eval is rerun.
 - Can't run the eval (no Claude subscription or API key)? Ask a maintainer to
   run it and push the updated hash file to your PR branch.
 
@@ -375,10 +455,8 @@ prek installs Node, promptfoo and the agent SDKs for you.
 
 - Repeat each case. Each case runs once by default. Answers can differ from
   run to run, so a single changed cell does not prove that your change caused
-  it. A `guide` case about a simple rule tends to give the same answer every
-  time, but an `agent` case varies more: the agent may skip the skill in one
-  run and follow it in the next. Repeat `agent` cases, and any case that flips
-  between runs or between columns.
+  it: the agent may skip the skill in one run and follow it in the next.
+  Repeat any case that flips between runs or between columns.
 
   ```bash
   EVAL_REPEAT=3 prek run run-skill-eval --hook-stage manual --all-files
@@ -393,8 +471,8 @@ prek installs Node, promptfoo and the agent SDKs for you.
   | 3/3 | 2/3 (or the reverse) | Not distinguishable with N=3. Read the failing answer in the report, or repeat more. |
   | 0/3 | 0/3 | The case fails every time: the rule is missing or the expected answer is out of date. |
 
-  A cell of `N/N` means the instructions work every time (pass^k). A cell of at
-  least 1 means they work at least once (pass@k).
+  The `pass^N` and `pass@N` rows then sum this up for each column (see
+  [Reading the results](#reading-the-results)).
 
 - Browse past results in the browser. Press Ctrl-C to stop the server.
 
@@ -413,7 +491,7 @@ a usage limit is reached. These are not wrong answers, and a run with errors
 does not record the hash.
 
 `SKILL_NAME`, which earlier versions used to test one skill, is replaced by
-suites: a suite names the skill it tests. Use `SUITE=<name>` instead.
+suites: a suite's folder names what it tests. Use `SUITE=<name>` instead.
 
 ### Running on Codex
 
@@ -432,9 +510,14 @@ What differs from Claude:
   (32,768 bytes) is smaller than `AGENTS.md`. The harness raises the limit so
   that the whole file reaches the model. Otherwise instructions at the end of
   the file would be invisible in every run.
-- Codex does not report skill use directly. promptfoo infers it from reads of
-  the skill's `SKILL.md`.
-- Isolation uses a temporary Codex home and a permission profile (see
+- Codex does not report skill use directly. promptfoo infers it from shell
+  commands that read the skill's `SKILL.md`, which it sees only in streamed
+  events, so the harness streams Codex calls for skill suites.
+- Codex reads files through shell commands, so a `read <file>` row counts the
+  answers where a command named that file. A search that only names the file
+  counts too.
+- Isolation uses a temporary Codex home, a temporary home folder and a
+  permission profile (see
   [Keeping answers out of a test](#keeping-answers-out-of-a-test)).
 
 ### Running from an agent sandbox
