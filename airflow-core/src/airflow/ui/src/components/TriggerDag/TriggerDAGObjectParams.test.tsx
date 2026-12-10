@@ -206,9 +206,8 @@ describe("Trigger Dag parameters", () => {
     const field = { description: null, schema: { type: "object" }, value: { enabled: true } };
 
     useDagParamsMock.mockReturnValue({ paramsDict: { first: field, second: { ...field } } });
-    const formats = () => screen.findAllByRole("group", { name: "flexibleForm.objectInputFormat" });
     const firstForm = openForm("first_dag");
-    const [first, second] = await formats();
+    const [first, second] = await screen.findAllByRole("group", { name: "flexibleForm.objectInputFormat" });
 
     if (!first || !second) {
       throw new Error("Expected both object editors");
