@@ -152,11 +152,11 @@ Install them when installing from PyPI. For example:
     pip install apache-airflow-providers-cncf-kubernetes[openlineage]
 
 
-===============  ========================================
+===============  ================================================
 Extra            Dependencies
-===============  ========================================
-``openlineage``  ``apache-airflow-providers-openlineage``
-===============  ========================================
+===============  ================================================
+``openlineage``  ``apache-airflow-providers-openlineage>=2.21.1``
+===============  ================================================
 
 Downloading official packages
 -----------------------------
