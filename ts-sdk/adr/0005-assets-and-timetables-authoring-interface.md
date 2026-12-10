@@ -40,7 +40,8 @@ This ADR records the TypeScript spelling of it.
 3. **`DagSpec.schedule` becomes `string | Timetable`.** The generated field is widened in the
    generator, so it stays `readonly`. A string keeps its current meaning and is sent as the string,
    which the Dag processor turns into a timetable (core ADR-0019 decision 8). An empty or blank
-   string is still rejected at build time.
+   string is still rejected at build time, and so is `schedules.none()` as the timetable of
+   `assetOrTime` or `assetAndTime`.
 4. **`inlets` and `outlets` are `TaskSpec` fields.** The schema generator stops excluding them, so
    `TaskSpec` accepts them.
 5. **Outlet and triggering events are on `getContext()`; inlet events and the asset state store
