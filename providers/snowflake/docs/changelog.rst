@@ -27,6 +27,10 @@
 Changelog
 ---------
 
+.. note::
+   ``CopyFromExternalStageToSnowflakeOperator`` now passes each entry of ``files`` as a literal file name:
+   backslashes are escaped automatically. If you doubled backslashes in ``files`` yourself, remove the extra ones.
+
 6.22.0
 ......
 
