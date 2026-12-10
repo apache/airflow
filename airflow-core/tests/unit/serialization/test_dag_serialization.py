@@ -25,6 +25,7 @@ import dataclasses
 import functools
 import importlib
 import importlib.util
+import inspect
 import json
 import multiprocessing
 import os
@@ -50,6 +51,7 @@ from kubernetes.client import models as k8s
 import airflow
 from airflow._shared.module_loading import qualname
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.services.task_instances import get_execution_timeout
 from airflow.dag_processing.dagbag import DagBag
 from airflow.exceptions import (
     AirflowException,
@@ -3773,6 +3775,89 @@ def test_task_is_stub_fails_closed_on_non_boolean(raw):
     ser_dag["dag"]["tasks"][0][Encoding.VAR]["is_stub"] = raw
 
     assert DagSerialization.from_dict(ser_dag).task_dict["simple_task"].is_stub is False
+
+
+@pytest.fixture
+def dag_processor_execution_timeout(monkeypatch):
+    """Give tasks a default execution_timeout, as the Dag processor's config does at import time."""
+    default = timedelta(seconds=300)
+    monkeypatch.setitem(OPERATOR_DEFAULTS, "execution_timeout", default)
+    monkeypatch.setitem(inspect.unwrap(BaseOperator.__init__).__kwdefaults__, "execution_timeout", default)
+    OperatorSerialization.generate_client_defaults.cache_clear()
+    yield default
+    OperatorSerialization.generate_client_defaults.cache_clear()
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+def test_client_defaults_leave_out_execution_timeout():
+    """The worker fills in its own default for a task that stores no execution_timeout."""
+    assert "execution_timeout" not in OperatorSerialization.generate_client_defaults()
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+@pytest.mark.parametrize(
+    ("stub_kwargs", "default_args", "set_after_init", "stored"),
+    [
+        pytest.param({}, {}, None, None, id="unset"),
+        pytest.param({"execution_timeout": None}, {}, None, 0.0, id="none"),
+        pytest.param({}, {"execution_timeout": timedelta(seconds=120)}, None, 120.0, id="default-args"),
+        # As a cluster policy does, which leaves the init kwargs as they are.
+        pytest.param({}, {}, timedelta(seconds=90), 90.0, id="set-after-init"),
+    ],
+)
+def test_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, default_args, set_after_init, stored):
+    """A stub stores no execution_timeout unless one is set, so its worker fills in its own default."""
+    with DAG(dag_id="stub_execution_timeout", schedule=None, default_args=default_args) as dag:
+
+        @task_decorator.stub(**stub_kwargs)
+        def stub(): ...
+
+        op = stub().operator
+    if set_after_init is not None:
+        op.execution_timeout = set_after_init
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+
+    assert ser_dag["dag"]["tasks"][0][Encoding.VAR].get("execution_timeout") == stored
+    assert get_execution_timeout(DagSerialization.from_dict(ser_dag).task_dict["stub"]) == stored
+
+
+@pytest.mark.usefixtures("dag_processor_execution_timeout")
+@pytest.mark.parametrize(
+    ("stub_kwargs", "default_args", "stored", "sent"),
+    [
+        pytest.param({}, {}, None, None, id="unset"),
+        pytest.param(
+            {"execution_timeout": None},
+            {},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 0.0},
+            0.0,
+            id="none",
+        ),
+        pytest.param(
+            {},
+            {"execution_timeout": timedelta(seconds=120)},
+            {Encoding.TYPE: DagAttributeTypes.TIMEDELTA, Encoding.VAR: 120.0},
+            120.0,
+            id="default-args",
+        ),
+    ],
+)
+def test_mapped_stub_execution_timeout_leaves_unset_to_worker(stub_kwargs, default_args, stored, sent):
+    """A mapped stub keeps its execution_timeout in partial_kwargs, where a None is stored as 0."""
+    with DAG(dag_id="mapped_stub_execution_timeout", schedule=None, default_args=default_args) as dag:
+
+        @task_decorator.stub(**stub_kwargs)
+        def stub(x): ...
+
+        stub.expand(x=[1, 2])
+
+    ser_dag = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(ser_dag)
+
+    assert ser_dag["dag"]["tasks"][0][Encoding.VAR]["partial_kwargs"].get("execution_timeout") == stored
+    assert get_execution_timeout(DagSerialization.from_dict(ser_dag).task_dict["stub"]) == sent
 
 
 def test_handle_v1_serdag():

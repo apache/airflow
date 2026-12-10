@@ -370,6 +370,10 @@ defined in the Python Dag file. The scheduler treats a stub like any other task.
 The ``queue`` parameter determines which coordinator handles the task. Any other ``@task`` keyword argument is
 stored on the task instance and honored by Airflow's scheduler and worker as usual.
 
+A stub task that sets no ``execution_timeout`` uses the
+:ref:`[core] default_task_execution_timeout <config:core__default_task_execution_timeout>` of the worker that
+runs it, as a Python task does. Set ``execution_timeout=None`` for no timeout.
+
 XCom values produced by a stub task are visible to downstream Python tasks and vice-versa. However, although
 XCom references should be defined inside the Python Dag (they are task dependencies), you still need to
 actually read the values out in the language implementation, and vice versa. See specific language SDK
