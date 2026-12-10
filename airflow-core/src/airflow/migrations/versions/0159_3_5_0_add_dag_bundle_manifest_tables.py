@@ -56,6 +56,11 @@ def upgrade():
         sa.Column("payload", sa.JSON(), nullable=False),
         sa.Column("revision", sa.Integer(), nullable=False),
         sa.Column("updated_at", UtcDateTime(), nullable=False),
+        sa.ForeignKeyConstraint(
+            ["bundle_name", "bundle_version"],
+            ["dag_bundle_manifest.bundle_name", "dag_bundle_manifest.bundle_version"],
+            name=op.f("dag_bundle_manifest_ref_bundle_manifest_fkey"),
+        ),
         sa.PrimaryKeyConstraint("bundle_name", name=op.f("dag_bundle_manifest_ref_pkey")),
     )
 

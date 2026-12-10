@@ -21,7 +21,7 @@ from datetime import datetime
 from typing import Any
 
 import sqlalchemy as sa
-from sqlalchemy import Integer
+from sqlalchemy import ForeignKeyConstraint, Integer
 from sqlalchemy.orm import Mapped, mapped_column
 
 from airflow._shared.timezones import timezone
@@ -49,10 +49,18 @@ class DagBundleManifestRef(Base):
     Release reference of a manifest-backed Dag bundle, which names its current version.
 
     ``revision`` makes replacing the payload a compare-and-swap. ``bundle_version`` repeats the payload's
-    version so cleanup can match it without reading JSON.
+    version so cleanup can match it without reading JSON, and the foreign key keeps the manifest it names
+    from being deleted.
     """
 
     __tablename__ = "dag_bundle_manifest_ref"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["bundle_name", "bundle_version"],
+            ["dag_bundle_manifest.bundle_name", "dag_bundle_manifest.bundle_version"],
+            name="dag_bundle_manifest_ref_bundle_manifest_fkey",
+        ),
+    )
 
     bundle_name: Mapped[str] = mapped_column(StringID(length=250), primary_key=True)
     bundle_version: Mapped[str | None] = mapped_column(StringID(length=250), nullable=True)

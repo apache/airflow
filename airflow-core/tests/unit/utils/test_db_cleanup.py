@@ -35,6 +35,7 @@ from sqlalchemy import (
     Integer,
     MetaData,
     Table,
+    delete,
     event,
     func,
     insert,
@@ -2606,8 +2607,8 @@ class TestBundleManifestCleanup:
 
     def setup_method(self):
         with create_session() as session:
-            session.execute(text("DELETE FROM dag_bundle_manifest"))
             session.execute(text("DELETE FROM dag_bundle_manifest_ref"))
+            session.execute(text("DELETE FROM dag_bundle_manifest"))
             for name in _get_archived_table_names(["dag_bundle_manifest"], session):
                 session.execute(text(f"DROP TABLE {name}"))
             session.commit()
@@ -2691,8 +2692,9 @@ class TestBundleManifestCleanup:
         with create_session() as session:
             session.add_all(
                 [
-                    DagBundleManifest(bundle_name="b", bundle_version="first", manifest={}, created_at=old),
-                    DagBundleManifest(bundle_name="b", bundle_version="second", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="x", bundle_version="first", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="x", bundle_version="second", manifest={}, created_at=old),
+                    DagBundleManifest(bundle_name="y", bundle_version="second", manifest={}, created_at=old),
                     DagBundleManifestRef(bundle_name="x", bundle_version="first", payload={}, revision=1),
                     DagBundleManifestRef(bundle_name="y", bundle_version="second", payload={}, revision=1),
                 ]
@@ -2700,7 +2702,7 @@ class TestBundleManifestCleanup:
             session.commit()
 
         self._clean_manifests(now.subtract(days=1))
-        assert self._get_surviving_manifests() == {("b", "first"), ("b", "second")}
+        assert self._get_surviving_manifests() == {("x", "first"), ("x", "second"), ("y", "second")}
 
         with create_session() as session:
             session.execute(
@@ -2711,7 +2713,24 @@ class TestBundleManifestCleanup:
             session.commit()
 
         self._clean_manifests(now.subtract(days=1))
-        assert self._get_surviving_manifests() == {("b", "second")}
+        assert self._get_surviving_manifests() == {("x", "second"), ("y", "second")}
+
+    def test_a_reference_needs_its_manifest_and_keeps_it(self):
+        with create_session() as session:
+            session.add_all(
+                [
+                    DagBundleManifest(bundle_name="b", bundle_version="named", manifest={}),
+                    DagBundleManifestRef(bundle_name="b", bundle_version="named", payload={}, revision=1),
+                ]
+            )
+            session.commit()
+
+        with pytest.raises(IntegrityError), create_session() as session:
+            session.execute(delete(DagBundleManifest))
+        with pytest.raises(IntegrityError), create_session() as session:
+            session.add(
+                DagBundleManifestRef(bundle_name="c", bundle_version="missing", payload={}, revision=1)
+            )
 
     @patch("airflow.utils.db_cleanup.reflect_tables", autospec=True)
     def test_archived_manifest_named_by_a_reference_added_before_the_delete_is_not_deleted(
