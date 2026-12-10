@@ -742,6 +742,22 @@ class TestTaskHandlerHelpers:
     def test_configured_http_auth_is_forwarded_to_client(self):
         assert get_os_kwargs_from_config()["http_auth"] == "some_user:some_password"
 
+    def test_http_auth_secret_env_var_is_resolved(self, monkeypatch):
+        monkeypatch.setenv("AIRFLOW__OPENSEARCH_CONFIGS__HTTP_AUTH_SECRET", "os/http_auth")
+        with patch.object(
+            conf, "_get_config_value_from_secret_backend", return_value="user:from-backend"
+        ) as mock_backend:
+            kwargs = get_os_kwargs_from_config()
+        mock_backend.assert_any_call("os/http_auth")
+        assert kwargs["http_auth"] == "user:from-backend"
+        assert "http_auth_secret" not in kwargs
+
+    @conf_vars({("opensearch_configs", "http_auth_cmd"): "printf user:pass"})
+    def test_http_auth_cmd_config_option_is_resolved(self):
+        kwargs = get_os_kwargs_from_config()
+        assert kwargs["http_auth"] == "user:pass"
+        assert "http_auth_cmd" not in kwargs
+
 
 class TestOpensearchRemoteLogIO:
     @pytest.fixture(autouse=True)
