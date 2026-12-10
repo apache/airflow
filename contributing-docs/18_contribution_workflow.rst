@@ -190,12 +190,13 @@ What your pull request shows
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
-checks it about every 5 minutes and keeps one comment on the pull request up to date. Its first
-line says whose turn it is and the one thing to do, for example **Author's turn: rebase and push**,
-**Maintainers' turn: review** or **No action needed: CI is running in the fork**. A line for you,
-with the exact command when there is one, and a line for maintainers follow; the details are under
-**More**. The monitor posts a new comment only when you need to act, for example to push again
-after you enabled the workflow. The `pull request lifecycle
+checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+keeps one comment on the pull request up to date. Its first line says whose turn it is and the one
+thing to do, for example **Author's turn: rebase and push**, **Maintainers' turn: review** or
+**No action needed: CI is running in the fork**. A line for you, with the exact command when there
+is one, and a line for maintainers follow; the details are under **More**. The monitor posts a new
+comment only when you need to act, for example to push again after you enabled the workflow. The
+`pull request lifecycle
 <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#pull-request-lifecycle>`__
 diagram shows each step and who acts next.
 
@@ -208,8 +209,9 @@ The checks of your pull request:
   turn, for example to rebase or to mark your draft ready for review.
 * ``Fork CI job / <job name>`` shows each finished job of that run and links to it in your fork.
   These are for information only.
-* ``CI run started`` turns green once the monitor sees the run in your fork, usually within 5 to
-  10 minutes of your push.
+* ``CI run started`` turns green once the monitor sees the run in your fork. Your push starts a
+  check of your pull request, so this does not wait for the next scheduled check, unless your fork
+  lists the run late or many pushes come at once.
 * ``CI passed`` is the check that merging requires. It is set when the fork run is green, your
   branch is close enough to the target branch (see below) and the pull request does not change
   CI files (see below).
@@ -320,8 +322,8 @@ When CI passed asks to rebase
 A green CI run tested your change merged with ``main`` as it was when the run started, and
 re-running it tests the same merge. If ``main`` has moved on a lot since then, that result may no
 longer hold: a new static check or a changed CI job on ``main`` can fail your change once it
-merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore turns to
-pending with "Author's turn: rebase onto main and push" when its latest green run started before
+merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore fails
+with "Author's turn: rebase onto main and push" when its latest green run started before
 ``main`` reached a commit that is:
 
 * 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits

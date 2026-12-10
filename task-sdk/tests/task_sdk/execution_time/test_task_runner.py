@@ -6102,9 +6102,53 @@ class TestTaskRunnerCallsListeners:
         state, _, _ = run(runtime_ti, context, log)
         finalize(runtime_ti, state, context, log)
 
-        log.exception.assert_called_once_with("error calling listener")
+        log.exception.assert_called_once_with(
+            "error calling listener",
+            hook="on_task_instance_awaiting_input",
+            task_state=TaskInstanceState.AWAITING_INPUT,
+        )
         # The rest of finalize() still ran: before_stopping is its next listener call.
         assert isinstance(listener.component, TaskRunnerMarker)
+
+    @pytest.mark.parametrize(
+        ("state", "hook"),
+        [
+            (TaskInstanceState.SUCCESS, "on_task_instance_success"),
+            (TaskInstanceState.SKIPPED, "on_task_instance_skipped"),
+            (TaskInstanceState.UP_FOR_RETRY, "on_task_instance_failed"),
+            (TaskInstanceState.FAILED, "on_task_instance_failed"),
+        ],
+    )
+    def test_finalize_logs_the_failing_listener_hook(
+        self, create_runtime_ti, mock_supervisor_comms, listener_manager, state, hook
+    ):
+        class RaisingListener:
+            @hookimpl
+            def on_task_instance_success(self, previous_state, task_instance):
+                raise RuntimeError("listener down")
+
+            @hookimpl
+            def on_task_instance_skipped(self, previous_state, task_instance):
+                raise RuntimeError("listener down")
+
+            @hookimpl
+            def on_task_instance_failed(self, previous_state, task_instance, error):
+                raise RuntimeError("listener down")
+
+            @hookimpl
+            def before_stopping(self, component):
+                raise RuntimeError("listener down")
+
+        listener_manager(RaisingListener())
+        runtime_ti = create_runtime_ti(task=CustomOperator(task_id="t"))
+        log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+        finalize(runtime_ti, state, runtime_ti.get_template_context(), log)
+
+        assert log.exception.call_args_list == [
+            mock.call("error calling listener", hook=hook, task_state=state),
+            mock.call("error calling listener", hook="before_stopping"),
+        ]
 
     def test_a_deferred_task_does_not_call_the_awaiting_input_listener(
         self, create_runtime_ti, mock_supervisor_comms, listener_manager
