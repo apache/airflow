@@ -37,12 +37,13 @@ def get_bundle() -> VersionBundle:
     from cadwyn_core import HeadVersion, Version, VersionBundle
 
     from airflow.sdk.importers.yaml_importer.versions.v2027_02_28 import (
+        AddImportMarker,
         AddTaskMapping,
         FlattenKeyedXComReference,
     )
 
     return VersionBundle(
         HeadVersion(),
-        Version("2027-02-28", AddTaskMapping, FlattenKeyedXComReference),
+        Version("2027-02-28", AddImportMarker, AddTaskMapping, FlattenKeyedXComReference),
         Version("2026-10-30"),
     )

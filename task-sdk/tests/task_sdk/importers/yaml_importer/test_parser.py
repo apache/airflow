@@ -175,6 +175,69 @@ def test_xcom_nested_object_form_migrated_from_2026_10_30():
 
 
 @pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("tasks:\n  - {id: t, uses: X, with: {a: {$import: m.f}}}", id="with"),
+        pytest.param("tasks:\n  - {id: t, uses: X, with: {a: [{b: {$import: m.f}}]}}", id="nested"),
+        pytest.param("tasks:\n  - {id: t, uses: X, on_retry_callback: {$import: m.f}}", id="task-callback"),
+        pytest.param("tasks:\n  - {id: t, uses: X, outlets: [{$import: m.f}]}", id="outlets"),
+        pytest.param("on_failure_callback: {$import: m.f}\ntasks:\n  - {id: t, uses: X}", id="dag-callback"),
+        pytest.param(
+            "templates:\n  b: {with: {a: {$import: m.f}}}\ntasks:\n  - {id: t, uses: X, extends: [b]}",
+            id="template-with",
+        ),
+        pytest.param(
+            "templates:\n  b: {on_retry_callback: {$import: m.f}}\ntasks:\n  - {id: t, uses: X, extends: [b]}",
+            id="template-callback",
+        ),
+    ],
+)
+def test_import_marker_rejected_before_2027_02_28(body):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/2026-10-30.json\ndag_id: d\n{body}\n"
+    with pytest.raises(
+        YamlDagParseError, match=re.escape("$import needs $schema version 2027-02-28 or later")
+    ):
+        list(parse_documents(text))
+
+
+@pytest.mark.parametrize(
+    ("body", "get_value"),
+    [
+        pytest.param(
+            "params: {p: {$import: m.f}}\ntasks: []",
+            lambda doc: doc.model_extra["params"]["p"],
+            id="params",
+        ),
+        pytest.param(
+            "tasks:\n  - {id: t, uses: X, executor_config: {a: {$import: m.f}}}",
+            lambda doc: doc.tasks[0].model_extra["executor_config"]["a"],
+            id="executor-config",
+        ),
+        pytest.param(
+            "schedule: {uses: m.T, with: {a: {$import: m.f}}}\ntasks: []",
+            lambda doc: doc.schedule.with_["a"],
+            id="timetable-with",
+        ),
+    ],
+)
+def test_import_marker_key_is_literal_elsewhere_before_2027_02_28(body, get_value):
+    text = f"$schema: https://airflow.apache.org/schemas/dag/2026-10-30.json\ndag_id: d\n{body}\n"
+    (doc,) = parse_documents(text)
+    assert get_value(doc) == {"$import": "m.f"}
+
+
+def test_const_import_marker_accepted_before_2027_02_28():
+    text = textwrap.dedent("""\
+        $schema: https://airflow.apache.org/schemas/dag/2026-10-30.json
+        dag_id: d
+        tasks:
+          - {id: t, uses: X, with: {a: {$const: {$import: m.f}}}}
+    """)
+    (doc,) = parse_documents(text)
+    assert doc.tasks[0].with_["a"].value == {"$import": "m.f"}
+
+
+@pytest.mark.parametrize(
     ("value", "message"),
     [
         pytest.param(
