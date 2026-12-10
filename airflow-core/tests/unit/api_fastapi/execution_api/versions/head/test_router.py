@@ -78,7 +78,7 @@ def test_expiring_token_is_reissued(jwt_bearer_client, time_machine, age, validi
 def test_reissued_callback_token_keeps_the_callback_identity(jwt_bearer_client, time_machine):
     """A callback has no task instance: its team comes from the bundle signed into its token."""
     moment = 1743451846
-    identity = {"dag_id": "test_dag", "run_id": "test_run", "bundle_name": "testing"}
+    identity = {"typ": "callback", "dag_id": "test_dag", "run_id": "test_run", "bundle_name": "testing"}
     auth = AsyncMock(spec=JWTValidator)
     auth.avalidated_claims.return_value = {
         "sub": "edb09971-4e0e-4221-ad3f-800852d38085",

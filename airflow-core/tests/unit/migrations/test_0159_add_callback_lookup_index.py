@@ -138,8 +138,7 @@ def test_downgrade_settles_routed_callbacks(database_at_revision):
 
 
 def test_run_reference_migration_preserves_deadlines(database_at_revision):
-    link = import_module("airflow.migrations.versions.0160_3_5_0_link_callbacks_to_dag_runs")
-    downgrade(to_revision=link.down_revision)
+    downgrade(to_revision=PREVIOUS_REVISION)
     deadline = sa.table(
         "deadline",
         sa.column("id", sa.Uuid),
@@ -173,7 +172,7 @@ def test_run_reference_migration_preserves_deadlines(database_at_revision):
                 missed=True,
             )
         )
-    for migrate, rev in [(upgradedb, link.revision), (downgrade, link.down_revision)]:
+    for migrate, rev in [(upgradedb, _migration.revision), (downgrade, PREVIOUS_REVISION)]:
         migrate(to_revision=rev)
         with database_at_revision.connect() as conn:
             assert (
@@ -186,4 +185,4 @@ def test_run_reference_migration_preserves_deadlines(database_at_revision):
                 and fk["options"].get("ondelete") == "SET NULL"
                 for fk in sa.inspect(conn).get_foreign_keys("callback")
             )
-            assert has_fk is (rev == link.revision)
+            assert has_fk is (rev == _migration.revision)

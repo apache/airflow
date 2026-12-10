@@ -39,6 +39,7 @@ from uuid6 import uuid7
 
 from airflow.sdk import timezone
 from airflow.sdk.api.client import (
+    API_CALLBACK_RUN_READ_TIMEOUT,
     API_RETRIES,
     API_RETRY_WAIT_MAX,
     API_RETRY_WAIT_MIN,
@@ -134,13 +135,17 @@ class TestClient:
             callback_request_budget.reset(budget)
         transport.handle_request.assert_not_called()
 
-    def test_callback_request_uses_the_remaining_transport_budget(self):
+    @mock.patch("airflow.sdk.api.client.time", autospec=True)
+    def test_callback_request_uses_the_remaining_transport_budget(self, clock):
+        clock.monotonic.return_value = 100.0
+
         def respond(request: httpx2.Request):
-            assert 0 < request.extensions["timeout"]["read"] <= min(0.5, API_TIMEOUT)
+            assert request.extensions["timeout"] == {"connect": 2.0, "read": 3.0, "write": 0.0, "pool": 3.0}
             return httpx2.Response(200, json={"key": "key", "value": "value"})
 
         client = make_client(httpx2.MockTransport(respond))
-        budget = callback_request_budget.set((time.monotonic() + 0.5, Event()))
+        client.timeout = httpx2.Timeout(connect=2.0, read=10.0, write=0.0, pool=None)
+        budget = callback_request_budget.set((103.0, Event()))
         try:
             assert client.variables.get("key").value == "value"
         finally:
@@ -2835,6 +2840,27 @@ class TestAssetStateOperations:
 
 class TestCallbackOperations:
     TOKEN_ALREADY_USED = "Callback token already used, possibly by an earlier attempt of this exchange"
+
+    @pytest.mark.parametrize("remaining", [API_CALLBACK_RUN_READ_TIMEOUT + 1, API_TIMEOUT + 1, 1.0])
+    @mock.patch("airflow.sdk.api.client.time", autospec=True)
+    def test_run_preserves_transport_timeouts_within_the_callback_budget(self, clock, remaining):
+        clock.monotonic.return_value = 100.0
+
+        def respond(request: httpx2.Request):
+            assert request.extensions["timeout"] == {
+                "connect": min(API_TIMEOUT, remaining),
+                "read": min(API_CALLBACK_RUN_READ_TIMEOUT, remaining),
+                "write": min(API_TIMEOUT, remaining),
+                "pool": min(API_TIMEOUT, remaining),
+            }
+            return httpx2.Response(204)
+
+        client = make_client(httpx2.MockTransport(respond))
+        budget = callback_request_budget.set((100.0 + remaining, Event()))
+        try:
+            client.callbacks.run(uuid7())
+        finally:
+            callback_request_budget.reset(budget)
 
     @mock.patch("airflow.sdk.api.client.get_hostname", autospec=True, return_value="worker-1")
     def test_run_exchanges_token(self, _hostname):

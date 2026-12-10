@@ -1401,6 +1401,7 @@ class CallbackContextResponse(BaseModel):
     The context of a Dag-attribute callback, read by the worker that runs it.
     """
 
+    team_name: Annotated[str | None, Field(title="Team Name")] = None
     context: Annotated[
         DagCallbackContext | TaskCallbackContext | EmailCallbackContext,
         Field(discriminator="type", title="Context"),

@@ -132,6 +132,7 @@ from airflow.models.callback import (
     CallbackFetchMethod,
     CallbackKey,
     CallbackType,
+    DagAttributeExecutorCallback,
     DagProcessorCallback,
     ExecutorCallback,
 )
@@ -22284,7 +22285,7 @@ class TestRouteDagProcessorCallbacks:
         session.expunge_all()
         callback = session.get_one(Callback, callback_id)
         assert (type(callback), callback.state, callback.output) == (
-            ExecutorCallback,
+            DagAttributeExecutorCallback,
             CallbackState.FAILED,
             reason,
         )
@@ -22368,7 +22369,7 @@ class TestRouteDagProcessorCallbacks:
 
         session.expunge_all()
         callback = session.get_one(Callback, callback_id)
-        assert (type(callback), callback.state) == (ExecutorCallback, CallbackState.SCHEDULED)
+        assert (type(callback), callback.state) == (DagAttributeExecutorCallback, CallbackState.SCHEDULED)
         assert callback.data[TRY_NUMBER_KEY] == 2
         assert callback.state_deadline is None
 
@@ -22545,7 +22546,7 @@ class TestRouteDagProcessorCallbacks:
 
         runner._route_dag_processor_callbacks(session=session)
         session.commit()
-        queued_tasks = runner._critical_section_enqueue_task_instances(session)
+        queued_tasks = _queue_and_enqueue(runner, session)
 
         assert len(self._queued_callbacks(executor)) == expected_callbacks
         assert queued_tasks == expected_tasks
@@ -22811,7 +22812,7 @@ class TestRoutedCallbackOutcomes:
                     body=CallbackRunPayload(hostname="worker", pid=123, attempt_id=uuid4()),
                 )
             with create_session(scoped=False) as context_session:
-                context = get_callback_context(callback_id, context_session).context
+                context = get_callback_context(callback_id, context_session, team_name=None).context
                 assert (context.dag_id, context.run_id) == ("test_dag", "test_run")
             if reported is not None:
                 with create_session(scoped=False) as reporting_session:
@@ -22893,7 +22894,7 @@ class TestRoutedCallbackOutcomes:
                 # /run validated the deadline before the scan, but its request has not committed yet.
                 starting_session.commit()
                 with create_session(scoped=False) as context_session:
-                    context = get_callback_context(callback_id, context_session).context
+                    context = get_callback_context(callback_id, context_session, team_name=None).context
                     assert (context.dag_id, context.run_id) == ("test_dag", "test_run")
 
             with self._interleave_after_callback_read(session, commit_start):
@@ -23060,33 +23061,33 @@ class TestRoutedCallbackOutcomes:
                 CallbackState.QUEUED,
                 timedelta(seconds=-1),
                 (
-                    ExecutorCallback,
+                    DagAttributeExecutorCallback,
                     CallbackState.FAILED,
-                    f"Never started: its start deadline {(ROUTING_NOW - timedelta(seconds=1)).isoformat()} "
-                    "passed; routed again as a new callback",
+                    f"Never started by {(ROUTING_NOW - timedelta(seconds=1)).isoformat()} "
+                    "([scheduler] task_queued_timeout); routed again as a new callback",
                 ),
                 id="queued-past-start-deadline-is-replaced",
             ),
             pytest.param(
                 CallbackState.QUEUED,
                 timedelta(seconds=1),
-                (ExecutorCallback, CallbackState.QUEUED, None),
+                (DagAttributeExecutorCallback, CallbackState.QUEUED, None),
                 id="queued-before-start-deadline",
             ),
             pytest.param(
                 CallbackState.RUNNING,
                 timedelta(0),
                 (
-                    ExecutorCallback,
+                    DagAttributeExecutorCallback,
                     CallbackState.FAILED,
-                    f"Its worker did not report by {ROUTING_NOW.isoformat()}",
+                    f"No worker result by {ROUTING_NOW.isoformat()} ([callbacks] routed_callback_execution_timeout plus reporting grace)",
                 ),
                 id="running-past-timeout-and-grace-is-failed",
             ),
             pytest.param(
                 CallbackState.RUNNING,
                 timedelta(seconds=1),
-                (ExecutorCallback, CallbackState.RUNNING, None),
+                (DagAttributeExecutorCallback, CallbackState.RUNNING, None),
                 id="running-within-grace",
             ),
         ],
@@ -23206,6 +23207,11 @@ class TestRoutedCallbackOutcomes:
         session.expire_all()
         stored = session.get_one(ExecutorCallback, callback_id)
         assert stored.state == expected
+        if expected == CallbackState.FAILED:
+            assert (
+                stored.output
+                == f"No worker heartbeat by {deadline.isoformat()} ([scheduler] task_instance_heartbeat_timeout)"
+            )
         assert stored.state_deadline == (None if expected == CallbackState.FAILED else deadline)
         assert (key in executor.running) == (expected != CallbackState.FAILED)
         assert session.scalars(select(ExecutorCallback.id)).all() == [callback_id]
@@ -23236,7 +23242,7 @@ class TestRoutedCallbackOutcomes:
         assert (stored.state, stored.state_deadline) == (CallbackState.RUNNING, renewed_deadline)
 
     @time_machine.travel(ROUTING_NOW, tick=False)
-    def test_reaper_frees_the_executor_slots_of_settled_callbacks(self, dag_maker, session):
+    def test_reaper_frees_the_executor_slots_of_settled_callbacks(self, dag_maker, session, mocker):
         past = ROUTING_NOW - timedelta(seconds=1)
         future = ROUTING_NOW + timedelta(seconds=1)
 
@@ -23247,6 +23253,8 @@ class TestRoutedCallbackOutcomes:
         unsent_reaped = add(CallbackState.QUEUED, state_deadline=past)
         # Failed on another scheduler.
         reaped_elsewhere = add(CallbackState.FAILED)
+        failed_on_worker = add(CallbackState.FAILED)
+        session.get_one(Callback, UUID(failed_on_worker.id)).started_at = past
         # Deleted, as ``airflow db clean`` does.
         claimed = CallbackKey(str(uuid4()))
         waiting = add(CallbackState.QUEUED, state_deadline=future)
@@ -23263,14 +23271,22 @@ class TestRoutedCallbackOutcomes:
         session.commit()
         running_deadline = CallbackKey(str(deadline_callback.id))
         executor = MockExecutor(do_update=False)
-        executor.running.update({sent_reaped, reaped_elsewhere, claimed, waiting, running_deadline})
+        executor.running.update(
+            {sent_reaped, reaped_elsewhere, failed_on_worker, claimed, waiting, running_deadline}
+        )
         executor.executor_queues[WorkloadType.EXECUTE_CALLBACK][unsent_reaped] = (
             mock.sentinel.unsubmitted_callback
         )
         runner = SchedulerJobRunner(job=Job(), executors=[executor])
 
+        release_unstarted = mocker.spy(executor, "release_unstarted_callback")
         runner._reap_routed_callbacks()
 
+        assert {call.args[0] for call in release_unstarted.call_args_list} == {
+            sent_reaped,
+            unsent_reaped,
+            reaped_elsewhere,
+        }
         assert executor.running == {waiting, running_deadline}
         assert not executor.executor_queues[WorkloadType.EXECUTE_CALLBACK]
 
@@ -23319,7 +23335,7 @@ class TestRoutedCallbackOutcomes:
             assert not replacements
         else:
             (replacement,) = replacements
-            assert type(replacement) is ExecutorCallback
+            assert type(replacement) is DagAttributeExecutorCallback
             assert replacement.state == CallbackState.SCHEDULED
             assert replacement.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
             assert replacement.data[TRY_NUMBER_KEY] == expected_replacement_try

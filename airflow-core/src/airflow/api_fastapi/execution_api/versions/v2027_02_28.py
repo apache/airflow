@@ -144,6 +144,7 @@ class AddCallbackContextEndpoint(VersionChange):
     """
     Add the endpoint a routed Dag processor callback reads its context from.
 
+    The context includes the team name for worker-side Connection and Variable lookups.
     It can also read its Dag's previous successful run. An attempt to run a callback can also identify
     itself when it exchanges the callback's token, so it can repeat its own exchange. Requests of
     earlier versions keep the single-use exchange.

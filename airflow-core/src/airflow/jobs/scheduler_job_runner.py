@@ -2503,6 +2503,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         query = (
             select(ExecutorCallback)
             .where(
+                ExecutorCallback.type == CallbackType.EXECUTOR,
                 ExecutorCallback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
                 ExecutorCallback.state == CallbackState.SCHEDULED,
             )
@@ -2715,10 +2716,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         for _ in range(MAX_CALLBACK_BATCHES_PER_CALL):
             with create_session() as session:
                 waiting_ids = session.scalars(
-                    select(ExecutorCallback.id)
+                    select(Callback.id)
                     .where(
-                        ExecutorCallback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
-                        ExecutorCallback.state == CallbackState.SCHEDULED,
+                        Callback.type == CallbackType.EXECUTOR,
+                        Callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
+                        Callback.state == CallbackState.SCHEDULED,
                     )
                     .limit(ROUTED_CALLBACKS_BATCH_SIZE)
                 ).all()
@@ -2749,16 +2751,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         with create_session() as session:
             waiting, expired = session.execute(
                 select(
-                    select(ExecutorCallback.id)
+                    select(Callback.id)
                     .where(
-                        ExecutorCallback.state == CallbackState.SCHEDULED,
-                        ExecutorCallback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
+                        Callback.type == CallbackType.EXECUTOR,
+                        Callback.state == CallbackState.SCHEDULED,
+                        Callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
                     )
                     .exists(),
-                    select(ExecutorCallback.id)
+                    select(Callback.id)
                     .where(
-                        ExecutorCallback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
-                        ExecutorCallback.state_deadline <= timezone.utcnow(),
+                        Callback.type == CallbackType.EXECUTOR,
+                        Callback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
+                        Callback.state_deadline <= timezone.utcnow(),
                     )
                     .exists(),
                 )
@@ -2811,12 +2815,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             is_routed = callback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
             dag_id = callback.get_dag_id()
             if callback.state == CallbackState.QUEUED:
-                reason = f"Never started: its start deadline {deadline.isoformat()} passed"
+                reason = f"Never started by {deadline.isoformat()} ([scheduler] task_queued_timeout)"
                 if not self._replace_unstarted_callback(callback, reason, session=session):
                     continue
             else:
                 description = str(callback)
-                reason = f"Its worker did not report by {deadline.isoformat()}"
+                if is_routed:
+                    reason = f"No worker result by {deadline.isoformat()} ([callbacks] routed_callback_execution_timeout plus reporting grace)"
+                else:
+                    reason = f"No worker heartbeat by {deadline.isoformat()} ([scheduler] task_instance_heartbeat_timeout)"
                 updated = cast(
                     "CursorResult",
                     session.execute(
@@ -2859,17 +2866,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if not held:
             return
 
-        active_ids = set(
-            session.scalars(
-                select(ExecutorCallback.id).where(
-                    ExecutorCallback.id.in_([UUID(key.id) for key in held]),
-                    ExecutorCallback.state.in_((CallbackState.QUEUED, CallbackState.RUNNING)),
-                )
+        rows = session.execute(
+            select(Callback.id, Callback.state, Callback.fetch_method, Callback.started_at).where(
+                Callback.type == CallbackType.EXECUTOR, Callback.id.in_([UUID(key.id) for key in held])
             )
         )
+        active = set()
+        failed_before_start = set()
+        for callback_id, state, fetch_method, started_at in rows:
+            if state in (CallbackState.QUEUED, CallbackState.RUNNING):
+                active.add(callback_id)
+            elif (
+                state == CallbackState.FAILED
+                and fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
+                and started_at is None
+            ):
+                failed_before_start.add(callback_id)
         for key in held:
-            if UUID(key.id) not in active_ids:
-                for executor in self.executors:
+            callback_id = UUID(key.id)
+            if callback_id in active:
+                continue
+            for executor in self.executors:
+                if callback_id in failed_before_start:
+                    executor.release_unstarted_callback(key)
+                else:
                     executor.release_callback(key)
 
     @staticmethod

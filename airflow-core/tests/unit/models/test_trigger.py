@@ -1082,6 +1082,7 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
     task_instance.dag_run.bundle_version = "some_hash"
     task_instance.dag_version.bundle_version = "some_hash"
     task_instance.dag_version.version_data = version_data
+    original_fileloc = task_instance.dag_model.relative_fileloc
     task_instance.dag_model.relative_fileloc = "current.py"
     session.commit()
 
@@ -1090,7 +1091,7 @@ def test_submit_event_task_end_callback_includes_version_data(mock_send, session
 
     mock_send.assert_called_once()
     request = mock_send.call_args.kwargs["callback"]
-    assert request.filepath == task_instance.dag_model.relative_fileloc
+    assert request.filepath == original_fileloc
     assert request.bundle_version == "some_hash"
     assert request.version_data == version_data
 

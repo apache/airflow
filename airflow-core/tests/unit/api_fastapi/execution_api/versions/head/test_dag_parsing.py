@@ -28,7 +28,7 @@ from uuid import UUID
 
 import pytest
 from fastapi import APIRouter, FastAPI, Request
-from sqlalchemy import delete, event, select
+from sqlalchemy import delete, event, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from uuid6 import uuid7
@@ -76,7 +76,7 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.utils.db_cleanup import run_cleanup
 from airflow.utils.session import create_session
 
-from tests_common.test_utils.asserts import assert_queries_count
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -1701,6 +1701,20 @@ def test_inventory_cleanup_does_not_load_import_error_stacktraces(client, sessio
     assert len(statements) == 1
     assert "stacktrace" not in statements[0]
     assert session.scalars(select(ParseImportError.filename)).all() == ["a.py"]
+
+
+@pytest.mark.backend("sqlite")
+def test_callback_claim_uses_type_index(client, session, job):
+    claim = {"claim_id": str(uuid7()), "claim_sequence": 1, "bundle_names": ["bundle"], "limit": 1}
+    with capture_orm_selects("callback") as statements:
+        response = client.post(f"/execution/jobs/{job.id}/requested-work/callbacks/claim", json=claim)
+
+    assert response.status_code == 200, response.json()
+    [statement] = statements
+    plan = session.execute(text(f"EXPLAIN QUERY PLAN {statement.removesuffix(' FOR UPDATE')}")).all()
+    assert any(
+        "SEARCH callback USING INDEX idx_callback_type_state_fetch_method" in row[-1] for row in plan
+    ), plan
 
 
 @pytest.mark.parametrize("kind", ["callbacks", "priority"])

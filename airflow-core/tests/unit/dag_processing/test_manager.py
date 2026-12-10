@@ -46,7 +46,7 @@ import msgspec
 import pytest
 import structlog
 import time_machine
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import OperationalError
 from statsd import StatsClient
 from uuid6 import uuid7
@@ -115,6 +115,7 @@ from airflow.serialization.serialized_objects import DagSerialization, LazyDeser
 from airflow.utils.net import get_hostname
 from airflow.utils.session import create_session
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.compat import ParseImportError
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
@@ -4391,6 +4392,22 @@ class TestDagFileProcessorManager:
             mock_remove_references.assert_called_once()
         else:
             mock_remove_references.assert_not_called()
+
+    @pytest.mark.backend("sqlite")
+    def test_callback_poll_uses_type_index(self, session, tmp_path):
+        manager = DagFileProcessorManager(max_runs=1)
+        bundle = LocalDagBundle(name="testing", path=tmp_path)
+        bundle.is_initialized = True
+        manager._dag_bundles = [bundle]
+
+        with capture_orm_selects("callback") as statements:
+            manager._fetch_callbacks_from_db(session=session)
+
+        [statement] = statements
+        plan = session.execute(text(f"EXPLAIN QUERY PLAN {statement.removesuffix(' FOR UPDATE')}")).all()
+        assert any(
+            "SEARCH callback USING INDEX idx_callback_type_state_fetch_method" in row[-1] for row in plan
+        ), plan
 
     @conf_vars({("core", "load_examples"): "False"})
     def test_fetch_callbacks_from_database(self, configure_testing_dag_bundle):

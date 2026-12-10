@@ -198,6 +198,7 @@ DAG_ATTRIBUTE_FETCH_METHOD = "dag_attribute"
 
 
 class CallbackStartupDetails(BaseModel):
+    team_name: str | None = None
     dag_rel_path: Path
     bundle_info: BundleInfo | None = None
     context: (
@@ -225,7 +226,7 @@ def _run_callback_entrypoint() -> None:
         raise RuntimeError(f"Required first message to be CallbackStartupDetails, got {type(msg).__name__}")
     task_runner.SUPERVISOR_COMMS = CommsDecoder[ToTask, ToSupervisor](socket=comms.socket, log=_log)
     if msg.context is not None:
-        _run_dag_callback(msg.context, msg.dag_rel_path, msg.bundle_info, _log)
+        _run_dag_callback(msg.context, msg.dag_rel_path, msg.bundle_info, _log, team_name=msg.team_name)
     else:
         _run_import_callback(
             msg.callback_path,
@@ -242,8 +243,13 @@ def _run_dag_callback(
     dag_rel_path: os.PathLike[str],
     bundle_info: _BundleInfoLike | None,
     log: FilteringBoundLogger,
+    *,
+    team_name: str | None,
 ) -> None:
+    from airflow.sdk.execution_time.context import set_current_team_name
     from airflow.sdk.execution_time.dag_attribute_callbacks import run_dag_attribute_callbacks
+
+    set_current_team_name(team_name)
 
     if bundle_info is None:
         log.error("A Dag-attribute callback needs the bundle of its Dag")
@@ -633,6 +639,7 @@ class CallbackSubprocess(WatchedSubprocess):
         dag_rel_path: os.PathLike[str],
         bundle_info: _BundleInfoLike | None = None,
         context: DagCallbackContext | TaskCallbackContext | EmailCallbackContext | None = None,
+        team_name: str | None = None,
         client: Client,
         logger: FilteringBoundLogger | None = None,
         **kwargs,
@@ -657,6 +664,7 @@ class CallbackSubprocess(WatchedSubprocess):
                 if bundle_info
                 else None,
                 context=context,
+                team_name=team_name,
                 callback_path=callback_path if context is None else "",
                 callback_kwargs=callback_kwargs if context is None else {},
                 callback_kwargs_encoding=callback_kwargs_encoding if context is None else None,
@@ -700,7 +708,7 @@ class CallbackSubprocess(WatchedSubprocess):
             task_runner.SUPERVISOR_COMMS = CommsDecoder[ToTask, CallbackToSupervisor](log=_log)
 
             if context is not None:
-                _run_dag_callback(context, dag_rel_path, bundle_info, _log)
+                _run_dag_callback(context, dag_rel_path, bundle_info, _log, team_name=team_name)
                 return
 
             _run_import_callback(
@@ -951,8 +959,10 @@ def supervise_callback(
 
             _check_callback_start_deadline(deadline, execution_timeout)
             context = None
+            team_name = None
             if fetch_method == DAG_ATTRIBUTE_FETCH_METHOD:
-                context = io.call(partial(client.callbacks.get_context, callback_id)).context
+                response = io.call(partial(client.callbacks.get_context, callback_id))
+                context, team_name = response.context, response.team_name
             _check_callback_start_deadline(deadline, execution_timeout)
             if heartbeat is not None:
                 heartbeat.renew_if_due(client, UUID(id))
@@ -964,6 +974,7 @@ def supervise_callback(
                 dag_rel_path=dag_rel_path,
                 bundle_info=bundle_info,
                 context=context,
+                team_name=team_name,
                 client=client,
                 logger=logger,
                 subprocess_logs_to_stdout=True,

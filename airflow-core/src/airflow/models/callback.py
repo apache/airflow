@@ -26,7 +26,7 @@ from uuid import UUID
 
 import structlog
 import uuid6
-from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, or_, select, update
+from sqlalchemy import ForeignKey, Index, Integer, String, Text, Uuid, and_, case, or_, select, update
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 # Re-exporting as _accepts_context for backward compatibility
@@ -134,15 +134,22 @@ class Callback(Base, BaseWorkload):
     __tablename__ = "callback"
     id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, default=uuid6.uuid7)
 
-    # This is used by SQLAlchemy to be able to deserialize DB rows to subclasses
-    __mapper_args__ = {
-        "polymorphic_identity": "callback",
-        "polymorphic_on": "type",
-    }
     type: Mapped[str] = mapped_column(String(20), nullable=False)
 
     # Method used to fetch the callback, of type: CallbackFetchMethod
     fetch_method: Mapped[str] = mapped_column(String(20), nullable=False)
+
+    # Keep the stored type readable by older schedulers. The fetch method distinguishes the two executor classes.
+    __mapper_args__ = {
+        "polymorphic_identity": "callback",
+        "polymorphic_on": case(
+            (
+                and_(type == CallbackType.EXECUTOR, fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE),
+                "dag_attribute_executor",
+            ),
+            else_=type,
+        ),
+    }
 
     # Used by subclasses to store information about how to run the callback
     data: Mapped[dict] = mapped_column(ExtendedJSON, nullable=False)
@@ -205,6 +212,7 @@ class Callback(Base, BaseWorkload):
         :param prefix: Optional prefix for metric names
         :param kwargs: Additional data emitted in metric tags
         """
+        self.type = self.__mapper__.polymorphic_identity
         self.state = CallbackState.SCHEDULED
         self.priority_weight = priority_weight
         self.data = kwargs  # kwargs can be used to include additional info in metric tags
@@ -436,31 +444,25 @@ class ExecutorCallback(Callback):
 
     def __init__(
         self,
-        callback_def: CallbackDefinitionProtocol,
+        callback_def: ImportPathExecutorCallbackDefProtocol,
         fetch_method: CallbackFetchMethod,
         **kwargs,
     ):
-        """
-        Initialize an ExecutorCallback from a callback definition, or from a Dag processor callback request.
-
-        :param callback_def: Import-path definition or the request from the Dag processor
-        :param fetch_method: Method to fetch the callback at runtime
-        :param kwargs: Passed to parent Callback.__init__ (see base class for details)
-        """
+        """Initialize an import-path callback from its SDK definition."""
         from airflow.serialization.encoders import encode_stored_callback_kwargs
 
         if callback_def is None:
-            raise TypeError("An ExecutorCallback needs a callback definition or a callback request")
+            raise TypeError("An ExecutorCallback needs an import-path definition")
+        if fetch_method != CallbackFetchMethod.IMPORT_PATH:
+            raise ValueError("Use DagAttributeExecutorCallback for a Dag-attribute request")
         super().__init__(**kwargs)
         self.fetch_method = fetch_method
         self.data |= callback_def.serialize()
-        if fetch_method == CallbackFetchMethod.IMPORT_PATH:
-            # Workers use the marker to distinguish stored kwargs from already-decoded legacy values.
-            self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
-            self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
+        self.data["kwargs"] = encode_stored_callback_kwargs(self.data.get("kwargs") or {})
+        self.data[CALLBACK_KWARGS_ENCODING_KEY] = SERDE_KWARGS_ENCODING
 
-    @classmethod
-    def from_dag_processor_request(cls, request: CallbackRequest) -> ExecutorCallback:
+    @staticmethod
+    def from_dag_processor_request(request: CallbackRequest) -> DagAttributeExecutorCallback:
         """
         Store a Dag processor callback request for the scheduler to route to an executor.
 
@@ -469,19 +471,31 @@ class ExecutorCallback(Callback):
         again instead. As an executor callback, no Dag processor claims it in the meantime, and
         schedulers from before routing leave it alone: they only queue PENDING ones.
         """
-        callback = cls(request, CallbackFetchMethod.DAG_ATTRIBUTE)
-        callback.bundle_name = request.bundle_name
-        return callback
+        return DagAttributeExecutorCallback(request)
 
     def __repr__(self):
-        if self.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
-            return (
-                f"{self.data.get('req_class')} for Dag {self.get_dag_id()} "
-                f"on {self.data.get('executor') or 'default'} executor"
-            )
         return (
             f"{self.data['path']}({_format_kwargs_for_display(self.data['kwargs'])}) "
             f"on {self.data.get('executor', 'default')} executor"
+        )
+
+
+class DagAttributeExecutorCallback(ExecutorCallback):
+    """A Dag processor request routed to an executor."""
+
+    __mapper_args__ = {"polymorphic_identity": "dag_attribute_executor"}
+
+    def __init__(self, request: CallbackRequest):
+        Callback.__init__(self)
+        self.type = CallbackType.EXECUTOR
+        self.fetch_method = CallbackFetchMethod.DAG_ATTRIBUTE
+        self.bundle_name = request.bundle_name
+        self.data |= request.serialize()
+
+    def __repr__(self):
+        return (
+            f"{self.data.get('req_class')} for Dag {self.get_dag_id()} "
+            f"on {self.data.get('executor') or 'default'} executor"
         )
 
 

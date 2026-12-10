@@ -23,7 +23,7 @@ from starlette.routing import Mount
 
 from airflow import settings
 from airflow.api_fastapi.app import cached_app
-from airflow.api_fastapi.execution_api.app import lifespan
+from airflow.api_fastapi.execution_api.app import create_jwt_generator, lifespan
 from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
 from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import require_auth
@@ -92,6 +92,22 @@ def client(request: pytest.FixtureRequest, async_db_engine):
             client.portal.call(async_db_engine.dispose)
 
     exec_app.dependency_overrides.pop(require_auth, None)
+
+
+@pytest.fixture
+def exchange_callback_token(client, exec_app, monkeypatch):
+    """Exchange a queued callback's credential using the real Execution API authentication path."""
+
+    def exchange(callback_id):
+        monkeypatch.delitem(exec_app.dependency_overrides, require_auth, raising=False)
+        token = create_jwt_generator().generate(extras={"sub": str(callback_id), "scope": "callback"})
+        response = client.patch(
+            f"/execution/callbacks/{callback_id}/run", headers={"Authorization": f"Bearer {token}"}
+        )
+        assert response.status_code == 204, response.text
+        return response.headers["Refreshed-API-Token"]
+
+    return exchange
 
 
 @pytest.fixture

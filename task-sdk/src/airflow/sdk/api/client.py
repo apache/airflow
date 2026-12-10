@@ -39,6 +39,7 @@ from opentelemetry import trace
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import BaseModel, JsonValue
 from tenacity import (
+    Retrying,
     before_log,
     retry,
     retry_if_exception,
@@ -1288,20 +1289,50 @@ class CallbackOperations:
         # Retries of this request resend the same attempt ID, so the API server accepts a retry whose
         # first response was lost, but not a second delivery of the callback.
         body = CallbackRunPayload(hostname=get_hostname(), pid=os.getpid(), attempt_id=uuid.uuid4())
+        reached_server = False
+
+        def before_sleep(retry_state) -> None:
+            # Only an attempt that may have reached the server can have used the token.
+            nonlocal reached_server
+            if not isinstance(retry_state.outcome.exception(), (httpx2.ConnectError, httpx2.ConnectTimeout)):
+                reached_server = True
+            _log_and_trace_retry(retry_state)
+
+        retrying = Retrying(
+            retry=retry_if_exception(_should_retry_api_request),
+            stop=_callback_run_stop(),
+            wait=wait_random_exponential(min=API_RETRY_WAIT_MIN, max=API_RETRY_WAIT_MAX),
+            before_sleep=before_sleep,
+            reraise=True,
+        )
         try:
-            response = self.client.patch(
+            response = retrying(
+                self.client.request,
+                "PATCH",
                 f"callbacks/{callback_id}/run",
+                retry=False,
                 content=body.model_dump_json(),
                 headers={"content-type": "application/json", "Prefer": "callback-heartbeat"},
+                timeout=httpx2.Timeout(API_TIMEOUT, read=API_CALLBACK_RUN_READ_TIMEOUT),
             )
         except ServerResponseError as e:
             if e.response.status_code == HTTPStatus.CONFLICT:
                 # An older server or worker cannot detect a lost deadline callback. Keep the
                 # executor failure on a redelivery so it can still settle the original row.
                 detail = e.detail
-                if isinstance(detail, dict) and (
-                    detail.get("previous_state") == "running" and not detail.get("worker_is_monitored")
+                if not isinstance(detail, dict) or (
+                    detail.get("reason") == "invalid_state"
+                    and (
+                        detail.get("previous_state") is None
+                        or (detail["previous_state"] == "running" and not detail.get("worker_is_monitored"))
+                    )
                 ):
+                    if reached_server:
+                        log.error(
+                            "Callback token already used, possibly by an earlier attempt of this exchange",
+                            callback_id=callback_id,
+                            attempts=retrying.statistics["attempt_number"],
+                        )
                     raise
                 raise CallbackAlreadyStartedError(
                     f"Callback {callback_id} already started, or can no longer start"
@@ -1491,10 +1522,18 @@ class Client(httpx2.Client):
     def _request_without_retry(self, *args, **kwargs):
         if budget := callback_request_budget.get():
             deadline, cancelled = budget
-            if cancelled.is_set() or (deadline is not None and deadline <= time.monotonic()):
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if cancelled.is_set() or (remaining is not None and remaining <= 0):
                 raise TimeoutError("Callback stopped waiting for the Execution API")
-            if deadline is not None:
-                kwargs["timeout"] = min(API_TIMEOUT, max(0.0, deadline - time.monotonic()))
+            if remaining is not None:
+                timeout = kwargs.get("timeout", httpx2.USE_CLIENT_DEFAULT)
+                configured = self.timeout if timeout is httpx2.USE_CLIENT_DEFAULT else httpx2.Timeout(timeout)
+                kwargs["timeout"] = httpx2.Timeout(
+                    **{
+                        phase: remaining if limit is None else min(limit, remaining)
+                        for phase, limit in configured.as_dict().items()
+                    }
+                )
 
         # Set content type as convenience if not already set
         if kwargs.get("content", None) is not None and "content-type" not in (

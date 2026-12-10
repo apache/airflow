@@ -1125,6 +1125,51 @@ class TestCallbackSubprocessStart:
         assert self.mock_super_start.call_args.kwargs.get("use_exec", False) is False
         self.mock_super_start.return_value.stdin.sendall.assert_not_called()
 
+    @pytest.mark.parametrize("use_exec", [True, False])
+    def test_dag_callback_secrets_use_the_team_before_loading_the_bundle(
+        self, base_start_kwargs, monkeypatch, mocker, use_exec
+    ):
+        from airflow.sdk.execution_time import context as runtime_context
+        from airflow.secrets.environment_variables import EnvironmentVariablesBackend
+
+        monkeypatch.setenv("_AIRFLOW__CURRENT_TEAM_NAME", "previous")
+        monkeypatch.setattr(runtime_context, "_current_team_name", "previous")
+        monkeypatch.setenv("AIRFLOW_VAR_CALLBACK_SECRET", "global")
+        monkeypatch.setenv("AIRFLOW_VAR__TEAM_A___CALLBACK_SECRET", "local")
+        monkeypatch.setenv("AIRFLOW_CONN_CALLBACK_CONN", "http://global.example")
+        monkeypatch.setenv("AIRFLOW_CONN__TEAM_A___CALLBACK_CONN", "http://local.example")
+        mocker.patch(
+            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded",
+            autospec=True,
+            return_value=[EnvironmentVariablesBackend()],
+        )
+        mocker.patch(
+            "airflow.sdk.execution_time.callback_supervisor._should_use_exec",
+            autospec=True,
+            return_value=use_exec,
+        )
+
+        def check_secrets(*args, **kwargs):
+            assert runtime_context._get_variable("callback_secret", deserialize_json=False) == "local"
+            assert runtime_context._get_connection("callback_conn").host == "local.example"
+            return []
+
+        load = mocker.patch(
+            "airflow.sdk.execution_time.dag_attribute_callbacks.run_dag_attribute_callbacks",
+            autospec=True,
+            side_effect=check_secrets,
+        )
+        CallbackSubprocess.start(
+            **{
+                **base_start_kwargs,
+                "bundle_info": BundleInfo(name="testing"),
+                "context": DagCallbackContext(type="DagCallback", dag_id="d", run_id="r"),
+                "team_name": "team_a",
+            }
+        )
+        self.mock_super_start.call_args.kwargs["target"]()
+        load.assert_called_once()
+
     def test_start_imports_task_runner_before_forking(self, base_start_kwargs):
         """The callback child is forked from this process, so it inherits a task runner imported here."""
         calls = []
@@ -1643,7 +1688,7 @@ class TestSuperviseRoutedCallback:
         client.callbacks.run.side_effect = lambda callback_id: calls.append("exchange")
         context = DagCallbackContext(type="DagCallback", dag_id="test_dag", run_id="test_run")
         client.callbacks.get_context.side_effect = lambda callback_id: (
-            calls.append("context") or Mock(context=context)
+            calls.append("context") or Mock(context=context, team_name="team_a")
         )
         mock_start.return_value = _make_process()
 
@@ -1651,6 +1696,7 @@ class TestSuperviseRoutedCallback:
 
         assert calls == (["exchange", "context"] if reads_context else ["exchange"])
         assert mock_start.call_args.kwargs["context"] == (context if reads_context else None)
+        assert mock_start.call_args.kwargs["team_name"] == ("team_a" if reads_context else None)
         assert mock_start.call_args.kwargs["execution_timeout"] == 30
 
     @pytest.mark.parametrize("stage", ["exchange", "logging", "context"])

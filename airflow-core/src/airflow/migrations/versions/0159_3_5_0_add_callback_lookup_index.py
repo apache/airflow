@@ -17,7 +17,7 @@
 # under the License.
 
 """
-Store callback deadlines and index waiting and expired callbacks.
+Link callbacks to Dag runs and index waiting and expired callbacks.
 
 Revision ID: f9520b8eed39
 Revises: feb8b1e719ee
@@ -30,6 +30,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
+from airflow.migrations.utils import sqlite_rebuilds
 from airflow.utils.sqlalchemy import UtcDateTime
 
 revision = "f9520b8eed39"
@@ -41,18 +42,23 @@ airflow_version = "3.5.0"
 
 def upgrade():
     """Existing callbacks have no scheduler deadline until a worker opts in at admission."""
-    op.add_column("callback", sa.Column("started_at", UtcDateTime(), nullable=True))
-    op.add_column("callback", sa.Column("state_deadline", UtcDateTime(), nullable=True))
-    op.create_index(
-        "idx_callback_type_state_fetch_method", "callback", ["type", "state", "fetch_method", "id"]
-    )
-    op.create_index(
-        "idx_callback_state_deadline",
-        "callback",
-        ["state", "state_deadline"],
-        postgresql_where=sa.text("state_deadline IS NOT NULL"),
-        sqlite_where=sa.text("state_deadline IS NOT NULL"),
-    )
+    with sqlite_rebuilds(op), op.batch_alter_table("callback") as batch_op:
+        batch_op.add_column(sa.Column("started_at", UtcDateTime(), nullable=True))
+        batch_op.add_column(sa.Column("state_deadline", UtcDateTime(), nullable=True))
+        batch_op.add_column(sa.Column("dag_run_id", sa.Integer(), nullable=True))
+        batch_op.add_column(sa.Column("has_dag_run_reference", sa.Boolean(), nullable=True))
+        batch_op.add_column(sa.Column("heartbeat_supported", sa.Boolean(), nullable=True))
+        batch_op.create_foreign_key(
+            batch_op.f("callback_dag_run_id_fkey"), "dag_run", ["dag_run_id"], ["id"], ondelete="SET NULL"
+        )
+        batch_op.create_index("idx_callback_dag_run_id", ["dag_run_id"])
+        batch_op.create_index("idx_callback_type_state_fetch_method", ["type", "state", "fetch_method", "id"])
+        batch_op.create_index(
+            "idx_callback_state_deadline",
+            ["state", "state_deadline"],
+            postgresql_where=sa.text("state_deadline IS NOT NULL"),
+            sqlite_where=sa.text("state_deadline IS NOT NULL"),
+        )
 
 
 def downgrade():
@@ -77,7 +83,13 @@ def downgrade():
         .where(routed, callback.c.state == "running")
         .values(state="failed", output="Airflow was downgraded before the callback finished")
     )
-    op.drop_index("idx_callback_type_state_fetch_method", table_name="callback")
-    op.drop_index("idx_callback_state_deadline", table_name="callback")
-    op.drop_column("callback", "state_deadline")
-    op.drop_column("callback", "started_at")
+    with sqlite_rebuilds(op), op.batch_alter_table("callback") as batch_op:
+        batch_op.drop_constraint(batch_op.f("callback_dag_run_id_fkey"), type_="foreignkey")
+        batch_op.drop_index("idx_callback_dag_run_id")
+        batch_op.drop_index("idx_callback_type_state_fetch_method")
+        batch_op.drop_index("idx_callback_state_deadline")
+        batch_op.drop_column("heartbeat_supported")
+        batch_op.drop_column("has_dag_run_reference")
+        batch_op.drop_column("dag_run_id")
+        batch_op.drop_column("state_deadline")
+        batch_op.drop_column("started_at")

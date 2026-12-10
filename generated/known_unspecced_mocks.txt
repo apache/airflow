@@ -1338,7 +1338,7 @@ task-sdk/tests/task_sdk/definitions/test_variables.py::5
 task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::5
 task-sdk/tests/task_sdk/execution_time/schema/test_integration.py::3
 task-sdk/tests/task_sdk/execution_time/test_bundles.py::6
-task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::61
+task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::43
 task-sdk/tests/task_sdk/execution_time/test_connection_test_supervisor.py::9
 task-sdk/tests/task_sdk/execution_time/test_context.py::59
 task-sdk/tests/task_sdk/execution_time/test_context_cache.py::15

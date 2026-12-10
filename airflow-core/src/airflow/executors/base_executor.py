@@ -656,6 +656,10 @@ class BaseExecutor(LoggingMixin):
         self.executor_queues[WorkloadType.TEST_CONNECTION].pop(key, None)
         self.running.discard(key)
 
+    def release_unstarted_callback(self, key: CallbackKey) -> None:
+        """Release a routed callback that failed before a worker claimed it."""
+        self.release_callback(key)
+
     def release_callback(self, key: CallbackKey) -> None:
         """Drop a callback workload settled without an executor event from in-memory queues (called by the reaper)."""
         self.executor_queues[WorkloadType.EXECUTE_CALLBACK].pop(key, None)

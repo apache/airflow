@@ -264,6 +264,10 @@ Token structure (Execution API)
      - Not-before timestamp.
    * - ``exp``
      - Expiration timestamp, determined by the scope's lifetime and any parent credential's expiry.
+   * - ``typ``
+     - The callback worker exchanges its initial ``scope="callback"`` token for a token with
+       ``scope="execution"`` and the signed payload claim ``typ="callback"``. The API uses this
+       claim to recognize the callback even when its Dag, run, or bundle identity is unavailable.
    * - ``dag_id``, ``run_id``, ``bundle_name``
      - On an ``execution`` token a callback exchanged for: the Dag, Dag run, and Dag bundle the
        callback runs for. A callback has no task instance, so its team is resolved from the signed
