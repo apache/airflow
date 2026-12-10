@@ -68,6 +68,12 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
     `LocalDateTime` is not accepted, since it has no offset.
 11. **`DagRun` (core ADR-0019 decision 12) gets `partitionKey: String?` and `partitionDate:
     OffsetDateTime?`**, null when the run has no partition.
+12. **Python refs take `Map<String, ?>`**, so `Map.of(...)` with mixed value types compiles. They
+    accept the values core ADR-0019 decision 6 lists: `String`, `Number`, `Boolean`, `null`, `List`,
+    `Map`, `Instant`, `OffsetDateTime`, `Duration` and any `AssetExpression`. Any other value throws
+    `IllegalArgumentException` when the ref is built.
+13. **The SDK declares a new `supervisor_schema_version`** (core ADR-0019 decision 14), so an older
+    core rejects its bundles instead of failing on the new Dag JSON.
 
 ## Signatures
 
@@ -238,10 +244,10 @@ enum Direction { FORWARD, BACKWARD }
 @interface Schedule {}                                      // on a static Timetable method with no arguments
 
 // org.apache.airflow.sdk.python.Python
-static Timetable timetableRef(String path, Map<String, Object> kwargs);          // constructor arguments
-static PartitionMapper partitionMapperRef(String path, Map<String, Object> kwargs);
-static Trigger triggerRef(String path, Map<String, Object> kwargs);
-static Trigger triggerRef(String path, Map<String, Object> kwargs, String queue);
+static Timetable timetableRef(String path, Map<String, ?> kwargs);               // constructor arguments
+static PartitionMapper partitionMapperRef(String path, Map<String, ?> kwargs);
+static Trigger triggerRef(String path, Map<String, ?> kwargs);
+static Trigger triggerRef(String path, Map<String, ?> kwargs, String queue);      // queue: triggerer queue
 ```
 
 ## Example
