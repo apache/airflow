@@ -252,6 +252,13 @@ def _clear_structlog_contextvars():
     structlog.contextvars.clear_contextvars()
 
 
+@pytest.fixture
+def clear_asset_ref_cache():
+    context_module._AssetRefResolutionMixin._asset_ref_cache = {}
+    yield
+    context_module._AssetRefResolutionMixin._asset_ref_cache = {}
+
+
 def get_inline_dag(dag_id: str, task: BaseOperator) -> DAG:
     """Creates an inline dag and returns it based on dag_id and task."""
     dag = DAG(dag_id=dag_id, start_date=timezone.datetime(2024, 12, 3))
@@ -2902,7 +2909,14 @@ def test_run_with_asset_outlets(
     mock_supervisor_comms.send.assert_any_call(expected_msg)
 
 
-def test_ref_outlet_lookup_does_not_block_event_loop(create_runtime_ti, mock_supervisor_comms):
+@pytest.mark.parametrize(
+    "lookup",
+    ["getitem", "for_asset"],
+    ids=["getitem", "for_asset"],
+)
+def test_ref_outlet_lookup_does_not_block_event_loop(
+    create_runtime_ti, mock_supervisor_comms, lookup, clear_asset_ref_cache
+):
     asset_lookups = []
     lookups_on_event_loop = []
 
@@ -2922,7 +2936,10 @@ def test_ref_outlet_lookup_does_not_block_event_loop(create_runtime_ti, mock_sup
     mock_supervisor_comms.send.side_effect = send
 
     async def produce(outlet_events):
-        outlet_events[Asset(name="sales", uri="s3://bucket/sales.parquet")].extra = {"rows": 5}
+        if lookup == "getitem":
+            outlet_events[Asset.ref(name="sales")].extra = {"rows": 5}
+        else:
+            outlet_events.for_asset(name="sales").extra = {"rows": 5}
 
     task = PythonOperator(
         task_id="produce",
@@ -2931,9 +2948,14 @@ def test_ref_outlet_lookup_does_not_block_event_loop(create_runtime_ti, mock_sup
     )
     ti = create_runtime_ti(task=task)
 
-    with mock.patch.object(context_module._AssetRefResolutionMixin, "_asset_ref_cache", {}):
-        with mock.patch("airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets"):
-            run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+    with mock.patch(
+        "airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets", autospec=True
+    ):
+        run(
+            ti,
+            context=ti.get_template_context(),
+            log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger),
+        )
 
     assert any(
         isinstance((call.args or (call.kwargs.get("msg"),))[0], SucceedTask)
@@ -2943,6 +2965,43 @@ def test_ref_outlet_lookup_does_not_block_event_loop(create_runtime_ti, mock_sup
     assert lookups_on_event_loop == [], (
         "Asset.ref outlet was resolved with a blocking send() on the event loop"
     )
+
+
+def test_missing_ref_outlet_does_not_fail_task_preparation(
+    create_runtime_ti, mock_supervisor_comms, clear_asset_ref_cache
+):
+    executed = []
+
+    def send(msg=None, *args, **kwargs):
+        msg = msg or kwargs.get("msg")
+        if isinstance(msg, GetAssetByName):
+            return ErrorResponse(error=ErrorType.ASSET_NOT_FOUND, detail={"name": "missing"})
+        return None
+
+    mock_supervisor_comms.send.side_effect = send
+
+    def produce():
+        executed.append(True)
+
+    task = PythonOperator(
+        task_id="produce",
+        python_callable=produce,
+        outlets=[Asset.ref(name="missing")],
+    )
+    ti = create_runtime_ti(task=task)
+
+    with mock.patch(
+        "airflow.sdk.execution_time.task_runner._validate_task_inlets_and_outlets", autospec=True
+    ):
+        state, _, error = run(
+            ti,
+            context=ti.get_template_context(),
+            log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger),
+        )
+
+    assert executed == [True]
+    assert state == TaskInstanceState.SUCCESS
+    assert error is None
 
 
 def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):
