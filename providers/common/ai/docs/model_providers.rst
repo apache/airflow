@@ -160,8 +160,8 @@ IDs are vendor-prefixed, for example ``openai:anthropic/claude-sonnet-5.5``,
 the provider per request: ``openai:trustedrouter/auto`` fails over between providers,
 ``openai:trustedrouter/zdr`` uses only providers that retain no data, and its Verified routing,
 ``openai:trustedrouter/confidential`` (same as ``trustedrouter/e2e``), uses only end-to-end
-encrypted routes on attested confidential compute. An operator's ``model_id`` overrides the connection's model for one task, so one
-connection can serve all of them.
+encrypted routes on attested confidential compute. An operator's ``model_id`` overrides the
+connection's model for one task, so one connection can serve all of them.
 
 Where the model name goes
 -------------------------
