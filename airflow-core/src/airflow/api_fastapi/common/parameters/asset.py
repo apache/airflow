@@ -27,6 +27,7 @@ from typing import (
 from fastapi import Depends, Query
 from sqlalchemy import or_, select as sql_select
 
+from airflow.api_fastapi.auth.managers.models.resource_details import AssetDetails
 from airflow.api_fastapi.common.parameters.base import BaseParam
 from airflow.api_fastapi.common.parameters.filter import (
     FilterOptionEnum,
@@ -142,6 +143,10 @@ def _readable_asset_ids_if_matching(
 ) -> set[int]:
     """Look up the assets the caller can read, only when an asset name or URI pattern is to be matched."""
     if pattern is None:
+        return set()
+    # get_authorized_assets may assume this check has passed, as GET /assets checks it first: the FAB auth
+    # manager, which has no per-asset permissions, returns every asset there.
+    if not auth_manager.is_authorized_asset(method="GET", details=AssetDetails(id=None), user=user):
         return set()
     return auth_manager.get_authorized_assets(user=user, method="GET")
 
