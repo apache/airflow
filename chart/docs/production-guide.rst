@@ -256,6 +256,16 @@ Or enable the job with credentials of your own:
 .. note::
    For security reasons, avoid providing the ``password`` field directly in the ``values.yaml`` chart file.
 
+If you upgrade from a chart version that created the default ``admin`` account with the password
+``admin``, the account stays in the database: change its password or delete it.
+
+.. code-block:: bash
+
+    kubectl exec -it deploy/<RELEASE_NAME>-api-server -- airflow users reset-password --username admin
+    kubectl exec -it deploy/<RELEASE_NAME>-api-server -- airflow users delete --username admin
+
+``airflow users create`` and the ``createUserJob`` leave an existing account and its password unchanged.
+
 API Secret Key
 --------------
 
