@@ -43,7 +43,12 @@ from airflow.models.callback import (
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name, with_row_locks
+from airflow.utils.sqlalchemy import (
+    PROHIBIT_COMMIT_ERROR_MESSAGE,
+    UtcDateTime,
+    get_dialect_name,
+    with_row_locks,
+)
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -401,7 +406,7 @@ class Deadline(Base):
                 has_unpartitioned_producer = True
                 continue
             if isinstance(timetable, CronPartitionTimetable):
-                run_date = timetable._align_to_prev(target_dt)
+                run_date = timetable._get_prev(target_dt)
                 _, part_key = timetable._get_partition_info(run_date=run_date)
                 _record(part_key)
                 continue
@@ -582,7 +587,15 @@ class Deadline(Base):
         if asset_id is not None:
             alert_query = alert_query.where(DeadlineAlert.asset_id == asset_id)
 
-        alerts = session.scalars(alert_query).all()
+        alerts = session.scalars(
+            with_row_locks(
+                alert_query,
+                of=DeadlineAlert,
+                session=session,
+                skip_locked=True,
+                key_share=False,
+            )
+        ).all()
         created_count = 0
         seen_pool_keys: set[tuple[Any, ...]] = set()
 
@@ -631,14 +644,25 @@ class Deadline(Base):
                     else alert.created_at
                 )
 
+            alert_id = alert.id
             deadline_time: datetime | None = None
             if alert.cron:
                 base = max(anchor, current_time - timedelta(seconds=1))
                 deadline_time = timezone.coerce_datetime(croniter(alert.cron, base).get_next(datetime))
             elif alert.interval is not None:
-                resolved_interval = _decode_deadline_interval(alert.interval)
-                if isinstance(resolved_interval, SerializedVariableInterval):
-                    resolved_interval = resolved_interval.resolve(session=session)
+                try:
+                    resolved_interval = _decode_deadline_interval(alert.interval)
+                    if isinstance(resolved_interval, SerializedVariableInterval):
+                        resolved_interval = resolved_interval.resolve(session=session)
+                except Exception as exc:
+                    if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                        raise
+                    logger.warning(
+                        "Skipping deadline alert %s because resolving its interval failed",
+                        alert_id,
+                        exc_info=True,
+                    )
+                    continue
                 deadline_time = anchor + resolved_interval
 
             if deadline_time is None:
@@ -670,10 +694,11 @@ class Deadline(Base):
                         AssetEvent.timestamp <= deadline_time,
                     )
                     if alert.cron:
-                        prev_dt = timezone.coerce_datetime(
-                            croniter(alert.cron, deadline_time).get_prev(datetime)
-                        )
-                        satisfied_query = satisfied_query.where(AssetEvent.timestamp > prev_dt)
+                        if part_key is None:
+                            prev_dt = timezone.coerce_datetime(
+                                croniter(alert.cron, deadline_time).get_prev(datetime)
+                            )
+                            satisfied_query = satisfied_query.where(AssetEvent.timestamp > prev_dt)
                     else:
                         satisfied_query = satisfied_query.where(AssetEvent.timestamp >= alert.created_at)
                         if latest_event is not None:
