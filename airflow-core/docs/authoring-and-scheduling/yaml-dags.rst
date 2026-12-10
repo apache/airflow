@@ -580,6 +580,10 @@ A class is a callable, so constructing an object is a call too. ``args`` and
 args:}`` calls ``f()``. ``args`` and ``kwargs`` are the only keys allowed beside
 ``$import``; the called object's own arguments always go under ``kwargs:``.
 
+``$import`` needs ``$schema`` version 2027-02-28 or later. In a document pinned
+to an older version, it is an error in a task's ``with:``, a callback,
+``inlets`` or ``outlets``, and a plain mapping anywhere else.
+
 The operand can itself be an ``$import``, which is evaluated first. This calls
 what a call returns:
 

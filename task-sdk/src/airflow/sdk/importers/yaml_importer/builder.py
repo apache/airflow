@@ -294,8 +294,8 @@ class _Builder:
         """
         return set(), set()
 
-    def build_python_objects(self, model: Task | DagDocument, keys: Iterable[str]) -> dict[str, Any]:
-        """Build the ``inlets`` and ``outlets`` *model* sets on *keys*."""
+    def build_python_objects(self, model: Task, keys: Iterable[str]) -> dict[str, Any]:
+        """Build the Python objects *model* sets on the keys in *keys*."""
         return self._build_import_values(model, keys, lambda _, ref: self.evaluate_import(ref))
 
     def build_callbacks(self, model: Task | DagDocument, keys: Iterable[str]) -> dict[str, Any]:
