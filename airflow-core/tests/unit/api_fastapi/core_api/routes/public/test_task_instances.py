@@ -7073,6 +7073,12 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                 },
                 f"'queued' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
             ),
+            (
+                {
+                    "new_state": 1,
+                },
+                f"'1' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
+            ),
         ],
     )
     def test_should_raise_422_for_invalid_task_instance_state(self, payload, expected, test_client, session):
