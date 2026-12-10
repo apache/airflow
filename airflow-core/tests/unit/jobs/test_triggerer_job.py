@@ -94,6 +94,7 @@ from airflow.jobs.triggerer_job_runner import (
 from airflow.logging.remote import RemoteLogIO
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
+from airflow.models.callback import Callback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -3486,13 +3487,13 @@ def test_finished_trigger_logs_upload_off_the_main_loop(jobless_supervisor):
 
 def _callback_trigger(mocker, callback_id: uuid.UUID, trigger_id: int):
     """Build a Mock callback trigger whose log path is derived from ``callback_id``."""
-    callback = mocker.Mock()
+    callback = mocker.Mock(spec=Callback)
     callback.id = callback_id
     callback.data = {
         "dag_id": "test_dag",
         "kwargs": {"context": {"dag_run": {"dag_id": "test_dag", "dag_run_id": "manual__2024-01-01"}}},
     }
-    trigger = mocker.Mock()
+    trigger = mocker.Mock(spec=Trigger)
     trigger.id = trigger_id
     trigger.classpath = "airflow.triggers.callback.CallbackTrigger"
     trigger.encrypted_kwargs = ""
@@ -3532,9 +3533,9 @@ def test_create_workload_defers_while_previous_log_upload_pending(jobless_superv
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
-        dag_bag=mocker.Mock(),
-        render_log_fname=mocker.Mock(),
-        session=mocker.Mock(),
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
     )
     assert workload is None
     assert trigger.id not in jobless_supervisor.logger_cache
@@ -3546,9 +3547,9 @@ def test_create_workload_defers_while_previous_log_upload_pending(jobless_superv
 
     workload = jobless_supervisor._create_workload(
         trigger=trigger,
-        dag_bag=mocker.Mock(),
-        render_log_fname=mocker.Mock(),
-        session=mocker.Mock(),
+        dag_bag=mocker.Mock(spec=DBDagBag),
+        render_log_fname=lambda *, ti: "trigger.log",
+        session=mocker.Mock(spec=Session),
     )
     assert workload is not None
     assert jobless_supervisor.logger_cache[trigger.id].log_path == log_path
@@ -3593,9 +3594,9 @@ def test_create_workload_defers_until_all_uploads_of_a_path_finish(jobless_super
     trigger = _callback_trigger(mocker, callback_id, trigger_id=8)
     create_kwargs = {
         "trigger": trigger,
-        "dag_bag": mocker.Mock(),
-        "render_log_fname": mocker.Mock(),
-        "session": mocker.Mock(),
+        "dag_bag": mocker.Mock(spec=DBDagBag),
+        "render_log_fname": lambda *, ti: "trigger.log",
+        "session": mocker.Mock(spec=Session),
     }
     assert jobless_supervisor._create_workload(**create_kwargs) is None
 
@@ -3660,8 +3661,8 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, blocked_
     """A forced kill drops queued uploads instead of draining the pool."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
-    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
-    shutdown = mocker.patch.object(jobless_supervisor._log_upload_executor, "shutdown")
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
+    shutdown = mocker.patch.object(jobless_supervisor._log_upload_executor, "shutdown", autospec=True)
 
     jobless_supervisor.kill(signal.SIGKILL)
 
@@ -3687,7 +3688,7 @@ def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(
     """kill(SIGKILL) must not deadlock when it interrupts the lock holder."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
-    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
 
     with jobless_supervisor._pending_log_uploads_lock:
         jobless_supervisor.kill(signal.SIGKILL)
@@ -3705,16 +3706,16 @@ def test_kill_with_sigkill_without_queued_uploads_logs_no_drop_warning(jobless_s
     """A forced kill that drops nothing must not warn about dropped uploads."""
     # The fixture's mocked child exits immediately once signalled.
     jobless_supervisor._process.wait.return_value = 0
-    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
 
     jobless_supervisor.kill(signal.SIGKILL)
 
     mock_log.warning.assert_not_called()
 
 
-def test_log_upload_workers_must_be_at_least_one(mocker):
+def test_log_upload_workers_must_be_at_least_one(monkeypatch):
     """A non-positive log_upload_workers fails with a message naming the option."""
-    mocker.patch("airflow.jobs.triggerer_job_runner._LOG_UPLOAD_MAX_WORKERS", 0)
+    monkeypatch.setattr("airflow.jobs.triggerer_job_runner._LOG_UPLOAD_MAX_WORKERS", 0)
 
     with pytest.raises(ValueError, match="log_upload_workers must be at least 1"):
         _create_log_upload_executor()
@@ -3761,7 +3762,7 @@ def test_log_upload_done_logs_unexpected_future_exception(jobless_supervisor, mo
     future: Future[None] = Future()
     future.set_exception(boom)
     jobless_supervisor._pending_log_uploads["some/path.log"] = [future]
-    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log")
+    mock_log = mocker.patch("airflow.jobs.triggerer_job_runner.log", spec=FilteringBoundLogger)
 
     jobless_supervisor._on_log_upload_done("some/path.log", future)
 
