@@ -1956,13 +1956,15 @@ class TestAgentOperatorCapabilities:
 
         assert "Thinking" not in json.dumps(serialized, default=str)
 
-    @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="The rendered-fields serializer is in the Task SDK")
     def test_sandbox_callable_spec_does_not_reach_the_rendered_fields(self):
         """
         What the Airflow UI shows: ``agent_params`` is a template field, so a toolset in it is
         walked by the rendered-fields serializer, before and after the callable is resolved.
         """
-        from airflow.sdk.execution_time.task_runner import _serialize_template_field
+        task_runner = pytest.importorskip("airflow.sdk.execution_time.task_runner")
+        _serialize_template_field = getattr(task_runner, "_serialize_template_field", None)
+        if _serialize_template_field is None:
+            pytest.skip("task_runner._serialize_template_field is missing from this Airflow version")
 
         def build_secret_named_spec(context):
             return SandboxSpec(env={"TOKEN": "sekrit-value"}, allow_egress_to_cidrs=["203.0.113.7/32"])
