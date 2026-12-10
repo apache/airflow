@@ -1553,10 +1553,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             consecutive_failures=self.failure_tracker.consecutive(trigger_id) or 1,
             error=format_trigger_error(exc),
         )
-        if self.trigger_kinds.get(trigger_id) == TriggerKind.CALLBACK.value:
-            # Otherwise the callback stays running, and its finished trigger is re-created and runs it again.
-            failed = TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.FAILED, PAYLOAD_BODY_KEY: failure.error})
-            self.on_trigger_event(trigger_id=trigger_id, event=failed)
         Trigger.submit_failure(
             trigger_id=trigger_id,
             exc=exc,

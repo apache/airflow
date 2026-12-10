@@ -182,6 +182,7 @@ from airflow.utils.types import DagRunType
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
+    clear_db_callbacks,
     clear_db_connections,
     clear_db_dag_bundles,
     clear_db_dags,
@@ -242,6 +243,7 @@ def _force_bare_fork(monkeypatch):
 @pytest.fixture(autouse=True)
 def clean_database():
     """Fixture that cleans the database before and after every test."""
+    clear_db_callbacks()  # before the triggers they point to
     clear_db_connections()
     clear_db_runs()
     clear_db_dags()
@@ -250,6 +252,7 @@ def clean_database():
     clear_db_triggers()
     clear_db_jobs()
     yield  # Test runs here
+    clear_db_callbacks()
     clear_db_connections()
     clear_db_runs()
     clear_db_dags()
@@ -5815,6 +5818,43 @@ def test_failure_from_triggerer_that_lost_the_trigger_leaves_task_deferred(
     assert task_instance.trigger_id == trigger_orm.id
 
 
+@pytest.mark.parametrize(
+    ("reassigned", "expected"),
+    [
+        pytest.param(
+            False, (CallbackState.FAILED, "ModuleNotFoundError: No module named 'fake'"), id="owner"
+        ),
+        pytest.param(True, (CallbackState.RUNNING, None), id="lost-the-trigger"),
+    ],
+)
+def test_failed_callback_trigger_fails_its_callback_unless_another_triggerer_took_it(
+    session, supervisor_builder, reassigned, expected
+):
+    trigger_orm = Trigger(classpath="fake.classpath", kwargs={})
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.state = CallbackState.RUNNING
+    callback.trigger = trigger_orm
+    session.add(callback)
+    session.commit()
+    supervisor = supervisor_builder()
+    supervisor.load_triggers()
+    if reassigned:
+        other_triggerer = Job()
+        session.add(other_triggerer)
+        session.flush()
+        session.execute(
+            update(Trigger).where(Trigger.id == trigger_orm.id).values(triggerer_id=other_triggerer.id)
+        )
+        session.commit()
+    supervisor.failed_triggers.append((trigger_orm.id, ["ModuleNotFoundError: No module named 'fake'\n"]))
+
+    supervisor.handle_failed_triggers()
+
+    session.expire_all()
+    callback = session.get(Callback, callback.id)
+    assert (callback.state, callback.output) == expected
+
+
 class CustomTrigger(BaseTrigger):
     """Custom Trigger that will access one Variable and one Connection."""
 
@@ -7926,43 +7966,6 @@ class TestTriggerFailureRecording:
         assert supervisor.failure_tracker.consecutive(1) == 1
         assert list(supervisor.persisted_event_seqs) == [7, 8]
         assert [c.args[0] for c in incr.call_args_list] == ["triggers.succeeded", "triggers.failed"]
-
-    def test_a_callback_whose_event_the_database_refuses_finishes_as_failed(self, supervisor, mocker):
-        mocker.patch.object(Trigger, "submit_failure", autospec=True)
-        store = mocker.patch.object(
-            TriggerRunnerSupervisor,
-            "on_trigger_event",
-            autospec=True,
-            side_effect=[DataError("UPDATE callback", {}, ValueError("refused")), None],
-        )
-        supervisor.trigger_kinds[1] = "callback"
-        supervisor.events.append(
-            TriggerEventEntry(1, TriggerEvent({"state": "success", "body": "a\x00b"}), None)
-        )
-
-        supervisor.handle_events()
-        supervisor.handle_failed_triggers()
-
-        assert store.call_args == mock.call(
-            supervisor,
-            trigger_id=1,
-            event=TriggerEvent(
-                {"state": "failed", "body": "The database refused the trigger event: ValueError: refused"}
-            ),
-        )
-
-    def test_a_callback_whose_trigger_fails_finishes_as_failed(self, supervisor, mocker):
-        mocker.patch.object(Trigger, "submit_failure", autospec=True)
-        store = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
-        supervisor.trigger_kinds[1] = "callback"
-        error = "UnicodeEncodeError: 'utf-8' codec can't encode character '\\udcff': surrogates not allowed"
-        supervisor.failed_triggers.append((1, ["Traceback (most recent call last):\n", f"{error}\n"]))
-
-        supervisor.handle_failed_triggers()
-
-        assert store.call_args == mock.call(
-            supervisor, trigger_id=1, event=TriggerEvent({"state": "failed", "body": error})
-        )
 
 
 class TestTriggerFailureTracker:
