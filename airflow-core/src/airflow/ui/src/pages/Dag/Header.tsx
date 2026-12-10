@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { HStack } from "@chakra-ui/react";
+import { HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 import { useParams } from "react-router-dom";
@@ -75,6 +75,7 @@ export const Header = ({
   const pluginActions = usePluginActions("dag");
   const isStale = dag?.is_stale;
   const dagVersion = dag?.latest_dag_version;
+  const description = dag?.description?.trim();
 
   const nextRunStat = isStale
     ? []
@@ -204,6 +205,13 @@ export const Header = ({
       icon={<DagIcon />}
       stats={stats}
       statusBadge={<BackfillInProgressBadge dagId={dagId ?? ""} />}
+      subTitle={
+        description === undefined || description === "" ? undefined : (
+          <Text color="fg.muted" fontSize="sm" overflowWrap="anywhere">
+            {description}
+          </Text>
+        )
+      }
       title={dag?.dag_display_name ?? dagId}
       type="dag"
     />
