@@ -612,7 +612,33 @@ class TestResetUserSessions:
         self.session.commit()
 
         assert self.get_session_by_id("user_1_session") is None
-        assert len(added) == 1
+        # One row added during the scan, one during the read of the rows created meanwhile.
+        assert len(added) == 2
+
+    def test_reset_user_sessions_deletes_sessions_created_during_the_scan(self):
+        """A session of the user created while the table is read is deleted as well."""
+        self.create_user_db_session("user_1_session", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        interface = self.app.session_interface
+        original_decode = interface.serializer.decode
+        added = []
+
+        def decode_and_add_row(data):
+            if not added:
+                added.append(True)
+                self.create_user_db_session("user_1_late", timedelta(days=1), self.user_1.get_id())
+                self.session.commit()
+            return original_decode(data)
+
+        with (
+            mock.patch.object(interface.serializer, "decode", side_effect=decode_and_add_row),
+            self.app.app_context(),
+        ):
+            self.security_manager.reset_password(self.user_1.id, "new_password")
+        self.session.commit()
+
+        assert self.get_session_by_id("user_1_session") is None
+        assert self.get_session_by_id("user_1_late") is None
 
     @mock.patch.object(FabAirflowSecurityManagerOverride, "_cli_safe_flash", autospec=True)
     def test_no_warning_with_securecookie(self, cli_safe_flash):
