@@ -100,7 +100,7 @@ airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
 airflow-core/tests/unit/jobs/test_scheduler_job.py::188
-airflow-core/tests/unit/jobs/test_triggerer_job.py::213
+airflow-core/tests/unit/jobs/test_triggerer_job.py::211
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
 airflow-core/tests/unit/models/test_connection.py::15
@@ -1346,7 +1346,7 @@ task-sdk/tests/task_sdk/execution_time/test_coordinator.py::5
 task-sdk/tests/task_sdk/execution_time/test_run_task_handler.py::2
 task-sdk/tests/task_sdk/execution_time/test_secrets.py::8
 task-sdk/tests/task_sdk/execution_time/test_sentry.py::9
-task-sdk/tests/task_sdk/execution_time/test_supervisor.py::163
+task-sdk/tests/task_sdk/execution_time/test_supervisor.py::162
 task-sdk/tests/task_sdk/execution_time/test_task_runner.py::202
 task-sdk/tests/task_sdk/execution_time/test_timeout.py::4
 task-sdk/tests/task_sdk/execution_time/test_tracing.py::1
