@@ -748,6 +748,39 @@ class TestGetAssetsUi:
             ("dag_a", "dag_a_consumer")
         ]
 
+    @pytest.mark.parametrize(
+        ("dag_ids", "expected_names"),
+        [("dag_b", []), ("dag_a,dag_b", ["asset_a"])],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_dag_ids_filter_matches_only_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session, dag_ids, expected_names
+    ):
+        session.add(DagBundleModel(name="testing"))
+        session.flush()
+        for dag_id in ("dag_a", "dag_b"):
+            asset = AssetModel(name=f"asset_{dag_id[-1]}", uri=f"s3://bucket/{dag_id}", group="asset")
+            session.add_all(
+                [
+                    asset,
+                    AssetActive.for_asset(asset),
+                    DagModel(dag_id=dag_id, bundle_name="testing"),
+                    DagScheduleAssetReference(dag_id=dag_id, asset=asset),
+                ]
+            )
+        session.commit()
+        mock_get_authorized_dag_ids.return_value = {"dag_a"}
+
+        response = test_client.get("/assets", params={"dag_ids": dag_ids})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [asset["name"] for asset in body["assets"]] == expected_names
+        assert body["total_entries"] == len(expected_names)
+
     def test_sort_by_last_asset_event_timestamp(self, test_client, session):
         older = AssetModel(name="older", uri="s3://bucket/older", group="asset")
         newer = AssetModel(name="newer", uri="s3://bucket/newer", group="asset")
