@@ -187,7 +187,9 @@ class RollupMapper(PartitionMapper):
 
     def to_downstream(self, key: str) -> str | Iterable[str]:
         downstream = self.upstream_mapper.to_downstream(key)
-        if self.window.direction is not self.window.Direction.BACKWARD or not isinstance(downstream, str):
+        if getattr(self.window, "direction", None) is not self.window.Direction.BACKWARD or not isinstance(
+            downstream, str
+        ):
             return downstream
         if key in self.to_upstream(downstream):
             return downstream
