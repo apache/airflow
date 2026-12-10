@@ -31,6 +31,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     FailureDetails,
     KubernetesJob,
     get_callback_id,
+    get_connection_test_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.common.compat.sdk import TaskInstanceKey
@@ -144,3 +145,21 @@ def test_get_callback_id(annotations, expected):
 @mock.patch(f"{TYPES_MODULE}.AIRFLOW_V_3_3_PLUS", False)
 def test_get_callback_id_is_none_before_airflow_3_3():
     assert get_callback_id({"callback_id": "abc"}) is None
+
+
+@mock.patch(f"{TYPES_MODULE}.AIRFLOW_V_3_3_PLUS", True)
+@pytest.mark.parametrize(
+    ("annotations", "expected"),
+    [
+        pytest.param({"connection_test_id": "abc"}, "abc", id="connection-test-pod"),
+        pytest.param({"callback_id": "abc"}, None, id="callback-pod"),
+        pytest.param(None, None, id="annotations-unset"),
+    ],
+)
+def test_get_connection_test_id(annotations, expected):
+    assert get_connection_test_id(annotations) == expected
+
+
+@mock.patch(f"{TYPES_MODULE}.AIRFLOW_V_3_3_PLUS", False)
+def test_get_connection_test_id_is_none_before_airflow_3_3():
+    assert get_connection_test_id({"connection_test_id": "abc"}) is None

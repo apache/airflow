@@ -58,6 +58,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils impor
     AirflowKubernetesScheduler,
     KubernetesJobWatcher,
     ResourceVersion,
+    _format_pod_log_key,
     collect_pod_failure_details,
     get_base_pod_from_template,
 )
@@ -104,12 +105,14 @@ if AIRFLOW_V_3_3_PLUS:
     from airflow.executors.workloads import ExecuteCallback
     from airflow.executors.workloads.callback import CallbackDTO, CallbackFetchMethod
     from airflow.models.callback import CallbackKey
+    from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
     from airflow.utils.state import CallbackState
 
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
 CALLBACK_ID = "12345678-1234-5678-1234-567812345678"
+CONNECTION_TEST_ID = "87654321-4321-8765-4321-876543218765"
 
 
 def test_collect_pod_failure_details_skips_containers_without_state():
@@ -4401,6 +4404,20 @@ def callback_workload():
     )
 
 
+@pytest.fixture
+def connection_test_workload():
+    # Imported here because pytest would collect a module-level ``TestConnection`` as a test class.
+    from airflow.executors.workloads import TestConnection
+
+    return TestConnection(
+        connection_test_id=CONNECTION_TEST_ID,
+        connection_id="test_conn",
+        timeout=60,
+        queue="ct-queue",
+        token="test_token",
+    )
+
+
 if hasattr(BaseExecutor, "get_task_key"):
     from airflow.executors.workloads.types import TaskInstanceUuid
 
@@ -5412,3 +5429,257 @@ class TestKubernetesCallbackPods:
         watcher._run(mocker.create_autospec(CoreV1Api), "0", "123", watcher.kube_config)
 
         assert watcher.watcher_queue.get_nowait().annotations == {"callback_id": CALLBACK_ID}
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection requires Airflow 3.3+")
+class TestKubernetesExecutorConnectionTests:
+    @pytest.fixture(autouse=True)
+    def _setup(self, mocker):
+        self.key = ConnectionTestKey(id=CONNECTION_TEST_ID)
+        mocker.patch(
+            "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+            autospec=True,
+        )
+        mocker.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+
+    @staticmethod
+    def _get_queued_connection_tests(executor):
+        if AIRFLOW_V_3_4_PLUS:
+            return executor.executor_queues[WorkloadType.TEST_CONNECTION]
+        return executor.queued_connection_tests
+
+    @pytest.fixture
+    def executor(self, mocker):
+        executor = KubernetesExecutor()
+        executor.task_queue = Queue()
+        executor.scheduler_job_id = "5"
+        executor.kube_scheduler = mocker.create_autospec(AirflowKubernetesScheduler, instance=True)
+        return executor
+
+    @pytest.fixture
+    def started_executor(self):
+        executor = KubernetesExecutor()
+        executor.start()
+        yield executor
+        executor.end()
+
+    @pytest.fixture
+    def listed_connection_test_pod(self):
+        return ResourceInstance(
+            None,
+            {
+                "apiVersion": "v1",
+                "kind": "PodList",
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "connection-test-pod",
+                            "namespace": "default",
+                            "annotations": {"connection_test_id": CONNECTION_TEST_ID},
+                            "resourceVersion": "42",
+                        }
+                    }
+                ],
+            },
+        ).items[0]
+
+    def test_supports_connection_test(self, executor):
+        assert executor.supports_connection_test is True
+
+    def test_process_workloads_submits_connection_test(self, executor, connection_test_workload, mocker):
+        coordinator_extra = mocker.patch.object(
+            executor, "_coordinator_extra", autospec=True, return_value=None
+        )
+        executor.queue_workload(connection_test_workload, session=None)
+
+        assert self.key in self._get_queued_connection_tests(executor)
+
+        executor._process_workloads([connection_test_workload])
+
+        job = executor.task_queue.get_nowait()
+        assert job.key == self.key
+        assert job.command == [connection_test_workload]
+        assert self.key not in self._get_queued_connection_tests(executor)
+        assert self.key in executor.running
+        assert self.key not in executor.pod_launch_attempts
+        assert self.key not in executor.event_buffer
+        coordinator_extra.assert_called_once_with(None)
+
+    @pytest.mark.db_test
+    @pytest.mark.parametrize(
+        ("state", "expected", "pod_deleted"),
+        [
+            pytest.param(None, "success", True, id="pod-succeeded"),
+            pytest.param("failed", "failed", False, id="failed"),
+        ],
+    )
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
+        autospec=True,
+    )
+    def test_change_state(self, mock_delete_pod, started_executor, state, expected, pod_deleted):
+        started_executor.pod_launch_failure_max_retries = -1
+        started_executor.running = {self.key}
+        details = {"container_reason": "ContainerCannotRun"}
+        results = KubernetesResults(
+            self.key, state and ConnectionTestState(state), "pod_name", "default", "rv", details
+        )
+
+        started_executor._change_state(results)
+
+        assert started_executor.event_buffer[self.key][0] == ConnectionTestState(expected)
+        assert self.key not in started_executor.running
+        assert started_executor.task_queue.empty()
+        assert mock_delete_pod.called is pod_deleted
+
+    @pytest.mark.parametrize("reaped", [False, True])
+    def test_reaped_connection_test_does_not_create_a_pod(self, executor, connection_test_workload, reaped):
+        executor.running = {self.key}
+        executor.task_publish_retries[self.key] = 1
+        executor._list_pods = mock.Mock(spec=executor._list_pods, return_value=[])
+        job = KubernetesJob(self.key, [connection_test_workload], None, None)
+        if reaped:
+            executor.fail_connection_test(self.key)
+
+        assert executor._should_create_pod_for_job(job) is not reaped
+        assert (self.key in executor.task_publish_retries) is not reaped
+
+    def test_fail_connection_test_deletes_the_pod(self, executor, listed_connection_test_pod, mocker):
+        executor.running = {self.key}
+        list_pods = mocker.patch.object(
+            executor, "_list_pods", autospec=True, return_value=[listed_connection_test_pod]
+        )
+
+        executor.fail_connection_test(self.key)
+
+        assert not executor.running
+        list_pods.assert_called_once_with({"label_selector": f"connection_test_id={CONNECTION_TEST_ID}"})
+        executor.kube_scheduler.delete_pod.assert_called_once_with(
+            pod_name="connection-test-pod", namespace="default"
+        )
+
+    def test_fail_connection_test_leaves_pods_it_did_not_dispatch(self, executor, mocker):
+        list_pods = mocker.patch.object(executor, "_list_pods", autospec=True)
+
+        executor.fail_connection_test(self.key)
+
+        list_pods.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "error", [ApiException(status=500), ProtocolError("reset")], ids=["api-error", "connection-error"]
+    )
+    def test_fail_connection_test_survives_kube_api_errors(self, executor, mocker, error):
+        executor.running = {self.key}
+        mocker.patch.object(executor, "_list_pods", autospec=True, side_effect=error)
+
+        executor.fail_connection_test(self.key)
+
+        assert not executor.running
+
+    def test_connection_test_pods_are_not_adopted(self, executor, listed_connection_test_pod, mocker):
+        kube_client = mocker.create_autospec(CoreV1Api, instance=True)
+
+        executor.adopt_launched_task(kube_client, listed_connection_test_pod, {})
+
+        kube_client.patch_namespaced_pod.assert_not_called()
+        assert not executor.running
+
+    @pytest.mark.db_test
+    def test_completed_connection_test_pods_are_cleaned_up(
+        self, executor, listed_connection_test_pod, mocker
+    ):
+        mocker.patch.object(executor, "_list_pods", autospec=True, return_value=[listed_connection_test_pod])
+        mocker.patch.object(executor, "_alive_other_scheduler_job_ids", autospec=True, return_value=set())
+
+        executor._adopt_completed_pods(mocker.create_autospec(CoreV1Api, instance=True))
+        result = executor.completed[("default", "connection-test-pod")]
+        executor._change_state(result)
+
+        assert result.key == self.key
+        assert self.key not in executor.event_buffer
+        assert not executor.running
+        executor.kube_scheduler.delete_pod.assert_called_once_with(
+            pod_name="connection-test-pod", namespace="default"
+        )
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="TestConnection requires Airflow 3.3+")
+class TestKubernetesConnectionTestPods:
+    ANNOTATIONS = {"connection_test_id": CONNECTION_TEST_ID}
+
+    @pytest.fixture
+    def key(self):
+        return ConnectionTestKey(id=CONNECTION_TEST_ID)
+
+    @pytest.fixture
+    def kube_config(self):
+        return mock.MagicMock(
+            spec=KubeConfig, worker_pod_pending_fatal_container_state_reasons=[], kube_client_request_args={}
+        )
+
+    def test_build_pod_request(self, kubernetes_scheduler_factory, connection_test_workload, key, data_file):
+        scheduler = kubernetes_scheduler_factory()
+        scheduler.kube_config.kube_image = "configured-image"
+        template_file = data_file("pods/generator_base_with_secrets.yaml").as_posix()
+        job = KubernetesJob(key, [connection_test_workload], None, template_file)
+
+        pod = scheduler._build_pod_request(job)
+
+        assert pod.metadata.annotations == self.ANNOTATIONS
+        assert pod.metadata.labels["airflow-workload-type"] == "connection-test"
+        assert pod.metadata.labels["connection_test_id"] == CONNECTION_TEST_ID
+        assert pod.metadata.name.startswith("connection-test-87654321-")
+        assert pod.spec.containers[0].image == "configured-image"
+        assert pod.spec.containers[0].args == pod_generator.workload_to_command_args(connection_test_workload)
+
+    def test_process_watcher_task(self, kubernetes_scheduler_factory, key):
+        scheduler = kubernetes_scheduler_factory()
+        watch = KubernetesWatch("pod", "default", None, self.ANNOTATIONS, "1", None)
+
+        scheduler.process_watcher_task(watch)
+
+        assert scheduler.result_queue.get_nowait().key == key
+
+    def test_watcher_reports_failed_connection_test(self, mocker, kube_config):
+        watcher_queue = mocker.create_autospec(Queue, instance=True)
+        watcher = KubernetesJobWatcher("airflow", watcher_queue, "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="connection-test-pod",
+                namespace="airflow",
+                annotations=self.ANNOTATIONS,
+                resource_version="1",
+                labels={},
+            ),
+            status=k8s.V1PodStatus(phase="Failed"),
+        )
+        event = {"type": "MODIFIED", "object": pod, "raw_object": {}}
+
+        watcher.process_status("connection-test-pod", "airflow", "Failed", self.ANNOTATIONS, "1", event)
+
+        watch = watcher.watcher_queue.put.call_args.args[0]
+        assert watch.state == ConnectionTestState.FAILED
+        assert watch.annotations == self.ANNOTATIONS
+
+    def test_format_pod_log_key(self):
+        assert _format_pod_log_key(self.ANNOTATIONS) == f"connection-test:{CONNECTION_TEST_ID}"
+
+    def test_watcher_forwards_only_connection_test_annotations(self, mocker, kube_config):
+        watcher = KubernetesJobWatcher("airflow", Queue(), "0", "123", kube_config)
+        pod = k8s.V1Pod(
+            metadata=k8s.V1ObjectMeta(
+                name="connection-test-pod",
+                namespace="airflow",
+                annotations={**self.ANNOTATIONS, "other": "annotation"},
+                resource_version="1",
+                labels={},
+            ),
+            status=k8s.V1PodStatus(phase="Succeeded"),
+        )
+        mocker.patch.object(
+            watcher, "_pod_events", autospec=True, return_value=[{"type": "MODIFIED", "object": pod}]
+        )
+
+        watcher._run(mocker.create_autospec(CoreV1Api), "0", "123", watcher.kube_config)
+
+        assert watcher.watcher_queue.get_nowait().annotations == self.ANNOTATIONS
