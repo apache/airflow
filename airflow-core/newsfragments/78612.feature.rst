@@ -1,0 +1,1 @@
+Add a pause lock that rejects changes to a Dag's pause state from the UI, REST API and CLI until the Dag is unlocked.
