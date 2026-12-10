@@ -18,7 +18,7 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#   "pyyaml>=6.0.3",
+#   "pyyaml>=6.0.4",
 # ]
 # ///
 """Fail when a hook of the root prek config sets a priority that is not allowed.
@@ -45,6 +45,7 @@ PARALLEL_PRIORITY = 1000
 PARALLEL_HOOKS = frozenset(
     {
         "bandit",
+        "check-agent-skills",
         "check-apache-license-rat",
         "check-builtin-literals",
         "check-contextmanager-class-decorators",

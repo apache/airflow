@@ -131,9 +131,6 @@ def context_merge(context: Context, *args: Any, **kwargs: Any) -> None:
 
     :meta private:
     """
-    if not context:
-        context = Context()
-
     context.update(*args, **kwargs)
 
 
@@ -182,9 +179,16 @@ class AirflowParsingContext(NamedTuple):
     dag_id: str | None
     task_id: str | None
 
+    # A property rather than a field so existing positional unpacking of the tuple keeps working.
+    @property
+    def bundle_name(self) -> str | None:
+        """Name of the Dag bundle the file is being parsed from, or ``None`` outside a bundle."""
+        return os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME)
+
 
 _AIRFLOW_PARSING_CONTEXT_DAG_ID = "_AIRFLOW_PARSING_CONTEXT_DAG_ID"
 _AIRFLOW_PARSING_CONTEXT_TASK_ID = "_AIRFLOW_PARSING_CONTEXT_TASK_ID"
+_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME = "_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME"
 
 
 def get_parsing_context() -> AirflowParsingContext:
