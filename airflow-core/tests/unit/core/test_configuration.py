@@ -20,6 +20,8 @@ from __future__ import annotations
 import copy
 import os
 import re
+import subprocess
+import sys
 import textwrap
 import warnings
 from collections.abc import Callable
@@ -802,6 +804,33 @@ class TestConf:
         assert "FakeSecretsBackend" in backend_classes
         assert "EnvironmentVariablesBackend" in backend_classes
         assert "ExecutionAPISecretsBackend" in backend_classes
+
+    def test_secrets_backend_list_is_built_on_first_access(self):
+        """Importing airflow.configuration must not import the configured secrets backend."""
+        code = textwrap.dedent(
+            f"""
+            import sys
+            import airflow.configuration as configuration
+
+            backend_module = {FAKE_BACKEND_PATH.rpartition(".")[0]!r}
+            print(backend_module in sys.modules)
+            backends = configuration.secrets_backend_list
+            print(type(backends[0]).__name__, backend_module in sys.modules)
+            print(configuration.secrets_backend_list is backends)
+            """
+        )
+        env = {
+            **os.environ,
+            "AIRFLOW__SECRETS__BACKEND": FAKE_BACKEND_PATH,
+            "PYTHONPATH": os.pathsep.join(sys.path),
+        }
+
+        result = subprocess.run(
+            [sys.executable, "-c", code], capture_output=True, text=True, env=env, check=False
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip().splitlines()[-3:] == ["False", "FakeSecretsBackend True", "True"]
 
     @conf_vars(
         {

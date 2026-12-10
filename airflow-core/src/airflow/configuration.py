@@ -743,9 +743,12 @@ def ensure_secrets_loaded(
 
     # Check if we are loading the backends for worker too by checking if the default_backends is equal
     # to DEFAULT_SECRETS_SEARCH_PATH.
-    if len(secrets_backend_list) == 2 or default_backends != DEFAULT_SECRETS_SEARCH_PATH:
+    if default_backends != DEFAULT_SECRETS_SEARCH_PATH:
         return initialize_secrets_backends(default_backends=default_backends)
-    return secrets_backend_list
+    backends = _get_secrets_backend_list()
+    if len(backends) == 2:
+        return initialize_secrets_backends(default_backends=default_backends)
+    return backends
 
 
 def get_custom_secret_backend(worker_mode: bool = False) -> BaseSecretsBackend | None:
@@ -836,5 +839,22 @@ else:
 SECRET_KEY = b64encode(os.urandom(16)).decode("utf-8")
 
 conf: AirflowConfigParser = initialize_config()
-secrets_backend_list = initialize_secrets_backends()
 conf.validate()
+
+if TYPE_CHECKING:
+    secrets_backend_list: list[BaseSecretsBackend]
+
+
+def _get_secrets_backend_list() -> list[BaseSecretsBackend]:
+    # Built on first use rather than at import, so that importing Airflow (for example in every
+    # task's supervisor) does not import the configured backend's client library unless something
+    # actually looks a secret up.
+    if "secrets_backend_list" not in globals():
+        globals()["secrets_backend_list"] = initialize_secrets_backends()
+    return globals()["secrets_backend_list"]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "secrets_backend_list":
+        return _get_secrets_backend_list()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
