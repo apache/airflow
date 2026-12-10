@@ -271,7 +271,10 @@ class TestGetDAGSource:
             "language": "python",
         }
 
-    @mock.patch("airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager")
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.dag_sources.get_auth_manager",
+        autospec=True,
+    )
     def test_source_is_not_redacted_when_colocated_dag_is_stale(
         self, mock_get_auth_manager, test_client, test_dag, colocated_stale_dag
     ):
