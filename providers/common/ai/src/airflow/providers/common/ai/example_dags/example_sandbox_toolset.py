@@ -43,7 +43,8 @@ Ten shapes, each a job a data team actually runs:
    needs no network at all.
 8. A credential from a connection reaches the sandbox through a Jinja template in
    ``SandboxSpec.env``, rendered on the worker when the task runs.
-9. A function passed as ``spec`` chooses ``block_network`` from a Dag param at run time.
+9. A function passed as ``spec`` picks the one host the sandbox may reach from a Dag
+   param at run time.
 10. A function passed as ``spec`` reads a connection itself to build the ``env``.
 """
 
@@ -61,7 +62,7 @@ from airflow.providers.common.ai.sandbox import (
     dag_run_owner,
 )
 from airflow.providers.common.ai.toolsets import SandboxToolset
-from airflow.providers.common.compat.sdk import ObjectStoragePath, TriggerRule, dag, task
+from airflow.providers.common.compat.sdk import BaseHook, ObjectStoragePath, TriggerRule, dag, task
 
 try:
     from airflow.providers.common.ai.toolsets.sql import SQLToolset
@@ -590,14 +591,14 @@ example_sandbox_spec_env_template()
 
 
 # ---------------------------------------------------------------------------
-# 9. A function as ``spec`` chooses a field from a param at run time.
+# 9. A function as ``spec`` picks the allowed egress host from a param at run time.
 # ---------------------------------------------------------------------------
 
 
 # [START howto_sandbox_spec_callable]
-def build_offline_spec(context):
+def build_egress_spec(context):
     """Build the spec when the task runs, with the task context as the only argument."""
-    return SandboxSpec(block_network=context["params"]["offline"])
+    return SandboxSpec(block_network=True, allow_egress_to=[context["params"]["egress_host"]])
 
 
 @dag(
@@ -605,10 +606,10 @@ def build_offline_spec(context):
     start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     tags=["example", "sandbox"],
-    params={"offline": True},
+    params={"egress_host": "pypi.org"},
 )
 def example_sandbox_spec_callable():
-    """Choose ``block_network`` from a Dag param, on a backend that cannot be attached to."""
+    """Choose the one host the sandbox may reach from a Dag param, on a backend that cannot be attached to."""
     AgentOperator(
         task_id="map_columns",
         prompt=(
@@ -620,10 +621,10 @@ def example_sandbox_spec_callable():
         llm_conn_id="pydanticai_default",
         output_type=ColumnMapping,
         toolsets=[
-            # ``sbx`` can only enforce ``block_network=True`` when the host policy is
-            # declared as ``deny-all``; without it a spec asking for True fails the task
-            # before anything is created.
-            SandboxToolset(SbxSandboxBackend(host_network_policy="deny-all"), spec=build_offline_spec),
+            # ``sbx`` applies ``allow_egress_to`` per sandbox, but only to narrow a host policy
+            # declared as ``deny-all``; without that declaration a spec with an allowlist (or
+            # ``block_network=True``) fails the task before anything is created.
+            SandboxToolset(SbxSandboxBackend(host_network_policy="deny-all"), spec=build_egress_spec),
         ],
     )
 
@@ -641,8 +642,6 @@ example_sandbox_spec_callable()
 # [START howto_sandbox_spec_callable_credential]
 def build_credentialed_spec(context):
     """Read the credential when the task runs, so the Dag file never holds it."""
-    from airflow.providers.common.compat.sdk import BaseHook
-
     token = BaseHook.get_connection("my_api").password
     return SandboxSpec(env={"API_TOKEN": token}, block_network=True, allow_egress_to=["api.example.com"])
 
