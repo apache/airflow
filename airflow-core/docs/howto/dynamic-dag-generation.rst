@@ -195,7 +195,7 @@ a single Dag object (when executing the task).
 context. The context is an :py:class:`~airflow.utils.dag_parsing_context.AirflowParsingContext` and
 when only a single Dag/task is needed, it contains ``dag_id`` and ``task_id`` fields set.
 When "full" parsing is needed (for example in Dag File Processor), ``dag_id`` and ``task_id``
-of the context are set to ``None``.
+of the context are set to ``None``. The context also has a ``bundle_name`` property, described below.
 
 
 .. code-block:: python
@@ -213,3 +213,33 @@ of the context are set to ``None``.
 
       with DAG(dag_id=dag_id, ...):
           ...
+
+The ``bundle_name`` property holds the configured name of the Dag bundle the file is being parsed from (not
+the bundle version). It is set whenever Airflow parses a file from a bundle: in the Dag File Processor, when a
+task re-parses its Dag file before execution, and in CLI commands such as ``airflow dags test`` and
+``airflow dags reserialize``. Like ``dag_id`` and ``task_id``, it is not unset once parsing finishes, so it is
+still available while the task runs.
+
+It is ``None`` when the file is not loaded from a bundle, for example when you import or run the Dag file
+directly in your own scripts or tests. Airflow versions that predate this property do not have it at all, so
+code that must run on them should use ``getattr(get_parsing_context(), "bundle_name", None)``.
+
+For example, you can use it to pass the bundle name to triggers created at parse time, which otherwise have
+no way to know which bundle they came from. ``MyEventTrigger`` below stands for your own subclass of
+``BaseEventTrigger`` (see :doc:`/authoring-and-scheduling/event-scheduling`):
+
+.. code-block:: python
+
+  from airflow.sdk import Asset, AssetWatcher, get_parsing_context
+
+  bundle_name = get_parsing_context().bundle_name
+
+  asset = Asset(
+      "my_asset",
+      watchers=[
+          AssetWatcher(
+              name="my_watcher",
+              trigger=MyEventTrigger(bundle_name=bundle_name),  # Pass in the bundle name to be used, as needed
+          )
+      ],
+  )

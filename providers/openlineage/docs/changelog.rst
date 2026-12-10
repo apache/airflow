@@ -26,6 +26,23 @@
 Changelog
 ---------
 
+2.21.2
+......
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Inject the raw OpenLineage API key into Spark properties (#77627)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Fix mock assertions in provider tests that never ran (#77510)``
+
 2.21.1
 ......
 

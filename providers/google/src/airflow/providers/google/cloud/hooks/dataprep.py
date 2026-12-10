@@ -26,9 +26,15 @@ from urllib.parse import urljoin
 
 import requests
 from requests import HTTPError
-from tenacity import retry, stop_after_attempt, wait_exponential
+from tenacity import retry, retry_if_not_exception_type, stop_after_attempt, wait_exponential
 
 from airflow.providers.common.compat.sdk import BaseHook
+
+# Reading a response body happens after the endpoint has already accepted the request, so a
+# body that cannot be parsed says nothing about whether the request was delivered -- retrying
+# it delivers it again, and every method below either creates or runs something. Any other
+# failure keeps retrying exactly as before.
+_retry_unless_body_unreadable = retry_if_not_exception_type(requests.exceptions.JSONDecodeError)
 
 
 def _get_field(extras: dict, field_name: str) -> str | None:
@@ -121,7 +127,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def run_job_group(self, body_request: dict) -> dict[str, Any]:
         """
         Create a ``jobGroup``, which launches the specified job as the authenticated user.
@@ -139,7 +149,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def create_flow(self, *, body_request: dict) -> dict:
         """
         Create flow.
@@ -153,7 +167,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def copy_flow(
         self, *, flow_id: int, name: str = "", description: str = "", copy_datasources: bool = False
     ) -> dict:
@@ -188,7 +206,11 @@ class GoogleDataprepHook(BaseHook):
         response = requests.delete(url, headers=self._headers)
         self._raise_for_status(response)
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def run_flow(self, *, flow_id: int, body_request: dict) -> dict:
         """
         Run the flow with the provided id copy of the provided flow id.
@@ -236,7 +258,11 @@ class GoogleDataprepHook(BaseHook):
         except (ValueError, AttributeError):
             return response.text
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def create_imported_dataset(self, *, body_request: dict) -> dict:
         """
         Create imported dataset.
@@ -250,7 +276,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def create_wrangled_dataset(self, *, body_request: dict) -> dict:
         """
         Create wrangled dataset.
@@ -265,7 +295,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def create_output_object(self, *, body_request: dict) -> dict:
         """
         Create output.
@@ -280,7 +314,11 @@ class GoogleDataprepHook(BaseHook):
         self._raise_for_status(response)
         return response.json()
 
-    @retry(stop=stop_after_attempt(5), wait=wait_exponential(multiplier=1, max=10))
+    @retry(
+        retry=_retry_unless_body_unreadable,
+        stop=stop_after_attempt(5),
+        wait=wait_exponential(multiplier=1, max=10),
+    )
     def create_write_settings(self, *, body_request: dict) -> dict:
         """
         Create write settings.
