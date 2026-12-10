@@ -1330,6 +1330,32 @@ def test_a_task_triggers_streams_are_read_until_enough_lines(_, task_trigger, no
 
 @pytest.mark.usefixtures("base_log_folder")
 @mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
+def test_a_streaming_handlers_task_trigger_reads_a_late_triggerer_that_lost_it_live(
+    _, fetch, task_trigger, no_remote, triggerer_jobs, other_late_jobs
+):
+    # Job 3 stalled and job 4 took the trigger over: job 4's stream is in the store, job 3's file is on its host.
+    triggerer_jobs.return_value = [4, 3]
+    other_late_jobs.return_value = {3: ("trig-a", 2e9)}
+    no_remote.side_effect = _remote({f"{TRY_LOG}.trigger.4.log": [_task_line(3, "taken over")]})
+
+    def log_server(url, path, **_):
+        if "//trig-a:" in url:
+            return _live(_task_line(1, "before the stall"))
+        return _response(404, "")
+
+    fetch.side_effect = log_server
+
+    messages, cursor = _read(trigger=task_trigger((4, "trig-b")), read=read_trigger_logs_with_cursor)
+
+    assert _events(messages) == ["before the stall", "taken over"]
+    late_reads = [c for c in fetch.call_args_list if "//trig-a:" in c.args[0]]
+    assert [c.args[1] for c in late_reads] == [f"{TRY_LOG}.trigger.3.log"]
+    assert {c.kwargs["timeout"] for c in late_reads} == {trigger_log_reader.LATE_OWNER_TIMEOUT}
+    assert cursor["lost"] == [[f"{TRY_LOG}.trigger.3.log", "trig-a", 2e9]]
+
+
+@pytest.mark.usefixtures("base_log_folder")
+@mock.patch.object(trigger_log_reader, "_is_remote_handler_streaming", autospec=True, return_value=True)
 def test_a_task_trigger_back_on_a_triggerer_that_ran_it_before(
     _, task_trigger, no_remote, triggerer_jobs, triggerer_job_ends
 ):

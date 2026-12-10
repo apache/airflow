@@ -165,6 +165,7 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 live=live,
                 owner=owner,
                 live_late=stale,
+                lost=lost,
                 tail_lines=tail_lines,
                 session=session,
             )
@@ -358,6 +359,7 @@ def _read_task_trigger_streams(
     live: str | None,
     owner: tuple[int, str | None] | None,
     live_late: bool,
+    lost: dict[int, tuple[str, float]],
     tail_lines: int,
     session: Session,
 ) -> list[StructuredLogMessage]:
@@ -407,6 +409,25 @@ def _read_task_trigger_streams(
         size += job_size
         if failed:
             break
+    # A late triggerer that lost the trigger to another keeps its lines on its host until it is back and
+    # uploads them: read its file live, and keep it for a cursor to ask a full read once it is uploaded.
+    for job_id, (hostname, until) in lost.items():
+        if size >= READ_MAX_BYTES:
+            break
+        path = FileTaskHandler.add_triggerer_suffix(try_log, job_id=job_id)
+        lost_sources, lost_lines, lost_size = _read_lost(
+            until,
+            stored=path,
+            local=[],
+            live=path,
+            owner=(job_id, hostname),
+            remote=False,
+            tail_lines=tail_lines,
+            max_bytes=READ_MAX_BYTES - size,
+        )
+        sources.extend(source for source in lost_sources if _is_unread(source))
+        lines.extend(line for line in lost_lines if next(_filter_lines(line, "ti_id", ti_id), None))
+        size += lost_size
     if size > READ_MAX_BYTES:
         sources.append(_NOT_READ_PAST_CAP)
     return _build_tail(sources, lines, tail_lines=tail_lines)
