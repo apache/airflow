@@ -1728,6 +1728,7 @@ class TestWatchedSubprocess:
         mock_kill.assert_called_once_with(signal.SIGTERM, force=True, escalation_delay=5.0)
         proc.process_log.error.assert_called_once_with(
             "Task did not stop before execution_timeout elapsed; terminating process",
+            failure_kind="timeout",
             timeout_seconds=30.0,
             grace_period_seconds=5.0,
         )
@@ -1804,16 +1805,18 @@ class TestWatchedSubprocess:
         proc.process_log.error.assert_not_called()
 
     @pytest.mark.parametrize(
-        ("stops_on_sigterm", "expected_exit_code"),
+        ("stops_on_sigterm", "should_retry", "expected_exit_code"),
         [
-            pytest.param(True, 0, id="task_reports_state_on_sigterm"),
-            pytest.param(False, -signal.SIGKILL, id="task_ignores_sigterm"),
+            pytest.param(True, False, 0, id="task_reports_state_on_sigterm"),
+            pytest.param(False, False, -signal.SIGKILL, id="task_ignores_sigterm"),
+            pytest.param(False, True, -signal.SIGKILL, id="abrupt-exit-with-retry"),
         ],
     )
     def test_execution_timeout_enforced_by_supervisor(
-        self, stops_on_sigterm, expected_exit_code, mocker, captured_logs, client_with_ti_start
+        self, stops_on_sigterm, should_retry, expected_exit_code, mocker, captured_logs, client_with_ti_start
     ):
         mocker.patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 0.3)
+        client_with_ti_start.task_instances.start.return_value.should_retry = should_retry
         # Far longer than the test may take: the monitor loop has to wake up for the timeout on its own
         mocker.patch("airflow.sdk.execution_time.supervisor.MIN_HEARTBEAT_INTERVAL", 30)
 
@@ -1825,7 +1828,7 @@ class TestWatchedSubprocess:
 
             def _on_term(signum, frame):
                 if stops_on_sigterm:
-                    comms.send(TaskState(state=TaskInstanceState.FAILED, end_date=timezone.utcnow()))
+                    comms.send(TaskState(state=TaskInstanceState.FAILED, retry_reason="Worker decision"))
                     exit(0)
                 print("Ignoring SIGTERM", file=sys.stderr)
 
@@ -1853,10 +1856,21 @@ class TestWatchedSubprocess:
         started = time.monotonic()
         assert proc.wait() == expected_exit_code
         assert time.monotonic() - started < 10
-        assert proc.final_state == TaskInstanceState.FAILED
+        client_with_ti_start.task_instances.retry.assert_not_called()
+        if should_retry:
+            assert proc.final_state == TaskInstanceState.UP_FOR_RETRY
+            client_with_ti_start.task_instances.finish.assert_not_called()
+        else:
+            assert proc.final_state == TaskInstanceState.FAILED
+            finish = client_with_ti_start.task_instances.finish
+            finish.assert_called_once()
+            assert finish.call_args.kwargs["retry_reason"] == (
+                "Worker decision" if stops_on_sigterm else "execution_timeout"
+            )
 
         assert {
             "event": "Task did not stop before execution_timeout elapsed; terminating process",
+            "failure_kind": "timeout",
             "level": "error",
             "timeout_seconds": 0.1,
             "grace_period_seconds": 0.3,
@@ -1925,6 +1939,7 @@ class TestWatchedSubprocess:
             "event": log_pattern,
         } in cap_structlog
         assert rc == -signal_to_raise
+        assert client_with_ti_start.task_instances.finish.call_args.kwargs.get("retry_reason") is None
 
     @pytest.mark.execution_timeout(3)
     def test_cleanup_sockets_after_delay(self, monkeypatch, mocker):

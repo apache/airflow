@@ -30,6 +30,11 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 import pendulum
 
 from airflow._shared.observability.metrics import stats
+from airflow._shared.secrets_masker import redact
+from airflow._shared.state import (
+    RETRY_REASON_MAX_LENGTH,
+    TaskFailureKind as TaskFailureKind,
+)
 from airflow.cli.cli_config import DefaultHelpParser
 from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
@@ -339,6 +344,7 @@ class BaseExecutor(LoggingMixin):
         )
         self.running: set[WorkloadKey] = set()
         self.event_buffer: dict[WorkloadKey, EventBufferValueType] = {}
+        self._task_failure_info: dict[WorkloadKey, tuple[TaskFailureKind | None, str | None]] = {}
         # Only ``_register_task`` adds entries and only ``_forget_unreferenced_tasks`` removes them: the
         # reverse index and the sweep rely on it.
         self._task_coordinates: dict[TaskInstanceUuid, TaskInstanceKey] = {}
@@ -746,7 +752,9 @@ class BaseExecutor(LoggingMixin):
     # TODO: This should not be using `TaskInstanceState` here, this is just "did the process complete, or did
     # it die". It is possible for the task itself to finish with success, but the state of the task to be set
     # to FAILED. By using TaskInstanceState enum here it confuses matters!
-    def change_state(self, key: WorkloadKey, state: WorkloadState, info=None, remove_running=True) -> None:
+    def change_state(
+        self, key: WorkloadKey, state: WorkloadState, info: Any = None, remove_running: bool = True
+    ) -> None:
         """
         Change state of the task.
 
@@ -761,16 +769,31 @@ class BaseExecutor(LoggingMixin):
                 self.running.remove(key)
             except KeyError:
                 self.log.debug("Could not find key: %s", key)
+        self._task_failure_info.pop(key, None)
         self.event_buffer[key] = state, info
 
-    def fail(self, key: WorkloadKey, info=None) -> None:
+    def fail(
+        self,
+        key: WorkloadKey,
+        info: Any = None,
+        *,
+        failure_kind: TaskFailureKind | None = None,
+        reason: str | None = None,
+    ) -> None:
         """
         Set fail state for the event.
 
         :param info: Executor information for the task instance
         :param key: Unique key for the task instance
+        :param failure_kind: Cause of the failure, when the executor can identify it
+        :param reason: Short executor-owned reason token, with or without a failure kind
         """
-        self.change_state(key, state_class_for_key(key).FAILED, info)
+        self.change_state(key=key, state=state_class_for_key(key).FAILED, info=info)
+        if failure_kind is not None or reason is not None:
+            if reason is not None:
+                # Mask before truncating: a secret can straddle the column boundary.
+                reason = str(redact(reason))[:RETRY_REASON_MAX_LENGTH]
+            self._task_failure_info[key] = failure_kind, reason
 
     def success(self, key: WorkloadKey, info=None) -> None:
         """
@@ -827,6 +850,22 @@ class BaseExecutor(LoggingMixin):
         self._forget_unreferenced_tasks()
         return cleared_events
 
+    def get_task_failure_info(self, key: WorkloadKey) -> tuple[TaskFailureKind | None, str | None] | None:
+        """Return and clear the failure cause reported for ``key``."""
+        return self._task_failure_info.pop(key, None)
+
+    def _requeue_task_event(
+        self,
+        key: TaskInstanceUuid,
+        event: EventBufferValueType,
+        failure_info: tuple[TaskFailureKind | None, str | None] | None,
+    ) -> None:
+        """Return a deferred event and its cause unless a newer event has arrived."""
+        if key not in self.event_buffer:
+            self.event_buffer[key] = event
+            if failure_info is not None:
+                self._task_failure_info[key] = failure_info
+
     def _drain_events_with_task_ids(
         self, dag_ids=None
     ) -> tuple[dict[WorkloadKey, EventBufferValueType], dict[TaskInstanceUuid, TaskInstanceKey]]:
@@ -848,6 +887,7 @@ class BaseExecutor(LoggingMixin):
             if isinstance(key, TaskInstanceKey):
                 owners = [*self._coordinate_task_ids.get(key, ()), *forgotten_owners.get(key, ())]
                 if len(owners) != 1:
+                    self.get_task_failure_info(key)
                     self.log.warning(
                         "Discarding executor event without a unique captured task identity: %s", key
                     )

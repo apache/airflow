@@ -66,6 +66,7 @@ from pydantic import BaseModel, TypeAdapter
 
 from airflow.sdk._shared.logging.structlog import reconfigure_logger
 from airflow.sdk._shared.secrets_masker import redact
+from airflow.sdk._shared.state import TaskFailureKind
 from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
@@ -1694,6 +1695,7 @@ class ActivitySubprocess(WatchedSubprocess):
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
     _execution_timeout_enforce_at: float | None = attrs.field(default=None, init=False)
     """Monotonic time at which the supervisor stops a task that has not reported a terminal state."""
+    _inferred_failure_reason: str | None = attrs.field(default=None, init=False)
 
     decoder: ClassVar[TypeAdapter[ToSupervisor]] = TypeAdapter(ToSupervisor)
 
@@ -1866,6 +1868,7 @@ class ActivitySubprocess(WatchedSubprocess):
                 state=self.final_state,
                 when=datetime.now(tz=UTC),
                 rendered_map_index=self._rendered_map_index,
+                retry_reason=self._inferred_failure_reason,
             )
 
     def _send_terminal_state_msg(
@@ -2039,10 +2042,13 @@ class ActivitySubprocess(WatchedSubprocess):
         self._execution_timeout_enforce_at = None
         self.process_log.error(
             "Task did not stop before execution_timeout elapsed; terminating process",
+            failure_kind=TaskFailureKind.TIMEOUT.value,
             timeout_seconds=self._execution_timeout_seconds,
             grace_period_seconds=KILLED_TASK_CLEANUP_TIME,
         )
         self.kill(signal.SIGTERM, force=True, escalation_delay=KILLED_TASK_CLEANUP_TIME)
+        if self._terminal_state is None and self._exit_code in (-signal.SIGTERM, -signal.SIGKILL):
+            self._inferred_failure_reason = "execution_timeout"
 
     def _send_heartbeat_if_needed(self):
         """Send a heartbeat to the client if heartbeat interval has passed."""

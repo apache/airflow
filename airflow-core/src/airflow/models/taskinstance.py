@@ -91,6 +91,7 @@ from airflow._shared.observability.traces import (
     new_dagrun_trace_carrier,
     new_task_run_carrier,
 )
+from airflow._shared.state import RETRY_REASON_MAX_LENGTH
 from airflow._shared.timezones import timezone
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
@@ -183,6 +184,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql import Update
     from sqlalchemy.sql.elements import ColumnElement
 
+    from airflow._shared.state import TaskFailureKind
     from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
     from airflow.models.dag import DagModel
     from airflow.models.dagrun import DagRun
@@ -1316,7 +1318,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
     # Cleared on clear, on scheduling or deferring the next attempt, and on task start (ti_run).
     # Read by next_retry_datetime().
     retry_delay_override: Mapped[float | None] = mapped_column(Float, nullable=True)
-    retry_reason: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    retry_reason: Mapped[str | None] = mapped_column(String(RETRY_REASON_MAX_LENGTH), nullable=True)
     # When an UP_FOR_RETRY attempt becomes due; written by the scheduler on its first pass after the
     # attempt is created.
     retry_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
@@ -3004,7 +3006,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         *,
         session: Session,
         fail_fast: bool = False,
-    ):
+        failure_kind: TaskFailureKind | None = None,
+        reason: str | None = None,
+    ) -> TaskInstance:
         """
         Fetch the context needed to handle a failure.
 
@@ -3013,20 +3017,27 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param test_mode: doesn't record success or failure in the DB if True
         :param session: SQLAlchemy ORM Session
         :param fail_fast: if True, fail all downstream tasks
+        :param failure_kind: Known failure category, or ``None`` when unknown
+        :param reason: Executor diagnostic for the ending try; an existing retry policy reason takes precedence
         """
         if error:
             cls.logger().error("%s", error)
         if not test_mode:
             ti.refresh_from_db(session=session)
 
+        ti.record_executor_failure_reason(reason)
         ti.end_date = timezone.utcnow()
         ti.set_duration()
 
+        failure_tags: dict[str, str] = {
+            **ti.stats_tags,
+            "failure_kind": failure_kind.value if failure_kind is not None else "unclassified",
+        }
         stats.incr(
             "operator_failures",
-            tags={**ti.stats_tags, "operator_name": ti.operator},
+            tags={**failure_tags, "operator_name": ti.operator},
         )
-        stats.incr("ti_failures", tags=ti.stats_tags)
+        stats.incr("ti_failures", tags=failure_tags)
 
         if not test_mode:
             session.add(Log(TaskInstanceState.FAILED.value, ti))
@@ -3054,17 +3065,30 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             allocate_next_try = ti.state != TaskInstanceState.UP_FOR_RETRY
             ti.state = State.UP_FOR_RETRY
 
-        ti.notify_failure(error)
+        ti.notify_failure(error=error, failure_kind=failure_kind, reason=reason)
         if allocate_next_try and not test_mode:
             ti = ti.prepare_db_for_next_try(session)
 
         return ti
 
-    def notify_failure(self, error: str | None) -> None:
+    def record_executor_failure_reason(self, reason: str | None) -> None:
+        if reason is not None and self.retry_reason is None:
+            self.retry_reason = reason[:RETRY_REASON_MAX_LENGTH]
+
+    def notify_failure(
+        self,
+        error: str | None,
+        failure_kind: TaskFailureKind | None = None,
+        reason: str | None = None,
+    ) -> None:
         """Notify listeners before replacing this try's UUID and try number."""
         try:
             get_listener_manager().hook.on_task_instance_failed(
-                previous_state=TaskInstanceState.RUNNING, task_instance=self, error=error
+                previous_state=TaskInstanceState.RUNNING,
+                task_instance=self,
+                error=error,
+                failure_kind=failure_kind,
+                reason=reason,
             )
         except Exception:
             log.exception("error calling listener")
@@ -3084,6 +3108,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         test_mode: bool | None = None,
         *,
         session: Session = NEW_SESSION,
+        failure_kind: TaskFailureKind | None = None,
+        reason: str | None = None,
     ) -> TaskInstance:
         """
         Handle Failure for a task instance.
@@ -3091,6 +3117,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param error: if specified, log the specific exception if thrown
         :param test_mode: doesn't record success or failure in the DB if True
         :param session: SQLAlchemy ORM Session
+        :param failure_kind: Known failure category forwarded to listeners and metrics
+        :param reason: Short executor diagnostic for the ending try
         """
         if TYPE_CHECKING:
             assert self.task
@@ -3107,6 +3135,8 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             test_mode=test_mode,
             session=session,
             fail_fast=fail_fast,
+            failure_kind=failure_kind,
+            reason=reason,
         )
 
         _log_state(task_instance=ti)

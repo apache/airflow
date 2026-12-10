@@ -182,18 +182,20 @@ describe("Header state reason banner", () => {
   );
 
   it.each([
-    { maxTries: 2, state: "failed", titleKey: "failed", totalTries: 3, tryNumber: 3 },
-    // Differing numbers are what make a swapped or off-by-one interpolation visible.
-    { maxTries: 3, state: "up_for_retry", titleKey: "upForRetry", totalTries: 4, tryNumber: 2 },
-  ] as const)("labels the stat for a $state task", ({ maxTries, state, titleKey, totalTries, tryNumber }) => {
-    renderHeader({ max_tries: maxTries, state, state_reason: "auth error", try_number: tryNumber });
+    { failedTry: 3, maxTries: 2, state: "failed", titleKey: "failed", totalTries: 3, tryNumber: 3 },
+    { failedTry: 1, maxTries: 1, state: "up_for_retry", titleKey: "upForRetry", totalTries: 2, tryNumber: 2 },
+  ] as const)(
+    "labels the stat with the try that failed ($state)",
+    ({ failedTry, maxTries, state, titleKey, totalTries, tryNumber }) => {
+      renderHeader({ max_tries: maxTries, state, state_reason: "SIGKILL", try_number: tryNumber });
 
-    // The summary is the stat's label and the reason its value, so they are separate elements.
-    expect(
-      screen.getByText(
-        i18n.t(`common:taskInstance.stateReasonSummary.${titleKey}`, { totalTries, tryNumber }),
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByTestId("state-reason-stat")).toHaveTextContent("auth error");
-  });
+      // The summary is the stat's label and the reason its value, so they are separate elements.
+      expect(
+        screen.getByText(
+          i18n.t(`common:taskInstance.stateReasonSummary.${titleKey}`, { totalTries, tryNumber: failedTry }),
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("state-reason-stat")).toHaveTextContent("SIGKILL");
+    },
+  );
 });
