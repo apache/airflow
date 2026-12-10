@@ -23,6 +23,7 @@ import functools
 import inspect
 import json
 import os
+import sys
 import textwrap
 import time
 from collections.abc import Iterable
@@ -2062,6 +2063,25 @@ def test_run_raises_system_exit(time_machine, create_runtime_ti, mock_supervisor
 
     log.exception.assert_not_called()
     log.error.assert_called_with(mock.ANY, exit_code=10)
+
+
+@pytest.mark.parametrize("exit_code", [0, None])
+def test_run_system_exit_zero_is_success(exit_code, time_machine, create_runtime_ti, mock_supervisor_comms):
+    """A task that calls sys.exit(0) or sys.exit() succeeds, as it did in Airflow 2."""
+
+    task = PythonOperator(
+        task_id="system_exit_zero_task",
+        python_callable=lambda: sys.exit(exit_code),
+    )
+
+    ti = create_runtime_ti(task=task, dag_id="basic_dag_system_exit_zero")
+
+    instant = timezone.datetime(2024, 12, 3, 10, 0)
+    time_machine.move_to(instant, tick=False)
+
+    run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert ti.state == TaskInstanceState.SUCCESS
 
 
 def test_run_raises_airflow_exception(time_machine, create_runtime_ti, mock_supervisor_comms):
