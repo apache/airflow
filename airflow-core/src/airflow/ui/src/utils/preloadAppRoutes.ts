@@ -22,10 +22,19 @@ import { routerConfig } from "src/router";
 
 const preloadedRoutes = new Set<unknown>();
 
-const getRouteLoaders = (entry: string) =>
-  (matchRoutes(routerConfig as Array<RouteObject>, entry) ?? [])
-    .map(({ route }) => route.lazy)
-    .filter((loadRoute): loadRoute is () => Promise<unknown> => typeof loadRoute === "function");
+const getRouteLoaders = (initialEntries: Array<string>) => {
+  const routeLoaders = new Set<() => Promise<unknown>>();
+
+  for (const entry of initialEntries) {
+    for (const { route } of matchRoutes(routerConfig as Array<RouteObject>, entry) ?? []) {
+      if (typeof route.lazy === "function") {
+        routeLoaders.add(route.lazy);
+      }
+    }
+  }
+
+  return routeLoaders;
+};
 
 /**
  * Imports the route modules the entries resolve to, so a test renders them without waiting on a
@@ -34,7 +43,7 @@ const getRouteLoaders = (entry: string) =>
  * AppWrapper, refuses an entry that was not preloaded.
  */
 export const preloadAppRoutes = async (initialEntries: Array<string>) => {
-  const routeLoaders = new Set(initialEntries.flatMap(getRouteLoaders));
+  const routeLoaders = getRouteLoaders(initialEntries);
 
   await Promise.all([...routeLoaders].map((loadRoute) => loadRoute()));
   routeLoaders.forEach((loadRoute) => preloadedRoutes.add(loadRoute));
@@ -43,5 +52,5 @@ export const preloadAppRoutes = async (initialEntries: Array<string>) => {
 /** Returns the entries that resolve to a lazy route preloadAppRoutes has not loaded. */
 export const findUnloadedEntries = (initialEntries: Array<string>) =>
   initialEntries.filter((entry) =>
-    getRouteLoaders(entry).some((loadRoute) => !preloadedRoutes.has(loadRoute)),
+    [...getRouteLoaders([entry])].some((loadRoute) => !preloadedRoutes.has(loadRoute)),
   );

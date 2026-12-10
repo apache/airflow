@@ -17,7 +17,7 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 
@@ -45,7 +45,9 @@ const renderBackfills = (search = "") =>
   );
 
 const getFromDateCells = () =>
-  screen.getAllByTestId("time-display").map((element) => element.getAttribute("datetime"));
+  within(screen.getByRole("table"))
+    .getAllByTestId("time-display")
+    .map((element) => element.getAttribute("datetime"));
 
 describe("Backfills start/end date filter", () => {
   it("shows all backfills when no date filter is applied", async () => {
