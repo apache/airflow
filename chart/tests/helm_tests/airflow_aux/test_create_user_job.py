@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import jmespath
 import pytest
-from chart_utils.helm_template_generator import render_chart
+from chart_utils.helm_template_generator import HelmFailedError, render_chart
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -60,6 +60,46 @@ class TestCreateUserJob:
         assert docs[0]["kind"] == "Job"
         assert jmespath.search("spec.template.spec.containers[0].name", docs[0]) == "create-user"
         assert jmespath.search("spec.template.spec.securityContext.runAsUser", docs[0]) == 50000
+
+    @pytest.mark.parametrize(
+        "default_user",
+        [
+            {"username": "", "password": ""},
+            {"username": "admin", "password": ""},
+            {"username": "", "password": "admin"},
+        ],
+    )
+    def test_should_fail_with_default_args_and_missing_credentials(self, default_user):
+        with pytest.raises(HelmFailedError, match="defaultUser.username"):
+            render_chart(
+                values={"createUserJob": {"enabled": True, "defaultUser": default_user}},
+                show_only=["templates/jobs/create-user-job.yaml"],
+            )
+
+    def test_should_render_with_custom_args_and_empty_default_user(self):
+        args = [
+            "bash",
+            "-c",
+            'exec airflow users create -r Admin -u "$ADMIN_USER" -e a@example.com '
+            '-f A -l B -p "$ADMIN_PASSWORD"',
+        ]
+        docs = render_chart(
+            values={
+                "createUserJob": {
+                    "enabled": True,
+                    "defaultUser": {"username": "", "password": ""},
+                    "args": args,
+                    "env": [
+                        {
+                            "name": "ADMIN_PASSWORD",
+                            "valueFrom": {"secretKeyRef": {"name": "admin-user", "key": "password"}},
+                        }
+                    ],
+                }
+            },
+            show_only=["templates/jobs/create-user-job.yaml"],
+        )
+        assert jmespath.search("spec.template.spec.containers[0].args", docs[0]) == args
 
     def test_should_support_annotations(self):
         docs = render_chart_with_user_job(
