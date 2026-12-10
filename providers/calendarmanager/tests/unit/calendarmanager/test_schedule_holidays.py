@@ -189,6 +189,8 @@ def test_a_hand_edited_schedule_with_bad_holidays_is_ignored_not_fatal(volume):
 def _load(name: str):
     path = pathlib.Path(store.__file__).parents[1] / "migrations" / "versions" / name
     spec = importlib.util.spec_from_file_location(name[:-3], path)
+    assert spec is not None
+    assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

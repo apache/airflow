@@ -364,11 +364,11 @@ def _snapshot(kind: str) -> tuple[Hashable, str | None]:
     with _own_session() as session:
         document = _read_tables(session, kind)
     empty = not (document.get("schedules") or document.get("holidays"))
-    text = None if empty else _dump(document)
-    token = ("database", kind, text)
+    stored = None if empty else _dump(document)
+    token = ("database", kind, stored)
     with _cache_lock:
-        _text_cache[("database", kind)] = (token, text, now)
-    return token, text
+        _text_cache[("database", kind)] = (token, stored, now)
+    return token, stored
 
 
 def version(kind: str) -> Hashable:
