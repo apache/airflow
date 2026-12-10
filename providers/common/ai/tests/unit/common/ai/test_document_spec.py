@@ -23,7 +23,7 @@ import pytest
 from pydantic import ValidationError
 
 from airflow.providers.common.ai.example_dags import document_spec
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, Section
+from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, Section, SpecCheck
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 
 SPEC_FILE = Path(document_spec.__file__).parent / "filings_10k.spec.yaml"
@@ -50,14 +50,14 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
     ok = {**APPLE, "fiscal_period_end": "2025-09-27"}
 
     assert SPEC.version == "0.1"
-    assert SPEC.problems(ok) == []
-    assert SPEC.problems({**ok, "form_type": "10-KT"}) == []
-    assert SPEC.problems({"ticker": "AAPL", "form_type": "10-K/A"}) == [
+    assert SPEC.find_problems(ok) == []
+    assert SPEC.find_problems({**ok, "form_type": "10-KT"}) == []
+    assert SPEC.find_problems({"ticker": "AAPL", "form_type": "10-K/A"}) == [
         "missing cik",
         "missing fiscal_period_end",
         "form_type='10-K/A' is not one of ['10-K', '10-KT']",
     ]
-    assert SPEC.label(ok) == "AAPL | 10-K | fiscal year ended 2025-09-27"
+    assert SPEC.build_label(ok) == "AAPL | 10-K | fiscal year ended 2025-09-27"
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_a_table_of_contents_entry_alone_does_not_count():
         {"text": toc_only, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
     ]
 
-    assert SPEC.check(documents)["problems"] == {
+    assert SPEC.check(documents).held_back == {
         "a.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 200"]
     }
 
@@ -170,8 +170,8 @@ def test_items_are_found_across_a_filings_pages():
 
     report = SPEC.check(pages)
 
-    assert report["problems"] == {}
-    assert [doc["metadata"]["page_number"] for doc in report["ok"]] == [1, 2, 3, 4]
+    assert report.held_back == {}
+    assert [doc["metadata"]["page_number"] for doc in report.passed] == [1, 2, 3, 4]
 
 
 def test_by_section_gives_one_labeled_document_per_required_item():
@@ -186,7 +186,7 @@ def test_by_section_gives_one_labeled_document_per_required_item():
 
     report = SPEC.check(pages, by_section=True)
 
-    assert [(doc["metadata"], doc["text"].split("\n")[:2]) for doc in report["ok"]] == [
+    assert [(doc["metadata"], doc["text"].split("\n")[:2]) for doc in report.passed] == [
         ({**metadata, "section": heading}, ["AAPL | 10-K | fiscal year ended 2025-09-27", heading])
         for heading in _ITEMS
     ]
@@ -205,7 +205,7 @@ def test_an_amendment_spec_loads_from_json_and_unknown_keys_are_refused(tmp_path
     bad = tmp_path / "typo.spec.json"
     bad.write_text(json.dumps({**amendment, "required_metdata": amendment.pop("required_metadata")}))
 
-    assert DocumentSpec.load(good).problems({"cik": "0000320193", "form_type": "10-K/A"}) == []
+    assert DocumentSpec.load(good).find_problems({"cik": "0000320193", "form_type": "10-K/A"}) == []
     with pytest.raises(ValidationError, match="required_metdata"):
         DocumentSpec.load(bad)
 
@@ -235,10 +235,9 @@ class TestAcceptance:
 
         report = SPEC.check(documents)
 
-        assert report == {
-            "spec": "form_10k 0.1",
-            "problems": {},
-            "ok": [
+        assert report == SpecCheck(
+            spec="form_10k 0.1",
+            passed=[
                 {
                     "text": f"AAPL | 10-K | fiscal year ended {end}\n{_FILING}",
                     "metadata": {
@@ -250,17 +249,18 @@ class TestAcceptance:
                 }
                 for year, end in periods.items()
             ],
-        }
+            held_back={},
+        )
 
     def test_a_filing_missing_required_metadata_is_held_back_with_the_reason(self, tmp_path):
         """AT2: a filing loaded without fiscal_period_end is not passed on to embedding, and the report says why."""
         documents = _load(tmp_path, "aapl-10k-2025.txt", **APPLE)
 
-        assert SPEC.check(documents) == {
-            "spec": "form_10k 0.1",
-            "problems": {"aapl-10k-2025.txt": ["missing fiscal_period_end"]},
-            "ok": [],
-        }
+        assert SPEC.check(documents) == SpecCheck(
+            spec="form_10k 0.1",
+            passed=[],
+            held_back={"aapl-10k-2025.txt": ["missing fiscal_period_end"]},
+        )
 
     def test_a_filing_outside_the_vocabulary_is_held_back_with_the_reason(self, tmp_path):
         """AT3: an 8-K is not an annual report, so it is held back, and the report names the allowed form types."""
@@ -268,11 +268,11 @@ class TestAcceptance:
             tmp_path, "aapl-8k-2025.txt", **{**APPLE, "form_type": "8-K"}, fiscal_period_end="2025-09-27"
         )
 
-        assert SPEC.check(documents) == {
-            "spec": "form_10k 0.1",
-            "problems": {"aapl-8k-2025.txt": ["form_type='8-K' is not one of ['10-K', '10-KT']"]},
-            "ok": [],
-        }
+        assert SPEC.check(documents) == SpecCheck(
+            spec="form_10k 0.1",
+            passed=[],
+            held_back={"aapl-8k-2025.txt": ["form_type='8-K' is not one of ['10-K', '10-KT']"]},
+        )
 
     def test_a_filing_missing_a_required_item_is_held_back_with_the_reason(self, tmp_path):
         """AT4: a 10-K without Item 1A, Risk Factors, is held back, and the report names the missing item."""
@@ -283,11 +283,11 @@ class TestAcceptance:
             tmp_path, "aapl-10k-2025.txt", without_risk_factors, **APPLE, fiscal_period_end="2025-09-27"
         )
 
-        assert SPEC.check(documents) == {
-            "spec": "form_10k 0.1",
-            "problems": {"aapl-10k-2025.txt": ["missing Item 1A. Risk Factors"]},
-            "ok": [],
-        }
+        assert SPEC.check(documents) == SpecCheck(
+            spec="form_10k 0.1",
+            passed=[],
+            held_back={"aapl-10k-2025.txt": ["missing Item 1A. Risk Factors"]},
+        )
 
     def test_a_misspelled_rule_cannot_silently_turn_off_a_check(self, tmp_path):
         """
@@ -301,3 +301,20 @@ class TestAcceptance:
 
         with pytest.raises(ValidationError, match="required_metdata"):
             DocumentSpec.load(typo)
+
+
+def test_a_json_spec_may_name_its_json_schema(tmp_path):
+    # Editors find a JSON file's schema through a top-level "$schema" key.
+    path = tmp_path / "filings_10k.spec.json"
+    path.write_text(
+        json.dumps({"$schema": "./document_spec.schema.json", "document_type": "form_10k", "version": "1"})
+    )
+
+    assert DocumentSpec.load(path).json_schema == "./document_spec.schema.json"
+
+
+def test_a_check_result_cannot_be_changed():
+    report = SPEC.check([])
+
+    with pytest.raises(ValidationError, match="frozen"):
+        report.held_back = {"a.htm": ["changed"]}

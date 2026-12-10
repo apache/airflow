@@ -139,13 +139,13 @@ def fetch_filing(ticker: str) -> list[dict] | None:
     }
     text = _strip_html_tags(_edgar_get_text(filing["url"]))
     report = SPEC.check([{"text": text, "metadata": metadata}], by_section=True)
-    if problems := report["problems"]:
+    if report.held_back:
         log.warning(
             "Held back %s's %s (%s): %s",
             ticker,
             filing["form_type"],
             filing["file_name"],
-            "; ".join(problems[filing["file_name"]]),
+            "; ".join(report.held_back[filing["file_name"]]),
         )
         return None
-    return report["ok"]
+    return report.passed

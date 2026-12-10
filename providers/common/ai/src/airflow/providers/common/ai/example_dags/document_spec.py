@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # The start of any item's heading, such as "Item 1B." or "ITEM 7A -", which ends the item before
 # it. A heading starts a line, which tells it from a reference inside a sentence, even one that
@@ -74,9 +74,22 @@ class Section(BaseModel, extra="forbid"):
         return max(spans, key=len, default="")
 
 
+class SpecCheck(BaseModel, frozen=True):
+    """What checking documents against a spec found: the documents passed on, and the filings held back."""
+
+    # The spec's document type and version, such as "form_10k 0.1".
+    spec: str
+    # The documents of the filings that passed, labeled for embedding.
+    passed: list[dict[str, Any]]
+    # Why each held-back filing was held back, by file name.
+    held_back: dict[str, list[str]]
+
+
 class DocumentSpec(BaseModel, extra="forbid"):
     """The rules for one document type: what each document must carry, and what it must contain."""
 
+    # The JSON Schema an editor checks a JSON spec against; a YAML spec names it in a comment.
+    json_schema: str | None = Field(default=None, alias="$schema")
     document_type: str
     version: str
     required_metadata: list[str] = []
@@ -92,7 +105,7 @@ class DocumentSpec(BaseModel, extra="forbid"):
         data = json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
         return cls.model_validate(data)
 
-    def problems(self, metadata: dict[str, Any]) -> list[str]:
+    def find_problems(self, metadata: dict[str, Any]) -> list[str]:
         """Say what a document's metadata is missing or has outside the allowed values."""
         found = [f"missing {key}" for key in self.required_metadata if key not in metadata]
         for key, allowed in self.vocabularies.items():
@@ -100,11 +113,11 @@ class DocumentSpec(BaseModel, extra="forbid"):
                 found.append(f"{key}={metadata[key]!r} is not one of {allowed}")
         return found
 
-    def label(self, metadata: dict[str, Any]) -> str:
+    def build_label(self, metadata: dict[str, Any]) -> str:
         """Build the chunk label from the document's metadata."""
         return self.chunk_label.format_map(metadata) if self.chunk_label else ""
 
-    def check(self, documents: list[dict[str, Any]], *, by_section: bool = False) -> dict[str, Any]:
+    def check(self, documents: list[dict[str, Any]], *, by_section: bool = False) -> SpecCheck:
         """
         Hold back filings that break the rules, with the reasons, and label the rest for embedding.
 
@@ -118,7 +131,9 @@ class DocumentSpec(BaseModel, extra="forbid"):
             filings.setdefault(str(doc["metadata"].get("file_name")), []).append(doc)
         problems, labeled = {}, []
         for file_name, docs in filings.items():
-            found = list(dict.fromkeys(problem for doc in docs for problem in self.problems(doc["metadata"])))
+            found = list(
+                dict.fromkeys(problem for doc in docs for problem in self.find_problems(doc["metadata"]))
+            )
             text = "\n".join(doc["text"] for doc in docs)
             sections = [(section, section.extract(text)) for section in self.required_sections]
             for section, body in sections:
@@ -138,14 +153,16 @@ class DocumentSpec(BaseModel, extra="forbid"):
                 }
                 labeled += [
                     {
-                        "text": f"{self.label(shared)}\n{body}",
+                        "text": f"{self.build_label(shared)}\n{body}",
                         "metadata": {**shared, "section": section.heading},
                     }
                     for section, body in sections
                 ]
             else:
-                labeled += [{**doc, "text": f"{self.label(doc['metadata'])}\n{doc['text']}"} for doc in docs]
-        return {"spec": f"{self.document_type} {self.version}", "problems": problems, "ok": labeled}
+                labeled += [
+                    {**doc, "text": f"{self.build_label(doc['metadata'])}\n{doc['text']}"} for doc in docs
+                ]
+        return SpecCheck(spec=f"{self.document_type} {self.version}", passed=labeled, held_back=problems)
 
 
 # [END howto_document_spec_model]
