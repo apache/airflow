@@ -225,6 +225,13 @@ def get_provider_info():
                         "example": None,
                         "default": "",
                     },
+                    "ssl_check_hostname": {
+                        "description": "Whether to check that the certificate presented by a RabbitMQ (AMQP) broker was issued\nfor the host in ``broker_url`` when SSL_ACTIVE is True. Set to False only if the\nbroker certificate does not contain the host name (or IP address) used to connect to it.\nThe check is not done when the broker points to ``localhost``, ``127.0.0.1`` or ``::1``,\nwhen ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists several brokers,\nor when ``broker_read_url`` or ``broker_write_url`` points to a different host.\n",
+                        "version_added": "4.1.0",
+                        "type": "boolean",
+                        "example": None,
+                        "default": "True",
+                    },
                     "pool": {
                         "description": "Celery Pool implementation.\nChoices include: ``prefork`` (default), ``eventlet``, ``gevent`` or ``solo``.\nSee:\nhttps://docs.celeryq.dev/en/latest/userguide/workers.html#concurrency\nhttps://docs.celeryq.dev/en/latest/userguide/concurrency/eventlet.html\n",
                         "version_added": None,
