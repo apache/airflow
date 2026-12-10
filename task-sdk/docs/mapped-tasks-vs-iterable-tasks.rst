@@ -518,6 +518,8 @@ context, but not all at the same moment:
   ``on_retry_callback`` when the task is retried, ``on_failure_callback`` when it is not. When a
   ``retry_policy`` reschedules the task (every failed indexed task must be one it reschedules),
   neither fires: the task runs again under the same try number and resumes from its checkpoints.
+  Past the decision's ``max_reschedules`` the task is retried or failed as for any other failure,
+  and the callbacks fire as above.
 * A failure that belongs to no indexed task fires no callback: an error while resolving the input,
   before any indexed task exists, or indexed tasks cancelled because the task's
   ``execution_timeout`` ran out (the indexed task the timeout struck is reported like the other
