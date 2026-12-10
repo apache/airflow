@@ -35,6 +35,7 @@ from airflow.sdk.coordinators._xcom_backend import (
     XComBackendCall,
     XComBackendError,
     XComValue,
+    XComValues,
     runs_in_sidecar,
 )
 from airflow.sdk.execution_time.comms import XComResult
@@ -57,6 +58,12 @@ class _LoadXCom(BaseXCom):
     @classmethod
     def load_value(cls, stored):
         return cls.loaded
+
+
+class _RowLoadXCom(BaseXCom):
+    @classmethod
+    def load_value(cls, stored):
+        return f"loaded {stored}"
 
 
 class _FailingLoadXCom(BaseXCom):
@@ -171,11 +178,10 @@ def test_store_call_fails_when_the_value_cannot_be_decoded():
     assert isinstance(outcome, SidecarCallFailed)
 
 
-@mock.patch.object(_LoadXCom, "loaded", {"orders": 12})
 def test_load_many_call_loads_each_row():
-    result = XComBackend(_LoadXCom).load_many(LoadManyXCom(key="return_value", rows=["a", "b"]))
+    result = XComBackend(_RowLoadXCom).load_many(LoadManyXCom(key="return_value", rows=["a", "b"]))
 
-    assert result == XComValue(value=[{"orders": 12}, {"orders": 12}])
+    assert result == XComValues(values=["loaded a", "loaded b"])
 
 
 @mock.patch.object(_PurgeOnlyXCom, "purge", autospec=True)

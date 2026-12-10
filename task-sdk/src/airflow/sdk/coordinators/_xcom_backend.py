@@ -53,15 +53,21 @@ class XComValue(BaseModel):
     value: JsonValue = None
 
 
+class XComValues(BaseModel):
+    """The reply to a ``LoadManyXCom`` call: the loaded values, one per row."""
+
+    values: list[JsonValue]
+
+
 class XComBackendError(SidecarCallError):
     """An XCom backend call failed in the Python sidecar, or was never answered."""
 
 
-class _XComCall(SidecarCall[XComValue]):
+class _XComCall:
     error_type: ClassVar[type[SidecarCallError]] = XComBackendError
 
 
-class StoreXCom(_XComCall):
+class StoreXCom(_XComCall, SidecarCall[XComValue]):
     """Store ``value`` with the XCom backend, and reply with what to keep in the XCom row."""
 
     coordinate: _Coordinate
@@ -80,7 +86,7 @@ class StoreXCom(_XComCall):
         )
 
 
-class LoadXCom(_XComCall):
+class LoadXCom(_XComCall, SidecarCall[XComValue]):
     """Load the value that the XCom backend keeps for the XCom ``row``."""
 
     key: str
@@ -88,7 +94,7 @@ class LoadXCom(_XComCall):
     type: Literal["LoadXCom"] = "LoadXCom"
 
 
-class LoadManyXCom(_XComCall):
+class LoadManyXCom(_XComCall, SidecarCall[XComValues]):
     """Load the values that the XCom backend keeps for the XCom ``rows``, and reply with them as a list."""
 
     key: str
@@ -96,7 +102,7 @@ class LoadManyXCom(_XComCall):
     type: Literal["LoadManyXCom"] = "LoadManyXCom"
 
 
-class PurgeXCom(_XComCall):
+class PurgeXCom(_XComCall, SidecarCall[XComValue]):
     """Purge what the XCom backend keeps for the deleted XCom ``row``."""
 
     key: str
@@ -129,8 +135,8 @@ class XComBackend:
     def load(self, call: LoadXCom) -> XComValue:
         return XComValue(value=self._load_row(call.key, call.row))
 
-    def load_many(self, call: LoadManyXCom) -> XComValue:
-        return XComValue(value=[self._load_row(call.key, row) for row in call.rows])
+    def load_many(self, call: LoadManyXCom) -> XComValues:
+        return XComValues(values=[self._load_row(call.key, row) for row in call.rows])
 
     def purge(self, call: PurgeXCom) -> XComValue:
         self.xcom.purge(XComResult(key=call.key, value=call.row))

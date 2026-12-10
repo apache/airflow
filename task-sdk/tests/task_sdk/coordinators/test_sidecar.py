@@ -61,6 +61,7 @@ from airflow.sdk.coordinators._xcom_backend import (
     StoreXCom,
     XComBackend,
     XComValue,
+    XComValues,
 )
 from airflow.sdk.execution_time.comms import (
     CommsDecoder,
@@ -144,7 +145,7 @@ def test_every_call_type_has_a_handler():
 
 def test_a_call_names_its_reply_type():
     assert _EchoCall.reply_type is _EchoReply
-    assert {call_type.reply_type for call_type in SIDECAR_CALL_TYPES} == {XComValue}
+    assert {call_type.reply_type for call_type in SIDECAR_CALL_TYPES} == {XComValue, XComValues}
     assert "reply_type" not in _EchoCall(value=1).model_dump()
 
 
@@ -205,26 +206,18 @@ def test_failed_call_reports_the_error():
     assert outcome == SidecarCallFailed(error="PermissionError: purge refused")
 
 
-@pytest.mark.parametrize(
-    ("done", "expected"),
-    [
-        pytest.param(SidecarCallDone(reply={"value": 2}), _EchoReply(value=2), id="valid"),
-        pytest.param(
-            SidecarCallDone(reply={"value": "two"}),
-            SidecarCallFailed(error="The Python sidecar answered _EchoCall with an invalid reply: "),
-            id="invalid",
-        ),
-    ],
-)
-def test_read_reply_reads_the_reply_as_the_calls_reply_type(done, expected):
-    outcome = read_reply(_EchoCall(value=2), done)
+def test_read_reply_reads_the_reply_as_the_calls_reply_type():
+    outcome = read_reply(_EchoCall(value=2), SidecarCallDone(reply={"value": 2}))
 
-    if isinstance(expected, SidecarCallFailed):
-        assert isinstance(outcome, SidecarCallFailed)
-        assert outcome.error.startswith(expected.error)
-        assert "two" not in outcome.error
-    else:
-        assert outcome == expected
+    assert outcome == _EchoReply(value=2)
+
+
+def test_read_reply_fails_an_invalid_reply_without_its_value():
+    outcome = read_reply(_EchoCall(value=2), SidecarCallDone(reply={"value": "two"}))
+
+    assert isinstance(outcome, SidecarCallFailed)
+    assert outcome.error.startswith("The Python sidecar answered _EchoCall with an invalid reply: ")
+    assert "two" not in outcome.error
 
 
 @pytest.mark.parametrize("uses_exec", [True, False])

@@ -633,7 +633,8 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   tests, which runs the configured `[core] xcom_backend` for TypeScript, Go and Java task XComs, exposed
   as the `run-lang-sdk-xcom-e2e-tests` output) run when the coordinator-side backend
   (`task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py`), the Python sidecar that runs it
-  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py` and `_sidecar_comms.py`), the base XCom class
+  (`task-sdk/src/airflow/sdk/coordinators/_sidecar.py` and `_sidecar_comms.py`), the supervisor code that
+  calls the sidecar (`task-sdk/src/airflow/sdk/coordinators/_subprocess.py`), the base XCom class
   (`task-sdk/src/airflow/sdk/bases/xcom.py`), the object storage backend
   (`providers/common/io/src/airflow/providers/common/io/xcom/`), or the mode's compose override and suite
   (`airflow-e2e-tests/docker/lang-sdk-xcom-object-storage.yml`,
@@ -834,7 +835,7 @@ GitHub Actions to pass the list of parameters to a command to execute
 | run-helm-tests                                          | Whether Helm tests are needed to run ("true"/"false")                                                   | true                                     |      |
 | run-image-build-time-check                              | Whether `Check that image builds quickly` runs: the CI image is built and a file it is built from changed | true                                     |      |
 | run-kubernetes-tests                                    | Whether Kubernetes tests should be run ("true"/"false")                                                 | true                                     |      |
-| run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
+| run-lang-sdk-xcom-e2e-tests                             | Whether language SDK XCom backend e2e tests should be run — on coordinator-side XCom backend, Python sidecar, base XCom class, object storage backend, or the mode's compose override/suite changes ("true"/"false") | true                                     |      |
 | run-mypy                                                | Whether mypy check is supposed to run in this build                                                     | true                                     |      |
 | run-providers-compatibility-tests                       | Whether the provider tests run against released Airflow versions: false when every changed file is hidden from them (Task SDK or core Python sources, Task SDK tests, their docs, the prek allowlists); off on component branches | true                                     |      |
 | run-shared-distributions-tests                          | Whether the shared distributions tests run: `shared/`, `devel-common/`, `dev/mypy/`, the root `pyproject.toml` or `uv.lock` changed; off on component branches | true                                     |      |

@@ -113,7 +113,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator, Sequence
     from typing import Self
 
-    from pydantic import BaseModel, JsonValue
+    from pydantic import BaseModel
     from structlog.typing import FilteringBoundLogger
 
     from airflow.dag_processing.bundles.base import BaseDagBundle  # noqa: SDK002
@@ -829,18 +829,21 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             case XComResult(value=stored) if stored is not None:
                 if not _is_loaded_through_backend():
                     return XComResult(key=msg.key, value=stored), {}
-                call: LoadXCom | LoadManyXCom = LoadXCom(key=msg.key, row=stored)
+                return self._call_sidecar(
+                    LoadXCom(key=msg.key, row=stored),
+                    lambda loaded: (XComResult(key=msg.key, value=loaded.value), {}),
+                    req_id,
+                )
             case XComSequenceSliceResult(root=rows) if rows:
                 if not _is_loaded_through_backend():
                     return XComResult(key=msg.key, value=rows), {}
-                call = LoadManyXCom(key=msg.key, rows=rows)
+                return self._call_sidecar(
+                    LoadManyXCom(key=msg.key, rows=rows),
+                    lambda loaded: (XComResult(key=msg.key, value=loaded.values), {}),
+                    req_id,
+                )
             case _:
                 return result, dump_opts
-        return self._call_sidecar(
-            call,
-            lambda loaded: (XComResult(key=msg.key, value=loaded.value), {}),
-            req_id,
-        )
 
     def _handle_get_xcom_sequence_item(
         self, msg: GetXComSequenceItem, log: FilteringBoundLogger, req_id: int
@@ -862,10 +865,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             return result, dump_opts
         return self._call_sidecar(
             LoadManyXCom(key=msg.key, rows=result.root),
-            lambda loaded: (
-                XComSequenceSliceResult(root=cast("list[JsonValue]", loaded.value)),
-                dump_opts,
-            ),
+            lambda loaded: (XComSequenceSliceResult(root=loaded.values), dump_opts),
             req_id,
         )
 
