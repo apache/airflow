@@ -1086,6 +1086,8 @@ class SFTPHookAsync(BaseHook):
             ``False``, only one request is kept in flight at a time, mirroring
             :meth:`SFTPHook.retrieve_file`'s ``prefetch`` semantics.
         """
+        if chunk_size <= 0:
+            raise ValueError(f"chunk_size must be a positive integer, got {chunk_size}")
         sftp = self._get_open_conn()
         if isinstance(local_full_path, (str, os.PathLike)):
             # Stream the content rather than using ``sftp.get()``, which copies a remote symlink as a
@@ -1097,10 +1099,15 @@ class SFTPHookAsync(BaseHook):
             async with sftp.open(
                 remote_full_path, "rb", block_size=chunk_size, max_requests=max_requests
             ) as remote_file:
+                # A read larger than block_size is split into up to max_requests concurrent requests.
+                read_size = chunk_size * max_requests
+                # Read the first chunk before opening the local file, so a failing remote read leaves
+                # an existing local file untouched.
+                data = await remote_file.read(read_size)
                 with await asyncio.to_thread(open, local_full_path, "wb") as local_file:
-                    # A read larger than block_size is split into up to max_requests concurrent requests.
-                    while data := await remote_file.read(chunk_size * max_requests):
+                    while data:
                         await asyncio.to_thread(local_file.write, cast("bytes", data))
+                        data = await remote_file.read(read_size)
             return
 
         async with sftp.open(remote_full_path, "rb") as remote_file:

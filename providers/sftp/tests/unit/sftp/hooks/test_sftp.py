@@ -1540,6 +1540,49 @@ class TestSFTPHookAsync:
         )
 
     @pytest.mark.asyncio
+    async def test_retrieve_file_failing_first_read_keeps_existing_local_file(
+        self, sftp_hook_mocked, tmp_path
+    ):
+        """Assert that a failing first remote read leaves an existing local file unchanged."""
+        hook, sftp_client_mock = sftp_hook_mocked
+
+        sftp_client = sftp_client_mock.__aenter__.return_value
+        mock_remote_file = AsyncMock()
+        mock_remote_file.read = AsyncMock(side_effect=OSError("read failed"))
+        sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
+        local_file = tmp_path / "file"
+        local_file.write_bytes(b"existing content")
+
+        with pytest.raises(OSError, match="read failed"):
+            await hook.retrieve_file("/remote/file", str(local_file))
+        assert local_file.read_bytes() == b"existing content"
+
+    @pytest.mark.asyncio
+    async def test_retrieve_file_to_path_empty_remote_file(self, sftp_hook_mocked, tmp_path):
+        """Assert that an empty remote file still produces an empty local file."""
+        hook, sftp_client_mock = sftp_hook_mocked
+
+        sftp_client = sftp_client_mock.__aenter__.return_value
+        mock_remote_file = AsyncMock()
+        mock_remote_file.read = AsyncMock(side_effect=[b""])
+        sftp_client.open.return_value.__aenter__.return_value = mock_remote_file
+        local_file = tmp_path / "file"
+        local_file.write_bytes(b"old")
+
+        await hook.retrieve_file("/remote/file", str(local_file))
+        assert local_file.read_bytes() == b""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("chunk_size", [0, -1])
+    async def test_retrieve_file_rejects_non_positive_chunk_size(
+        self, sftp_hook_mocked, tmp_path, chunk_size
+    ):
+        hook, _ = sftp_hook_mocked
+
+        with pytest.raises(ValueError, match="chunk_size must be a positive integer"):
+            await hook.retrieve_file("/remote/file", str(tmp_path / "file"), chunk_size=chunk_size)
+
+    @pytest.mark.asyncio
     async def test_retrieve_file_to_bytesio(self, sftp_hook_mocked):
         """
         Assert that retrieve_file writes to a BytesIO buffer
