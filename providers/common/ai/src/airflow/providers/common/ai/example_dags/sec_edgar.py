@@ -15,10 +15,11 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-SEC EDGAR helpers shared by the two 10-K examples.
+SEC EDGAR as a source of documents, for any spec with a ``source.sec_edgar`` section.
 
-``example_llamaindex_10k.py`` and ``example_langchain_10k.py`` both import this module, which has
-no Dag. Set ``EDGAR_USER_AGENT`` to your name and email before running them: SEC requires a
+Nothing here is specific to one form type: the spec says which forms to fetch, how EDGAR's fields
+fill its metadata, and what each filing must contain. The 10-K examples import this module, which
+has no Dag. Set ``EDGAR_USER_AGENT`` to your name and email before running them: SEC requires a
 contact address on every EDGAR request.
 """
 
@@ -29,14 +30,12 @@ import json
 import logging
 import re
 import urllib.request
-from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.compat.sdk import AirflowFailException
 
-# What each filing must meet before it is embedded: its metadata, and the items it must
-# contain, which are the items embedded. See document_spec.py.
-SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
+if TYPE_CHECKING:
+    from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, EdgarSource
 
 log = logging.getLogger(__name__)
 
@@ -97,53 +96,55 @@ def _resolve_ticker(ticker: str) -> tuple[int, str]:
     raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
 
 
-def _find_latest_annual_report(cik: int) -> dict[str, str]:
+def _find_latest_filing(cik: int, source: EdgarSource) -> dict[str, Any]:
     """
-    Find the latest annual report the 10-K spec allows, a 10-K or a 10-KT, for a company.
+    Find a company's latest filing of one of the forms the source names.
 
-    Returns its URL, document name, form type, filing date, and the date its fiscal year ended.
+    Returns its URL, document name and form, and the metadata the source maps from EDGAR's fields.
     """
     padded = f"{cik:010d}"
     recent = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")["filings"]["recent"]
     for i, form in enumerate(recent["form"]):
-        if form in SPEC.vocabularies["form_type"]:
+        if form in source.forms:
             accession = recent["accessionNumber"][i].replace("-", "")
             primary_doc = recent["primaryDocument"][i]
             return {
                 "url": f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}",
                 "file_name": primary_doc,
-                "form_type": form,
-                "filing_date": recent["filingDate"][i],
-                "fiscal_period_end": recent["reportDate"][i],
+                "form": form,
+                "metadata": {key: recent[field][i] for key, field in source.metadata.items()},
             }
-    raise ValueError(f"No 10-K or 10-KT filing found for CIK {padded}")
+    raise ValueError(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
 
 
-def fetch_filing(ticker: str) -> list[dict] | None:
+def fetch_filing(ticker: str, spec: DocumentSpec) -> list[dict] | None:
     """
-    Fetch a company's latest annual report and cut it into the items the 10-K spec requires.
+    Fetch a company's latest filing of the forms ``spec`` names, and cut it into the items it requires.
 
     Returns one labeled document per item, or None when the filing breaks the spec: embedding a
     filing whose items cannot be found would index its cover pages and boilerplate instead.
     """
+    if spec.source is None or spec.source.sec_edgar is None:
+        # A setting to fix, which a retry would read the same way.
+        raise AirflowFailException(
+            f"The {spec.document_type} spec has no source.sec_edgar section to fetch from"
+        )
     cik, company_name = _resolve_ticker(ticker)
-    filing = _find_latest_annual_report(cik)
+    filing = _find_latest_filing(cik, spec.source.sec_edgar)
     metadata = {
         "cik": f"{cik:010d}",
         "ticker": ticker,
         "company": company_name,
-        "form_type": filing["form_type"],
-        "fiscal_period_end": filing["fiscal_period_end"],
-        "filing_date": filing["filing_date"],
+        **filing["metadata"],
         "file_name": filing["file_name"],
     }
     text = _strip_html_tags(_edgar_get_text(filing["url"]))
-    report = SPEC.check([{"text": text, "metadata": metadata}], by_section=True)
+    report = spec.check([{"text": text, "metadata": metadata}], by_section=True)
     if report.held_back:
         log.warning(
             "Held back %s's %s (%s): %s",
             ticker,
-            filing["form_type"],
+            filing["form"],
             filing["file_name"],
             "; ".join(report.held_back[filing["file_name"]]),
         )

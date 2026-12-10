@@ -61,7 +61,7 @@ Run it
    retrieval (see :doc:`../connections/llamaindex`); ``pydanticai_default`` does
    decomposition and synthesis.
 
-3. Set ``EDGAR_USER_AGENT`` in ``edgar_filings.py``, next to the examples, to your name and
+3. Set ``EDGAR_USER_AGENT`` in ``sec_edgar.py``, next to the examples, to your name and
    email. SEC requires a contact address on every EDGAR request. No API key is needed.
 
 4. Run the indexing Dag once, then trigger the analysis:

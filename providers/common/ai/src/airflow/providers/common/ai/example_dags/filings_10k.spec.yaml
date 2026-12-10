@@ -22,6 +22,14 @@
 document_type: form_10k
 version: "0.1"  # quoted, so YAML keeps it a string
 
+# Where the 10-K examples fetch filings from: the latest filing of these forms on SEC EDGAR, with
+# EDGAR's fields filling the metadata below. What to fetch is kept apart from what to accept
+# (vocabularies), so changing one cannot change the other. The checks don't read this section.
+source:
+  sec_edgar:
+    forms: ["10-K", "10-KT"]
+    metadata: {form_type: form, fiscal_period_end: reportDate, filing_date: filingDate}
+
 # Metadata every filing must carry. The SEC identifies a filer by its CIK and the period by the
 # date the fiscal year ended; the ticker is for the label, since tickers change.
 required_metadata: [cik, ticker, fiscal_period_end, form_type]

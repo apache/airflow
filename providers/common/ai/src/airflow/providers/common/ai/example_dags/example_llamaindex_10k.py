@@ -70,7 +70,7 @@ Before running:
 
 1. Create an LLM connection ``pydanticai_default`` for synthesis and
    decomposition, and ``llamaindex_default`` for embedding and retrieval.
-2. Update ``EDGAR_USER_AGENT`` in ``edgar_filings.py`` with your name and email (SEC requires a
+2. Update ``EDGAR_USER_AGENT`` in ``sec_edgar.py`` with your name and email (SEC requires a
    descriptive User-Agent header on all EDGAR API requests).
 3. Run ``example_llamaindex_10k_index`` once to fetch filings and build
    the vector indexes.
@@ -80,11 +80,13 @@ Before running:
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
-from airflow.providers.common.ai.example_dags.edgar_filings import fetch_filing
+from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.sec_edgar import fetch_filing
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -104,6 +106,10 @@ LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
+
+# What each filing must contain and carry before it is embedded, and where filings come from:
+# the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
+SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 
 # ---------------------------------------------------------------------------
 # Structured output models
@@ -198,7 +204,7 @@ def example_llamaindex_10k_index():
         result = []
         for ticker in tickers:
             # A company whose filing breaks the spec is left out, so it keeps its last good index.
-            if (documents := fetch_filing(ticker)) is not None:
+            if (documents := fetch_filing(ticker, SPEC)) is not None:
                 result.append(
                     {
                         "documents": documents,

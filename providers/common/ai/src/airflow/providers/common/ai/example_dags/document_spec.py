@@ -74,6 +74,21 @@ class Section(BaseModel, extra="forbid"):
         return max(spans, key=len, default="")
 
 
+class EdgarSource(BaseModel, extra="forbid"):
+    """Which SEC EDGAR filings to fetch for a document type, and how EDGAR's fields fill its metadata."""
+
+    # Form types to fetch, such as "10-K"; a company's latest filing of any of them is taken.
+    forms: list[str]
+    # Metadata key in the spec: field in EDGAR's list of a company's filings, such as "reportDate".
+    metadata: dict[str, str] = {}
+
+
+class Source(BaseModel, extra="forbid"):
+    """Where documents of this type come from. Only the examples read it; the checks don't."""
+
+    sec_edgar: EdgarSource | None = None
+
+
 class SpecCheck(BaseModel, frozen=True):
     """What checking documents against a spec found: the documents passed on, and the filings held back."""
 
@@ -98,6 +113,7 @@ class DocumentSpec(BaseModel, extra="forbid"):
     # An item counts only when its text is at least this long, so a table of contents line does not.
     min_section_chars: int = 1
     chunk_label: str | None = None
+    source: Source | None = None
 
     @classmethod
     def load(cls, path: Path) -> DocumentSpec:
