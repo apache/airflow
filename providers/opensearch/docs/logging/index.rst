@@ -225,9 +225,9 @@ the map.
 line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
 under an id made from its content, so a file sent again replaces its earlier copy instead of being stored
 twice. With ``[logging] delete_local_logs``, a file is removed from the triggerer once it is stored. A line the
-index rejects is logged by the process that sends the file, and the lines after it are still stored. Only
-retryable rejections (HTTP 429 or 5xx) leave the file as not stored; permanent rejections such as mapping
-conflicts are logged and dropped so the file is not resent on every triggerer start.
+index rejects is logged by the process that sends the file, and the lines after it are still stored. HTTP 400
+rejections such as mapping conflicts are logged and dropped so the file is not resent on every triggerer start;
+any other rejection (such as an HTTP 403 write block, 429, or 5xx) leaves the file as not stored.
 
 ``GET /api/v2/triggers/{trigger_id}/logs`` reads a watcher's lines from ``index_patterns``, for each triggerer
 that ran it, as they were written. An Airflow core that passes ``tail_lines`` to the handler's ``read`` gets the

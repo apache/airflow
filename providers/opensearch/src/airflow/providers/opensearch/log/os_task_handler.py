@@ -349,7 +349,7 @@ def _get_timestamp_ns(value: Any) -> int | None:
 
 
 def _is_retryable_bulk_error(error: Any) -> bool:
-    """Return whether a bulk item error is retryable (429, 5xx, or an unknown error shape)."""
+    """Return whether a bulk item error should leave the file unstored (anything other than HTTP 400)."""
     if not isinstance(error, dict) or len(error) != 1:
         return True
     info = next(iter(error.values()))
@@ -358,7 +358,7 @@ def _is_retryable_bulk_error(error: Any) -> bool:
     status = info.get("status")
     if not isinstance(status, int) or isinstance(status, bool):
         return True
-    return status == 429 or 500 <= status < 600
+    return status != 400
 
 
 def _resolve_nested(hit: dict[Any, Any], parent_class=None) -> type[Hit]:
@@ -1182,8 +1182,9 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
         """
         Write logs to OpenSearch; return `True` if stored and `False` on retryable failure.
 
-        Permanent per-line rejections (anything other than 429 or 5xx) are logged and dropped so a file
-        with a mapping conflict does not fail on every retry.
+        HTTP 400 per-line rejections (such as mapping conflicts) are logged and dropped so a file with a bad
+        line does not fail on every retry. Other rejections (such as 403 write blocks, 429, or 5xx) leave
+        the file unstored.
 
         :param log_lines: The parsed log lines to write to OpenSearch.
         :param doc_ids: An id for each line, replacing a document already stored with that id.
@@ -1204,8 +1205,8 @@ class OpensearchRemoteLogIO(LoggingMixin):  # noqa: D101
             self.log.error("Bulk upload failed for %d log(s)", len(errors))
             for error in errors:
                 self.log.error(error)
-            # Only retryable failures (429, 5xx) leave the file unstored; permanent rejections such as
-            # mapping conflicts fail the same way on every retry and are logged and dropped.
+            # Only HTTP 400 rejections (such as mapping conflicts) are logged and dropped; other failures
+            # such as 403 write blocks, 429, or 5xx leave the file unstored.
             return not any(_is_retryable_bulk_error(error) for error in errors)
         return True
 

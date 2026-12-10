@@ -1259,9 +1259,14 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
                 id="mapping-conflict-400",
             ),
             pytest.param(
+                [{"index": {"_id": "id-b", "status": 403, "error": {"type": "cluster_block_exception"}}}],
+                False,
+                id="write-block-403",
+            ),
+            pytest.param(
                 [{"index": {"_id": "id-b", "status": 413, "error": {"type": "content_too_long"}}}],
-                True,
-                id="permanent-4xx",
+                False,
+                id="other-4xx",
             ),
             pytest.param(
                 [
@@ -1337,16 +1342,26 @@ class TestOpensearchRemoteLogIOAssetWatcherLogs:
         ("status", "removed"),
         [
             pytest.param(400, True, id="permanent-rejection-removes-file"),
+            pytest.param(403, False, id="write-block-403-keeps-file"),
             pytest.param(429, False, id="retryable-429-keeps-file"),
             pytest.param(503, False, id="retryable-503-keeps-file"),
         ],
     )
-    def test_upload_delete_local_copy_depends_on_error_retryability(self, bulk, status, removed):
+    @pytest.mark.parametrize(
+        ("relative_path", "with_ti"),
+        [
+            pytest.param(f"{LOG_DIR}/trigger.log", False, id="watcher-log"),
+            pytest.param("dag_id=d/run_id=r/task_id=t/attempt=1.log", True, id="task-log"),
+        ],
+    )
+    def test_upload_delete_local_copy_depends_on_error_retryability(
+        self, bulk, status, removed, relative_path, with_ti
+    ):
         self.opensearch_io.delete_local_copy = True
-        log_file = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
+        log_file = self._write(relative_path, _watcher_line("polling"))
         bulk.return_value = (0, [{"index": {"_id": "id-a", "status": status, "error": {"type": "err"}}}])
 
-        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+        self.opensearch_io.upload(relative_path, _MockTI() if with_ti else None)
 
         assert log_file.exists() is not removed
 
