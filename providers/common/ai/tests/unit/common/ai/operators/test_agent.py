@@ -477,17 +477,24 @@ class TestAgentOperatorToolsetTemplating:
     def test_sandbox_spec_env_values_are_rendered_on_a_copy(self):
         toolset = SandboxToolset(
             _NoopBackend(),
-            spec=SandboxSpec(env={"PREFIX": "{{ params.customer }}", "FIXED": "x"}, block_network=False),
+            spec=SandboxSpec(
+                env={"PREFIX": "{{ params.customer }}", "FIXED": "x", "{{ params.customer }}_KEY": "v"},
+                block_network=False,
+            ),
         )
         op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", toolsets=[toolset])
 
         op.render_template_fields(self.CONTEXT)
 
         (rendered,) = op.toolsets
-        assert rendered._spec_env == {"PREFIX": "acme", "FIXED": "x"}
-        assert rendered._effective_spec.env == {"PREFIX": "acme", "FIXED": "x"}
+        assert rendered._spec_env == {"PREFIX": "acme", "FIXED": "x", "{{ params.customer }}_KEY": "v"}
+        assert rendered._effective_spec.env == rendered._spec_env
         assert rendered._effective_spec.block_network is False
-        assert toolset._spec_env == {"PREFIX": "{{ params.customer }}", "FIXED": "x"}
+        assert toolset._spec_env == {
+            "PREFIX": "{{ params.customer }}",
+            "FIXED": "x",
+            "{{ params.customer }}_KEY": "v",
+        }
 
     def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
         calls = []
