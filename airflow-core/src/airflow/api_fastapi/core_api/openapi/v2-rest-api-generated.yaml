@@ -5787,6 +5787,26 @@ paths:
           title: Bundle Name
         description: Exact bundle name match. Returns only import errors from this
           specific bundle.
+      - name: filename_folder
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Filter import errors by the folder (directory of the bundle-relative
+            ``filename``) the file lives in. Matches the given folder and all of its
+            subfolders; files at the bundle root never match. The value is literal
+            (no wildcards or ``|``). The same folder may exist in several bundles,
+            so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity
+            follows the database column collation.
+          title: Filename Folder
+        description: Filter import errors by the folder (directory of the bundle-relative
+          ``filename``) the file lives in. Matches the given folder and all of its
+          subfolders; files at the bundle root never match. The value is literal (no
+          wildcards or ``|``). The same folder may exist in several bundles, so combine
+          it with ``bundle_name`` to scope to one bundle. Case sensitivity follows
+          the database column collation.
       responses:
         '200':
           description: Successful Response
