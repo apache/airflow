@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -89,6 +89,7 @@ tasks:
      ```
 
    - The value of a `$expand` indicates the source, as in Decision 2, except that a literal list's items must be mappings or `$x`. Each element is one instance's keyword arguments, and one that is not a mapping, such as a `$zip` element, fails the instance, as in Python.
+   - A literal mapping's values follow the rules of a value under `with:` or `run:`. They are literal unless marked, and a marker in one works as it does there: on a `uses:` task, only on a field the operator templates, and on a `run:` task, only as a top-level `$x`.
    - On a `uses:` task, the element's keys are the operator's arguments.
    - On a `run:` task, the `run:` keys are the handler's parameters, in order. `{$: expand}` (Decision 6) marks the ones set by `$expand` elements, and there must be at least one. `{$: expand, default: v}` gives the argument a default, used when an element leaves it out; without one, such an element fails the instance. A row key that is no `run:` argument, or that names a partial one, fails the instance (Language SDK ADR-0016, *Which signature a call is checked against*).
    - A task may use either this form, or argument-level `$expand`s, never both.
@@ -103,7 +104,7 @@ tasks:
    - `{$x: task}` of a mapped task outside `$expand` gives the consumer every non-null result, as ADR-0016 Decision 8's lazy sequence.
 
 8. **On a `uses:` operator, arguments under `with:` can be expanded.**
-    - Unlike other markers, `$expand` and the sources inside it are not limited to the operator's `template_fields`. An expanded value is never rendered.
+    - Unlike other markers, `$expand` and the sources inside it are not limited to the operator's `template_fields`. An expanded value is never rendered, except where a literal `$expand` row marks one with `$t` (Decision 5).
     - Task-level keys (`BaseOperator` arguments) are never expanded. Python's `expand()` already rejects most of them. The few it accepts either take effect only for the whole task, as the scheduler reads them before any instance exists, or set a property that is not meaningful to vary per instance.
 
 9. **`map_index_template` is rejected.**

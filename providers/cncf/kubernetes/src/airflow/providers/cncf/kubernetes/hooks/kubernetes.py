@@ -861,6 +861,7 @@ class AsyncKubernetesHook(KubernetesHook):
         # This is to optimise and not calling _uses_exec_auth repeatedly on every _load_config() call.
         self._is_exec_auth: bool | None = None
         self._cached_kube_client: async_client.ApiClient | None = None
+        self._exec_loader: async_config.kube_config.KubeConfigLoader | None = None
 
     def _uses_exec_auth(self, kubeconfig_data: dict, context: str | None = None) -> bool:
         """
@@ -933,8 +934,13 @@ class AsyncKubernetesHook(KubernetesHook):
         Load Kubernetes configuration.
 
         Reload credentials on every access while retaining the client for non-exec auth.
-        Exec-based auth continues to use a new client for each access.
+        Exec-based auth uses a new client for each access, but keeps its kubeconfig loader, so
+        the exec plugin runs again only when its token is about to expire.
         """
+        if self._exec_loader is not None:
+            await self._exec_loader.load_and_set(self.client_configuration)
+            return
+
         if self.client_configuration is None:
             self.client_configuration = async_client.Configuration()
 
@@ -965,7 +971,7 @@ class AsyncKubernetesHook(KubernetesHook):
         if self.config_dict:
             self.log.debug(LOADING_KUBE_CONFIG_FILE_RESOURCE.format("config dictionary"))
 
-            await async_config.load_kube_config_from_dict(
+            loader = await async_config.load_kube_config_from_dict(
                 self.config_dict,
                 context=cluster_context,
                 client_configuration=self.client_configuration,
@@ -974,14 +980,13 @@ class AsyncKubernetesHook(KubernetesHook):
             if self._is_exec_auth is None:
                 self._is_exec_auth = self._uses_exec_auth(self.config_dict, context=cluster_context)
 
-            if not self._is_exec_auth:
-                self._client_cacheable = True
+            self._cache_client_or_exec_loader(loader)
 
             return
         if kubeconfig_path is not None:
             self.log.debug("loading kube_config from: %s", kubeconfig_path)
 
-            await async_config.load_kube_config(
+            loader = await async_config.load_kube_config(
                 config_file=kubeconfig_path,
                 client_configuration=self.client_configuration,
                 context=cluster_context,
@@ -992,8 +997,7 @@ class AsyncKubernetesHook(KubernetesHook):
                     kubeconfig_path, cluster_context
                 )
 
-            if not self._is_exec_auth:
-                self._client_cacheable = True
+            self._cache_client_or_exec_loader(loader)
 
             return
         if kubeconfig is not None:
@@ -1016,7 +1020,7 @@ class AsyncKubernetesHook(KubernetesHook):
                 await temp_config.write(kubeconfig_str.encode())
                 await temp_config.flush()
 
-                await async_config.load_kube_config(
+                loader = await async_config.load_kube_config(
                     config_file=temp_config.name,
                     client_configuration=self.client_configuration,
                     context=cluster_context,
@@ -1029,13 +1033,12 @@ class AsyncKubernetesHook(KubernetesHook):
                         else True
                     )
 
-                if not self._is_exec_auth:
-                    self._client_cacheable = True
+                self._cache_client_or_exec_loader(loader)
 
             return
         self.log.debug(LOADING_KUBE_CONFIG_FILE_RESOURCE.format("default configuration file"))
 
-        await async_config.load_kube_config(
+        loader = await async_config.load_kube_config(
             client_configuration=self.client_configuration,
             context=cluster_context,
         )
@@ -1043,8 +1046,14 @@ class AsyncKubernetesHook(KubernetesHook):
         if self._is_exec_auth is None:
             self._is_exec_auth = await self._default_kubeconfig_uses_exec_auth(cluster_context)
 
+        self._cache_client_or_exec_loader(loader)
+
+    def _cache_client_or_exec_loader(self, loader: async_config.kube_config.KubeConfigLoader | None) -> None:
+        """Cache the client for non-exec auth; for exec auth keep the loader so its token is reused until near expiry."""
         if not self._is_exec_auth:
             self._client_cacheable = True
+        elif loader is not None:
+            self._exec_loader = loader
 
     async def get_conn_extras(self) -> dict:
         if self._extras is None:

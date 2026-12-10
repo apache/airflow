@@ -1291,6 +1291,7 @@ os
 OSS
 oss
 ot
+Otari
 OTel
 otel
 OTLP
@@ -1492,6 +1493,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery
@@ -1539,6 +1541,7 @@ responder
 reStructuredText
 resultset
 resumable
+resync
 retryable
 Reusability
 rfc
@@ -1734,6 +1737,7 @@ StatefulSets
 statics
 StatsD
 statsd
+Stav
 stderr
 stdin
 stdlib

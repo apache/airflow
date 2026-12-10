@@ -803,13 +803,17 @@ violations. It is run for JavaScript and Python code.
 
 ## Publishing documentation
 
-Documentation from the `main` branch is automatically published on Amazon S3.
+Documentation from the `main` branch is automatically published on Amazon S3
+by the scheduled canary run, in the `upload-docs-to-s3` job of
+`ci-image-checks.yml`.
 
-To make this possible, GitHub Action has secrets set up with credentials
-for an Amazon Web Service account - `DOCS_AWS_ACCESS_KEY_ID` and
-`DOCS_AWS_SECRET_ACCESS_KEY`.
+The job holds no stored AWS keys. It gets short-lived credentials through
+GitHub OIDC by assuming the `airflow-docs-canary-upload` IAM role, which
+trusts only the `docs-canary` environment of `apache/airflow`. That
+environment, configured in `.asf.yaml`, deploys only from `main`, so a run
+of any other branch cannot get the credentials.
 
-This account has permission to write/list/put objects to bucket
+The role can only list, put and delete objects in bucket
 `apache-airflow-docs`. This bucket has public access configured, which
 means it is accessible through the website endpoint. For more
 information, see: [Hosting a static website on Amazon
@@ -817,6 +821,30 @@ S3](https://docs.aws.amazon.com/AmazonS3/latest/dev/WebsiteHosting.html)
 
 Website endpoint:
 <http://apache-airflow-docs.s3-website.eu-central-1.amazonaws.com/>
+
+### Publishing released documentation and the provider registry
+
+Released documentation and the provider registry are published to the
+`live-docs-airflow-apache-org` and `staging-docs-airflow-apache-org`
+buckets in two steps:
+
+1. `publish-docs-to-s3.yml`, `registry-build.yml` and
+   `registry-backfill.yml` build what is published. They are dispatched
+   on the ref being published, usually a release tag, and run that ref's
+   code, so they hold no AWS credentials. Each hands its output over as
+   artifacts together with a `publish-manifest-*` artifact that says
+   where it goes.
+2. `publish-artifacts-to-s3.yml` runs on `workflow_run` when one of
+   them completes successfully, so always with the code of `main`. It
+   validates the manifests and the artifacts with
+   `scripts/ci/docs/validate_publish_manifest.py`, derives the bucket
+   from the destination, and uploads. It assumes the
+   `airflow-docs-publish` IAM role through GitHub OIDC; the role trusts
+   only the `docs-publish` environment, which deploys only from `main`.
+
+`breeze workflow-run publish-docs` waits for both runs before it
+refreshes the site. A run of a release tag cut before this split
+uploads its docs itself and leaves the second run nothing to do.
 
 -----
 

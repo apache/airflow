@@ -79,11 +79,12 @@ on:  # yamllint disable-line rule:truthy
         required: false
         type: string
         default: ""
-    secrets:
-      DOCS_AWS_ACCESS_KEY_ID:
+      runner-type:
+        description: >
+          The caller's runner-info `runner-type` output. The called workflow shares the caller's
+          run id, which the RunsOn label carries, so the caller's choice holds here as well.
         required: true
-      DOCS_AWS_SECRET_ACCESS_KEY:
-        required: true
+        type: string
 
 permissions:
   contents: read
@@ -92,8 +93,10 @@ permissions:
 jobs:
   # Picks the runner the way CI does: RunsOn in apache/airflow, public runners when the repository
   # variable USE_PUBLIC_RUNNERS is "true". Runs the workflow's own breeze, as the registry job checks
-  # out a ref whose breeze may predate RunsOn.
+  # out a ref whose breeze may predate RunsOn. Only a dispatch needs it: a caller passes the runner
+  # it already chose, which saves a wait for one more hosted runner.
   runner-info:
+    if: ${{ !inputs.is-workflow-call }}
     timeout-minutes: 10
     name: "Runner info"
     runs-on: ["ubuntu-slim"]
@@ -126,19 +129,12 @@ jobs:
     needs: [runner-info]
     timeout-minutes: 45
     name: "Build & Publish Registry"
-    # An incremental build downloads the bucket's providers.json and modules.json, merges its own
-    # providers in and syncs them back, so two publishes to one bucket at once lose whichever
-    # finishes first. Shared with registry-backfill.yml's publish job; set on the job because this
-    # workflow is also called from publish-docs-to-s3.yml. GitHub keeps one pending run per group,
-    # so a third publish cancels the waiting one: that run shows as cancelled and is re-run, which
-    # beats the silent loss this replaces.
-    concurrency:
-      group: registry-publish-${{ inputs.destination }}
-      cancel-in-progress: false
     # On a dispatch this enforces the committer allowlist below; on the `workflow_call` path the
     # caller has already gated on its own allowlist, so this must not re-check it against a
-    # second, separately-maintained copy.
+    # second, separately-maintained copy. `!cancelled()` lets the job run when runner-info is
+    # skipped on that path; without a status function a skipped need skips this job too.
     if: >
+      needs.runner-info.result != 'failure' && !cancelled() && (
       inputs.is-workflow-call ||
       contains(fromJSON('[
         "ashb",
@@ -154,8 +150,9 @@ jobs:
         "uranusjr",
         "utkarsharma2",
         "vincbeck"
-        ]'), github.event.sender.login)
-    runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '8+16', '32+64') }}
+        ]'), github.event.sender.login))
+    runs-on: >-
+      ${{ format(fromJSON(inputs.runner-type || needs.runner-info.outputs.runner-type)[0], '8+16', '32+64') }}
     env:
       SCARF_ANALYTICS: "false"
       DO_NOT_TRACK: "1"
@@ -216,53 +213,52 @@ jobs:
           image-stash-ref: "${{ inputs.image-stash-ref }}"
           github-token: "${{ secrets.GITHUB_TOKEN }}"
 
-      - name: "Install AWS CLI v2"
-        run: |
-          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
-          unzip -q /tmp/awscliv2.zip -d /tmp
-          rm /tmp/awscliv2.zip
-          sudo /tmp/aws/install --update
-          rm -rf /tmp/aws/
-
-      - name: "Configure AWS credentials"
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
-        with:
-          aws-access-key-id: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-2
-
-      - name: "Determine S3 destination"
+      - name: "Determine the published site"
         id: destination
         env:
           DESTINATION: ${{ inputs.destination || 'staging' }}
         run: |
           if [[ "${DESTINATION}" == "live" ]]; then
-            echo "bucket=s3://live-docs-airflow-apache-org/registry/" >> "${GITHUB_OUTPUT}"
+            echo "api-url=https://airflow.apache.org/registry/api/" >> "${GITHUB_OUTPUT}"
           else
-            echo "bucket=s3://staging-docs-airflow-apache-org/registry/" >> "${GITHUB_OUTPUT}"
+            echo "api-url=https://airflow.staged.apache.org/registry/api/" >> "${GITHUB_OUTPUT}"
           fi
-          echo "Publishing registry to ${DESTINATION}"
+          echo "Building the registry for ${DESTINATION}"
 
-      # --- Incremental: download existing data from S3 ---
-      - name: "Download existing registry data from S3"
+      # --- Incremental: download the published data ---
+      # Read from the public site, as this job holds no AWS credentials. The hashes go into the
+      # publish manifest: publish-artifacts-to-s3.yml refuses to publish when the bucket has changed
+      # since, which would otherwise drop whatever another publish merged in meanwhile.
+      - name: "Download existing registry data"
         id: download-existing
         if: inputs.provider != ''
         env:
-          S3_BUCKET: ${{ steps.destination.outputs.bucket }}
+          API_URL: ${{ steps.destination.outputs.api-url }}
         run: |
           mkdir -p "${EXISTING_REGISTRY_DIR}"
-          PROVIDERS_URL="${S3_BUCKET}api/${REGISTRY_PROVIDERS_JSON}"
-          MODULES_URL="${S3_BUCKET}api/${REGISTRY_MODULES_JSON}"
-          if aws s3 cp \
-            "${PROVIDERS_URL}" \
-            "${EXISTING_REGISTRY_DIR}/${REGISTRY_PROVIDERS_JSON}" \
-            2>/dev/null; then
+          # CloudFront answers 403 or 404 for an object the bucket does not hold.
+          fetch() {
+            local status
+            status=$(curl -sS --retry 3 --retry-all-errors -o "$2" -w '%{http_code}' "$1")
+            case "${status}" in
+              200) sha256sum "$2" | cut -d' ' -f1 ;;
+              403|404) rm -f "$2" ;;
+              *) echo "::error::Unexpected HTTP ${status} for $1" >&2; return 1 ;;
+            esac
+          }
+          PROVIDERS_SHA=$(fetch "${API_URL}${REGISTRY_PROVIDERS_JSON}" \
+            "${EXISTING_REGISTRY_DIR}/${REGISTRY_PROVIDERS_JSON}")
+          if [[ -n "${PROVIDERS_SHA}" ]]; then
+            MODULES_SHA=$(fetch "${API_URL}${REGISTRY_MODULES_JSON}" \
+              "${EXISTING_REGISTRY_DIR}/${REGISTRY_MODULES_JSON}")
             echo "found=true" >> "${GITHUB_OUTPUT}"
-            aws s3 cp "${MODULES_URL}" "${EXISTING_REGISTRY_DIR}/${REGISTRY_MODULES_JSON}" || true
           else
+            MODULES_SHA=""
             echo "found=false" >> "${GITHUB_OUTPUT}"
-            echo "No existing registry data on S3"
+            echo "No existing registry data published"
           fi
+          echo "providers-sha256=${PROVIDERS_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "modules-sha256=${MODULES_SHA}" >> "${GITHUB_OUTPUT}"
 
       # --- Extract provider metadata ---
       - name: "Extract registry data (breeze)"
@@ -292,10 +288,13 @@ jobs:
           fi
 
       # --- Incremental: merge new data with existing ---
+      # From the workflow's version, not the checked-out ref: the bucket holds what the newest publish
+      # wrote, and an older tag's contract rejects fields added since it was cut.
       - name: "Merge with existing registry data"
         if: inputs.provider != '' && steps.download-existing.outputs.found == 'true'
         run: |
-          uv run --project dev/registry dev/registry/merge_registry_data.py \
+          uv run --project workflow-version/dev/registry \
+            workflow-version/dev/registry/merge_registry_data.py \
             --existing-providers "${EXISTING_REGISTRY_DIR}/${REGISTRY_PROVIDERS_JSON}" \
             --existing-modules "${EXISTING_REGISTRY_DIR}/${REGISTRY_MODULES_JSON}" \
             --new-providers "${REGISTRY_DATA_DIR}/${REGISTRY_PROVIDERS_JSON}" \
@@ -353,6 +352,7 @@ jobs:
           path: registry/_site
           retention-days: 7
           if-no-files-found: error
+          overwrite: true
 
       - name: "Verify build emitted expected content"
         env:
@@ -400,52 +400,34 @@ jobs:
             fi
           fi
 
-      - name: "Sync registry to S3"
+      # Read by publish-artifacts-to-s3.yml, which uploads the site once this run completes. It
+      # checks every value before acting on it and derives the bucket from the destination itself.
+      - name: "Write publish manifest"
         env:
-          S3_BUCKET: ${{ steps.destination.outputs.bucket }}
+          DESTINATION: ${{ inputs.destination || 'staging' }}
           PROVIDER: ${{ inputs.provider }}
+          PROVIDERS_SHA: ${{ steps.download-existing.outputs.providers-sha256 }}
+          MODULES_SHA: ${{ steps.download-existing.outputs.modules-sha256 }}
         run: |
-          # Incremental builds only extract data for the target provider(s).
-          # Eleventy rebuilds all pages, but non-target providers have
-          # incomplete data (no connections/parameters, wrong version info).
-          # Exclude both per-provider API JSON and HTML pages from the main
-          # sync, then selectively upload only the target provider's files.
-          EXCLUDE_PROVIDERS=()
-          if [[ -n "${PROVIDER}" ]]; then
-            # Exclude per-provider subtrees but re-include global listing
-            # pages. AWS CLI processes filters in order — later rules win.
-            EXCLUDE_PROVIDERS=(
-              --exclude "api/providers/*"
-              --exclude "providers/*"
-              --include "providers/index.html"
-            )
-          fi
+          mkdir -p publish-manifest
+          cp "${REGISTRY_SITE_DATA_DIR}/${REGISTRY_PROVIDERS_JSON}" \
+            "publish-manifest/${REGISTRY_PROVIDERS_JSON}"
+          jq -n \
+            --arg destination "${DESTINATION}" \
+            --arg providers "${PROVIDER}" \
+            --arg providers_sha "${PROVIDERS_SHA}" \
+            --arg modules_sha "${MODULES_SHA}" \
+            '{kind: "registry", destination: $destination,
+              providers: ($providers | split(" ") | map(select(length > 0))),
+              "existing-providers-sha256": $providers_sha, "existing-modules-sha256": $modules_sha}' \
+            > publish-manifest/manifest.json
+          cat publish-manifest/manifest.json
 
-          aws s3 sync registry/_site/ "${S3_BUCKET}" \
-            --cache-control "${REGISTRY_CACHE_CONTROL}" \
-            --exclude "pagefind/*" \
-            "${EXCLUDE_PROVIDERS[@]}"
-
-          # For incremental builds, sync only the target provider's files.
-          if [[ -n "${PROVIDER}" ]]; then
-            for pid in ${PROVIDER}; do
-              aws s3 sync "registry/_site/api/providers/${pid}/" \
-                "${S3_BUCKET}api/providers/${pid}/" \
-                --cache-control "${REGISTRY_CACHE_CONTROL}"
-              aws s3 sync "registry/_site/providers/${pid}/" \
-                "${S3_BUCKET}providers/${pid}/" \
-                --cache-control "${REGISTRY_CACHE_CONTROL}"
-            done
-          fi
-
-          # Pagefind generates content-hashed filenames (e.g. en_181da6f.pf_index).
-          # Each rebuild produces new hashes, so --delete is needed to remove stale
-          # index files. This is separate from the main sync which intentionally
-          # omits --delete to preserve files written by other steps (publish-versions).
-          aws s3 sync registry/_site/pagefind/ "${S3_BUCKET}pagefind/" \
-            --cache-control "${REGISTRY_CACHE_CONTROL}" --delete
-
-      - name: "Publish version metadata"
-        env:
-          S3_BUCKET: ${{ steps.destination.outputs.bucket }}
-        run: breeze registry publish-versions --s3-bucket "${S3_BUCKET}"
+      - name: "Upload publish manifest"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: publish-manifest-registry
+          path: publish-manifest/
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true

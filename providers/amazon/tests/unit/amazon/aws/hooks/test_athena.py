@@ -16,20 +16,34 @@
 # under the License.
 from __future__ import annotations
 
+import io
+import json
+from typing import TYPE_CHECKING
 from unittest import mock
+from urllib.parse import urlsplit
 
 import pytest
+from botocore.awsrequest import AWSResponse
+from botocore.exceptions import IncompleteReadError
+from botocore.httpsession import URLLib3Session
+from botocore.response import StreamingBody
 from moto import mock_aws
+from urllib3.response import HTTPResponse
 
 from airflow.providers.amazon.aws.exceptions import (
     WaiterMaxAttemptsError,
     WaiterTerminalFailure,
 )
 from airflow.providers.amazon.aws.hooks.athena import (
+    ARROW_STREAM_CONTENT_TYPE,
     MULTI_LINE_QUERY_LOG_PREFIX,
     AthenaHook,
     query_params_to_string,
 )
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
+
+if TYPE_CHECKING:
+    import pyarrow as pa
 
 MULTILINE_QUERY = """
 SELECT * FROM TEST_TABLE
@@ -70,6 +84,84 @@ MOCK_CALCULATION_EXECUTION = {"CalculationExecutionId": MOCK_DATA["calculation_e
 
 MOCK_RUNNING_CALC_EXECUTION = {"Status": {"State": "RUNNING"}}
 MOCK_SUCCEEDED_CALC_EXECUTION = {"Status": {"State": "COMPLETED"}}
+
+ARROW_READ_METHODS = ["get_query_results_arrow", "get_query_results_arrow_reader"]
+
+
+def _arrow_ipc_bytes(table: pa.Table, max_chunksize: int | None = None) -> bytes:
+    from pyarrow import ipc
+
+    sink = io.BytesIO()
+    with ipc.new_stream(sink, table.schema) as writer:
+        writer.write_table(table, max_chunksize=max_chunksize)
+    return sink.getvalue()
+
+
+def _streaming_body(data: bytes) -> tuple[StreamingBody, io.BytesIO]:
+    raw = io.BytesIO(data)
+    return StreamingBody(raw, len(data)), raw
+
+
+@pytest.fixture
+def pyarrow():
+    return pytest.importorskip("pyarrow")
+
+
+@pytest.fixture
+def athena_client():
+    with mock.patch.object(AthenaHook, "get_conn", autospec=True) as get_conn:
+        client = get_conn.return_value
+        model = client.meta.service_model
+        model.operation_model.return_value.input_shape.members = {
+            "EngineVersion": mock.sentinel.engine_version
+        }
+        model.operation_names = ["StartQueryExecution", "GetQueryResultStream"]
+        yield client
+
+
+@mock.patch.object(URLLib3Session, "send", autospec=True)
+def test_run_query_and_read_arrow_with_athena_client(send, pyarrow):
+    hook = AthenaHook(aws_conn_id=None, region_name="us-west-2")
+    model = hook.get_conn().meta.service_model
+    if (
+        "EngineVersion" not in model.operation_model("StartQueryExecution").input_shape.members
+        or "GetQueryResultStream" not in model.operation_names
+    ):
+        pytest.skip("Requires EngineVersion and GetQueryResultStream, bundled with botocore 1.44.17.")
+
+    table = pyarrow.table({"id": pyarrow.array([1, None], type=pyarrow.int32())})
+    query_id = MOCK_DATA["query_execution_id"]
+    query_path = f"/query-executions/{query_id}"
+
+    def response(path, body, content_type="application/json"):
+        headers = {"content-type": content_type, "content-length": str(len(body))}
+        raw = HTTPResponse(body=io.BytesIO(body), headers=headers, preload_content=False)
+        return AWSResponse(f"https://athena.us-west-2.amazonaws.com{path}", 200, headers, raw)
+
+    arrow_response = response(
+        f"{query_path}/result-stream", _arrow_ipc_bytes(table), ARROW_STREAM_CONTENT_TYPE
+    )
+    send.side_effect = [
+        response("/query-executions", json.dumps(MOCK_QUERY_EXECUTION).encode()),
+        response(query_path, json.dumps(MOCK_SUCCEEDED_QUERY_EXECUTION).encode()),
+        arrow_response,
+    ]
+
+    assert (
+        hook.run_query(query=MOCK_DATA["query"], query_context=mock_query_context, engine_version="DuckDB")
+        == query_id
+    )
+    result = hook.get_query_results_arrow(query_id)
+    assert result.equals(table)
+    assert arrow_response.raw.closed
+
+    requests = [call.args[1] for call in send.call_args_list]
+    assert [(request.method, urlsplit(request.url).path) for request in requests] == [
+        ("POST", "/query-executions"),
+        ("GET", query_path),
+        ("GET", f"{query_path}/result-stream"),
+    ]
+    assert json.loads(requests[0].body)["EngineVersion"] == "DuckDB"
 
 
 @mock_aws
@@ -136,6 +228,220 @@ class TestAthenaHook:
             QueryExecutionContext=mock_query_context,
             WorkGroup=MOCK_DATA["workgroup"],
         )
+
+    @pytest.mark.parametrize("engine_version", ["DuckDB", " \tDuckDB\n"], ids=["plain", "padded"])
+    def test_hook_run_query_with_engine_version(self, athena_client, engine_version):
+        athena_client.start_query_execution.return_value = MOCK_QUERY_EXECUTION
+        self.athena.run_query(
+            query=MOCK_DATA["query"],
+            query_context=mock_query_context,
+            result_configuration=mock_result_configuration,
+            engine_version=engine_version,
+        )
+        athena_client.start_query_execution.assert_called_once_with(
+            QueryString=MOCK_DATA["query"],
+            QueryExecutionContext=mock_query_context,
+            ResultConfiguration=mock_result_configuration,
+            WorkGroup=MOCK_DATA["workgroup"],
+            EngineVersion="DuckDB",
+        )
+        athena_client.meta.service_model.operation_model.assert_called_once_with("StartQueryExecution")
+
+    def test_hook_run_query_rejects_override_without_engine_version_in_model(self, athena_client):
+        athena_client.meta.service_model.operation_model.return_value.input_shape.members = {}
+
+        with pytest.raises(
+            RuntimeError, match="does not support EngineVersion in StartQueryExecution"
+        ) as error:
+            self.athena.run_query(
+                query=MOCK_DATA["query"], query_context=mock_query_context, engine_version="DuckDB"
+            )
+        athena_client.start_query_execution.assert_not_called()
+        assert "pip install --upgrade 'boto3>=1.44.17' 'botocore>=1.44.17'" in str(error.value)
+
+    @pytest.mark.parametrize("engine_version", ["", " \t"], ids=["empty", "whitespace"])
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_hook_run_query_rejects_blank_engine_version(self, mock_conn, engine_version):
+        with pytest.raises(ValueError, match="engine_version cannot be blank"):
+            self.athena.run_query(
+                query=MOCK_DATA["query"], query_context=mock_query_context, engine_version=engine_version
+            )
+        mock_conn.assert_not_called()
+
+    @mock.patch.object(AthenaHook, "get_conn", autospec=True)
+    def test_hook_run_query_rejects_non_string_engine_version(self, mock_conn):
+        with pytest.raises(TypeError, match="engine_version must be a string or None"):
+            self.athena.run_query(
+                query=MOCK_DATA["query"], query_context=mock_query_context, engine_version=4
+            )
+        mock_conn.assert_not_called()
+
+    @pytest.mark.parametrize("end_marker", [True, False], ids=["end-marker", "eof"])
+    def test_get_query_results_arrow(self, athena_client, pyarrow, end_marker):
+        table = pyarrow.table(
+            {"id": pyarrow.array([1, 2], pyarrow.int64()), "name": pyarrow.array(["a", None])}
+        )
+        data = _arrow_ipc_bytes(table)
+        if end_marker:
+            body, raw = _streaming_body(data)
+        else:
+            raw = io.BytesIO(data[:-8])
+            body = StreamingBody(raw, None)
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = {
+            "Body": body,
+            "ContentType": ARROW_STREAM_CONTENT_TYPE,
+        }
+
+        result = self.athena.get_query_results_arrow(query_execution_id=MOCK_DATA["query_execution_id"])
+
+        assert result.equals(table)
+        assert raw.closed
+        athena_client.get_query_result_stream.assert_called_once_with(
+            QueryExecutionId=MOCK_DATA["query_execution_id"]
+        )
+
+    def test_get_query_results_arrow_reader(self, athena_client, pyarrow):
+        table = pyarrow.table({"id": pyarrow.array(range(5), pyarrow.int64())})
+        data = _arrow_ipc_bytes(table, max_chunksize=2)
+        body, raw = _streaming_body(data)
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = {
+            "Body": body,
+            "ContentType": ARROW_STREAM_CONTENT_TYPE,
+        }
+
+        with self.athena.get_query_results_arrow_reader(
+            query_execution_id=MOCK_DATA["query_execution_id"]
+        ) as reader:
+            assert reader.schema.equals(table.schema)
+            first_batch = reader.read_next_batch()
+            assert first_batch.num_rows == 2
+            assert raw.tell() < len(data)
+            assert not raw.closed
+            rest = list(reader)
+
+        assert [batch.num_rows for batch in rest] == [2, 1]
+        assert pyarrow.Table.from_batches([first_batch, *rest]).equals(table)
+        assert raw.closed
+        athena_client.get_query_result_stream.assert_called_once_with(
+            QueryExecutionId=MOCK_DATA["query_execution_id"]
+        )
+
+    @pytest.mark.parametrize("read_batch", [False, True], ids=["no-batches-read", "partial-read"])
+    def test_get_query_results_arrow_reader_closes_on_early_exit(self, athena_client, pyarrow, read_batch):
+        data = _arrow_ipc_bytes(pyarrow.table({"id": [1, 2]}), max_chunksize=1)
+        body, raw = _streaming_body(data)
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = {
+            "Body": body,
+            "ContentType": ARROW_STREAM_CONTENT_TYPE,
+        }
+
+        with self.athena.get_query_results_arrow_reader(MOCK_DATA["query_execution_id"]) as reader:
+            if read_batch:
+                assert reader.read_next_batch().num_rows == 1
+            assert raw.tell() < len(data)
+
+        assert raw.closed
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    @pytest.mark.parametrize(
+        ("missing_bytes", "error"),
+        [
+            pytest.param(8, IncompleteReadError, id="batch-boundary"),
+            pytest.param(9, OSError, id="inside-batch"),
+        ],
+    )
+    def test_get_query_results_arrow_with_incomplete_stream(
+        self, athena_client, pyarrow, method, missing_bytes, error
+    ):
+        data = _arrow_ipc_bytes(pyarrow.table({"id": list(range(5))}), max_chunksize=2)
+        # Dropping eight bytes removes the end marker. Dropping one more cuts into the final batch.
+        raw = io.BytesIO(data[:-missing_bytes])
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = {
+            "Body": StreamingBody(raw, len(data)),
+            "ContentType": ARROW_STREAM_CONTENT_TYPE,
+        }
+
+        with pytest.raises(error):
+            self._read_arrow_results(method)
+        assert raw.closed
+
+    def _read_arrow_results(self, method: str):
+        query_execution_id = MOCK_DATA["query_execution_id"]
+        if method == "get_query_results_arrow":
+            return self.athena.get_query_results_arrow(query_execution_id)
+        with self.athena.get_query_results_arrow_reader(query_execution_id) as reader:
+            return reader.read_all() if reader is not None else None
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    @pytest.mark.parametrize(
+        "query_execution",
+        [
+            pytest.param({"QueryExecution": {"Status": {"State": "QUEUED"}}}, id="queued"),
+            pytest.param(MOCK_RUNNING_QUERY_EXECUTION, id="running"),
+            pytest.param({"QueryExecution": {"Status": {"State": "FAILED"}}}, id="failed"),
+            pytest.param({"QueryExecution": {"Status": {"State": "CANCELLED"}}}, id="cancelled"),
+            pytest.param({"QueryExecution": {"Status": {"State": "UNKNOWN"}}}, id="unknown"),
+            pytest.param({}, id="malformed"),
+        ],
+    )
+    @pytest.mark.usefixtures("pyarrow")
+    def test_get_query_results_arrow_with_non_succeeded_query(self, athena_client, query_execution, method):
+        athena_client.get_query_execution.return_value = query_execution
+
+        result = self._read_arrow_results(method)
+
+        assert result is None
+        athena_client.get_query_result_stream.assert_not_called()
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    @pytest.mark.parametrize("content_type", ["text/csv", None])
+    @pytest.mark.usefixtures("pyarrow")
+    def test_get_query_results_arrow_other_content_type(self, athena_client, content_type, method):
+        body, raw = _streaming_body(b"id,name\n1,a\n")
+        response = {"Body": body}
+        if content_type:
+            response["ContentType"] = content_type
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = response
+
+        with pytest.raises(ValueError, match="not as an Arrow IPC stream"):
+            self._read_arrow_results(method)
+        assert raw.closed
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    def test_get_query_results_arrow_invalid_stream(self, athena_client, method, pyarrow):
+        body, raw = _streaming_body(b"id,name\n1,a\n")
+        athena_client.get_query_execution.return_value = MOCK_SUCCEEDED_QUERY_EXECUTION
+        athena_client.get_query_result_stream.return_value = {
+            "Body": body,
+            "ContentType": ARROW_STREAM_CONTENT_TYPE,
+        }
+
+        with pytest.raises(pyarrow.ArrowInvalid):
+            self._read_arrow_results(method)
+        assert raw.closed
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    @pytest.mark.usefixtures("pyarrow")
+    def test_get_query_results_arrow_without_stream_operation_in_model(self, athena_client, method):
+        athena_client.meta.service_model.operation_names = ["StartQueryExecution"]
+
+        with pytest.raises(RuntimeError, match="does not support GetQueryResultStream") as error:
+            self._read_arrow_results(method)
+        athena_client.get_query_execution.assert_not_called()
+        athena_client.get_query_result_stream.assert_not_called()
+        assert "pip install --upgrade 'boto3>=1.44.17' 'botocore>=1.44.17'" in str(error.value)
+
+    @pytest.mark.parametrize("method", ARROW_READ_METHODS)
+    @mock.patch.dict("sys.modules", {"pyarrow": None})
+    def test_get_query_results_arrow_without_pyarrow(self, athena_client, method):
+        with pytest.raises(AirflowOptionalProviderFeatureException, match="pyarrow is required"):
+            self._read_arrow_results(method)
+        athena_client.get_query_result_stream.assert_not_called()
 
     @mock.patch.object(AthenaHook, "log")
     @mock.patch.object(AthenaHook, "get_conn")
