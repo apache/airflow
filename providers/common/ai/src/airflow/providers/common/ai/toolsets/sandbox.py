@@ -420,11 +420,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         self._spec = spec if isinstance(spec, SandboxSpec) else SandboxSpec()
         # The environment values lifted out of the spec so AgentOperator can render them
         # on its copy (a real ``dict``, which is what the templater recurses into). Keys
-        # are not rendered. Attach mode refuses a spec, so there is nothing to lift, and a
-        # callable spec's env is whatever the callable returned, used as is.
-        self._spec_env: dict[str, str] = (
-            {} if self._attach_mode or self._spec_mode_callable else dict(self._spec.env or {})
-        )
+        # are not rendered. A callable spec supplies its environment after rendering.
+        self._spec_env: dict[str, str] = dict(self._spec.env or {})
         self._default_command_timeout = default_command_timeout
         self._max_command_timeout = max_command_timeout
         self._max_output_lines = int(max_output_lines)
@@ -506,7 +503,6 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                     "SandboxToolset(backend, spec=build_spec(context))."
                 )
             return self._spec_factory
-        # Untouched unless rendering changed it, so ``None`` stays ``None`` and ``{}`` stays ``{}``.
         if self._spec_env == dict(self._spec.env or {}):
             return self._spec
         return dataclasses.replace(self._spec, env=self._spec_env)
