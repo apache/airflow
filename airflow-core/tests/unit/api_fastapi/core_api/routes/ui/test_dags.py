@@ -30,6 +30,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessE
 from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleAuthManager
 from airflow.configuration import conf
 from airflow.models import DagRun
+from airflow.models.asset import AssetModel
 from airflow.models.dag import DagModel, DagTag
 from airflow.models.dag_favorite import DagFavorite
 from airflow.models.dagbundle import DagBundleModel
@@ -742,6 +743,39 @@ class TestGetDagRuns(TestPublicDagEndpoint):
         self._create_asset_test_data(session)
 
         response = test_client.get("/dags", params=query_params)
+        assert response.status_code == 200
+        body = response.json()
+        assert body["total_entries"] == expected_dag_count
+        assert len(body["dags"]) == expected_dag_count
+
+    @pytest.mark.parametrize(
+        ("readable_asset_names", "asset_dependency", "expected_dag_count"),
+        [
+            ({"test_asset_1"}, "test_asset", 1),
+            ({"test_asset_1"}, "dataset", 0),
+            (set(), "test_asset", 0),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_asset_dependency_matches_only_readable_assets(
+        self,
+        mock_get_authorized_assets,
+        test_client,
+        readable_asset_names,
+        asset_dependency,
+        expected_dag_count,
+        session,
+    ):
+        self._create_asset_test_data(session)
+        mock_get_authorized_assets.return_value = set(
+            session.scalars(select(AssetModel.id).where(AssetModel.name.in_(readable_asset_names)))
+        )
+
+        response = test_client.get("/dags", params={"asset_dependency": asset_dependency})
+
         assert response.status_code == 200
         body = response.json()
         assert body["total_entries"] == expected_dag_count

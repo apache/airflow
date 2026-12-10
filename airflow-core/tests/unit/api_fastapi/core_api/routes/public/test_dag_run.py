@@ -1283,6 +1283,27 @@ class TestGetDagRuns:
         assert response.status_code == 200
         assert [each["dag_run_id"] for each in response.json()["dag_runs"]] == expected_run_ids
 
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset",
+        autospec=True,
+        return_value=False,
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_consuming_asset_pattern_matches_nothing_without_asset_read(
+        self, mock_is_authorized_asset, mock_get_authorized_assets, test_client, session
+    ):
+        # An auth manager without per-asset permissions may return every asset from get_authorized_assets.
+        mock_get_authorized_assets.return_value = set(session.scalars(select(AssetModel.id)))
+
+        response = test_client.get("/dags/~/dagRuns", params={"consuming_asset_pattern": "s3://bucket"})
+
+        assert response.status_code == 200
+        assert response.json()["dag_runs"] == []
+
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_partition_date_day_filters_use_timetable_timezone(self, test_client, dag_maker, session):
         dag_id = "test_partition_date_local_day"
