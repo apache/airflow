@@ -182,6 +182,11 @@ def _refuse_owner(spec: SandboxSpec) -> None:
         )
 
 
+def _get_callable_name(fn: Callable[..., Any]) -> str:
+    """Name a callable without its ``repr``, which can carry values bound into a partial or an object."""
+    return getattr(fn, "__qualname__", None) or type(fn).__qualname__
+
+
 class _SpecFactory:
     """
     A ``spec`` callable, wrapped so Airflow's templater resolves it with the task context.
@@ -196,7 +201,7 @@ class _SpecFactory:
 
     def __call__(self, *, context: Context, jinja_env: Any = None) -> SandboxSpec:
         resolved = self._fn(context)
-        name = getattr(self._fn, "__qualname__", repr(self._fn))
+        name = _get_callable_name(self._fn)
         if not isinstance(resolved, SandboxSpec):
             raise TypeError(
                 f"The spec callable {name} returned {type(resolved).__name__}; it must return a SandboxSpec."
@@ -213,7 +218,7 @@ class _SpecFactory:
         return resolved
 
     def __repr__(self) -> str:
-        return f"<SandboxSpec factory {getattr(self._fn, '__qualname__', repr(self._fn))}>"
+        return f"<SandboxSpec factory {_get_callable_name(self._fn)}>"
 
 
 class SandboxToolset(ToolPrefixMixin, AirflowToolset):

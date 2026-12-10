@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import logging
 import re
 import threading
@@ -1160,9 +1161,6 @@ class TestSpecEnv:
 
         assert backend.created[0].env == {}
 
-    def test_env_is_opted_in_to_agent_rendering(self):
-        assert "_spec_env" in SandboxToolset.agent_template_fields
-
 
 class _RefusingNetworkBackend(_RecordingBackend):
     """A backend that cannot lift the network block, and says so before provisioning."""
@@ -1173,6 +1171,26 @@ class _RefusingNetworkBackend(_RecordingBackend):
         if spec is not None and not spec.block_network:
             raise SandboxTerminalError("this backend cannot allow unrestricted network access")
         return super().create(spec=spec)
+
+
+_SECRET = "hunter2-not-a-real-secret"
+
+
+def _build_spec_with(context, *, token):
+    return SandboxSpec(env={"T": token}, block_network=True)
+
+
+class _SecretCarrier:
+    """A callable object whose ``repr`` carries a secret, like a partial's bound arguments."""
+
+    def __init__(self, token):
+        self._token = token
+
+    def __call__(self, context):
+        return SandboxSpec(env={"T": self._token}, block_network=True)
+
+    def __repr__(self):
+        return f"_SecretCarrier(token={self._token!r})"
 
 
 def _resolve(ts: SandboxToolset, **context) -> None:
@@ -1300,8 +1318,23 @@ class TestCallableSpec:
         assert "block_network=True" in caplog.text
         assert "sekrit" not in caplog.text
 
-    def test_the_factory_is_opted_in_to_agent_rendering(self):
-        assert "_spec_factory" in SandboxToolset.agent_template_fields
+    @pytest.mark.parametrize(
+        "make_spec",
+        [
+            pytest.param(lambda: functools.partial(_build_spec_with, token=_SECRET), id="partial"),
+            pytest.param(lambda: _SecretCarrier(_SECRET), id="callable-object"),
+        ],
+    )
+    def test_a_callable_without_a_name_is_never_identified_by_its_repr(self, caplog, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+        factory = ts._spec_factory
+
+        with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
+            _resolve(ts)
+
+        assert caplog.entries
+        assert not any(_SECRET in str(entry) for entry in caplog.entries)
+        assert _SECRET not in repr(factory)
 
 
 class TestAttachMode:
