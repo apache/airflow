@@ -871,6 +871,12 @@ TEST_INLETS = [TEST_ASSET, TEST_ASSET_ALIAS] + TEST_ASSET_REFS
 
 
 class TestOutletEventAccessors:
+    @pytest.fixture(autouse=True)
+    def clear_asset_ref_cache(self):
+        _AssetRefResolutionMixin._asset_ref_cache = {}
+        yield
+        _AssetRefResolutionMixin._asset_ref_cache = {}
+
     @pytest.mark.parametrize(
         ("access_key", "internal_key"),
         (
@@ -935,6 +941,39 @@ class TestOutletEventAccessors:
         outlet_event_accessors = OutletEventAccessors()
         outlet_event_accessors.for_asset_alias(name="name")
         assert mocked__getitem__.call_args[0][0] == TEST_ASSET_ALIAS
+
+    @pytest.mark.parametrize(
+        ("error", "raises"),
+        [
+            pytest.param(ErrorType.ASSET_NOT_FOUND, False, id="missing asset"),
+            pytest.param(ErrorType.PERMISSION_DENIED, True, id="other error"),
+        ],
+    )
+    def test_build_lookups_only_ignores_missing_assets(self, mock_supervisor_comms, error, raises):
+        ref = Asset.ref(name="missing")
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=error)
+        outlet_event_accessors = OutletEventAccessors()
+
+        if raises:
+            with pytest.raises(AirflowRuntimeError, match=error.value):
+                outlet_event_accessors.build_lookups([ref])
+        else:
+            outlet_event_accessors.build_lookups([ref])
+
+    def test_missing_asset_is_still_resolved_lazily(self, mock_supervisor_comms):
+        ref = Asset.ref(name="missing")
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.ASSET_NOT_FOUND)
+        outlet_event_accessors = OutletEventAccessors()
+
+        outlet_event_accessors.build_lookups([ref])
+
+        with pytest.raises(AirflowRuntimeError, match=ErrorType.ASSET_NOT_FOUND.value):
+            outlet_event_accessors[ref]
+
+        assert mock_supervisor_comms.send.mock_calls == [
+            mock.call(GetAssetByName(name="missing")),
+            mock.call(GetAssetByName(name="missing")),
+        ]
 
 
 class TestInletEventAccessor:
