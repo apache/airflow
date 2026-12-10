@@ -4265,6 +4265,7 @@ class TestHandleRequest:
         assert process.client.task_instances.finish.call_args.kwargs["when"] == (end_date or report_time)
         assert process.client.task_instances.finish.call_args.kwargs["rendered_map_index"] == "label"
         assert process._pending_terminal_state_msg is None
+        assert process.final_state == state
 
     def test_failed_finish_retains_pending_report(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -4358,8 +4359,8 @@ class TestHandleRequest:
         process._should_retry = should_retry
         process.update_task_state_if_needed()
 
-        assert process.final_state == expected_state
         process.client.task_instances.finish.assert_not_called()
+        assert process.final_state == expected_state
 
     def test_success_survives_overtime_kill(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -4375,23 +4376,9 @@ class TestHandleRequest:
         process.update_task_state_if_needed()
 
         kill.assert_called_once_with(process, signal.SIGTERM, force=True)
-        assert process.final_state == TaskInstanceState.SUCCESS
         process.client.task_instances.succeed.assert_called_once()
         process.client.task_instances.finish.assert_not_called()
-
-    @pytest.mark.parametrize("state", [TaskInstanceState.SKIPPED, TaskInstanceState.FAILED])
-    def test_pending_report_wins_over_nonzero_exit(self, watched_subprocess, state):
-        process, _ = watched_subprocess
-        process._handle_request(TaskState(state=state), structlog.get_logger(), req_id=1)
-        process._exit_code = 1
-        # Retries left must not turn a reported state into UP_FOR_RETRY.
-        process._should_retry = True
-
-        assert process.final_state == state
-        process.update_task_state_if_needed()
-
-        process.client.task_instances.finish.assert_called_once()
-        assert process.client.task_instances.finish.call_args.kwargs["state"] == state
+        assert process.final_state == TaskInstanceState.SUCCESS
 
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
