@@ -97,20 +97,24 @@ def _login_callback_url(request: Request) -> str:
 
 
 @login_router.get("/login")
-def login(request: Request) -> RedirectResponse:
+def login(request: Request) -> Response:
     """Initiate the authentication."""
     client = KeycloakAuthManager.get_keycloak_client()
     redirect_uri = _login_callback_url(request)
     state = secrets.token_urlsafe(32)
     # 86 characters, within the 43 to 128 that RFC 7636 allows.
     code_verifier = secrets.token_urlsafe(64)
-    auth_url = client.auth_url(
-        redirect_uri=str(redirect_uri),
-        scope="openid",
-        state=state,
-        code_challenge=_build_code_challenge(code_verifier),
-        code_challenge_method="S256",
-    )
+    try:
+        with translate_keycloak_outage():
+            auth_url = client.auth_url(
+                redirect_uri=str(redirect_uri),
+                scope="openid",
+                state=state,
+                code_challenge=_build_code_challenge(code_verifier),
+                code_challenge_method="S256",
+            )
+    except HTTPException as e:
+        return HTMLResponse(e.detail, status_code=e.status_code)
     response = RedirectResponse(auth_url)
     secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
     cookie_path = get_cookie_path()
@@ -251,27 +255,28 @@ def login_callback(request: Request):
 
 
 @login_router.get("/logout")
-def logout(request: Request):
+def logout(request: Request) -> Response:
     """Log out the user from Keycloak."""
-    auth_manager = cast("KeycloakAuthManager", get_auth_manager())
-    keycloak_config = auth_manager.get_keycloak_client().well_known()
-    end_session_endpoint = keycloak_config["end_session_endpoint"]
-
     id_token = request.cookies.get(COOKIE_NAME_ID_TOKEN)
     base_url = conf.get("api", "base_url", fallback="/")
     post_logout_redirect_uri = urljoin(base_url, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/logout_callback")
 
     # Validate id_token format before using in redirect (JWT tokens have 3 parts separated by dots)
-    if id_token and id_token.count(".") == 2 and all(c.isalnum() or c in ".-_" for c in id_token):
-        encoded_id_token = quote(id_token, safe="")
-        logout_url = (
-            f"{end_session_endpoint}?post_logout_redirect_uri={post_logout_redirect_uri}"
-            f"&id_token_hint={encoded_id_token}"
-        )
-    else:
-        logout_url = str(post_logout_redirect_uri)
+    if not (id_token and id_token.count(".") == 2 and all(c.isalnum() or c in ".-_" for c in id_token)):
+        return RedirectResponse(post_logout_redirect_uri)
 
-    return RedirectResponse(logout_url)
+    auth_manager = cast("KeycloakAuthManager", get_auth_manager())
+    try:
+        with translate_keycloak_outage():
+            keycloak_config = auth_manager.get_keycloak_client().well_known()
+    except HTTPException as e:
+        return HTMLResponse(e.detail, status_code=e.status_code)
+
+    encoded_id_token = quote(id_token, safe="")
+    return RedirectResponse(
+        f"{keycloak_config['end_session_endpoint']}?post_logout_redirect_uri={post_logout_redirect_uri}"
+        f"&id_token_hint={encoded_id_token}"
+    )
 
 
 @login_router.get("/logout_callback")
