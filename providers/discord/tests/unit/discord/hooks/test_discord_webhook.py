@@ -76,6 +76,18 @@ class TestDiscordCommonHandler:
         webhook_endpoint = handler.get_webhook_endpoint(conn, None)
         assert webhook_endpoint == expected_webhook_endpoint
 
+    @pytest.mark.parametrize("extra", ["{}", '{"webhook_endpoint": null}'], ids=["missing", "null"])
+    def test_get_webhook_endpoint_conn_id_without_endpoint(self, extra):
+        conn = Connection(
+            conn_id="default-discord-webhook",
+            conn_type="discord",
+            host="https://discordapp.com/api/",
+            extra=extra,
+        )
+        handler = DiscordCommonHandler()
+        with pytest.raises(ValueError, match="Expected Discord webhook endpoint in the form of"):
+            handler.get_webhook_endpoint(conn, None)
+
     def test_build_discord_payload(self):
         handler = DiscordCommonHandler()
         payload = handler.build_discord_payload(**self._config)

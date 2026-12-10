@@ -48,7 +48,7 @@ class DiscordCommonHandler:
             endpoint = webhook_endpoint
         elif conn:
             extra = conn.extra_dejson
-            endpoint = extra.get("webhook_endpoint", "")
+            endpoint = extra.get("webhook_endpoint") or ""
         else:
             raise ValueError(
                 "Cannot get webhook endpoint: No valid Discord webhook endpoint or http_conn_id supplied."
