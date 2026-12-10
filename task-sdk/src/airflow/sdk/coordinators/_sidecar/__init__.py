@@ -25,5 +25,6 @@ keeps none of their state.
 - ``client``: the supervisor side, which starts, watches and stops the process.
 - ``process``: the sidecar process, which runs the calls of its jobs.
 - ``comms``: the messages between the two.
+- ``context``: what the sidecar hands each job to build the functions that run its calls.
 - ``jobs``: one module per job, each a set of calls and the functions that run them.
 """

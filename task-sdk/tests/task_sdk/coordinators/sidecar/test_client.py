@@ -33,7 +33,7 @@ from pydantic import BaseModel
 from uuid6 import uuid7
 
 from airflow.sdk.api.client import Client
-from airflow.sdk.coordinators._sidecar.client import _TIMEOUT_MARGIN, SidecarClient
+from airflow.sdk.coordinators._sidecar.client import _TIMEOUT_MARGIN, SidecarClient, _get_time_limit
 from airflow.sdk.coordinators._sidecar.comms import (
     AwaitSidecarCall,
     SidecarCall,
@@ -224,16 +224,106 @@ class TestSidecarClient:
         on_result.assert_not_called()
         assert starter.sidecars == []
 
-    def test_a_call_the_sidecar_does_not_take_is_refused(self, client):
+    @pytest.mark.parametrize("closed", [pytest.param(False, id="open"), pytest.param(True, id="closed")])
+    def test_a_call_the_sidecar_does_not_take_is_refused_before_a_sidecar_starts(
+        self, client, starter, closed
+    ):
+        if closed:
+            client.close()
+
         with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
             client.call(_OtherCall(), MagicMock())
+
+        assert starter.sidecars == []
 
     @pytest.mark.parametrize(
         ("seconds", "expected"),
         [pytest.param(None, None, id="no-timeout"), pytest.param(2.0, 2.0 + _TIMEOUT_MARGIN, id="timeout")],
     )
     def test_a_call_may_run_for_its_timeout_and_a_margin(self, seconds, expected):
-        assert SidecarClient.get_time_limit(_TimedCall(seconds=seconds)) == expected
+        assert _get_time_limit(_TimedCall(seconds=seconds)) == expected
+
+    def test_moves_its_sidecar_to_another_selector(self, client, starter):
+        """The sidecar keeps running, with its state, once the task's selector closes."""
+        client.call(LoadXCom(key="first", row=1), MagicMock())
+        sidecar = starter.sidecars[0]
+        ours, theirs = socket.socketpair()
+        handler = (MagicMock(), MagicMock())
+        client.selector.register(ours, selectors.EVENT_READ, handler)
+        sidecar._open_sockets[ours] = "logs"
+        task_selector, other = client.selector, selectors.DefaultSelector()
+        try:
+            client.move_to(other)
+
+            assert other.get_key(ours).data == handler
+            assert ours not in task_selector.get_map()
+            assert client.selector is other
+            assert sidecar.selector is other
+        finally:
+            other.close()
+            ours.close()
+            theirs.close()
+
+    def test_services_its_sidecar_for_a_caller_with_no_task(self, client, starter):
+        client.call(LoadXCom(key="first", row=1), MagicMock())
+        sidecar = starter.sidecars[0]
+
+        with (
+            patch.object(PythonSidecar, "_service_subprocess", autospec=True) as mock_service,
+            patch.object(SidecarClient, "check_deadlines", autospec=True) as mock_check,
+        ):
+            client.service(0.5)
+
+        mock_service.assert_called_once_with(sidecar, max_wait_time=0.5)
+        mock_check.assert_called_once_with(client)
+
+
+class TestRetired:
+    """A process that can run no more calls is replaced at once, and reaped later, outside the event loop."""
+
+    @pytest.fixture
+    def dead(self, client, starter) -> PythonSidecar:
+        client.call(LoadXCom(key="first", row=1), MagicMock())
+        dead = starter.sidecars[0]
+        dead._open_sockets.clear()
+        dead._process.wait.side_effect = psutil.TimeoutExpired(1)
+        return dead
+
+    def test_is_not_stopped_while_it_is_replaced(self, client, starter, dead):
+        with patch.object(PythonSidecar, "stop", autospec=True) as mock_stop:
+            client.call(LoadXCom(key="second", row=1), MagicMock())
+
+        mock_stop.assert_not_called()
+        assert len(starter.sidecars) == 2
+
+    def test_is_reaped_once_it_exits(self, client, dead):
+        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.check_deadlines()
+        assert [each.sidecar for each in client._retired] == [dead]
+
+        dead._process.wait.side_effect = None
+        dead._process.wait.return_value = 0
+        client.check_deadlines()
+
+        assert client._retired == []
+        dead._process.send_signal.assert_not_called()
+
+    def test_is_killed_if_it_does_not_exit_in_time(self, client, dead):
+        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client._retired[0].kill_at = time.monotonic() - 1
+
+        client.check_deadlines()
+        client.check_deadlines()
+
+        dead._process.send_signal.assert_called_once_with(signal.SIGKILL)
+
+    def test_is_killed_when_the_client_closes(self, client, dead):
+        client.call(LoadXCom(key="second", row=1), MagicMock())
+
+        client.close()
+
+        dead._process.send_signal.assert_called_once_with(signal.SIGKILL)
+        assert client._retired == []
 
 
 def _stop(sidecar: PythonSidecar) -> None:

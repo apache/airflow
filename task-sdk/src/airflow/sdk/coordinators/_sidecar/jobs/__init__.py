@@ -19,5 +19,6 @@
 The jobs of the Python sidecar.
 
 A job module lists its calls in ``CALL_TYPES`` and maps each to the function that runs it in
-``build_handlers``. To add a job, add its module here and to ``_JOBS`` in ``process``.
+``build_handlers``. To add a job, add its module here, add it to ``_JOBS`` in ``process``, and add its
+calls to the ``_ToSidecar`` union there.
 """

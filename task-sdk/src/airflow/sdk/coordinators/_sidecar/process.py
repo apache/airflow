@@ -77,7 +77,8 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="python_sidecar")
 
-_EXIT_TIMEOUT = 10.0
+EXIT_TIMEOUT = 10.0
+"""Seconds that a process gets to exit after it is told to, before it is killed."""
 STOPPED_ERROR = "The Python sidecar was stopped"
 
 
@@ -214,10 +215,19 @@ class PythonSidecar(WatchedSubprocess):
 
         :raises ValueError: when the sidecar takes no call of this type.
         """
-        if type(call) not in SIDECAR_CALL_TYPES:
-            raise ValueError(f"The Python sidecar takes no {type(call).__name__}")
+        self.check_call_type(call)
         self._queued_calls.append(PendingCall(call, finish))
         self._send_next_call()
+
+    @staticmethod
+    def check_call_type(call: SidecarCall[Any]) -> None:
+        """
+        Check that the sidecar takes calls of the type of ``call``.
+
+        :raises ValueError: when the sidecar takes no call of this type.
+        """
+        if type(call) not in SIDECAR_CALL_TYPES:
+            raise ValueError(f"The Python sidecar takes no {type(call).__name__}")
 
     def _send_next_call(self) -> None:
         """Hand the process its oldest waiting call, or ``SidecarExit`` once stopping, if it asks and runs none."""
@@ -271,14 +281,15 @@ class PythonSidecar(WatchedSubprocess):
         """
         self._stopping = True
         running = self._take_running()
-        try:
-            self._signal_subprocess(signal.SIGKILL)
-        except self._process.ProcessNotFound:
-            self._exit_code = -1
-        else:
-            # Not serviced through the selector, which is shared with the task and so with its requests.
-            with contextlib.suppress(self._process.TimeoutExpired):
-                self._exit_code = self._process.wait(timeout=_EXIT_TIMEOUT)
+        if self._exit_code is None:
+            try:
+                self._signal_subprocess(signal.SIGKILL)
+            except self._process.ProcessNotFound:
+                self._exit_code = -1
+            else:
+                # Not serviced through the selector, which is shared with the task and so with its requests.
+                with contextlib.suppress(self._process.TimeoutExpired):
+                    self._exit_code = self._process.wait(timeout=EXIT_TIMEOUT)
         self._close_sockets()
         self._fail_queued_calls(STOPPED_ERROR)
         return running
@@ -288,7 +299,7 @@ class PythonSidecar(WatchedSubprocess):
         self._stopping = True
         # A queued call must not run after its task is over.
         self._fail_queued_calls(error)
-        deadline = time.monotonic() + _EXIT_TIMEOUT
+        deadline = time.monotonic() + EXIT_TIMEOUT
         if self.can_run_a_call:
             if self._exit_code is None:
                 self._send_next_call()

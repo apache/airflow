@@ -506,7 +506,7 @@ class TestPythonSidecar:
         assert not sidecar_process.can_run_a_call
         assert results == []
 
-    @patch("airflow.sdk.coordinators._sidecar.process._EXIT_TIMEOUT", 0.5)
+    @patch("airflow.sdk.coordinators._sidecar.process.EXIT_TIMEOUT", 0.5)
     def test_a_process_stopped_while_stuck_in_a_call_fails_the_call_with_the_given_error(
         self, sidecar_process, results
     ):

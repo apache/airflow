@@ -31,7 +31,9 @@ So a stuck call is noticed at most that long after its deadline.
 
 from __future__ import annotations
 
+import contextlib
 import selectors
+import signal
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -40,7 +42,7 @@ from uuid import UUID
 import attrs
 
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
-from airflow.sdk.coordinators._sidecar.process import STOPPED_ERROR, PendingCall, PythonSidecar
+from airflow.sdk.coordinators._sidecar.process import EXIT_TIMEOUT, STOPPED_ERROR, PendingCall, PythonSidecar
 
 if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger
@@ -49,6 +51,19 @@ if TYPE_CHECKING:
 
 _TIMEOUT_MARGIN = 5.0
 """Seconds that the process gets, past the ``timeout`` of a call, to stop the call itself."""
+
+
+def _get_time_limit(call: SidecarCall[Any]) -> float | None:
+    """Seconds that the process may spend on ``call`` before it counts as stuck, or None for no limit."""
+    return None if call.timeout is None else call.timeout + _TIMEOUT_MARGIN
+
+
+@attrs.define
+class _RetiredSidecar:
+    """A process that can run no more calls, left to exit on its own until ``kill_at``."""
+
+    sidecar: PythonSidecar
+    kill_at: float
 
 
 @attrs.define(kw_only=True)
@@ -67,6 +82,7 @@ class SidecarClient:
     selector: selectors.BaseSelector
     _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
     _closed: bool = attrs.field(default=False, init=False)
+    _retired: list[_RetiredSidecar] = attrs.field(factory=list, init=False)
 
     def call(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
         """
@@ -77,22 +93,23 @@ class SidecarClient:
 
         :raises ValueError: when the call's ``timeout`` is not positive, or the sidecar takes no call of this type.
         """
+        PythonSidecar.check_call_type(call)
         if (seconds := call.timeout) is not None and seconds <= 0:
             raise ValueError(f"{type(call).__name__} has a timeout of {seconds}s; a timeout must be positive")
         self._send(call, self._finish_with_fallback(call, finish))
 
-    @staticmethod
-    def get_time_limit(call: SidecarCall[Any]) -> float | None:
-        """Seconds that the process may spend on ``call`` before it counts as stuck, or None for no limit."""
-        return None if call.timeout is None else call.timeout + _TIMEOUT_MARGIN
-
     def check_deadlines(self) -> None:
-        """Restart the sidecar if its running call has outlived its ``timeout`` by ``_TIMEOUT_MARGIN``."""
+        """
+        Restart the sidecar if its running call has outlived its ``timeout`` by ``_TIMEOUT_MARGIN``.
+
+        Also reaps the processes that could run no more calls, and kills any still alive after ``EXIT_TIMEOUT``.
+        """
+        self._reap_retired()
         sidecar = self._sidecar
         if sidecar is None:
             return
         running, since = sidecar.running_call, sidecar.running_since
-        if running is None or since is None or (limit := self.get_time_limit(running)) is None:
+        if running is None or since is None or (limit := _get_time_limit(running)) is None:
             return
         if time.monotonic() - since < limit:
             return
@@ -124,16 +141,65 @@ class SidecarClient:
 
     def close(self) -> None:
         """Stop the sidecar for good, once the task is over, so that a later call fails instead of starting one."""
-        # Set first: stopping services the task's selector, so the task can still send a call meanwhile.
+        # Set first: stopping services the selector, which can still hand the client a call meanwhile.
         self._closed = True
         self.stop()
+        retired, self._retired = self._retired, []
+        for each in retired:
+            each.sidecar.kill_now()
+
+    def move_to(self, selector: selectors.BaseSelector) -> None:
+        """
+        Service the sidecar through ``selector`` from now on, as the task's selector is about to close.
+
+        The running sidecar keeps its state, and a sidecar started later uses ``selector`` too.
+        """
+        old, self.selector = self.selector, selector
+        sidecars = [each.sidecar for each in self._retired]
+        if self._sidecar is not None:
+            sidecars.append(self._sidecar)
+        for sidecar in sidecars:
+            for sock in list(sidecar._open_sockets):
+                with contextlib.suppress(KeyError, ValueError):
+                    key = old.unregister(sock)
+                    selector.register(sock, key.events, key.data)
+            sidecar.selector = selector
+
+    def service(self, max_wait_time: float) -> None:
+        """Service the sidecar for up to ``max_wait_time`` seconds, for a caller that has no task to service."""
+        if (sidecar := self._sidecar) is not None:
+            sidecar._service_subprocess(max_wait_time=max_wait_time)
+        else:
+            time.sleep(max(0.0, max_wait_time))
+        self.check_deadlines()
+
+    def _retire(self, sidecar: PythonSidecar) -> None:
+        # Stopping it here would service the selector, which may be in the middle of handing out events.
+        self._retired.append(_RetiredSidecar(sidecar, kill_at=time.monotonic() + EXIT_TIMEOUT))
+
+    def _reap_retired(self) -> None:
+        alive = []
+        for each in self._retired:
+            sidecar = each.sidecar
+            if sidecar._check_subprocess_exit() is None:
+                if time.monotonic() >= each.kill_at:
+                    self.logger.warning("The Python sidecar did not exit; killing it", pid=sidecar.pid)
+                    with contextlib.suppress(sidecar._process.ProcessNotFound):
+                        sidecar._signal_subprocess(signal.SIGKILL)
+                    each.kill_at = float("inf")
+                alive.append(each)
+            elif sidecar._open_sockets:
+                # Its last logs are still being read.
+                alive.append(each)
+        self._retired = alive
 
     def _send(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
         if self._closed:
             finish(SidecarCallFailed(error=STOPPED_ERROR))
             return
         if self._sidecar is not None and not self._sidecar.can_run_a_call:
-            self.stop()
+            self._retire(self._sidecar)
+            self._sidecar = None
         if self._sidecar is None:
             self._sidecar = PythonSidecar.start(
                 id=self.id, client=self.api_client, logger=self.logger, selector=self.selector

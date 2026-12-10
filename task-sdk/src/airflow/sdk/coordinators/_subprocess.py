@@ -128,7 +128,8 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subprocess")
 
-# The most that the supervisor waits for a Python sidecar call it cannot service from its request loop.
+# The most that the supervisor waits for a Python sidecar call it cannot service from its request loop,
+# on top of the call's own ``timeout``.
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
@@ -615,6 +616,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
 
     _sidecar_client: SidecarClient = attrs.field(init=False, repr=False)
     _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
+    _sidecar_selector: selectors.BaseSelector | None = attrs.field(default=None, init=False, repr=False)
 
     @_sidecar_client.default
     def _create_sidecar_client(self) -> SidecarClient:
@@ -693,7 +695,13 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self.kill(signal.SIGKILL)
 
     def wait(self) -> int:
-        code = super().wait()
+        try:
+            code = super().wait()
+        finally:
+            # Calls made while reporting the task's state have run by now.
+            self._sidecar_client.close()
+            if self._sidecar_selector is not None:
+                self._sidecar_selector.close()
         self._close_unused_sockets(self._comm_server, self._logs_server)
         return code
 
@@ -715,12 +723,18 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         try:
             super()._monitor_subprocess()
         finally:
-            self._sidecar_client.close()
+            self._move_sidecar_off_the_task_selector()
 
     def _cleanup_open_sockets(self):
-        # This closes the selector, which the Python sidecar shares and needs in order to stop.
-        self._sidecar_client.close()
+        # This closes the task's selector.
+        self._move_sidecar_off_the_task_selector()
         super()._cleanup_open_sockets()
+
+    def _move_sidecar_off_the_task_selector(self) -> None:
+        """Give the Python sidecar its own selector, so that calls made after the task, as ``wait()`` reports it, still run."""
+        if self._sidecar_selector is None:
+            self._sidecar_selector = selectors.DefaultSelector()
+            self._sidecar_client.move_to(self._sidecar_selector)
 
     def kill(
         self,
@@ -780,24 +794,34 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
-        The wait ends after ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout`` fails sooner if it gets stuck,
-        when the sidecar client gives up on its process, which counts from when the call is sent.
+        Before the task starts, this also services the task. Once the task is over, as ``wait()`` reports it,
+        this services the sidecar alone.
 
-        :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
+        The wait ends after the call's ``timeout`` plus ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout``
+        fails sooner if it gets stuck, when the sidecar client gives up on its process, which counts from when
+        the call is sent.
+
+        :raises _TaskStoppedError: when the task is stopped before it starts, before the call returns or as it
+            returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
+        task_over = self._sidecar_selector is not None
         answer: list[ReplyT | SidecarCallFailed] = []
         self._sidecar_client.call(call, answer.append)
-        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
-        # The task has not started, so it has no requests to read. Servicing it also checks the call's deadline.
-        while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
-            self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
+        deadline = time.monotonic() + (call.timeout or 0.0) + _SIDECAR_CALL_TIMEOUT
+        while not answer and (task_over or not self._is_stopped()) and (now := time.monotonic()) < deadline:
+            max_wait_time = min(deadline - now, MIN_HEARTBEAT_INTERVAL)
+            if task_over:
+                self._sidecar_client.service(max_wait_time)
+            else:
+                # The task has not started, so it has no requests to read. This also checks the call's deadline.
+                self._service_subprocess(max_wait_time=max_wait_time)
             self._send_heartbeat_if_needed()
         if not answer:
             # The process is still running the call. This answers it, or its fallback.
             self._sidecar_client.stop("The Python sidecar did not answer in time")
         outcome = answer[0]
-        if self._is_stopped():
+        if not task_over and self._is_stopped():
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
         if isinstance(outcome, SidecarCallFailed):
