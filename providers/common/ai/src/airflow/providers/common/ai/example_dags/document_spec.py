@@ -43,7 +43,6 @@ from pydantic import BaseModel, Field
 _NEXT_ITEM = re.compile(r"^[ \t]*item\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE | re.MULTILINE)
 
 
-# [START howto_document_spec_model]
 class Section(BaseModel, extra="forbid"):
     """An item a filing must contain, such as Item 1A, Risk Factors."""
 
@@ -179,6 +178,3 @@ class DocumentSpec(BaseModel, extra="forbid"):
                     {**doc, "text": f"{self.build_label(doc['metadata'])}\n{doc['text']}"} for doc in docs
                 ]
         return SpecCheck(spec=f"{self.document_type} {self.version}", passed=labeled, held_back=problems)
-
-
-# [END howto_document_spec_model]

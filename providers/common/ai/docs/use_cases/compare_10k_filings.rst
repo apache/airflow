@@ -42,10 +42,11 @@ What this demonstrates
   way in, ``ApprovalOperator`` on the way out (Airflow 3.1+).
 * :doc:`../hooks/langchain` -- the LangChain variant does indexing and retrieval in plain
   ``@task`` functions over ``LangChainHook`` and FAISS.
-* A document spec, ``filings_10k.spec.yaml``, read by ``document_spec.py`` -- the metadata
-  and the items (Business, Risk Factors, MD&A, Financial Statements) each filing must have.
-  A filing that breaks it is held back, with the reasons in the task log, and its company
-  keeps its last good index instead of having the filing's cover pages indexed.
+* A document spec, ``filings_10k.spec.yaml``, read by ``document_spec.py`` -- where filings
+  come from (its ``source`` section, which ``sec_edgar.py`` follows), the metadata each filing
+  must carry, and the items (Business, Risk Factors, MD&A, Financial Statements) it must
+  contain. A filing that breaks it is held back, with the reasons in the task log, and its
+  company keeps its last good index instead of having the filing's cover pages indexed.
 
 Run it
 ------
@@ -80,6 +81,16 @@ with ``airflow dags test``), and the run finishes without the review step. The
 
 The Dags share only the index path ``INDEX_BASE_DIR/<lowercased ticker>``, so index a
 ticker before analyzing it.
+
+The document spec
+-----------------
+
+Every filing is fetched and checked as this file says. Its ``source`` section says what to
+fetch from EDGAR; the rest says what each filing must carry and contain:
+
+.. literalinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/filings_10k.spec.yaml
+    :language: yaml
+    :start-after: under the License.
 
 The indexing Dag
 ----------------
@@ -119,10 +130,21 @@ Adapting it
 * Change ``DEFAULT_TICKERS``, or pass ``tickers`` as a param of the index Dag. The analysis
   Dag takes them as a param only before Airflow 3.1; on 3.1+ the analyst enters them. Any
   US-listed company works; EDGAR resolves the ticker.
-* Replace ``fetch_filings`` with your own document source; give each filing the metadata the
-  spec requires, and nothing downstream cares where the text came from.
-* Edit ``filings_10k.spec.yaml`` to require other items, such as Item 7A on market risk; the
-  examples embed whichever items the spec requires.
+* Replace ``fetch_filings`` with your own document source. Give each document the metadata the
+  spec requires and pass the documents through ``SPEC.check(documents, by_section=True)``, as
+  ``sec_edgar.fetch_filing`` does, so nothing unchecked is embedded; nothing downstream cares
+  where the text came from.
+* Edit ``filings_10k.spec.yaml`` to require other items, such as ``Item 1C. Cybersecurity``; the
+  examples embed whichever items the spec requires. An item must be written out in the filing,
+  and its title must match the Form 10-K's wording, or the whole filing is held back. Some
+  filers state Item 7A, on market risk, in one line that points into MD&A, which is under
+  ``min_section_chars``.
+* To fetch other EDGAR forms, give them a spec of their own with a ``source`` section that
+  names the forms and how EDGAR's fields fill its metadata; ``sec_edgar.py`` fetches whatever
+  the spec names.
+* To copy an example into your own Dags folder, copy ``filings_10k.spec.yaml`` next to it: the
+  Dag reads the spec from its own folder. ``document_spec.py`` and ``sec_edgar.py`` are
+  imported from the provider, so copy them only to change them.
 * Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.
 * The LangChain build is ``example_langchain_10k.py`` (Dag ids ``example_langchain_10k_index``
   and ``example_langchain_10k_analysis``); it adds a ``langchain_default`` connection for
