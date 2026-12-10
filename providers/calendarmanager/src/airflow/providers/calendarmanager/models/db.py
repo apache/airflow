@@ -24,7 +24,7 @@ from airflow.utils.db_manager import BaseDBManager
 PACKAGE_DIR = Path(__file__).parents[1]
 
 _REVISION_HEADS_MAP: dict[str, str] = {
-    "0.1.0": "7c1e5a93b2d4",
+    "0.1.0": "3b9d6e0a47f1",
 }
 
 

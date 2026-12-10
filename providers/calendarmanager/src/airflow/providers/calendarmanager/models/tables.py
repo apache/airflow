@@ -45,6 +45,8 @@ class ScheduleModel(Base):
     timezone: Mapped[str] = mapped_column(String(64), nullable=False)
     observe_dst: Mapped[bool] = mapped_column(Boolean, nullable=False)
     skip_holidays: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # This schedule's own holidays: a JSON list of {name, rule}. NULL means it has none of its own and uses the shared list.
+    holidays: Mapped[str | None] = mapped_column(Text, nullable=True)
     times: Mapped[str] = mapped_column(Text, nullable=False)  # JSON list of "HH:MM"
     business_hours: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON object, or null
     rule: Mapped[str] = mapped_column(LongText, nullable=False)  # JSON object

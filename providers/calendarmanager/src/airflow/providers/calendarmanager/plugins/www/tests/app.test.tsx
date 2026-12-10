@@ -40,7 +40,7 @@ describe("App", () => {
     expect(within(list).getByText("weekdays")).toBeInTheDocument();
     expect(within(list).getByText(/every Monday/)).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Schedules (1)" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "Holidays (1)" })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Holidays/ })).not.toBeInTheDocument();
   });
 
   it("opens a saved schedule in the editor and a blank one for New schedule", async () => {

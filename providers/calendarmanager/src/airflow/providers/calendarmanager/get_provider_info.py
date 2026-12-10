@@ -25,7 +25,7 @@ def get_provider_info():
     return {
         "package-name": "apache-airflow-providers-calendarmanager",
         "name": "Calendar Manager",
-        "description": "Calendar timetables for business use cases that need scheduling outside of cron (n-th business day,\ndays counted from the end of a period, every N weeks, a steady pace across hours), with time zones, DST,\nand fixed, lunar and solar-term holidays. The timetables avoid the race between the scheduler and the\nDag processor. A Timetable designer page in the Airflow UI lets users build, preview and manage named\nschedules that Dags use by name.\n",
+        "description": "Calendar timetables for business use cases that need scheduling outside of cron (n-th business day,\ndays counted from the end of a period, every N weeks, a steady pace across hours), with time zones, DST,\nand fixed, lunar, Hebrew-calendar and solar-term holidays. The timetables avoid the race between the\nscheduler and the Dag processor. A Timetable designer page in the Airflow UI lets users build, preview and\nmanage named schedules that Dags use by name.\n",
         "integrations": [
             {
                 "integration-name": "Calendar Manager",

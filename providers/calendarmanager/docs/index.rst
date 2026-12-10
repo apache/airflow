@@ -85,9 +85,9 @@ apache-airflow-providers-calendarmanager package
 
 Calendar timetables for business use cases that need scheduling outside of cron (n-th business day,
 days counted from the end of a period, every N weeks, a steady pace across hours), with time zones, DST,
-and fixed, lunar and solar-term holidays. The timetables avoid the race between the scheduler and the
-Dag processor. A Timetable designer page in the Airflow UI lets users build, preview and manage named
-schedules that Dags use by name.
+and fixed, lunar, Hebrew-calendar and solar-term holidays. The timetables avoid the race between the
+scheduler and the Dag processor. A Timetable designer page in the Airflow UI lets users build, preview and
+manage named schedules that Dags use by name.
 
 
 Release: 0.1.0

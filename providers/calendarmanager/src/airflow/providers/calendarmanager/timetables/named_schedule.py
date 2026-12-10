@@ -52,6 +52,7 @@ from airflow.providers.calendarmanager.timetables.store import (
     get_schedule,
     holiday_days,
     location,
+    own_holiday_days,
     run_times,
     validate_definition,
     version,
@@ -79,6 +80,9 @@ class NamedScheduleTimetable(HolidaysTimetable):
         self._definition: dict[str, Any] | None = None
         self._dates: list[datetime.date] = []  # the picked days of a "dates" schedule, ascending
         self._date_set: frozenset[datetime.date] = frozenset()
+        self._own_holidays: dict[
+            int, frozenset[datetime.date]
+        ] = {}  # year -> this schedule's holidays, per definition
         self._times = [Time(0, 0)]
         kwargs.pop("dag_id", None)
         kwargs.pop("check_holiday", None)
@@ -135,9 +139,28 @@ class NamedScheduleTimetable(HolidaysTimetable):
                 [datetime.date.fromisoformat(d) for d in rule["dates"]] if rule["type"] == "dates" else []
             )
             self._date_set = frozenset(self._dates)
+            self._own_holidays = {}
         return definition
 
     # -- which days --------------------------------------------------------------------------------------------------
+
+    def _holidays_in(self, year: int) -> frozenset[datetime.date]:
+        """
+        Return the days of a year this schedule skips as holidays.
+
+        No days when the schedule does not skip holidays; its own holiday rules when it has them; the shared list
+        when it was saved without any of its own.
+        """
+        definition = self._current()
+        if not definition["skip_holidays"]:
+            return frozenset()
+        own = definition.get("holidays")
+        if own is None:
+            return holiday_days(year)
+        days = self._own_holidays.get(year)
+        if days is None:
+            days = self._own_holidays[year] = own_holiday_days(own, year)
+        return days
 
     def _runs_on(self, date: Date) -> bool:
         """Whether the loaded definition runs on this day (holidays included when it skips them)."""
@@ -161,7 +184,7 @@ class NamedScheduleTimetable(HolidaysTimetable):
             else:  # business: the n-th Monday-Friday of the month, holidays skipped when asked
                 if date.weekday() >= 5:
                     return False
-                holidays = holiday_days(date.year) if definition["skip_holidays"] else frozenset()
+                holidays = self._holidays_in(date.year)
                 if date in holidays:
                     return False
                 days = [
@@ -174,8 +197,8 @@ class NamedScheduleTimetable(HolidaysTimetable):
                 ]
                 number = len(days) - days.index(date) if rule["from_end"] else days.index(date) + 1
                 ok = number in rule["index"]
-        if ok and definition["skip_holidays"] and kind != "business":
-            ok = date not in holiday_days(date.year)
+        if ok and kind != "business":
+            ok = date not in self._holidays_in(date.year)
         return ok
 
     def _current(self) -> dict[str, Any]:
@@ -185,7 +208,7 @@ class NamedScheduleTimetable(HolidaysTimetable):
         return self._definition
 
     def _is_skipped_holiday(self, date: datetime.date) -> bool:
-        return self._current()["skip_holidays"] and date in holiday_days(date.year)
+        return date in self._holidays_in(date.year)
 
     def get_next_valid_date(self, starting_date: Date) -> Date | None:
         definition = self._refresh()

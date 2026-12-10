@@ -20,7 +20,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "../src/App";
-import { THANKSGIVING, fakeServer, viewer } from "./helpers";
+import { THANKSGIVING, fakeServer, viewer, weekdays } from "./helpers";
 import { render } from "./render";
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
@@ -33,26 +33,29 @@ const flush = () =>
     await vi.advanceTimersByTimeAsync(400);
   });
 
-async function openHolidays(count = 0) {
+// A saved schedule that skips holidays and still has the old shared list: the editor starts it as a copy of that list.
+const skipping = { ...weekdays, skip_holidays: true, holidays: null };
+
+async function openHolidays() {
   render(<App />);
-  fireEvent.click(await screen.findByRole("tab", { name: `Holidays (${count})` }));
+  fireEvent.click(await screen.findByText("weekdays"));
   await flush();
 }
 
-describe("Holidays tab", () => {
+describe("Holidays in the schedule editor", () => {
   it("is blank until someone adds holidays, and says what that means", async () => {
-    fakeServer();
-    await openHolidays(0);
+    fakeServer({ schedules: [skipping] });
+    await openHolidays();
     expect(
-      within(screen.getByRole("table", { name: "Holidays" })).getByText("No holidays."),
+      within(screen.getByRole("table", { name: "Holidays this schedule skips" })).getByText("No holidays."),
     ).toBeInTheDocument();
-    expect(screen.getByText(/every Monday-Friday is a business day/)).toBeInTheDocument();
+    expect(screen.getByText(/any days to leave out, not only public holidays/)).toBeInTheDocument();
   });
 
   it("lists each holiday with whether it is fixed or calculated, how, and its next date", async () => {
-    fakeServer({ holidays: [THANKSGIVING] });
-    await openHolidays(1);
-    const row = within(screen.getByRole("table", { name: "Holidays" }))
+    fakeServer({ schedules: [skipping], holidays: [THANKSGIVING] });
+    await openHolidays();
+    const row = within(screen.getByRole("table", { name: "Holidays this schedule skips" }))
       .getByText("Thanksgiving")
       .closest("tr")!;
     expect(within(row).getByText("Calculated")).toBeInTheDocument();
@@ -61,38 +64,37 @@ describe("Holidays tab", () => {
   });
 
   it("adds a holiday from the common definitions, which is not saved until Save", async () => {
-    const server = fakeServer();
-    await openHolidays(0);
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
     const select = screen.getByLabelText("Add a common holiday");
     expect(
       within(select).getByRole("option", { name: "Good Friday: 2 days before Easter Sunday" }),
     ).toBeInTheDocument();
     fireEvent.change(select, { target: { value: "1" } }); // Good Friday
-    const row = within(screen.getByRole("table", { name: "Holidays" }))
+    const row = within(screen.getByRole("table", { name: "Holidays this schedule skips" }))
       .getByText("Good Friday")
       .closest("tr")!;
     expect(within(row).getByText(/2 days before Easter Sunday/)).toBeInTheDocument(); // described before it is saved
     expect(server.calls.some((c) => c.method === "PUT")).toBe(false);
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save holidays" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
     await waitFor(() =>
-      expect(server.calls.find((c) => c.method === "PUT" && c.path === "holidays")?.body).toEqual({
-        holidays: [{ name: "Good Friday", rule: { type: "easter", offset: -2, calendar: "western" } }],
-      }),
+      expect(server.calls.find((c) => c.method === "PUT" && c.path === "schedules/weekdays")?.body.holidays).toEqual([
+        { name: "Good Friday", rule: { type: "easter", offset: -2, calendar: "western" } },
+      ]),
     );
-    expect(await screen.findByText("Saved 1 holiday.")).toBeInTheDocument();
   });
 
   it("does not add the same common holiday twice", async () => {
-    fakeServer();
-    await openHolidays(0);
+    fakeServer({ schedules: [skipping] });
+    await openHolidays();
     const select = screen.getByLabelText("Add a common holiday");
     fireEvent.change(select, { target: { value: "0" } });
     expect(within(select).getByRole("option", { name: /Christmas Day/ })).toBeDisabled();
   });
 
   it("builds a calculated holiday in the form, shows how its day is found, and adds it", async () => {
-    const server = fakeServer();
-    await openHolidays(0);
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
     fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
     const form = screen.getByRole("group", { name: "New holiday" });
     fireEvent.change(within(form).getByPlaceholderText("e.g. Founders' Day"), {
@@ -113,7 +115,7 @@ describe("Holidays tab", () => {
       rule: { type: "nth_weekday", month: 9, weekday: 4, nth: -1 },
     });
     fireEvent.click(within(form).getByRole("button", { name: "Add to the list" }));
-    const row = within(screen.getByRole("table", { name: "Holidays" }))
+    const row = within(screen.getByRole("table", { name: "Holidays this schedule skips" }))
       .getByText("Harvest Day")
       .closest("tr")!;
     await flush();
@@ -122,8 +124,8 @@ describe("Holidays tab", () => {
   });
 
   it("builds fixed, Easter and one-time holidays with their options", async () => {
-    const server = fakeServer();
-    await openHolidays(0);
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
     const add = async (fill: (form: HTMLElement) => void) => {
       fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
       const form = screen.getByRole("group", { name: "New holiday" });
@@ -157,11 +159,11 @@ describe("Holidays tab", () => {
       fireEvent.change(within(f).getByLabelText("How its day is found"), { target: { value: "date" } });
       fireEvent.change(within(f).getByLabelText("Date"), { target: { value: "2027-06-04" } });
     });
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save holidays" })));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
     await waitFor(() =>
-      expect(server.calls.some((c) => c.method === "PUT" && c.path === "holidays")).toBe(true),
+      expect(server.calls.some((c) => c.method === "PUT" && c.path === "schedules/weekdays")).toBe(true),
     );
-    expect(server.calls.find((c) => c.method === "PUT" && c.path === "holidays")!.body.holidays).toEqual([
+    expect(server.calls.find((c) => c.method === "PUT" && c.path === "schedules/weekdays")!.body.holidays).toEqual([
       {
         name: "Founders' Day",
         rule: { type: "fixed", month: 3, day: 17, observance: "nearest_weekday", from_year: 2027 },
@@ -172,8 +174,8 @@ describe("Holidays tab", () => {
   });
 
   it("will not add a holiday the server says is wrong, and shows why", async () => {
-    fakeServer();
-    await openHolidays(0);
+    fakeServer({ schedules: [skipping] });
+    await openHolidays();
     fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
     const form = screen.getByRole("group", { name: "New holiday" });
     fireEvent.change(within(form).getByPlaceholderText("e.g. Founders' Day"), { target: { value: "Bad" } });
@@ -183,9 +185,9 @@ describe("Holidays tab", () => {
     expect(within(form).getByRole("button", { name: "Add to the list" })).toBeDisabled();
   });
 
-  it("edits and removes holidays, and undoes unsaved changes", async () => {
-    fakeServer({ holidays: [THANKSGIVING] });
-    await openHolidays(1);
+  it("edits and removes holidays", async () => {
+    fakeServer({ schedules: [skipping], holidays: [THANKSGIVING] });
+    await openHolidays();
     fireEvent.click(screen.getByRole("button", { name: "Edit Thanksgiving" }));
     const form = screen.getByRole("group", { name: "Edit holiday" });
     expect(within(form).getByPlaceholderText("e.g. Founders' Day")).toHaveValue("Thanksgiving");
@@ -195,43 +197,38 @@ describe("Holidays tab", () => {
     await flush();
     fireEvent.click(within(form).getByRole("button", { name: "Update" }));
     expect(
-      within(screen.getByRole("table", { name: "Holidays" })).getByText("Thanksgiving (US)"),
+      within(screen.getByRole("table", { name: "Holidays this schedule skips" })).getByText("Thanksgiving (US)"),
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Remove Thanksgiving (US)" }));
     expect(
-      within(screen.getByRole("table", { name: "Holidays" })).getByText("No holidays."),
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Undo changes" }));
-    expect(
-      within(screen.getByRole("table", { name: "Holidays" })).getByText("Thanksgiving"),
+      within(screen.getByRole("table", { name: "Holidays this schedule skips" })).getByText("No holidays."),
     ).toBeInTheDocument();
   });
 
-  it("clearing all and saving goes back to no holidays", async () => {
-    const server = fakeServer({ holidays: [THANKSGIVING] });
-    await openHolidays(1);
-    fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
-    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save holidays" })));
-    await waitFor(() => expect(server.calls.find((c) => c.method === "PUT")?.body).toEqual({ holidays: [] }));
-    expect(
-      await screen.findByText("No holidays: every Monday-Friday is a business day."),
-    ).toBeInTheDocument();
+  it("removing every holiday and saving leaves the schedule with none", async () => {
+    const server = fakeServer({ schedules: [skipping], holidays: [THANKSGIVING] });
+    await openHolidays();
+    fireEvent.click(screen.getByRole("button", { name: "Remove Thanksgiving" }));
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save changes" })));
+    await waitFor(() =>
+      expect(server.calls.find((c) => c.method === "PUT")?.body).toMatchObject({ holidays: [] }),
+    );
   });
 
   it("is read-only for someone who may not edit", async () => {
-    fakeServer({ info: viewer, holidays: [THANKSGIVING] });
-    await openHolidays(1);
+    fakeServer({ info: viewer, schedules: [skipping], holidays: [THANKSGIVING] });
+    await openHolidays();
     expect(screen.getByRole("button", { name: "+ Add a holiday" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Remove Thanksgiving" })).toBeDisabled();
     expect(screen.getByLabelText("Add a common holiday")).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Save holidays" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeDisabled();
   });
 });
 
 describe("lunar calendar and solar term holidays", () => {
   it("builds a lunar-calendar holiday with a calendar, month, day and offset", async () => {
-    const server = fakeServer();
-    await openHolidays(0);
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
     fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
     const form = screen.getByRole("group", { name: "New holiday" });
     fireEvent.change(within(form).getByPlaceholderText("e.g. Founders' Day"), {
@@ -254,13 +251,39 @@ describe("lunar calendar and solar term holidays", () => {
     });
     fireEvent.click(within(form).getByRole("button", { name: "Add to the list" }));
     expect(
-      within(screen.getByRole("table", { name: "Holidays" })).getByText("Seollal (eve)"),
+      within(screen.getByRole("table", { name: "Holidays this schedule skips" })).getByText("Seollal (eve)"),
+    ).toBeInTheDocument();
+  });
+
+  it("builds a Hebrew-calendar holiday with a month, day and offset", async () => {
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
+    fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
+    const form = screen.getByRole("group", { name: "New holiday" });
+    fireEvent.change(within(form).getByPlaceholderText("e.g. Founders' Day"), {
+      target: { value: "Yom Kippur eve" },
+    });
+    fireEvent.change(within(form).getByLabelText("How its day is found"), { target: { value: "hebrew" } });
+    fireEvent.change(within(form).getByLabelText("Hebrew month"), { target: { value: "7" } });
+    fireEvent.change(within(form).getByLabelText("Hebrew day"), { target: { value: "10" } });
+    fireEvent.change(within(form).getByLabelText("Days before (negative) or after"), {
+      target: { value: "-1" },
+    });
+    await flush();
+    const asked = server.calls.filter((c) => c.path === "holidays/describe").pop()!;
+    expect(asked.body.holiday).toEqual({
+      name: "Yom Kippur eve",
+      rule: { type: "hebrew", month: 7, day: 10, offset: -1 },
+    });
+    fireEvent.click(within(form).getByRole("button", { name: "Add to the list" }));
+    expect(
+      within(screen.getByRole("table", { name: "Holidays this schedule skips" })).getByText("Yom Kippur eve"),
     ).toBeInTheDocument();
   });
 
   it("builds a solar-term holiday counted in a chosen time zone", async () => {
-    const server = fakeServer();
-    await openHolidays(0);
+    const server = fakeServer({ schedules: [skipping] });
+    await openHolidays();
     fireEvent.click(screen.getByRole("button", { name: "+ Add a holiday" }));
     const form = screen.getByRole("group", { name: "New holiday" });
     fireEvent.change(within(form).getByPlaceholderText("e.g. Founders' Day"), {

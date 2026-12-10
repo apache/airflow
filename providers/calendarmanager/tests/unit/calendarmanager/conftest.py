@@ -185,6 +185,7 @@ def store_raw(kind: str, text: str) -> None:
                             if d.get("business_hours")
                             else None,
                             rule=json.dumps(d.get("rule", {})),
+                            holidays=json.dumps(d["holidays"]) if "holidays" in d else None,
                             updated_at=pendulum.now("UTC"),
                             updated_by="edited by hand",
                         )

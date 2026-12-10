@@ -20,6 +20,7 @@ import { Box, Heading, Text } from "@chakra-ui/react";
 import { useEffect, useMemo, useState } from "react";
 
 import { Calendar } from "./Calendar";
+import { HolidayList, stripHoliday } from "./HolidayList";
 import { NumberChips } from "./NumberChips";
 import { ZoneSelect } from "./ZoneSelect";
 import { ApiError, api } from "./api";
@@ -38,11 +39,14 @@ import {
   RULE_LABELS,
   businessHourTimes,
   emptyDraft,
+  holidayKey,
   problem,
   ruleOfType,
   snippet,
   type BusinessHours,
+  type DescribedHoliday,
   type Draft,
+  type Holiday,
   type Info,
   type Preview,
   type Rule,
@@ -65,6 +69,7 @@ import {
   OutlineButton,
   PrimaryButton,
   Row,
+  Select,
   TextInput,
 } from "./ui";
 
@@ -73,16 +78,19 @@ type Props = {
   info: Info;
   zones: Zone[];
   defaultTimezone: string;
-  holidayCount: number;
+  /** The shared holiday list (a starting point, and what schedules with no list of their own still use). */
+  sharedHolidays: DescribedHoliday[];
+  /** The other saved schedules, whose holidays can be copied. */
+  schedules: Saved[];
   onSaved: (saved: Saved) => void;
   onDeleted: (name: string) => void;
 };
 
 const PREVIEW_DELAY_MS = 300;
 
-function toDraft(saved: Saved | null, defaultTimezone: string): Draft {
+function toDraft(saved: Saved | null, defaultTimezone: string, shared: Holiday[]): Draft {
   if (!saved) return emptyDraft(defaultTimezone);
-  const { name, description, timezone, observe_dst, times, business_hours, rule, skip_holidays } = saved;
+  const { name, description, timezone, observe_dst, times, business_hours, rule, skip_holidays, holidays } = saved;
   return {
     name,
     description,
@@ -92,6 +100,8 @@ function toDraft(saved: Saved | null, defaultTimezone: string): Draft {
     business_hours: business_hours ? { ...business_hours } : null,
     rule: JSON.parse(JSON.stringify(rule)),
     skip_holidays,
+    // A schedule saved before holidays were per schedule used the shared list: it now starts as a copy of it.
+    holidays: (holidays ?? (skip_holidays ? shared : [])).map(stripHoliday),
   };
 }
 
@@ -100,12 +110,13 @@ export function ScheduleEditor({
   info,
   zones,
   defaultTimezone,
-  holidayCount,
+  sharedHolidays,
+  schedules,
   onSaved,
   onDeleted,
 }: Props) {
   const existing = initial !== null;
-  const [draft, setDraft] = useState<Draft>(() => toDraft(initial, defaultTimezone));
+  const [draft, setDraft] = useState<Draft>(() => toDraft(initial, defaultTimezone, sharedHolidays));
   const [month, setMonth] = useState<Month>(() => {
     const first =
       initial?.rule.type === "dates"
@@ -122,26 +133,37 @@ export function ScheduleEditor({
   const readOnly = !info.can_edit;
   const issue = problem(draft, existing);
   const [holidayDays, setHolidayDays] = useState<{ date: string; name: string }[]>([]);
-  // Mark the saved holidays on the visible weeks (calculated by the server from the holiday rules).
+  const [editingHoliday, setEditingHoliday] = useState(false);
+  // Mark the days this schedule skips on the visible weeks (calculated by the server from the holiday rules): its own
+  // list, or the shared one while it has none of its own.
+  const ownKey = JSON.stringify(draft.holidays);
+  const noHolidays = !draft.skip_holidays || (draft.holidays ?? []).length === 0;
   useEffect(() => {
-    if (holidayCount === 0) return; // nothing to fetch; shownHolidays below is empty
+    if (noHolidays) return; // nothing to fetch; shownHolidays below is empty
     let current = true;
     const { start, end } = gridRange(month);
     api
-      .holidayDays(start, end)
+      .expandHolidays(draft.holidays ?? [], start, end)
       .then((d) => current && setHolidayDays(d))
       .catch(() => current && setHolidayDays([]));
     return () => {
       current = false;
     };
-  }, [month, holidayCount]);
-  const shownHolidays = useMemo(() => (holidayCount === 0 ? [] : holidayDays), [holidayCount, holidayDays]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month, ownKey, noHolidays]);
+  const shownHolidays = useMemo(() => (noHolidays ? [] : holidayDays), [noHolidays, holidayDays]);
   const holidaySet = useMemo(() => new Set(shownHolidays.map((d) => d.date)), [shownHolidays]);
   const holidayNames = useMemo(() => {
     const m = new Map<string, string[]>();
     for (const d of shownHolidays) m.set(d.date, [...(m.get(d.date) ?? []), d.name]);
     return m;
   }, [shownHolidays]);
+  // Add holidays from another list, leaving out ones this schedule already has.
+  const copyHolidays = (from: Holiday[]) => {
+    const have = new Set((draft.holidays ?? []).map(holidayKey));
+    const added = from.map(stripHoliday).filter((h) => !have.has(holidayKey(h)));
+    change({ holidays: [...(draft.holidays ?? []), ...added] });
+  };
   const rule = draft.rule;
 
   const change = (patch: Partial<Draft>) => {
@@ -406,10 +428,48 @@ export function ScheduleEditor({
           onChange={(e) => change({ skip_holidays: e.target.checked })}
         />
         Skip holidays
-        {holidayCount === 0
-          ? " (none are set: every Mon-Fri is a business day)"
-          : ` (${holidayCount} on the Holidays tab)`}
       </InlineField>
+
+      {draft.skip_holidays && (
+        <Fieldset>
+          <Legend>Holidays this schedule skips</Legend>
+          <Hint>
+            Holidays here can be any days to leave out, not only public holidays: company shutdowns, freezes,
+            blackout or audit days. Add a one-time date for a single day. Each schedule has its own list, and
+            with none listed every day the schedule would run still runs.
+          </Hint>
+          <HolidayList
+            label="Holidays this schedule skips"
+            list={draft.holidays ?? []}
+            onChange={(next) => change({ holidays: next })}
+            readOnly={readOnly}
+            known={sharedHolidays}
+            onEditingChange={setEditingHoliday}
+          />
+          {!readOnly && schedules.some((x) => x.name !== draft.name) && (
+            <InlineField>
+              Copy holidays from
+              <Select
+                aria-label="Copy holidays from"
+                value=""
+                onChange={(e) => {
+                  const other = schedules.find((x) => x.name === e.target.value);
+                  if (other) copyHolidays(other.holidays ?? sharedHolidays);
+                }}
+              >
+                <option value="">choose...</option>
+                {schedules
+                  .filter((x) => x.name !== draft.name)
+                  .map((x) => (
+                    <option key={x.name} value={x.name}>
+                      {x.name} ({(x.holidays ?? sharedHolidays).length})
+                    </option>
+                  ))}
+              </Select>
+            </InlineField>
+          )}
+        </Fieldset>
+      )}
 
       <Calendar
         month={month}
@@ -463,7 +523,7 @@ export function ScheduleEditor({
       {notice && <OkText role="status">{notice}</OkText>}
 
       <Actions>
-        <PrimaryButton type="button" disabled={readOnly || saving || issue !== null} onClick={save}>
+        <PrimaryButton type="button" disabled={readOnly || saving || issue !== null || editingHoliday} onClick={save}>
           {saving ? "Saving..." : existing ? "Save changes" : "Create schedule"}
         </PrimaryButton>
         {existing && (

@@ -30,6 +30,9 @@ Each holiday says how its day is found, so the list never runs out:
 ``lunar``
     Calculated from the East Asian lunisolar calendar: day D of lunar month M, plus or minus some days
     (Chinese New Year is 1/1, its eve the day before; Mid-Autumn 8/15); Chinese, Korean or Vietnamese calendar.
+``hebrew``
+    Calculated from the Hebrew calendar: day D of Hebrew month M, plus or minus some days (Rosh Hashanah is
+    Tishri 1, Passover Nisan 15). The Hebrew year starting in autumn of Gregorian year Y is the rule's year Y.
 ``solar_term``
     Calculated from the sun: the day of one of the 24 solar terms (such as Qingming, or Japan's equinox days).
 ``date``
@@ -47,7 +50,7 @@ from typing import Any, Literal
 
 from dateutil.easter import EASTER_ORTHODOX, EASTER_WESTERN, easter
 
-from airflow.providers.calendarmanager.timetables import lunisolar
+from airflow.providers.calendarmanager.timetables import hebrew, lunisolar
 
 NTH = (1, 2, 3, 4, 5, -1)
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -58,9 +61,9 @@ OBSERVANCES = {
     "next_weekday": "a weekend day moves to the following Monday",
     "previous_weekday": "a weekend day moves to the preceding Friday",
 }
-RULE_TYPES = ("fixed", "nth_weekday", "easter", "lunar", "solar_term", "date")
+RULE_TYPES = ("fixed", "nth_weekday", "easter", "lunar", "hebrew", "solar_term", "date")
 KIND_LABELS = {"fixed": "Fixed date", "nth_weekday": "Calculated", "easter": "Calculated", "lunar": "Calculated",
-               "solar_term": "Calculated", "date": "One-time"}  # fmt: skip
+               "hebrew": "Calculated", "solar_term": "Calculated", "date": "One-time"}  # fmt: skip
 SOLAR_TERM_ZONE_LABELS = {"chinese": "China time (UTC+8)", "korean": "Korea time (UTC+9)", "vietnamese": "Vietnam time (UTC+7)",
                           "japanese": "Japan time (UTC+9)"}  # fmt: skip
 MAX_HOLIDAYS = 500
@@ -119,6 +122,16 @@ def validate_holiday(raw: Any) -> dict[str, Any]:
             calendar=which,
             month=_int(rule_in.get("month"), 1, 12, "Lunar month"),
             day=_int(rule_in.get("day"), 1, 30, "Lunar day"),
+            offset=_int(rule_in.get("offset", 0), -30, 30, "Days before (-) or after (+)"),
+        )
+    elif kind == "hebrew":
+        month = _int(rule_in.get("month"), 1, 13, "Hebrew month")
+        day = _int(rule_in.get("day"), 1, 30, "Hebrew day")
+        if day > 29 and month in (2, 4, 6, 10, 13):
+            raise HolidayError(f"{hebrew.MONTH_NAMES[month].split(' (')[0]} has no day {day}.")
+        rule.update(
+            month=month,
+            day=day,
             offset=_int(rule_in.get("offset", 0), -30, 30, "Days before (-) or after (+)"),
         )
     elif kind == "solar_term":
@@ -183,6 +196,9 @@ def date_for_year(holiday: dict[str, Any], year: int) -> datetime.date | None:
         return _observed(datetime.date(year, rule["month"], rule["day"]), rule["observance"])
     if kind == "nth_weekday":
         return _nth_weekday(year, rule["month"], rule["weekday"], rule["nth"])
+    if kind == "hebrew":
+        hebrew_day = hebrew.date_in_rule_year(year, rule["month"], rule["day"])  # Hebrew year `year + 3761`
+        return None if hebrew_day is None else hebrew_day + datetime.timedelta(days=rule["offset"])
     if kind in ("lunar", "solar_term"):
         if not lunisolar.FIRST_YEAR <= year <= lunisolar.LAST_YEAR:
             return None  # the range the calendar is computed and checked for
@@ -251,6 +267,13 @@ def describe(holiday: dict[str, Any]) -> str:
         if offset:
             day = f"{'the day' if abs(offset) == 1 else f'{abs(offset)} days'} {'before' if offset < 0 else 'after'} {day}"
         text = f"Calculated from the {label} lunar calendar: {day}"
+    elif kind == "hebrew":
+        month = hebrew.MONTH_NAMES[rule["month"]].split(" (")[0]
+        day = f"day {rule['day']} of {month}"
+        offset = rule["offset"]
+        if offset:
+            day = f"{'the day' if abs(offset) == 1 else f'{abs(offset)} days'} {'before' if offset < 0 else 'after'} {day}"
+        text = f"Calculated from the Hebrew calendar: {day}"
     elif kind == "solar_term":
         degrees = lunisolar.SOLAR_TERM_LONGITUDE[rule["term"]]
         text = (

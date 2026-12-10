@@ -389,3 +389,94 @@ def test_the_catalog_offers_east_asian_lunar_holidays():
         "term": "spring_equinox",
         "calendar": "japanese",
     }
+
+
+# -- Hebrew calendar -----------------------------------------------------------------------------------------------------
+
+
+def hebrew_rule(month, day, offset=0, **extra):
+    return hr.validate_holiday(
+        {"name": "h", "rule": {"type": "hebrew", "month": month, "day": day, "offset": offset, **extra}}
+    )
+
+
+@pytest.mark.parametrize(
+    ("month", "day", "offset", "year", "expected"),
+    [
+        (7, 1, 0, 2026, D(2026, 9, 12)),  # Rosh Hashanah 5787
+        (7, 10, 0, 2026, D(2026, 9, 21)),  # Yom Kippur 5787
+        (1, 15, 0, 2026, D(2026, 4, 2)),  # Passover is in the spring of the Hebrew year that starts in 2025
+        (7, 1, -1, 2026, D(2026, 9, 11)),  # the eve
+    ],
+)
+def test_hebrew_rules_fall_on_the_known_gregorian_days(month, day, offset, year, expected):
+    # a rule's year is the Gregorian year the Hebrew year starts in, so spring dates belong to the year before
+    rule_year = year if month >= 7 else year - 1
+    assert on(hebrew_rule(month, day, offset), rule_year) == expected
+
+
+def test_a_hebrew_rule_gives_exactly_one_day_a_year_and_none_for_days_the_year_lacks():
+    purim = hebrew_rule(13, 14)  # Adar II exists only in leap years
+    days = [on(purim, year) for year in range(2020, 2040)]
+    assert 0 < sum(d is not None for d in days) < len(days)
+    assert on(purim, 2023) == D(2024, 3, 24)  # Hebrew 5784 is a leap year
+    assert on(purim, 2024) is None  # 5785 is not
+    assert [on(hebrew_rule(8, 30), y) is not None for y in (2023, 2024)] == [
+        False,
+        True,
+    ]  # Marheshvan 30: some years
+
+
+def test_hebrew_holidays_are_listed_in_the_calendar_year_they_fall_in():
+    found = hr.holiday_dates([hebrew_rule(7, 1)], 2026)
+    assert found == {D(2026, 9, 12): ["h"]}
+    spring = hr.holiday_dates([hebrew_rule(1, 15)], 2026)
+    assert spring == {
+        D(2026, 4, 2): ["h"]
+    }  # from the rule year 2025, the Hebrew year that ends in autumn 2026
+
+
+def test_hebrew_rules_are_described_and_validated():
+    assert hr.describe(hebrew_rule(7, 1)) == "Calculated from the Hebrew calendar: day 1 of Tishri"
+    assert (
+        hr.describe(hebrew_rule(1, 15, -1))
+        == "Calculated from the Hebrew calendar: the day before day 15 of Nisan"
+    )
+    assert hr.kind_label(hebrew_rule(7, 1)) == "Calculated"
+    for rule in (
+        {"type": "hebrew", "month": 14, "day": 1},
+        {"type": "hebrew", "month": 7, "day": 31},
+        {"type": "hebrew", "month": 2, "day": 30},  # Iyar always has 29 days
+        {"type": "hebrew", "month": 7, "day": 1, "offset": 99},
+    ):
+        with pytest.raises(hr.HolidayError):
+            hr.validate_holiday({"name": "x", "rule": rule})
+
+
+def test_the_page_lists_the_same_hebrew_months_as_the_server():
+    import pathlib
+
+    from airflow.providers.calendarmanager.timetables import hebrew
+
+    model = (
+        pathlib.Path(__file__).resolve().parents[3]
+        / "src"
+        / "airflow"
+        / "providers"
+        / "calendarmanager"
+        / "plugins"
+        / "www"
+        / "src"
+        / "model.ts"
+    ).read_text()
+    for number, name in hebrew.MONTH_NAMES.items():
+        assert f'[{number}, "{name}"]' in model
+
+
+def test_the_catalog_offers_the_israeli_festivals():
+    entries = {e["name"]: e for e in catalog() if e["region"] == "Israel"}
+    assert len(entries) == 8
+    assert {e["rule"]["type"] for e in entries.values()} == {"hebrew"}
+    assert on(hr.validate_holiday({"name": "x", "rule": entries["Yom Kippur"]["rule"]}), 2026) == D(
+        2026, 9, 21
+    )

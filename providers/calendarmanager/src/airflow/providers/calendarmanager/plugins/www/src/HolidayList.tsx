@@ -19,47 +19,43 @@
 import { Badge, Box, Table } from "@chakra-ui/react";
 import { useEffect, useMemo, useState } from "react";
 
-import { Calendar } from "./Calendar";
 import { HolidayForm } from "./HolidayForm";
 import { api } from "./api";
-import { gridRange, monthOf, today, type Month } from "./dates";
-import {
-  holidayKey,
-  type CatalogHoliday,
-  type DescribedHoliday,
-  type Holiday,
-  type HolidayDay,
-  type Info,
-} from "./model";
-import { Actions, ErrorText, Hint, InlineField, OkText, OutlineButton, PrimaryButton, Select } from "./ui";
+import { today } from "./dates";
+import { holidayKey, type CatalogHoliday, type DescribedHoliday, type Holiday, type HolidayDay } from "./model";
+import { Actions, Hint, InlineField, OutlineButton, Select } from "./ui";
 
-type Props = { info: Info; saved: DescribedHoliday[]; onSaved: (holidays: DescribedHoliday[]) => void };
+type Props = {
+  list: Holiday[];
+  onChange: (next: Holiday[]) => void;
+  readOnly: boolean;
+  /** Holidays whose description is already known (saved ones); others are described by the server. */
+  known?: DescribedHoliday[];
+  /** Tells the parent whether a holiday is being added or edited (so it can hold its Save button). */
+  onEditingChange?: (editing: boolean) => void;
+  label?: string;
+};
 
-const strip = (h: Holiday): Holiday => ({ name: h.name, rule: h.rule });
+export const stripHoliday = (h: Holiday): Holiday => ({ name: h.name, rule: h.rule });
 
-/**
- * The holiday list: each holiday says whether it is a fixed date or calculated, and how. The list is blank until someone
- * adds holidays; then schedules that skip holidays skip these days. Nothing is saved until "Save holidays".
- */
-export function HolidayEditor({ info, saved, onSaved }: Props) {
-  const [list, setList] = useState<Holiday[]>(saved.map(strip));
+/** A list of holidays you can add to, edit and remove from. Used for the shared list and for one schedule's own list. */
+export function HolidayList({ list, onChange, readOnly, known = [], onEditingChange, label = "Holidays" }: Props) {
   const [editing, setEditing] = useState<number | "new" | null>(null);
   const [catalog, setCatalog] = useState<CatalogHoliday[]>([]);
-  const [month, setMonth] = useState<Month>(() => monthOf(today()));
-  const [days, setDays] = useState<HolidayDay[]>([]);
   const [upcoming, setUpcoming] = useState<HolidayDay[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const readOnly = !info.can_edit;
-  const dirty = JSON.stringify(list) !== JSON.stringify(saved.map(strip));
   const [fetched, setFetched] = useState<Map<string, DescribedHoliday>>(() => new Map());
-  // How each holiday's day is found: from the saved list and the catalog, or asked of the server for new ones.
+
+  const startEditing = (e: number | "new" | null) => {
+    setEditing(e);
+    onEditingChange?.(e !== null);
+  };
+
+  // How each holiday's day is found: from the known list and the catalog, or asked of the server for new ones.
   const described = useMemo(() => {
-    const known = new Map<string, DescribedHoliday>(fetched);
-    for (const h of [...catalog, ...saved]) known.set(holidayKey(strip(h)), h);
-    return known;
-  }, [saved, catalog, fetched]);
+    const map = new Map<string, DescribedHoliday>(fetched);
+    for (const h of [...catalog, ...known]) map.set(holidayKey(stripHoliday(h)), h);
+    return map;
+  }, [known, catalog, fetched]);
 
   useEffect(() => {
     api
@@ -86,61 +82,29 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
     };
   }, [missingKey]);
 
-  // The calendar and the "next date" column show the list being edited, calculated by the server.
-  const listKey = JSON.stringify([list, month]);
+  // The "next date" column, calculated by the server for the list as edited.
+  const listKey = JSON.stringify(list);
   useEffect(() => {
     let current = true;
-    const { start, end } = gridRange(month);
     const from = today();
     const until = `${Number(from.slice(0, 4)) + 2}${from.slice(4)}`;
-    Promise.all([api.expandHolidays(list, start, end), api.expandHolidays(list, from, until)])
-      .then(([inMonth, ahead]) => current && (setDays(inMonth), setUpcoming(ahead)))
-      .catch(() => current && (setDays([]), setUpcoming([])));
+    api
+      .expandHolidays(list, from, until)
+      .then((ahead) => current && setUpcoming(ahead))
+      .catch(() => current && setUpcoming([]));
     return () => {
       current = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [listKey]);
 
-  const edit = (next: Holiday[]) => {
-    setList(next);
-    setNotice(null);
-  };
-
-  const save = async () => {
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await api.saveHolidays(list);
-      onSaved(result);
-      setList(result.map(strip));
-      const n = result.length;
-      setNotice(
-        n
-          ? `Saved ${n} holiday${n === 1 ? "" : "s"}.`
-          : "No holidays: every Monday-Friday is a business day.",
-      );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
-
   const nextDate = (h: Holiday) => upcoming.find((d) => d.name === h.name)?.date;
   const regions = [...new Set(catalog.map((c) => c.region))];
   const inList = new Set(list.map(holidayKey));
-  const names = new Map<string, string[]>();
-  for (const d of days) names.set(d.date, [...(names.get(d.date) ?? []), d.name]);
 
   return (
     <Box>
-      <Hint>
-        Holidays are blank until you add them; with none, every Monday-Friday is a business day. Schedules
-        that skip holidays skip these days. Each holiday is a rule, so it never runs out.
-      </Hint>
-
-      <Table.Root size="sm" my={2} aria-label="Holidays">
+      <Table.Root size="sm" my={2} aria-label={label}>
         <Table.Header>
           <Table.Row>
             <Table.ColumnHeader>Holiday</Table.ColumnHeader>
@@ -180,7 +144,7 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
                     type="button"
                     disabled={readOnly}
                     aria-label={`Edit ${h.name}`}
-                    onClick={() => setEditing(i)}
+                    onClick={() => startEditing(i)}
                   >
                     Edit
                   </OutlineButton>
@@ -188,7 +152,7 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
                     type="button"
                     disabled={readOnly}
                     aria-label={`Remove ${h.name}`}
-                    onClick={() => edit(list.filter((_, j) => j !== i))}
+                    onClick={() => onChange(list.filter((_, j) => j !== i))}
                   >
                     Remove
                   </OutlineButton>
@@ -203,15 +167,15 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
         <HolidayForm
           key={String(editing)}
           initial={editing === "new" ? null : list[editing]}
-          onCancel={() => setEditing(null)}
+          onCancel={() => startEditing(null)}
           onDone={(h) => {
-            edit(editing === "new" ? [...list, h] : list.map((x, j) => (j === editing ? h : x)));
-            setEditing(null);
+            onChange(editing === "new" ? [...list, h] : list.map((x, j) => (j === editing ? h : x)));
+            startEditing(null);
           }}
         />
       ) : (
         <Actions>
-          <OutlineButton type="button" disabled={readOnly} onClick={() => setEditing("new")}>
+          <OutlineButton type="button" disabled={readOnly} onClick={() => startEditing("new")}>
             + Add a holiday
           </OutlineButton>
           {catalog.length > 0 && (
@@ -223,7 +187,7 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
                 value=""
                 onChange={(e) => {
                   const picked = catalog[Number(e.target.value)];
-                  if (picked && !inList.has(holidayKey(strip(picked)))) edit([...list, strip(picked)]);
+                  if (picked && !inList.has(holidayKey(stripHoliday(picked)))) onChange([...list, stripHoliday(picked)]);
                 }}
               >
                 <option value="">choose...</option>
@@ -231,7 +195,7 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
                   <optgroup key={r} label={r}>
                     {catalog.map((c, i) =>
                       c.region === r ? (
-                        <option key={i} value={i} disabled={inList.has(holidayKey(strip(c)))}>
+                        <option key={i} value={i} disabled={inList.has(holidayKey(stripHoliday(c)))}>
                           {c.name}: {c.how.replace(/^(Fixed date|Calculated[^:]*): /, "")}
                         </option>
                       ) : null,
@@ -243,31 +207,6 @@ export function HolidayEditor({ info, saved, onSaved }: Props) {
           )}
         </Actions>
       )}
-
-      <Calendar
-        month={month}
-        onMonth={setMonth}
-        holidays={new Set(days.map((d) => d.date))}
-        holidayNames={names}
-      />
-
-      {error && <ErrorText role="alert">{error}</ErrorText>}
-      {notice && <OkText role="status">{notice}</OkText>}
-      <Actions>
-        <PrimaryButton
-          type="button"
-          disabled={readOnly || saving || !dirty || editing !== null}
-          onClick={save}
-        >
-          {saving ? "Saving..." : "Save holidays"}
-        </PrimaryButton>
-        <OutlineButton type="button" disabled={readOnly || list.length === 0} onClick={() => edit([])}>
-          Clear all
-        </OutlineButton>
-        <OutlineButton type="button" disabled={!dirty} onClick={() => edit(saved.map(strip))}>
-          Undo changes
-        </OutlineButton>
-      </Actions>
     </Box>
   );
 }

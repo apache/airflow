@@ -32,7 +32,8 @@ const setup = (props: Partial<React.ComponentProps<typeof ScheduleEditor>> = {})
       info={editor}
       zones={ZONES}
       defaultTimezone="UTC"
-      holidayCount={0}
+      sharedHolidays={[]}
+      schedules={[]}
       onSaved={noop}
       onDeleted={noop}
       {...props}
@@ -74,6 +75,7 @@ describe("ScheduleEditor", () => {
       times: ["08:00"],
       business_hours: null,
       skip_holidays: false,
+      holidays: [],
       rule: { type: "dates", dates: [`${first}-10`, `${first}-12`] },
     });
   });
@@ -251,12 +253,59 @@ describe("time zone and daylight saving time", () => {
     expect(screen.getByLabelText("Time zone")).toHaveValue("Europe/Berlin");
   });
 
-  it("marks the saved holidays on the calendar when there are some", async () => {
+  const thanksgiving = {
+    name: "Thanksgiving",
+    rule: { type: "nth_weekday" as const, month: 11, weekday: 3, nth: 4 },
+    kind: "Calculated",
+    how: "4th Thursday of November",
+  };
+
+  it("a schedule saved with the old shared list starts as a copy of it, and marks its days", async () => {
     const server = fakeServer();
-    setup({ initial: weekdays, holidayCount: 1 });
+    setup({
+      initial: { ...weekdays, skip_holidays: true, holidays: null },
+      sharedHolidays: [thanksgiving],
+    });
     await flush();
-    expect(server.calls.some((c) => c.path.startsWith("holidays/days"))).toBe(true);
-    expect(screen.getByText(/1 on the Holidays tab/)).toBeInTheDocument();
+    const table = screen.getByRole("table", { name: "Holidays this schedule skips" });
+    expect(within(table).getByText("Thanksgiving")).toBeInTheDocument();
+    expect(server.calls.some((c) => c.path === "holidays/expand")).toBe(true);
+  });
+
+  it("saves the schedule's own list with the schedule", async () => {
+    const server = fakeServer();
+    setup({
+      initial: { ...weekdays, skip_holidays: true, holidays: null },
+      sharedHolidays: [thanksgiving],
+    });
+    await flush();
+    await userEvent.click(screen.getByRole("button", { name: "Remove Thanksgiving" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await flush();
+    expect(server.calls.find((c) => c.method === "PUT" && c.path.startsWith("schedules"))!.body).toMatchObject({
+      holidays: [],
+    });
+  });
+
+  it("copies another schedule's holidays without duplicating what is already there", async () => {
+    fakeServer();
+    setup({
+      initial: { ...weekdays, skip_holidays: true, holidays: [] },
+      schedules: [{ ...weekdays, name: "eu", holidays: [{ name: "Thanksgiving", rule: thanksgiving.rule }] }],
+    });
+    await flush();
+    const copy = screen.getByLabelText("Copy holidays from");
+    await userEvent.selectOptions(copy, "eu");
+    await userEvent.selectOptions(copy, "eu");
+    const table = screen.getByRole("table", { name: "Holidays this schedule skips" });
+    expect(within(table).getAllByText("Thanksgiving")).toHaveLength(1);
+  });
+
+  it("shows no holiday list while skip holidays is off", async () => {
+    fakeServer();
+    setup({ initial: { ...weekdays, holidays: [] } });
+    await flush();
+    expect(screen.queryByText("Holidays this schedule skips")).not.toBeInTheDocument();
   });
 });
 

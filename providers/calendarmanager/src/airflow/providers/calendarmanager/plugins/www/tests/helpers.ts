@@ -55,6 +55,7 @@ export const weekdays: Saved = {
   business_hours: null,
   rule: { type: "weekly", days: [0, 1, 2, 3, 4], week_interval: 1, week_offset: 0 },
   skip_holidays: false,
+  holidays: [],
   description_text:
     "every Monday, Tuesday, Wednesday, Thursday, Friday at 08:00 Europe/Berlin (daylight saving time observed)",
 };

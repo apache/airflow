@@ -22,6 +22,7 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { MONTH_NAMES, WEEKDAY_NAMES } from "./dates";
 import {
+  HEBREW_MONTHS,
   HOLIDAY_TYPES,
   LUNAR_CALENDARS,
   OBSERVANCE_LABELS,
@@ -85,6 +86,8 @@ function ruleOfType(type: HolidayRule["type"], current: HolidayRule): HolidayRul
       return { type, offset: 0, calendar: "western", ...years };
     case "lunar":
       return { type, calendar: "chinese", month: 1, day: 1, offset: 0, ...years };
+    case "hebrew":
+      return { type, month: 7, day: 1, offset: 0, ...years };
     case "solar_term":
       return { type, term: "qingming", calendar: "chinese", ...years };
     case "date":
@@ -269,6 +272,40 @@ export function HolidayForm({ initial, onDone, onCancel }: Props) {
           </Field>
           <Field>
             Lunar day
+            <TextInput
+              type="number"
+              min={1}
+              max={30}
+              value={rule.day}
+              onChange={(e) => patch({ day: num(e.target.value) || 1 })}
+            />
+          </Field>
+          <Field>
+            Days before (negative) or after
+            <TextInput
+              type="number"
+              min={-30}
+              max={30}
+              value={rule.offset}
+              onChange={(e) => patch({ offset: num(e.target.value) || 0 })}
+            />
+          </Field>
+        </Row>
+      )}
+      {rule.type === "hebrew" && (
+        <Row>
+          <Field>
+            Hebrew month
+            <Select value={rule.month} onChange={(e) => patch({ month: num(e.target.value) })}>
+              {HEBREW_MONTHS.map(([m, label]) => (
+                <option key={m} value={m}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <Field>
+            Hebrew day
             <TextInput
               type="number"
               min={1}

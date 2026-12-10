@@ -47,6 +47,10 @@ def _lunar(month: int, day: int, offset: int = 0, calendar: str = "chinese") -> 
     return {"type": "lunar", "calendar": calendar, "month": month, "day": day, "offset": offset}
 
 
+def _hebrew(month: int, day: int, offset: int = 0) -> dict[str, Any]:
+    return {"type": "hebrew", "month": month, "day": day, "offset": offset}
+
+
 def _term(term: str, calendar: str = "chinese") -> dict[str, Any]:
     return {"type": "solar_term", "term": term, "calendar": calendar}
 
@@ -127,6 +131,15 @@ _ENTRIES: list[tuple[str, str, dict[str, Any]]] = [
     ("Vietnam", "Tết, 2nd day", _lunar(1, 2, 0, "vietnamese")),
     ("Vietnam", "Tết, 3rd day", _lunar(1, 3, 0, "vietnamese")),
     ("Vietnam", "Hung Kings' Commemoration Day", _lunar(3, 10, 0, "vietnamese")),
+    # Israel: the festivals of the Hebrew calendar that are public holidays (Hebrew months: Nisan 1, Tishri 7).
+    ("Israel", "Rosh Hashanah", _hebrew(7, 1)),
+    ("Israel", "Rosh Hashanah, 2nd day", _hebrew(7, 2)),
+    ("Israel", "Yom Kippur", _hebrew(7, 10)),
+    ("Israel", "Sukkot", _hebrew(7, 15)),
+    ("Israel", "Simchat Torah (Shemini Atzeret)", _hebrew(7, 22)),
+    ("Israel", "Passover (first day)", _hebrew(1, 15)),
+    ("Israel", "Passover (seventh day)", _hebrew(1, 21)),
+    ("Israel", "Shavuot", _hebrew(3, 6)),
     ("Japan", "Vernal Equinox Day", _term("spring_equinox", "japanese")),
     ("Japan", "Autumnal Equinox Day", _term("autumn_equinox", "japanese")),
 ]

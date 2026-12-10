@@ -17,8 +17,12 @@
 """
 What the Timetable designer page saves: named schedules and the holiday list.
 
-  schedules   {"schedules": {name: {timezone, observe_dst, times, rule, skip_holidays, ...}}}
-  holidays    {"holidays": [{name, rule}, ...]}      (rules, see holiday_rules.py)
+  schedules   {"schedules": {name: {timezone, observe_dst, times, rule, skip_holidays, holidays, ...}}}
+  holidays    {"holidays": [{name, rule}, ...]}      (the shared list; rules, see holiday_rules.py)
+
+A schedule that skips holidays skips *its own* ``holidays`` (a list of rules saved with it, so different schedules can skip
+different days). A schedule saved without a ``holidays`` key (``None``) has none of its own and skips the shared list, as
+schedules did before schedules had their own.
 
 Where they are kept (``[calendarmanager] store``):
 
@@ -223,6 +227,7 @@ def _schedule_from_row(row) -> dict[str, Any]:
         "business_hours": json.loads(row.business_hours) if row.business_hours else None,
         "rule": json.loads(row.rule),
         "skip_holidays": row.skip_holidays,
+        "holidays": json.loads(row.holidays) if row.holidays is not None else None,
         "updated_at": _utc(row.updated_at).isoformat(timespec="seconds"),
         "updated_by": row.updated_by,
     }
@@ -234,6 +239,7 @@ def _schedule_columns(stored: dict[str, Any]) -> dict[str, Any]:
         "timezone": stored["timezone"],
         "observe_dst": stored["observe_dst"],
         "skip_holidays": stored["skip_holidays"],
+        "holidays": None if stored.get("holidays") is None else _dump(stored["holidays"]),
         "times": _dump(stored.get("times", [])),
         "business_hours": None if stored.get("business_hours") is None else _dump(stored["business_hours"]),
         "rule": _dump(stored["rule"]),
@@ -492,6 +498,12 @@ def validate_definition(raw: Any) -> dict[str, Any]:
     skip = raw.get("skip_holidays", False)
     if not isinstance(skip, bool):
         raise ScheduleError("skip_holidays must be true or false.")
+    own_holidays: list[dict[str, Any]] | None = None  # None: none of its own, so the shared list
+    if raw.get("holidays") is not None:
+        try:
+            own_holidays = holiday_rules.validate_holidays(raw["holidays"])
+        except holiday_rules.HolidayError as e:
+            raise ScheduleError(f"holidays: {e}") from None
 
     rule_in = raw.get("rule")
     if not isinstance(rule_in, dict) or rule_in.get("type") not in RULE_TYPES:
@@ -536,6 +548,7 @@ def validate_definition(raw: Any) -> dict[str, Any]:
         "business_hours": business_hours,
         "rule": rule,
         "skip_holidays": skip,
+        "holidays": own_holidays,
     }
 
 
@@ -565,7 +578,16 @@ def describe(definition: dict[str, Any]) -> str:
         else f"at {', '.join(definition['times'])}"
     )
     text += f" {when} {zones.describe_zone(definition['timezone'], definition['observe_dst'])}"
-    return text + (", skipping holidays" if definition["skip_holidays"] else "")
+    if not definition["skip_holidays"]:
+        return text
+    own = definition.get("holidays")
+    if own is None:
+        return text + ", skipping holidays"
+    return text + (
+        f", skipping {len(own)} holiday{'s' if len(own) != 1 else ''}"
+        if own
+        else ", skipping holidays (none listed)"
+    )
 
 
 # -- schedules --------------------------------------------------------------------------------------------------------
@@ -725,6 +747,11 @@ def _holiday_days_of(year: int) -> Callable[[dict], frozenset]:
 def holiday_days(year: int) -> frozenset[datetime.date]:
     """Return the holidays in `year`, calculated from the rules."""
     return _cached("holidays", _holiday_days_of(year), year)
+
+
+def own_holiday_days(holidays: list[dict[str, Any]], year: int) -> frozenset[datetime.date]:
+    """Return the days of `year` a schedule's own holiday rules produce."""
+    return frozenset(holiday_rules.holiday_dates(holidays, year))
 
 
 def holidays_between(start: datetime.date, end: datetime.date) -> list[dict[str, str]]:

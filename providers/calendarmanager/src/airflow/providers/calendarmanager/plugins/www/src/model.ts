@@ -36,6 +36,8 @@ export type Draft = {
   business_hours: BusinessHours | null;
   rule: Rule;
   skip_holidays: boolean;
+  /** This schedule's own holidays; null: none of its own yet (the shared list applies). */
+  holidays: Holiday[] | null;
 };
 
 export type Saved = Draft & { updated_at?: string; updated_by?: string; description_text?: string };
@@ -80,6 +82,7 @@ export type HolidayRule =
       from_year?: number;
       to_year?: number;
     }
+  | { type: "hebrew"; month: number; day: number; offset: number; from_year?: number; to_year?: number }
   | { type: "solar_term"; term: string; calendar: SolarTermZone; from_year?: number; to_year?: number }
   | { type: "date"; date: string };
 export type LunarCalendar = "chinese" | "korean" | "vietnamese";
@@ -114,6 +117,7 @@ export const emptyDraft = (timezone = "UTC"): Draft => ({
   business_hours: null,
   rule: { type: "dates", dates: [] },
   skip_holidays: false,
+  holidays: [],
 });
 
 export const RULE_LABELS: Record<Rule["type"], string> = {
@@ -181,6 +185,7 @@ export const HOLIDAY_TYPES: Record<HolidayRule["type"], string> = {
   nth_weekday: "Calculated: the Nth weekday of a month",
   easter: "Calculated: relative to Easter",
   lunar: "Calculated: from the lunar calendar (Chinese, Korean, Vietnamese)",
+  hebrew: "Calculated: from the Hebrew calendar (Rosh Hashanah, Passover)",
   solar_term: "Calculated: a solar term (Qingming, the equinoxes)",
   date: "One-time date",
 };
@@ -191,6 +196,22 @@ export const LUNAR_CALENDARS: Record<LunarCalendar, string> = {
   korean: "Korean",
   vietnamese: "Vietnamese",
 };
+/** The Hebrew months by number, Nisan first, as hebrew.py numbers them; a Hebrew year starts at Tishri (7). */
+export const HEBREW_MONTHS: [number, string][] = [
+  [7, "Tishri"],
+  [8, "Marheshvan"],
+  [9, "Kislev"],
+  [10, "Tevet"],
+  [11, "Shevat"],
+  [12, "Adar (Adar I in a leap year)"],
+  [13, "Adar II (leap years only)"],
+  [1, "Nisan"],
+  [2, "Iyar"],
+  [3, "Sivan"],
+  [4, "Tammuz"],
+  [5, "Av"],
+  [6, "Elul"],
+];
 export const SOLAR_TERM_ZONES: Record<SolarTermZone, string> = {
   chinese: "China time (UTC+8)",
   korean: "Korea time (UTC+9)",

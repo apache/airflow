@@ -19,14 +19,13 @@
 import { Box, Grid, Heading, Tabs, chakra } from "@chakra-ui/react";
 import { useEffect, useState } from "react";
 
-import { HolidayEditor } from "./HolidayEditor";
 import { ScheduleEditor } from "./ScheduleEditor";
 import { TimetablesTab } from "./TimetablesTab";
 import { api } from "./api";
 import { defaultZone, type DescribedHoliday, type Info, type Saved, type Zone } from "./model";
 import { ErrorText, Hint, Note, OutlineButton, Page, PrimaryButton } from "./ui";
 
-type Tab = "schedules" | "holidays" | "timetables";
+type Tab = "schedules" | "timetables";
 const NEW = "__new__";
 
 /** A saved schedule in the list: a card that is also a button. */
@@ -124,13 +123,9 @@ export function App() {
         my={3}
       >
         <Tabs.List>
-          {(["schedules", "holidays", "timetables"] as Tab[]).map((t) => (
+          {(["schedules", "timetables"] as Tab[]).map((t) => (
             <Tabs.Trigger key={t} value={t}>
-              {t === "schedules"
-                ? `Schedules (${schedules.length})`
-                : t === "holidays"
-                  ? `Holidays (${holidays.length})`
-                  : "All timetables"}
+              {t === "schedules" ? `Schedules (${schedules.length})` : "All timetables"}
             </Tabs.Trigger>
           ))}
         </Tabs.List>
@@ -179,7 +174,8 @@ export function App() {
                 info={info}
                 zones={zones}
                 defaultTimezone={defaultZone(zones)}
-                holidayCount={holidays.length}
+                sharedHolidays={holidays}
+                schedules={schedules}
                 onSaved={(saved) => {
                   setSchedules((all) =>
                     [...all.filter((s) => s.name !== saved.name), saved].sort((a, b) =>
@@ -196,8 +192,6 @@ export function App() {
             )}
           </Box>
         </Grid>
-      ) : tab === "holidays" ? (
-        <HolidayEditor info={info} saved={holidays} onSaved={setHolidays} />
       ) : (
         <TimetablesTab
           info={info}
