@@ -1,1 +1,0 @@
-Allow the API server, scheduler, Dag processor and triggerer to run their own image via a per-component `image` block, so a component can be upgraded without rolling the rest of the deployment.

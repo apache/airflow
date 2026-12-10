@@ -1191,9 +1191,8 @@ workers:
 
 # Airflow scheduler settings
 scheduler:
-  # Optional image override for the scheduler container. Unset fields fall back to
-  # images.airflow, then defaultAirflowRepository/defaultAirflowTag. Sidecar and init
-  # containers keep using images.airflow. A digest is not inherited once any of
+  # Set the component-level image for the scheduler container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
   # repository/tag/digest is set.
   image:
     repository: ~
@@ -1634,9 +1633,8 @@ migrateDatabaseJob:
   env: []
 
 apiServer:
-  # Optional image override for the apiServer container. Unset fields fall back to
-  # images.airflow, then defaultAirflowRepository/defaultAirflowTag. Sidecar and init
-  # containers keep using images.airflow. A digest is not inherited once any of
+  # Set the component-level image for the API server container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
   # repository/tag/digest is set.
   image:
     repository: ~
@@ -1900,9 +1898,8 @@ apiServer:
 
 # Airflow Triggerer Config
 triggerer:
-  # Optional image override for the triggerer container. Unset fields fall back to
-  # images.airflow, then defaultAirflowRepository/defaultAirflowTag. Sidecar and init
-  # containers keep using images.airflow. A digest is not inherited once any of
+  # Set the component-level image for the triggerer container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
   # repository/tag/digest is set.
   image:
     repository: ~
@@ -2162,9 +2159,8 @@ triggerer:
 
 # Airflow Dag Processor Config
 dagProcessor:
-  # Optional image override for the dagProcessor container. Unset fields fall back to
-  # images.airflow, then defaultAirflowRepository/defaultAirflowTag. Sidecar and init
-  # containers keep using images.airflow. A digest is not inherited once any of
+  # Set the component-level image for the dag processor container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
   # repository/tag/digest is set.
   image:
     repository: ~

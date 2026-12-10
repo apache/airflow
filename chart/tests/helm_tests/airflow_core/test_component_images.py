@@ -28,53 +28,91 @@ COMPONENTS = [
 ]
 
 
-def _main_container_image(docs, container_name):
-    containers = jmespath.search("spec.template.spec.containers", docs[0])
-    main = next(container for container in containers if container["name"] == container_name)
+class TestComponentImages:
+    """Tests the per-component image overrides of the Airflow control plane components."""
 
-    return main["image"]
-
-
-def _sidecar_images(docs, container_name):
-    containers = jmespath.search("spec.template.spec.containers", docs[0])
-
-    return [container["image"] for container in containers if container["name"] != container_name]
-
-
-@pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
-def test_component_image_defaults_to_the_global_airflow_image(values_key, template, container_name):
-    docs = render_chart(
-        values={"images": {"airflow": {"repository": "global/repo", "tag": "global-tag"}}},
-        show_only=[template],
+    @pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
+    @pytest.mark.parametrize(
+        ("image", "expected"),
+        [
+            (None, ["global-repo@sha256:global", "IfNotPresent"]),
+            ({"repository": "component-repo"}, ["component-repo:global-tag", "IfNotPresent"]),
+            ({"tag": "component-tag"}, ["global-repo:component-tag", "IfNotPresent"]),
+            ({"digest": "sha256:component"}, ["global-repo@sha256:component", "IfNotPresent"]),
+            ({"pullPolicy": "Never"}, ["global-repo@sha256:global", "Never"]),
+            (
+                {
+                    "repository": "component-repo",
+                    "tag": "component-tag",
+                    "digest": "sha256:component",
+                    "pullPolicy": "Always",
+                },
+                ["component-repo@sha256:component", "Always"],
+            ),
+        ],
     )
+    def test_component_image(self, values_key, template, container_name, image, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                values_key: {"image": image},
+            },
+            show_only=[template],
+        )
 
-    assert _main_container_image(docs, container_name) == "global/repo:global-tag"
+        assert (
+            jmespath.search(
+                f"spec.template.spec.containers[?name=='{container_name}'] | [0].[image, imagePullPolicy]",
+                docs[0],
+            )
+            == expected
+        )
 
-
-@pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
-def test_component_image_override_leaves_sidecars_on_the_global_image(values_key, template, container_name):
-    docs = render_chart(
-        values={
-            "images": {"airflow": {"repository": "global/repo", "tag": "global-tag"}},
-            values_key: {"image": {"repository": "component/repo", "tag": "component-tag"}},
-        },
-        show_only=[template],
+    @pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
+    @pytest.mark.parametrize(
+        ("image", "expected"),
+        [
+            ({}, "default-repo@sha256:default"),
+            ({"repository": "component-repo"}, "component-repo:default-tag"),
+            ({"tag": "component-tag"}, "default-repo:component-tag"),
+            ({"digest": "sha256:component"}, "default-repo@sha256:component"),
+        ],
     )
+    def test_component_image_falls_back_to_chart_defaults(
+        self, values_key, template, container_name, image, expected
+    ):
+        docs = render_chart(
+            values={
+                "defaultAirflowRepository": "default-repo",
+                "defaultAirflowTag": "default-tag",
+                "defaultAirflowDigest": "sha256:default",
+                values_key: {"image": image},
+            },
+            show_only=[template],
+        )
 
-    assert _main_container_image(docs, container_name) == "component/repo:component-tag"
-    for sidecar_image in _sidecar_images(docs, container_name):
-        assert sidecar_image == "global/repo:global-tag"
+        assert (
+            jmespath.search(f"spec.template.spec.containers[?name=='{container_name}'] | [0].image", docs[0])
+            == expected
+        )
 
+    @pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
+    def test_component_image_only_applies_to_the_component_container(
+        self, values_key, template, container_name
+    ):
+        docs = render_chart(
+            values={
+                "images": {"airflow": {"repository": "global-repo", "tag": "global-tag"}},
+                values_key: {"image": {"repository": "component-repo", "pullPolicy": "Always"}},
+            },
+            show_only=[template],
+        )
 
-@pytest.mark.parametrize(("values_key", "template", "container_name"), COMPONENTS)
-def test_component_image_digest_is_not_inherited_from_the_global_image(values_key, template, container_name):
-    docs = render_chart(
-        values={
-            "images": {"airflow": {"repository": "global/repo", "tag": "global-tag", "digest": "sha256:global"}},
-            values_key: {"image": {"tag": "component-tag"}},
-        },
-        show_only=[template],
-    )
-
-    # The repository falls back to the global one, but the global digest must not pin the component.
-    assert _main_container_image(docs, container_name) == "global/repo:component-tag"
+        containers = jmespath.search("spec.template.spec.[initContainers, containers][]", docs[0])
+        images = {
+            container["name"]: (container["image"], container["imagePullPolicy"]) for container in containers
+        }
+        assert images.pop(container_name) == ("component-repo:global-tag", "Always")
+        assert set(images.values()) == {("global-repo:global-tag", "IfNotPresent")}
