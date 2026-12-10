@@ -62,10 +62,27 @@ def _edgar_get_text(url: str) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
+# Tags that start a new block of text when a browser shows the page. Every other tag, such as a
+# ``span`` or an inline XBRL tag, sits inside a line, so it is dropped without a space: a heading
+# split across spans mid-word (``RIS</span><span>K FACTORS``) stays one word.
+_BLOCK_TAG = re.compile(
+    r"</?(?:address|article|aside|blockquote|br|caption|dd|div|dl|dt|figcaption|figure|footer|"
+    r"h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>",
+    re.IGNORECASE,
+)
+
+
 def _strip_html_tags(html_text: str) -> str:
-    """Remove HTML tags and decode entities, such as ``&#160;`` in ``Item&#160;1A``, returning plain text."""
-    text = re.sub(r"<[^>]+>", " ", html_text)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+    """
+    Return the text of a filing's HTML, one line per block, with entities decoded.
+
+    Block elements, such as ``div``, ``p`` and table cells, end lines, so each item heading starts
+    a line, which is how the spec tells a heading from a reference. Entities are decoded, so
+    ``Item&#160;1A`` reads ``Item 1A``.
+    """
+    text = re.sub(r"<[^>]+>", "", _BLOCK_TAG.sub("\n", html_text))
+    lines = (" ".join(line.split()) for line in html.unescape(text).splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def _resolve_ticker(ticker: str) -> tuple[int, str]:

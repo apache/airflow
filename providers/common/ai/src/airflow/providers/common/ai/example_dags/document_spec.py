@@ -37,8 +37,10 @@ import yaml
 from pydantic import BaseModel
 
 # The start of any item's heading, such as "Item 1B." or "ITEM 7A -", which ends the item before
-# it. The punctuation after the number tells a heading from a reference such as "see Item 7 of".
-_NEXT_ITEM = re.compile(r"\bitem\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE)
+# it. A heading starts a line, which tells it from a reference inside a sentence, even one that
+# ends the sentence ("...appearing under Item 9A. Our responsibility..."); the punctuation after
+# the number tells it from a reference such as "Item 7 of this report" at the start of a line.
+_NEXT_ITEM = re.compile(r"^[ \t]*item\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE | re.MULTILINE)
 
 
 # [START howto_document_spec_model]
@@ -56,11 +58,15 @@ class Section(BaseModel, extra="forbid"):
         """
         Return this item's text, from its heading to the next item's heading, or "" without one.
 
-        The heading matches in any case and spacing, with either kind of apostrophe. A table of
-        contents lists the heading too, with little text after it, so the longest span is taken.
+        The heading starts a line and matches in any case and spacing, with either kind of
+        apostrophe. A table of contents lists the heading too, with little text after it, so the
+        longest span is taken.
         """
         title = r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in self.title.split())
-        heading = re.compile(rf"\bitem\s+{re.escape(self.item)}\b[\s.:\u2013\u2014-]*{title}", re.IGNORECASE)
+        heading = re.compile(
+            rf"^[ \t]*item\s+{re.escape(self.item)}\b[\s.:\u2013\u2014-]*{title}",
+            re.IGNORECASE | re.MULTILINE,
+        )
         spans = []
         for match in heading.finditer(text):
             end = _NEXT_ITEM.search(text, match.end())

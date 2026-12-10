@@ -68,9 +68,9 @@ def _filing_html(without: str | None = None) -> str:
 
 
 def _as_text(item: str) -> str:
-    """The item as the example cuts it out: entities decoded, spaces collapsed, up to the next item."""
+    """The item as the example cuts it out: a line per block, entities decoded, up to the next item."""
     title, text = ITEMS[item]
-    return " ".join(f"Item {item}. {title} {text * 4}".replace("&#8217;", "\u2019").split())
+    return f"Item {item}. {title}\n{(text * 4).strip()}".replace("&#8217;", "\u2019")
 
 
 @pytest.fixture
@@ -123,3 +123,28 @@ def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(exampl
     assert caplog.messages == [
         "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 23 characters, fewer than 200"
     ]
+
+
+def test_a_heading_split_across_spans_mid_word_is_found(example):
+    # As in MSFT's 10-K, which used to read "RIS K FACTORS" and was held back on every run.
+    split = _filing_html().replace(
+        "<p><b>Item&#160;1A.&#160;&#160;Risk Factors</b></p>",
+        '<div><span style="font-weight:700">ITEM&#160;1A.&#160;&#160;RIS</span>'
+        '<span style="font-weight:700">K FACTORS</span></div>',
+    )
+    with patch.object(example, "_edgar_get_text", autospec=True, return_value=split):
+        documents = example.fetch_filing("AAPL")
+
+    assert documents is not None
+    assert documents[1]["text"].split("\n")[1] == "ITEM 1A. RISK FACTORS"
+
+
+def test_html_is_stripped_to_a_line_per_block():
+    html_text = (
+        "<div><span>ITEM&#160;1A. RIS</span><span>K FACTORS</span></div><p>Demand <b>can</b> fall.<br/>Again.</p>"
+        "<table><tr><td>Net sales</td><td>391,035</td></tr></table>"
+    )
+
+    assert edgar_filings._strip_html_tags(html_text) == (
+        "ITEM 1A. RISK FACTORS\nDemand can fall.\nAgain.\nNet sales\n391,035"
+    )

@@ -100,24 +100,49 @@ def test_item_1_is_not_found_in_item_1a():
 
 
 def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
-    text = "Item 1A. Risk Factors Demand can fall; see Item 7 of this report. Item 1B. Unresolved Staff Comments None."
+    text = (
+        "Item 1A. Risk Factors\nDemand can fall; see Item 7 of this report.\n"
+        "Item 7 of this report covers sales.\nItem 1B. Unresolved Staff Comments\nNone."
+    )
 
     assert Section(item="1A", title="Risk Factors").extract(text) == (
-        "Item 1A. Risk Factors Demand can fall; see Item 7 of this report."
+        "Item 1A. Risk Factors\nDemand can fall; see Item 7 of this report.\nItem 7 of this report covers sales."
     )
 
 
+def test_a_reference_that_ends_a_sentence_does_not_end_an_item():
+    # As in UBER's and LYFT's auditor's reports, where a reference used to end Item 8 early.
+    text = (
+        "Item 8. Financial Statements and Supplementary Data\n"
+        "We also audited internal control, appearing under Item 9A. Our responsibility is an opinion.\n"
+        "Item 9. Changes in and Disagreements with Accountants\nNone."
+    )
+
+    assert Section(item="8", title="Financial Statements and Supplementary Data").extract(text) == (
+        "Item 8. Financial Statements and Supplementary Data\n"
+        "We also audited internal control, appearing under Item 9A. Our responsibility is an opinion."
+    )
+
+
+def test_a_quoted_reference_is_not_a_heading():
+    text = (
+        'Demand can fall; see the "Item 1A. Risk Factors" section.\nItem 1B. Unresolved Staff Comments\nNone.'
+    )
+
+    assert Section(item="1A", title="Risk Factors").extract(text) == ""
+
+
 def test_the_item_itself_wins_over_its_table_of_contents_entry():
-    toc = "Item 1A. Risk Factors 5 Item 1B. Unresolved Staff Comments 17"
-    item = "Item 1A. Risk Factors " + "Demand for the Company's products can fall. " * 3
-    text = f"{toc} {item}Item 1B. Unresolved Staff Comments None."
+    toc = "Item 1A. Risk Factors 5\nItem 1B. Unresolved Staff Comments 17"
+    item = "Item 1A. Risk Factors\n" + "Demand for the Company's products can fall. " * 3
+    text = f"{toc}\n{item}\nItem 1B. Unresolved Staff Comments\nNone."
 
     assert Section(item="1A", title="Risk Factors").extract(text) == item.strip()
 
 
 def test_a_table_of_contents_entry_alone_does_not_count():
     toc_only = _FILING.replace(
-        "Item 1A. Risk Factors\n", "Item 1A. Risk Factors 5 Item 1B. Unresolved 17\n"
+        "Item 1A. Risk Factors\n", "Item 1A. Risk Factors 5\nItem 1B. Unresolved 17\n"
     ).replace(_ITEMS["Item 1A. Risk Factors"] * 2, "")
     documents = [
         {"text": toc_only, "metadata": {**APPLE, "fiscal_period_end": "2025-09-27", "file_name": "a.htm"}}
