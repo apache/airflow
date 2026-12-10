@@ -1670,6 +1670,7 @@ class TestStringifiedDAGs:
             "max_active_tis_per_dagrun": None,
             "max_retry_delay": None,
             "on_failure_fail_dagrun": False,
+            "on_success_succeed_dagrun": True,
             "outlets": [],
             "owner": "airflow",
             "params": {},
@@ -2048,11 +2049,12 @@ class TestStringifiedDAGs:
             def mytask(val=None):
                 print(1)
 
-            mytask.expand(val=[1, 2, 3])
+            mytask.expand(val=[1, 2, 3]).as_teardown(on_success_succeed_dagrun=False)
 
         task = dag.task_group.children["mytask"]
         assert task.partial_kwargs["is_teardown"] is True
         assert task.partial_kwargs["on_failure_fail_dagrun"] is True
+        assert task.partial_kwargs["on_success_succeed_dagrun"] is False
 
         dag_dict = DagSerialization.to_dict(dag)
         DagSerialization.validate_schema(dag_dict)
@@ -2063,6 +2065,7 @@ class TestStringifiedDAGs:
         task = serialized_dag.task_group.children["mytask"]
         assert task.partial_kwargs["is_teardown"] is True
         assert task.partial_kwargs["on_failure_fail_dagrun"] is True
+        assert task.partial_kwargs["on_success_succeed_dagrun"] is False
 
     def test_serialize_mapped_outlets(self):
         with DAG(dag_id="d", schedule=None, start_date=datetime.now()):
