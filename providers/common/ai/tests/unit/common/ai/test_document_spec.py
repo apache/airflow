@@ -73,6 +73,12 @@ def test_the_10k_spec_checks_metadata_and_labels_documents():
             "Item\xa01A.\xa0Risk\xa0Factors",
             id="non-breaking-spaces",
         ),
+        pytest.param(Section(item="1A", title="Risk Factors"), "| Item 1A. | Risk Factors |", id="table-row"),
+        pytest.param(
+            Section(item="1A", title="Risk Factors"),
+            "|  | Item 1A. | Risk Factors |",
+            id="table-row-with-an-empty-first-cell",
+        ),
         pytest.param(
             SPEC.required_sections[2],
             "Item 7. Management\u2019s Discussion and Analysis of Financial Condition and Results of Operations",
@@ -108,6 +114,31 @@ def test_an_item_runs_to_the_next_items_heading_not_to_a_reference():
     assert Section(item="1A", title="Risk Factors").extract(text) == (
         "Item 1A. Risk Factors\nDemand can fall; see Item 7 of this report.\nItem 7 of this report covers sales."
     )
+
+
+def test_a_heading_laid_out_as_a_table_row_ends_the_item_before_it():
+    # The loader's HTML parser writes a heading laid out as a table as one row, with "|" after
+    # the number in place of a full stop.
+    text = "| Item 1A. | Risk Factors |\nDemand can fall.\n| Item 1B | Unresolved Staff Comments |\nNone."
+
+    assert Section(item="1A", title="Risk Factors").extract(text) == (
+        "| Item 1A. | Risk Factors |\nDemand can fall."
+    )
+
+
+def test_a_cross_reference_row_ends_an_item_but_never_replaces_it():
+    # A cross-reference index lists items as table rows too. A row ends the item before it,
+    # and the item's own text, the longest span, still wins over the row's.
+    item = "Item 8. Financial Statements and Supplementary Data\n" + "The statements follow. " * 3
+    index = "| Item 7 | see page 40 |\n| Item 8 | Financial Statements and Supplementary Data | 50 |"
+    text = f"{item}\nItem 9. Changes in Accountants\nNone.\n{index}"
+
+    statements = Section(item="8", title="Financial Statements and Supplementary Data")
+    risk_factors = Section(item="1A", title="Risk Factors")
+    with_row = "Item 1A. Risk Factors\nDemand can fall.\n| Item 7 | see page 40 |\nMore text."
+
+    assert statements.extract(text) == item.strip()
+    assert risk_factors.extract(with_row) == "Item 1A. Risk Factors\nDemand can fall."
 
 
 def test_a_reference_that_ends_a_sentence_does_not_end_an_item():

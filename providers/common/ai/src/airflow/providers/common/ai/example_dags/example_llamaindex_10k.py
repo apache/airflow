@@ -31,8 +31,10 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
-        -> build_index (LlamaIndexEmbeddingOperator, mapped x N companies)
+    download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+        -> load_filings  (DocumentLoaderOperator, mapped x N filings)
+        -> check_filings (@task, checked against the 10-K spec, cut into its items)
+        -> build_index   (LlamaIndexEmbeddingOperator, mapped x N companies)
 
 ``example_llamaindex_10k_analysis`` (manual trigger):
 
@@ -61,9 +63,13 @@ is supported -- configure via the ``tickers`` Dag parameter.
 * On Airflow 3.1+, an analyst enters the question and reviews the report
   before it reaches the investment committee. Before 3.1, the question and
   tickers come from the Dag params and the report is left in XCom.
+* Each filing is saved under the ``filings_path`` Dag param and parsed by
+  ``DocumentLoaderOperator``. A filing already saved is not downloaded again,
+  and one that cannot be parsed is skipped and listed in the loader's
+  ``skipped_files`` XCom.
 * Each filing is checked against ``filings_10k.spec.yaml`` before it is
   embedded. A filing without the required metadata or items is held back,
-  with the reasons in the task log and in ``fetch_filings``' ``held_back``
+  with the reasons in the task log and in ``check_filings``' ``held_back``
   XCom, and its company keeps its last good index, instead of having the
   filing's cover pages indexed.
 
@@ -89,7 +95,8 @@ from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
-from airflow.providers.common.ai.example_dags.sec_edgar import fetch_filing
+from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_filing
+from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
@@ -108,6 +115,9 @@ if AIRFLOW_V_3_1_PLUS:
 LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
 INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k"
+# Where filings are saved, one file per filing. Use object storage, such as
+# "s3://aws_default@bucket/filings/10k", when tasks run on more than one machine.
+FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 
 # What each filing must contain and carry before it is embedded, and where filings come from:
@@ -188,6 +198,11 @@ DEFAULT_QUESTION = (
             type="string",
             description="Comma-separated stock tickers to fetch and index (e.g. AAPL,MSFT,UBER)",
         ),
+        "filings_path": Param(
+            FILINGS_PATH,
+            type="string",
+            description="Folder or object storage path where filings are saved, one file per filing",
+        ),
     },
     tags=["example", "llamaindex", "10k"],
 )
@@ -200,29 +215,48 @@ def example_llamaindex_10k_index():
 
     Task graph::
 
-        fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
-            -> build_index (LlamaIndexEmbeddingOperator x N companies)
+        download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+            -> load_filings  (DocumentLoaderOperator x N filings)
+            -> check_filings (@task, checked against the 10-K spec, cut into its items)
+            -> build_index   (LlamaIndexEmbeddingOperator x N companies)
     """
 
     # [START 10k_index_dtm]
     @task
-    def fetch_filings(params: dict, ti) -> list[dict]:
+    def download_filings(params: dict) -> list[dict]:
         tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
+        return [download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers]
+
+    # One task per filing. A file that cannot be parsed is skipped and listed in the
+    # ``skipped_files`` XCom; a stray byte that is not UTF-8 is replaced rather than failing it.
+    load_filings = DocumentLoaderOperator.partial(
+        task_id="load_filings",
+        encoding_errors="replace",
+        on_file_error="skip",
+    ).expand_kwargs(download_filings())
+
+    @task
+    def check_filings(loaded: list[list[dict]], ti) -> list[dict]:
         result, held_back = [], []
-        for ticker in tickers:
-            check = fetch_filing(ticker, SPEC, EDGAR_USER_AGENT)
-            # A company whose filing breaks the spec is left out, so it keeps its last good index.
+        for documents in loaded:
+            # A company whose filing was skipped or breaks the spec is left out, so it keeps its
+            # last good index.
+            if not documents:
+                continue
+            check = check_filing(documents, SPEC)
             if check.held_back:
                 held_back += [
-                    {"ticker": ticker, "file_name": file_name, "reasons": reasons}
+                    {
+                        "ticker": documents[0]["metadata"].get("ticker"),
+                        "file_name": file_name,
+                        "reasons": reasons,
+                    }
                     for file_name, reasons in check.held_back.items()
                 ]
             else:
+                ticker = documents[0]["metadata"]["ticker"]
                 result.append(
-                    {
-                        "documents": check.passed,
-                        "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
-                    }
+                    {"documents": check.passed, "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}"}
                 )
         # Why each filing was held back, to read without opening the task log.
         ti.xcom_push(key="held_back", value=held_back)
@@ -234,7 +268,7 @@ def example_llamaindex_10k_index():
         llm_conn_id=LLAMAINDEX_CONN_ID,
         chunk_size=512,
         chunk_overlap=50,
-    ).expand_kwargs(fetch_filings())
+    ).expand_kwargs(check_filings(load_filings.output))
     # [END 10k_index_dtm]
 
 
