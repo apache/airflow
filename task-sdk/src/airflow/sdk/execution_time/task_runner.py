@@ -3339,7 +3339,9 @@ class _TaskRunner:
 
         outlet_events = _run_pre_execute(task, context, log)
 
-        log.info("::endgroup::")
+        if ti.enforces_execution_timeout():
+            # An indexed task logs from a worker thread, after the iterated task closed its group.
+            log.info("::endgroup::")
 
         result = _run_execute_callable(
             context, execute, task, enforce_timeout=ti.enforces_execution_timeout()

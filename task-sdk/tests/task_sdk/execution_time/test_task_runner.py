@@ -3129,6 +3129,20 @@ def test_execute_task_leaves_environ_alone_for_indexed_task_instance(
     assert "AIRFLOW_CTX_DAG_ID" not in os.environ
 
 
+def test_execute_task_emits_no_endgroup_for_indexed_task_instance(create_runtime_ti, mock_supervisor_comms):
+    """The iterated task closed its log group already; an indexed task must not close it again."""
+    task = PythonOperator(task_id="test_task", python_callable=lambda: "test function")
+    ti = create_runtime_ti(task=task, dag_id="dag_with_indexed_endgroup")
+    indexed_ti = IndexedTaskInstance.create_indexed_task(
+        context={"ti": ti, "task": task, "task_state_store": ti.task_state_store}, index=0, operator=task
+    )
+    log = mock.MagicMock(spec=structlog.typing.FilteringBoundLogger)
+
+    _TaskRunner.run(indexed_ti, indexed_ti.get_template_context(), log)
+
+    assert mock.call("::endgroup::") not in log.info.call_args_list
+
+
 def test_execute_success_task_with_rendered_map_index(create_runtime_ti, mock_supervisor_comms):
     """Test that the map index is rendered in the task context."""
 
