@@ -22,8 +22,8 @@ An analyst wants to know which of several companies carries the most concentrate
 which is growing fastest, grounded in the filings rather than the model's memory. A weekly
 Dag fetches each latest 10-K from SEC EDGAR and indexes it. An on-demand Dag has the model
 split the question per company, retrieves against each index in its own task so a missing
-index retries alone, and writes a structured report. A human edits the question on the way
-in and approves the report on the way out.
+index retries alone, and writes a structured report. On Airflow 3.1+, a human edits the
+question on the way in and approves the report on the way out.
 
 Two variants build the same graph: LlamaIndex operators, or LangChain with FAISS.
 
@@ -38,7 +38,7 @@ What this demonstrates
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
   how many sub-questions there are; the Dag maps over them at runtime.
 * :doc:`apache-airflow-providers-standard:operators/hitl` -- ``HITLEntryOperator`` on the
-  way in, ``ApprovalOperator`` on the way out.
+  way in, ``ApprovalOperator`` on the way out (Airflow 3.1+).
 * :doc:`../hooks/langchain` -- the LangChain variant does indexing and retrieval in plain
   ``@task`` functions over ``LangChainHook`` and FAISS.
 
@@ -66,9 +66,12 @@ Run it
        airflow dags test example_llamaindex_10k_index
        airflow dags test example_llamaindex_10k_analysis
 
-The run pauses at ``analyst_input`` to confirm the question and tickers, and at
-``review_report``. Answer both from Required Actions in the UI (see the note on
-:doc:`index`). The ``synthesize_report`` XCom holds the ``AnalysisReport``.
+On Airflow 3.1+ the analysis run pauses at ``analyst_input``, where the analyst enters the
+question and tickers, and at ``review_report``. Answer both from Required Actions in the UI
+(see the note on :doc:`index`). The analysis Dag's params aren't used on 3.1+. On earlier
+versions its question and tickers come from its params (``--conf '{"question": "..."}'``
+with ``airflow dags test``), and the run finishes without the review step. The
+``synthesize_report`` XCom holds the ``AnalysisReport``.
 
 The Dags share only the index path ``INDEX_BASE_DIR/<lowercased ticker>``, so index a
 ticker before analyzing it.
@@ -108,8 +111,9 @@ retries.
 Adapting it
 -----------
 
-* Change ``DEFAULT_TICKERS`` or pass ``tickers`` as a Dag param. Any US-listed company
-  works; EDGAR resolves the ticker.
+* Change ``DEFAULT_TICKERS``, or pass ``tickers`` as a param of the index Dag. The analysis
+  Dag takes them as a param only before Airflow 3.1; on 3.1+ the analyst enters them. Any
+  US-listed company works; EDGAR resolves the ticker.
 * Replace ``fetch_filings`` with your own document source; nothing downstream cares where
   the text came from.
 * Tighten ``UsageLimits`` on ``synthesize_report`` to cap spend per run.

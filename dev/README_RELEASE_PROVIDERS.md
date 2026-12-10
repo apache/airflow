@@ -1127,6 +1127,14 @@ Or if you just want to publish a few selected providers, you can run:
 > [Fixing released documentation](#fixing-released-documentation) in the Misc section below for
 > the `-docs` branch workaround.
 
+<!-- -->
+
+> [!NOTE]
+> To re-publish a wave tagged before [#76575](https://github.com/apache/airflow/pull/76575) merged, add
+> `--workflow-branch main`. Publishes from main add fields to the registry data on S3 that the tag's own
+> registry workflow rejects, and a failed registry job also skips the docs sync. Main's workflow still
+> builds the docs from the tag.
+
 You can also run each workflow by hand from the GitHub UI, as described in
 [Publishing the documentation by the release manager](../docs/README.md#publishing-the-documentation-by-the-release-manager).
 This should normally not be needed unless there is some problem with the workflow automation above.
@@ -2164,7 +2172,12 @@ You usually use the `breeze` command to publish the documentation. The command d
 
 1. Triggers [Publish Docs to S3](https://github.com/apache/airflow/actions/workflows/publish-docs-to-s3.yml).
 2. Triggers workflow in apache/airflow-site to refresh
-3. Triggers S3 to GitHub Sync
+3. Triggers S3 to GitHub Sync. For the `live` bucket, the sync does not push to `main` of
+   [`apache/airflow-site-archive`](https://github.com/apache/airflow-site-archive) directly: it pushes to
+   the `sync-s3-to-github` branch and opens (or updates) a pull request with auto-merge enabled, and posts
+   its link to the `#release-management` channel of the Airflow Slack. Watch for that message and get the
+   linked [pull request](https://github.com/apache/airflow-site-archive/pulls?q=is%3Apr+is%3Aopen+head%3Async-s3-to-github)
+   approved by a maintainer; it merges itself once approved.
 
 First - unset GITHUB_TOKEN if you have it set, this workflows reads token from your github repository
 configuration if you login with `gh`, do it only once - you do not have repeat it afterwards.
@@ -2210,6 +2223,14 @@ Or if you just want to publish a few selected providers, you can run:
 > logic in the release tag (e.g. it was added or changed in `main` after the tag was cut), see
 > [Fixing released documentation](#fixing-released-documentation) in the Misc section below for
 > the `-docs` branch workaround.
+
+<!-- -->
+
+> [!NOTE]
+> To re-publish a wave tagged before [#76575](https://github.com/apache/airflow/pull/76575) merged, add
+> `--workflow-branch main`. Publishes from main add fields to the registry data on S3 that the tag's own
+> registry workflow rejects, and a failed registry job also skips the docs sync. Main's workflow still
+> builds the docs from the tag.
 
 You can also run each workflow by hand from the GitHub UI, as described in
 [Publishing the documentation by the release manager](../docs/README.md#publishing-the-documentation-by-the-release-manager).

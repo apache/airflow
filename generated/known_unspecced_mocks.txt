@@ -561,7 +561,7 @@ providers/atlassian/jira/tests/unit/atlassian/jira/hooks/test_jira.py::3
 providers/atlassian/jira/tests/unit/atlassian/jira/notifications/test_jira.py::4
 providers/atlassian/jira/tests/unit/atlassian/jira/operators/test_jira.py::3
 providers/atlassian/jira/tests/unit/atlassian/jira/sensors/test_jira.py::1
-providers/celery/tests/integration/celery/test_celery_executor.py::13
+providers/celery/tests/integration/celery/test_celery_executor.py::11
 providers/celery/tests/unit/celery/cli/test_celery_command.py::86
 providers/celery/tests/unit/celery/executors/test_celery_executor.py::56
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::33
@@ -618,7 +618,7 @@ providers/common/ai/tests/unit/common/ai/mixins/test_cancellable_run.py::2
 providers/common/ai/tests/unit/common/ai/mixins/test_hitl_review.py::9
 providers/common/ai/tests/unit/common/ai/mixins/test_usage_budget.py::14
 providers/common/ai/tests/unit/common/ai/operators/test_agent.py::35
-providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::69
+providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_embedding.py::22
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_retrieval.py::23
 providers/common/ai/tests/unit/common/ai/operators/test_llm.py::30

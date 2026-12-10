@@ -25,6 +25,17 @@
 # Part of the fork CI gate: a pull request whose CI runs in the contributor's fork and changes
 # this file is closed by this monitor ("Gate protection" in the document above).
 name: "Fork CI monitor"
+# The `workflow_run` part repeats the condition of the dispatch job.
+run-name: >-
+  ${{ github.event_name == 'schedule' && 'Scheduled run'
+  || github.event_name == 'workflow_dispatch'
+  && (inputs.pull-requests && format('Targeted run for pull requests {0}', inputs.pull-requests)
+  || 'Full run started by hand')
+  || github.repository == 'apache/airflow' && github.event.workflow_run.event == 'pull_request'
+  && github.event.workflow_run.head_repository.full_name != ''
+  && github.event.workflow_run.head_repository.full_name != github.repository
+  && format('Dispatch job for a push from {0}', github.event.workflow_run.head_repository.full_name)
+  || 'Skipped: not a push to a pull request from a fork' }}
 on:  # yamllint disable-line rule:truthy
   schedule:
     # MONITOR_INTERVAL in fork_ci_reconcile.py, whose per-run write budgets assume this cadence.
@@ -35,15 +46,157 @@ on:  # yamllint disable-line rule:truthy
         description: "Compute the changes without applying them to pull requests"
         type: boolean
         default: false
+      pull-requests:
+        description: "Reconcile only these pull requests (numbers separated by spaces)"
+        type: string
+        default: ""
+  # Each push to a pull request from a fork creates a `Tests (AMD)` run, and GitHub sends this event
+  # as soon as the run is created, before anyone approves it. The dispatch job then starts a targeted
+  # run for the pull requests the gate leaves to fork CI.
+  workflow_run:  # zizmor: ignore[dangerous-triggers]
+    workflows: ["Tests (AMD)"]
+    types: [requested]
 permissions: {}
 concurrency:
-  group: fork-ci-monitor
+  # One writer at a time. The dispatch job writes nothing, so its run stays out of the group, where it
+  # would wait behind a scheduled run, or cancel one that is waiting.
+  group: fork-ci-monitor${{ github.event_name == 'workflow_run' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 jobs:
+  # It runs for every push to a pull request from a fork, so it does without Breeze. The values from
+  # the event reach the script only through the environment.
+  dispatch-for-gated-push:
+    name: "Start a targeted run for the gated pull requests of a push"
+    # A deleted fork has no head repository.
+    if: >-
+      github.event_name == 'workflow_run' && github.repository == 'apache/airflow'
+      && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name != ''
+      && github.event.workflow_run.head_repository.full_name != github.repository
+    permissions:
+      # Reading the creation time of the `Tests (AMD)` run, which decides for a pilot's older pull
+      # request, listing the monitor's runs that have not started, and starting a run of this workflow.
+      actions: write
+      # Reading the gate configuration of each base branch.
+      contents: read
+      # Listing the pull requests of the head branch and reading their labels.
+      pull-requests: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: "Checkout the gate script from main"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py
+          sparse-checkout-cone-mode: false
+      # The gate job of each pull request decides with its base branch's gate files. This job reads
+      # the same configuration, but runs main's script, as the reconciler does: this token can start
+      # workflows, so it runs no code from other branches.
+      - name: "Start a targeted run for the gated pull requests"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.workflow_run.head_repository.full_name }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          GATE_CONFIG_PATH: .github/fork-ci-gate.toml
+          GATE_SCRIPT: dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py
+        run: |
+          set -euo pipefail
+          [[ "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Unexpected head sha"; exit 1; }
+          [[ "${CI_RUN_ID}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected run id"; exit 1; }
+          # What this job cannot read it leaves to the scheduled runs with a warning. A failed dispatch
+          # fails the run instead: the push then lost its targeted run, which the list of runs shows.
+          # -f with GET encodes the branch into the query string.
+          if ! pulls="$(gh api -X GET "repos/${REPO}/pulls" -f state=open -f per_page=100 \
+            -f head="${HEAD_REPOSITORY%%/*}:${HEAD_BRANCH}" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\")
+              | [.number, .user.login, .author_association, .created_at, .base.ref] | @tsv")"; then
+            echo "::warning::Could not list the pull requests of the push"
+            exit 0
+          fi
+          gated=()
+          # A pull request whose gate cannot be decided here is left to the scheduled runs, and the
+          # others of the push still get their targeted run.
+          while IFS=$'\t' read -r number author association created_at base; do
+            [[ -n "${number}" ]] || continue
+            [[ "${number}" =~ ^[0-9]+$ ]] || { echo "::error::Unexpected pull request number"; exit 1; }
+            if ! gate_files="$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" \
+              -f config="${base}:${GATE_CONFIG_PATH}" -f script="${base}:${GATE_SCRIPT}" -f query='
+                query($owner: String!, $name: String!, $config: String!, $script: String!) {
+                  repository(owner: $owner, name: $name) {
+                    config: object(expression: $config) { ... on Blob { text } }
+                    script: object(expression: $script) { id }
+                  }
+                }')"; then
+              echo "::warning::#${number}: could not read the gate files of ${base}"
+              continue
+            fi
+            # As the gate job: a base branch with neither file predates the gate and runs project CI,
+            # and one with only one of them fails the gate job.
+            files="$(jq -r '.data.repository | "\(.config != null) \(.script != null)"' <<< "${gate_files}")"
+            case "${files}" in
+              "false false")
+                echo "#${number}: project-ci=true reason=base_without_gate"
+                continue
+                ;;
+              "true true") ;;
+              *)
+                echo "::warning::#${number}: ${base} has only one of ${GATE_CONFIG_PATH} and ${GATE_SCRIPT}"
+                continue
+                ;;
+            esac
+            config="${RUNNER_TEMP}/fork-ci-gate-${number}.toml"
+            output="${RUNNER_TEMP}/fork-ci-gate-${number}.out"
+            jq -j '.data.repository.config.text' <<< "${gate_files}" > "${config}"
+            if ! GITHUB_EVENT_NAME=pull_request GITHUB_RUN_ID="${CI_RUN_ID}" GITHUB_OUTPUT="${output}" \
+              GITHUB_STEP_SUMMARY="" GATE_CONFIG="${config}" PR_NUMBER="${number}" \
+              PR_HEAD_REPO="${HEAD_REPOSITORY}" PR_AUTHOR="${author}" PR_AUTHOR_ASSOCIATION="${association}" \
+              PR_CREATED_AT="${created_at}" python3 "${GATE_SCRIPT}" > /dev/null; then
+              echo "::warning::#${number}: the gate script failed"
+              continue
+            fi
+            echo "#${number}: $(paste -sd ' ' "${output}")"
+            if grep -qx 'project-ci=false' "${output}"; then
+              gated+=("${number}")
+            fi
+          done <<< "${pulls}"
+          (( ${#gated[@]} )) || exit 0
+          # The names of the monitor's runs that have not started. Of those started by workflow_dispatch,
+          # a targeted run's name ends with its pull requests (run-name); the others are full runs.
+          runs="repos/${REPO}/actions/workflows/fork-ci-monitor.yml/runs"
+          not_started='[.workflow_runs[] | select(.status == "requested" or .status == "queued"
+            or .status == "waiting" or .status == "pending") | .display_title]'
+          targeted='map(if test("^Targeted run for pull requests [0-9 ]+$")
+            then ltrimstr("Targeted run for pull requests ") else "full" end) | join(" ")'
+          if ! scheduled="$(gh api -X GET "${runs}" -f event=schedule -f per_page=10 \
+              --jq "${not_started} | length")" \
+            || ! pending="$(gh api -X GET "${runs}" -f event=workflow_dispatch -f per_page=10 \
+              --jq "${not_started} | ${targeted}")"; then
+            echo "::warning::Could not list the monitor's runs; ${gated[*]} left to the scheduled runs"
+            exit 0
+          fi
+          # A full run that has not started reconciles them anyway, and a dispatched run would cancel
+          # it in the concurrency group.
+          if (( scheduled )) || [[ " ${pending} " == *" full "* ]]; then
+            echo "A full run that has not started reconciles ${gated[*]}" >> "${GITHUB_STEP_SUMMARY}"
+            exit 0
+          fi
+          # A targeted run that has not started is cancelled by the dispatched one, which therefore
+          # takes over its pull requests.
+          numbers="$(tr ' ' '\n' <<< "${gated[*]} ${pending}" | sed '/^$/d' | sort -nu | paste -sd ' ' -)"
+          gh api -X POST "repos/${REPO}/actions/workflows/fork-ci-monitor.yml/dispatches" \
+            -f ref=main -f "inputs[pull-requests]=${numbers}"
+          echo "Started a targeted run for ${numbers}" >> "${GITHUB_STEP_SUMMARY}"
+
   reconcile:
     name: "Reconcile pull requests gated to fork CI"
-    if: github.repository == 'apache/airflow'
+    if: github.repository == 'apache/airflow' && github.event_name != 'workflow_run'
     permissions:
       # Listing the runs and jobs of the gate tampering check, and deleting the runs that only
       # gated a pull request to fork CI.
@@ -55,6 +208,10 @@ jobs:
       statuses: write
     outputs:
       draft-changes: ${{ steps.reconcile.outputs.draft-changes }}
+    env:
+      # Marks a failure as reported. A targeted run starts for every gated push, so its failures are
+      # marked apart and do not hide a scheduled run's.
+      FAILURE_MARKER: ${{ inputs.pull-requests && 'failed-targeted' || 'failed' }}
     # The breeze action frees disk space with sudo and docker, which ubuntu-slim does not provide.
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -85,6 +242,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DRY_RUN: ${{ inputs.dry-run && 'true' || 'false' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PULL_REQUESTS: ${{ inputs.pull-requests }}
         run: |
           cp "${RUNNER_TEMP}/fork-ci-monitor/reported.json" reported.json 2>/dev/null || true
           breeze ci fork-ci-reconcile --output-file slack-message.json --reported-file reported.json \
@@ -106,15 +264,17 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/fork-ci-monitor"
           cp reported.json "${RUNNER_TEMP}/fork-ci-monitor/reported.json"
-          rm -f "${RUNNER_TEMP}/fork-ci-monitor/failed"
+      - name: "Clear the reported failure"
+        if: steps.reconcile.outcome == 'success' && steps.post.outcome != 'failure' && !inputs.dry-run
+        run: rm -f "${RUNNER_TEMP}/fork-ci-monitor/${FAILURE_MARKER}"
       # A run that fails before writing its message, for example on a discovery query or a rate
       # limit it cannot wait out, would otherwise stay silent. Only the first of consecutive failed
-      # runs is reported.
+      # runs of each kind is reported.
       - name: "Check whether the previous run's failure was reported"
         id: previous-failure
         if: failure() && !inputs.dry-run
         run: |
-          if [[ -f "${RUNNER_TEMP}/fork-ci-monitor/failed" ]]; then
+          if [[ -f "${RUNNER_TEMP}/fork-ci-monitor/${FAILURE_MARKER}" ]]; then
             echo "reported=true" >> "${GITHUB_OUTPUT}"
           else
             echo "reported=false" >> "${GITHUB_OUTPUT}"
@@ -134,7 +294,9 @@ jobs:
               ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: "Record the reported failure"
         if: failure() && steps.report-failure.outcome == 'success'
-        run: mkdir -p "${RUNNER_TEMP}/fork-ci-monitor" && touch "${RUNNER_TEMP}/fork-ci-monitor/failed"
+        run: |
+          mkdir -p "${RUNNER_TEMP}/fork-ci-monitor"
+          touch "${RUNNER_TEMP}/fork-ci-monitor/${FAILURE_MARKER}"
       # A dry run posts nothing, so what it saw must not suppress the next run's message.
       - name: "Save what was reported"
         if: always() && !inputs.dry-run && steps.restore-reported.outcome == 'success'
@@ -151,11 +313,12 @@ jobs:
   draft-state:
     name: "Change the draft state of pull requests gated to fork CI"
     needs: reconcile
-    # Runs whenever the reconciler wrote its list, even when only its Slack post failed, and with
-    # an empty list too, so that a failure set that cleared is recorded as cleared.
+    # Runs whenever the reconciler wrote its list, even when only its Slack post failed, and for a
+    # scheduled run with an empty list too, so that a failure set that cleared is recorded as cleared.
     if: >-
       !cancelled() && !inputs.dry-run && github.repository == 'apache/airflow'
       && needs.reconcile.outputs.draft-changes != ''
+      && (!inputs.pull-requests || needs.reconcile.outputs.draft-changes != '[]')
     permissions:
       contents: write
       # The draft state, and removing `fork ci required` from a released pull request once it
@@ -179,6 +342,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           DRAFT_CHANGES: ${{ needs.reconcile.outputs.draft-changes }}
+          PULL_REQUESTS: ${{ inputs.pull-requests }}
         run: |
           failed=()
           while IFS=$'\t' read -r number node_id draft release; do
@@ -210,7 +374,13 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/fork-ci-draft-state"
           printf '%s\n' "${failed[@]}" | sort -n | sed '/^$/d' > failed.txt
           previous="${RUNNER_TEMP}/fork-ci-draft-state/failed.txt"
-          if [[ -s failed.txt ]] && ! cmp -s failed.txt "${previous}"; then
+          if [[ -n "${PULL_REQUESTS}" ]]; then
+            # A targeted run sees only some pull requests, so it leaves the record to the scheduled
+            # runs and posts only the failures the record does not hold.
+            if grep -qvxF -f <(cat "${previous}" 2> /dev/null) failed.txt; then
+              echo "new-failures=true" >> "${GITHUB_OUTPUT}"
+            fi
+          elif [[ -s failed.txt ]] && ! cmp -s failed.txt "${previous}"; then
             echo "new-failures=true" >> "${GITHUB_OUTPUT}"
           fi
           echo "failed=$(paste -sd, failed.txt)" >> "${GITHUB_OUTPUT}"
@@ -229,10 +399,10 @@ jobs:
               ${{ steps.change.outputs.failed }}:
               ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       - name: "Record the failed changes"
-        if: steps.change.outcome == 'success' && steps.post.outcome != 'failure'
+        if: steps.change.outcome == 'success' && steps.post.outcome != 'failure' && !inputs.pull-requests
         run: cp failed.txt "${RUNNER_TEMP}/fork-ci-draft-state/failed.txt"
       - name: "Save the failed changes"
-        if: always() && steps.restore-failed.outcome == 'success'
+        if: always() && steps.restore-failed.outcome == 'success' && !inputs.pull-requests
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/fork-ci-draft-state

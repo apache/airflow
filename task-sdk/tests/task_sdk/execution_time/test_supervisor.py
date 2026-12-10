@@ -4265,6 +4265,7 @@ class TestHandleRequest:
         assert process.client.task_instances.finish.call_args.kwargs["when"] == (end_date or report_time)
         assert process.client.task_instances.finish.call_args.kwargs["rendered_map_index"] == "label"
         assert process._pending_terminal_state_msg is None
+        assert process.final_state == state
 
     def test_failed_finish_retains_pending_report(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -4321,6 +4322,63 @@ class TestHandleRequest:
         process._handle_process_overtime_if_needed()
 
         kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+
+    @pytest.mark.parametrize("should_retry", [False, True])
+    @pytest.mark.parametrize(
+        ("msg", "api_method", "expected_state"),
+        [
+            (
+                SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")),
+                "succeed",
+                TaskInstanceState.SUCCESS,
+            ),
+            (
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                TaskInstanceState.DEFERRED,
+            ),
+            (
+                RescheduleTask(
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    reschedule_date=timezone.parse("2024-10-31T12:01:00Z"),
+                ),
+                "reschedule",
+                TaskInstanceState.UP_FOR_RESCHEDULE,
+            ),
+            (AwaitInputTask(next_method="execute_complete"), "await_input", TaskInstanceState.AWAITING_INPUT),
+        ],
+    )
+    def test_reported_state_survives_nonzero_exit(
+        self, watched_subprocess, msg, api_method, expected_state, should_retry
+    ):
+        process, _ = watched_subprocess
+        process._handle_request(msg, structlog.get_logger(), req_id=1)
+        getattr(process.client.task_instances, api_method).assert_called_once()
+
+        process._exit_code = -signal.SIGTERM
+        process._should_retry = should_retry
+        process.update_task_state_if_needed()
+
+        process.client.task_instances.finish.assert_not_called()
+        assert process.final_state == expected_state
+
+    def test_success_survives_overtime_kill(self, watched_subprocess, mocker):
+        process, _ = watched_subprocess
+        process._handle_request(SucceedTask(end_date=timezone.utcnow()), structlog.get_logger(), req_id=1)
+
+        def terminate(self, signal_to_send, force):
+            self._exit_code = -signal_to_send
+
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True, side_effect=terminate)
+        assert process._task_end_time_monotonic is not None
+        process._task_end_time_monotonic = time.monotonic() - supervisor.TASK_OVERTIME_THRESHOLD - 1
+        process._handle_process_overtime_if_needed()
+        process.update_task_state_if_needed()
+
+        kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+        process.client.task_instances.succeed.assert_called_once()
+        process.client.task_instances.finish.assert_not_called()
+        assert process.final_state == TaskInstanceState.SUCCESS
 
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
