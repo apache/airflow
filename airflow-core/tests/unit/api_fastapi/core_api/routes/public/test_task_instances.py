@@ -7983,6 +7983,12 @@ class TestPatchTaskInstanceDryRun(TestTaskInstanceEndpoint):
                 },
                 f"'queued' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
             ),
+            (
+                {
+                    "new_state": 1,
+                },
+                f"'1' is not one of ['{State.SUCCESS}', '{State.FAILED}', '{State.SKIPPED}']",
+            ),
         ],
     )
     def test_should_raise_422_for_invalid_task_instance_state(self, payload, expected, test_client, session):
@@ -9213,6 +9219,13 @@ class TestBulkTaskInstances(TestTaskInstanceEndpoint):
         response = test_client.patch(self.ENDPOINT_URL, json={})
         assert response.status_code == 422
 
+    def test_should_respond_422_for_non_string_new_state(self, test_client):
+        response = test_client.patch(
+            self.ENDPOINT_URL,
+            json={"actions": [{"action": "update", "entities": [{"task_id": self.TASK_ID, "new_state": 1}]}]},
+        )
+        assert response.status_code == 422
+
     def test_bulk_update_note_of_unversioned_task_instance(self, test_client, session):
         self.create_task_instances(session, task_instances=[{"state": State.RUNNING}])
         session.execute(update(TaskInstance).values(dag_version_id=None))
@@ -9391,13 +9404,14 @@ class TestPatchTaskGroup(TestTaskInstanceEndpoint):
         assert response.status_code == 404
         assert "nonexistent_group" in response.json()["detail"]
 
-    def test_patch_task_group_invalid_state(self, test_client, session):
+    @pytest.mark.parametrize("new_state", ["invalid_state", 1])
+    def test_patch_task_group_invalid_state(self, test_client, session, new_state):
         """Test that an invalid new_state returns 422."""
         self.create_task_instances(session, dag_id=self.DAG_ID)
 
         response = test_client.patch(
             self.ENDPOINT_URL,
-            json={"new_state": "invalid_state"},
+            json={"new_state": new_state},
         )
         assert response.status_code == 422
 
@@ -9829,13 +9843,14 @@ class TestPatchTaskGroupDryRun(TestTaskInstanceEndpoint):
         )
         assert response.status_code == 404
 
-    def test_dry_run_invalid_state(self, test_client, session):
+    @pytest.mark.parametrize("new_state", ["invalid_state", 1])
+    def test_dry_run_invalid_state(self, test_client, session, new_state):
         """Test that an invalid new_state returns 422."""
         self.create_task_instances(session, dag_id=self.DAG_ID)
 
         response = test_client.patch(
             self.ENDPOINT_URL,
-            json={"new_state": "invalid_state"},
+            json={"new_state": new_state},
         )
         assert response.status_code == 422
 
