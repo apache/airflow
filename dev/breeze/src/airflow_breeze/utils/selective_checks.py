@@ -59,6 +59,7 @@ from airflow_breeze.global_constants import (
     NUMBER_OF_LOW_DEP_SLICES,
     PROVIDER_TEST_SPLITS,
     PROVIDERS_COMPATIBILITY_TESTS_MATRIX,
+    PROVIDERS_INTEGRATION_SERVER_VERSIONS,
     PUBLIC_AMD_RUNNERS,
     PUBLIC_ARM_RUNNERS,
     RUNS_ON_AMD_IN_MEMORY_RUNNER_TEMPLATE,
@@ -84,6 +85,7 @@ from airflow_breeze.utils.console import console_print, get_console
 from airflow_breeze.utils.exclude_from_matrix import excluded_combos
 from airflow_breeze.utils.fork_compare import get_upstream_file
 from airflow_breeze.utils.functools_cache import clearable_cache
+from airflow_breeze.utils.import_graph import find_reachable_providers
 from airflow_breeze.utils.kubernetes_utils import get_kubernetes_python_combos
 from airflow_breeze.utils.packages import get_available_distributions, get_suspended_provider_ids
 from airflow_breeze.utils.path_utils import (
@@ -101,6 +103,7 @@ DEFAULT_VERSIONS_ONLY_LABEL = "default versions only"
 DISABLE_IMAGE_CACHE_LABEL = "disable image cache"
 FORCE_PIP_LABEL = "force pip"
 FULL_TESTS_NEEDED_LABEL = "full tests needed"
+IMPORT_GRAPH_NARROWING_LABEL = "import graph narrowing"
 INCLUDE_SUCCESS_OUTPUTS_LABEL = "include success outputs"
 LATEST_VERSIONS_ONLY_LABEL = "latest versions only"
 NON_COMMITTER_BUILD_LABEL = "non committer build"
@@ -173,6 +176,7 @@ class FileGroupForCi(Enum):
     OPENLINEAGE_E2E_COMPAT_FILES = auto()
     TS_SDK_E2E_FILES = auto()
     YAML_DAG_E2E_FILES = auto()
+    LANG_SDK_XCOM_E2E_FILES = auto()
     ALL_PYPROJECT_TOML_FILES = auto()
     ALL_PYTHON_FILES = auto()
     ALL_SOURCE_FILES = auto()
@@ -194,11 +198,17 @@ class FileGroupForCi(Enum):
     DEVEL_TOML_FILES = auto()
     SCRIPTS_FILES = auto()
     UV_LOCK_FILE = auto()
+    CORE_PACKAGING_FILES = auto()
     PREK_FILES = auto()
     OS_DEPENDENCIES_FILES = auto()
     KERBEROS_FILES = auto()
     OTEL_FILES = auto()
     CELERY_FILES = auto()
+    IMAGE_BUILD_FILES = auto()
+    DOCS_PUBLISH_FILES = auto()
+    SHARED_DISTRIBUTION_FILES = auto()
+    UI_I18N_FILES = auto()
+    COMPAT_TESTS_HIDDEN_FILES = auto()
 
 
 class AllProvidersSentinel:
@@ -236,6 +246,14 @@ LANG_SDK_CONFORMANCE_SHARED_FILES = (
     r"^scripts/ci/lang_sdk_serialization/.*",
 )
 
+# Where Breeze reads the version of each distribution: its tests and the published-docs version check.
+VERSION_FILES = (
+    r"^airflow-core/src/airflow/__init__\.py$",
+    r"^task-sdk/src/airflow/sdk/__init__\.py$",
+    r"^airflow-ctl/src/airflowctl/__init__\.py$",
+    r"^chart/Chart\.yaml$",
+)
+
 CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
     {
         FileGroupForCi.ENVIRONMENT_FILES: [
@@ -246,7 +264,8 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^\.github/workflows/(?!("
             r"asf-allowlist-check|automatic-backport|backport-cli|ci-duration-monitor|ci-notification|"
             r"codeql-analysis|e2e-flaky-tests-report|milestone-tag-assistant|notify-uv-lock-conflicts|"
-            r"publish-docs-to-s3|recheck-old-bug-report|scheduled-verify-release-calendar|stale"
+            r"publish-docs-to-s3|recheck-old-bug-report|scheduled-verify-improvement-proposals-wiki|"
+            r"scheduled-verify-release-calendar|stale"
             r")\.yml$)",
             r"^dev/breeze/src",
             r"^dev/breeze/pyproject\.toml",
@@ -355,6 +374,19 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
             r"^task-sdk/src/airflow/sdk/coordinators/executable/.*",
             *LANG_SDK_NATIVE_DAG_PARSING_FILES,
+        ],
+        FileGroupForCi.LANG_SDK_XCOM_E2E_FILES: [
+            # The coordinator-side backend, the Python sidecar that runs it and the supervisor code that
+            # calls the sidecar, the base XCom class it calls, the object storage backend, and the mode's
+            # own compose override and tests. The language SDKs themselves are the business of their own
+            # e2e modes.
+            r"^task-sdk/src/airflow/sdk/coordinators/_sidecar(_comms)?\.py$",
+            r"^task-sdk/src/airflow/sdk/coordinators/_subprocess\.py$",
+            r"^task-sdk/src/airflow/sdk/coordinators/_xcom_backend\.py$",
+            r"^task-sdk/src/airflow/sdk/bases/xcom\.py$",
+            r"^providers/common/io/src/airflow/providers/common/io/xcom/.*",
+            r"^airflow-e2e-tests/docker/lang-sdk-xcom-object-storage\.yml$",
+            r"^airflow-e2e-tests/tests/airflow_e2e_tests/lang_sdk_xcom_object_storage_tests/.*",
         ],
         FileGroupForCi.PYTHON_PRODUCTION_FILES: [
             # Production Python source the runtime ships — excludes tests, docs,
@@ -651,6 +683,11 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         FileGroupForCi.UV_LOCK_FILE: [
             r"^uv\.lock$",
         ],
+        FileGroupForCi.CORE_PACKAGING_FILES: [
+            r"^airflow-core/pyproject\.toml$",
+            r"^airflow-core/hatch_build\.py$",
+            r"^uv\.lock$",
+        ],
         FileGroupForCi.KERBEROS_FILES: [
             r"^airflow-core/src/airflow/security/kerberos\.py$",
             r"^airflow-core/src/airflow/cli/commands/kerberos_command\.py$",
@@ -667,6 +704,60 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # Core executor sources - redis is celery's broker/result backend, so the
             # core "redis" integration is exercised when the executor framework changes.
             r"^airflow-core/src/airflow/executors/.*",
+        ],
+        # The CI image is built from these before the sources are copied in; any other change reuses the
+        # cached layers, so the build-time check has nothing new to measure. Breeze's FILES_FOR_REBUILD_CHECK
+        # are these or ENVIRONMENT_FILES. The build first regenerates the provider dependencies with the
+        # prek script, which is not an ENVIRONMENT_FILES match. Only prek hooks read the
+        # generated/known_*.txt allowlists.
+        FileGroupForCi.IMAGE_BUILD_FILES: [
+            r"^scripts/ci/prek/(common_prek_utils|update_providers_dependencies)\.py$",
+            r"^Dockerfile",
+            r"^\.dockerignore$",
+            r"^scripts/docker/",
+            r".*hatch_build\.py$",
+            r"^generated/(?!known_[^/]*\.txt$)",
+            r"^uv\.lock$",
+            r".*pyproject\.toml$",
+        ],
+        # What publishing the built docs and validating their versions depends on. A docstring change
+        # rebuilds the docs but cannot change what is published.
+        FileGroupForCi.DOCS_PUBLISH_FILES: [
+            r"^docs/",
+            r"^.*/docs/",
+            r"^providers-summary-docs/",
+            r"^docker-stack-docs/",
+            r".*/provider\.yaml$",
+            r".*/changelog\.rst$",
+            r"^RELEASE_NOTES\.rst$",
+            r"^chart/RELEASE_NOTES\.rst$",
+            r".*pyproject\.toml$",
+            r"^devel-common/src/sphinx_exts/",
+            *VERSION_FILES,
+        ],
+        # The shared distributions' tests install devel-common as their test dependency, and with it the
+        # local apache-airflow-mypy distribution in dev/mypy.
+        FileGroupForCi.SHARED_DISTRIBUTION_FILES: [
+            r"^shared/",
+            r"^devel-common/",
+            r"^dev/mypy/",
+            r"^pyproject\.toml$",
+            r"^uv\.lock$",
+        ],
+        FileGroupForCi.UI_I18N_FILES: [
+            r"^airflow-core/src/airflow/ui/public/i18n/",
+        ],
+        # The provider compatibility tests install the released Airflow and Task SDK from PyPI and run with
+        # the two source trees hidden (scripts/ci/docker-compose/remove-sources.yml). They do not collect the
+        # Task SDK tests or read these docs. On the host, Breeze reads the version files and non-Python files
+        # of the source trees, and prek reads any nested config, so the docs match by document type only.
+        FileGroupForCi.COMPAT_TESTS_HIDDEN_FILES: [
+            r"^airflow-core/src/(?!airflow/__init__\.py$).*\.py$",
+            r"^task-sdk/src/(?!airflow/sdk/__init__\.py$).*\.py$",
+            r"^task-sdk/tests/.*\.py$",
+            r"^(airflow-core|task-sdk)/docs/.*\.(rst|md|txt|png|gif|svg|jpe?g|puml|md5sum|csv)$",
+            r"^airflow-core/newsfragments/[^/]+\.rst$",
+            r"^generated/known_[^/]*\.txt$",
         ],
     }
 )
@@ -1003,6 +1094,7 @@ class SelectiveChecks:
         "_fork_push",
         "_fork_changes_truncated",
         "_fork_merge_base",
+        "_push_base_commit",
     }
 
     def __init__(
@@ -1021,6 +1113,7 @@ class SelectiveChecks:
         fork_push: bool = False,
         fork_changes_truncated: bool = False,
         fork_merge_base: str | None = None,
+        push_base_commit: str | None = None,
     ):
         """
         :param fork_push: the push happened in a contributor fork (AIP-120); ``files`` are the
@@ -1058,6 +1151,7 @@ class SelectiveChecks:
         self._fork_push = fork_push
         self._fork_changes_truncated = fork_changes_truncated
         self._fork_merge_base = fork_merge_base
+        self._push_base_commit = push_base_commit
         self._new_toml: dict[str, Any] = {}
         self._old_toml: dict[str, Any] = {}
 
@@ -1140,6 +1234,21 @@ class SelectiveChecks:
 
     def _get_previous_file_content(self, path: str) -> str | None:
         if self._fork_merge_base:
+            commit_check = run_command(
+                ["git", "cat-file", "-e", f"{self._fork_merge_base}^{{commit}}"],
+                capture_output=True,
+                cwd=AIRFLOW_ROOT_PATH,
+                check=False,
+            )
+            if commit_check.returncode == 0:
+                result = run_command(
+                    ["git", "show", f"{self._fork_merge_base}:{path}"],
+                    capture_output=True,
+                    text=True,
+                    cwd=AIRFLOW_ROOT_PATH,
+                    check=False,
+                )
+                return result.stdout if result.returncode == 0 else None
             return get_upstream_file(path=path, ref=self._fork_merge_base)
         result = run_command(
             ["git", "show", f"{self._commit_ref}^:{path}"],
@@ -1496,6 +1605,11 @@ class SelectiveChecks:
 
     @cached_property
     @_scoped_to_component_branch
+    def run_lang_sdk_xcom_e2e_tests(self) -> bool:
+        return self._should_be_run(FileGroupForCi.LANG_SDK_XCOM_E2E_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
     def run_openlineage_e2e_tests(self) -> bool:
         return self._should_be_run(FileGroupForCi.OPENLINEAGE_E2E_FILES)
 
@@ -1528,6 +1642,11 @@ class SelectiveChecks:
     @cached_property
     @_scoped_to_component_branch
     def run_task_sdk_tests(self) -> bool:
+        # A uv.lock bump can upgrade a library the Task SDK imports, e.g. kubernetes in serde.
+        return self._task_sdk_files_changed or self.is_uv_lock_update
+
+    @cached_property
+    def _task_sdk_files_changed(self) -> bool:
         return self._should_be_run(FileGroupForCi.TASK_SDK_FILES)
 
     @cached_property
@@ -1631,8 +1750,7 @@ class SelectiveChecks:
         return self._should_be_run(FileGroupForCi.KUSTOMIZE_OVERLAYS_FILES) and self._default_branch == "main"
 
     @cached_property
-    @_scoped_to_component_branch
-    def run_unit_tests(self) -> bool:
+    def _unit_tests_needed_without_uv_lock(self) -> bool:
         def _only_new_ui_files() -> bool:
             all_source_files = set(
                 self._matching_files(FileGroupForCi.ALL_SOURCE_FILES, CI_FILE_GROUP_MATCHES)
@@ -1652,6 +1770,21 @@ class SelectiveChecks:
             return False
         # we should run all test
         return self._should_be_run(FileGroupForCi.ALL_SOURCE_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_unit_tests(self) -> bool:
+        return self._unit_tests_needed_without_uv_lock or self.is_uv_lock_update
+
+    @cached_property
+    def _uv_lock_alone_runs_unit_tests(self) -> bool:
+        """
+        True when unit tests run only because uv.lock changed.
+
+        Only core tests run then. A ``pyproject.toml`` change selects all providers, and a uv.lock
+        change that comes with it must not make the provider unit test jobs run.
+        """
+        return self.is_uv_lock_update and not self._unit_tests_needed_without_uv_lock
 
     @cached_property
     def run_system_tests(self) -> bool:
@@ -1681,6 +1814,7 @@ class SelectiveChecks:
             or self.run_ui_tests
             or self.pyproject_toml_changed
             or self.any_provider_yaml_or_pyproject_toml_changed
+            or self.is_uv_lock_update
             or self.prod_image_build
             # prek hooks no longer force the full test matrix (they are static checks, not
             # tests), but they still need the CI image so mypy-scripts and the image-based
@@ -1691,9 +1825,30 @@ class SelectiveChecks:
     @cached_property
     @_scoped_to_component_branch
     def run_generic_basic_tests(self) -> bool:
-        """The basic tests of Airflow itself that run for every change: the standalone Airflow and the
-        shared distributions."""
-        return True
+        """The standalone Airflow test, run for full tests, unit tests, and core packaging changes."""
+        if self.full_tests_needed or self._is_canary_run():
+            return True
+        if self._matching_files(FileGroupForCi.CORE_PACKAGING_FILES, CI_FILE_GROUP_MATCHES):
+            return True
+        return self.run_unit_tests and not self.only_text_non_doc_files_changed
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_shared_distributions_tests(self) -> bool:
+        return self._should_be_run(FileGroupForCi.SHARED_DISTRIBUTION_FILES)
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_translation_check(self) -> bool:
+        return self._should_be_run(FileGroupForCi.UI_I18N_FILES)
+
+    @cached_property
+    def run_image_build_time_check(self) -> bool:
+        return self.ci_image_build and self._should_be_run(FileGroupForCi.IMAGE_BUILD_FILES)
+
+    @cached_property
+    def run_docs_publish(self) -> bool:
+        return self.docs_build and self._should_be_run(FileGroupForCi.DOCS_PUBLISH_FILES)
 
     @cached_property
     @_scoped_to_component_branch
@@ -1727,6 +1882,7 @@ class SelectiveChecks:
             or self.run_openlineage_e2e_compat_tests
             or self.run_ts_sdk_e2e_tests
             or self.run_yaml_dag_e2e_tests
+            or self.run_lang_sdk_xcom_e2e_tests
             or self.run_ui_e2e_tests
         )
 
@@ -1747,7 +1903,7 @@ class SelectiveChecks:
         return "allow suspended provider changes" not in self._pr_labels
 
     def _get_core_test_types_to_run(self) -> list[str]:
-        if self.full_tests_needed:
+        if self.full_tests_needed or self.is_uv_lock_update:
             return list(all_selective_core_test_types())
 
         candidate_test_types: set[str] = {"Always"}
@@ -1820,7 +1976,7 @@ class SelectiveChecks:
             return []
         if self.upgrade_to_newer_dependencies:
             return ["Providers"]
-        if self.full_tests_needed or self.run_task_sdk_tests:
+        if self.full_tests_needed or self._task_sdk_files_changed:
             if split_to_individual_providers:
                 return list(providers_test_type())
             return ["Providers"]
@@ -1851,11 +2007,13 @@ class SelectiveChecks:
                 candidate_test_types.add("Providers")
         elif affected_providers:
             suspended = set(get_suspended_provider_ids())
-            providers_to_test = [p for p in affected_providers if p not in suspended]
+            providers_to_test = self._narrow_providers_by_import_graph(
+                [p for p in affected_providers if p not in suspended]
+            )
             if split_to_individual_providers:
                 for provider in providers_to_test:
                     candidate_test_types.add(f"Providers[{provider}]")
-            else:
+            elif providers_to_test:
                 providers_to_test = self._add_providers_sharing_test_process_state(
                     providers_to_test, changed_providers=self._find_changed_providers(), suspended=suspended
                 )
@@ -1864,6 +2022,33 @@ class SelectiveChecks:
         console_print("[warning]Selected providers test type candidates to run:[/]")
         console_print(sorted_candidate_test_types)
         return sorted_candidate_test_types
+
+    @cached_property
+    def _import_graph_narrowing_enabled(self) -> bool:
+        # Pushes to main stay coarse, so what a narrowed PR misses still fails before the next canary.
+        return self._is_pull_request_like() and (
+            IMPORT_GRAPH_NARROWING_LABEL in self._pr_labels
+            or os.environ.get("IMPORT_GRAPH_NARROWING", "").casefold() == "true"
+        )
+
+    def _narrow_providers_by_import_graph(self, providers: list[str]) -> list[str]:
+        """
+        Drop the upstream and downstream providers whose tests cannot import any changed file.
+
+        Off by default: the providers the import graph would drop are only printed (shadow mode), so
+        the gap can be measured from the build-info logs before the label or variable turns it on.
+        """
+        changed = self._find_changed_providers()
+        reachable = find_reachable_providers(AIRFLOW_ROOT_PATH, self._files, set(providers) - changed)
+        if reachable is None:
+            console_print("[info]Import graph narrowing: a changed file can be imported dynamically.[/]")
+            return providers
+        dropped = sorted(p for p in providers if p not in changed and p not in reachable)
+        if not self._import_graph_narrowing_enabled:
+            console_print(f"[info]Import graph narrowing (shadow mode) would drop providers: {dropped}[/]")
+            return providers
+        console_print(f"[info]Import graph narrowing dropped providers: {dropped}[/]")
+        return [p for p in providers if p not in dropped]
 
     def _find_changed_providers(self) -> set[str]:
         """Providers whose own files changed, without their upstream and downstream dependents."""
@@ -1993,6 +2178,8 @@ class SelectiveChecks:
                 current_test_types.add(f"Providers[{','.join(kept)}]")
 
     def _get_providers_test_types_for_branch(self) -> set[str]:
+        if self._uv_lock_alone_runs_unit_tests:
+            return set()
         current_test_types = set(self._get_providers_test_types_to_run())
         if self._default_branch != "main":
             test_types_to_remove: set[str] = set()
@@ -2043,6 +2230,8 @@ class SelectiveChecks:
         return json.dumps(_get_test_list_as_json([sorted(current_test_types)]))
 
     def _get_individual_providers_list(self):
+        if self._uv_lock_alone_runs_unit_tests:
+            return set()
         current_test_types = set(self._get_providers_test_types_to_run(split_to_individual_providers=True))
         if "Providers" in current_test_types:
             current_test_types.remove("Providers")
@@ -2134,7 +2323,7 @@ class SelectiveChecks:
 
     @cached_property
     def is_uv_lock_update(self) -> bool:
-        """True when uv.lock changed — used to gate constraint branch commits on push."""
+        """True when uv.lock changed."""
         if len(self._matching_files(FileGroupForCi.UV_LOCK_FILE, CI_FILE_GROUP_MATCHES)) > 0:
             console_print("[warning]uv.lock file changed[/]")
             return True
@@ -2162,6 +2351,24 @@ class SelectiveChecks:
         return False
 
     @cached_property
+    def generate_pypi_constraints(self) -> bool:
+        # Without a dependency or tooling change this resolution only reports on the state of PyPI,
+        # which the canary runs cover. Their dependency report and `update-constraints` read its output.
+        if not self.ci_image_build:
+            return False
+        return (
+            self.upgrade_to_newer_dependencies
+            or self.is_uv_lock_update
+            or self.full_tests_needed
+            or self._is_canary_run()
+        )
+
+    @cached_property
+    def generate_constraints(self) -> bool:
+        # The PROD image build reads the source-providers constraints the job always generates.
+        return self.generate_pypi_constraints or self.prod_image_build
+
+    @cached_property
     def docs_list_as_string(self) -> str | None:
         _ALL_DOCS_LIST = ""
         if not self.docs_build:
@@ -2183,7 +2390,15 @@ class SelectiveChecks:
         ):
             return _ALL_DOCS_LIST
         packages = []
-        if any(file.startswith(("airflow-core/src/airflow/", "airflow-core/docs/")) for file in self._files):
+        # Core and Task SDK release together, so either side's docs may link to a page in the
+        # other that is not published yet. Building both resolves those links locally.
+        core_or_task_sdk_changed = any(
+            file.startswith(
+                ("airflow-core/src/airflow/", "airflow-core/docs/", "task-sdk/src/", "task-sdk/docs/")
+            )
+            for file in self._files
+        )
+        if core_or_task_sdk_changed:
             packages.append("apache-airflow")
         if any(file.startswith("providers-summary-docs/") for file in self._files):
             packages.append("apache-airflow-providers")
@@ -2191,7 +2406,7 @@ class SelectiveChecks:
             packages.append("helm-chart")
         if any(file.startswith("docker-stack-docs") for file in self._files):
             packages.append("docker-stack")
-        if any(file.startswith("task-sdk/src/") for file in self._files):
+        if core_or_task_sdk_changed:
             packages.append("task-sdk")
         if any(file.startswith("airflow-ctl/") for file in self._files):
             packages.append("apache-airflow-ctl")
@@ -2285,13 +2500,19 @@ class SelectiveChecks:
             self._matching_files(FileGroupForCi.DEVEL_TOML_FILES, CI_FILE_GROUP_MATCHES)
             and self._default_branch == "main"
         ):
-            if not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
+            if (
+                not self._matching_files(FileGroupForCi.ALL_AIRFLOW_PYTHON_FILES, CI_FILE_GROUP_MATCHES)
+                and not self.is_uv_lock_update
+            ):
                 prek_hooks_to_skip.add("mypy-airflow-core")
             if not self._matching_files(FileGroupForCi.ALL_DEV_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-dev")
             if not self._matching_files(FileGroupForCi.ALL_SCRIPTS_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-scripts")
-            if not self._matching_files(FileGroupForCi.TASK_SDK_FILES, CI_FILE_GROUP_MATCHES):
+            if (
+                not self._matching_files(FileGroupForCi.TASK_SDK_FILES, CI_FILE_GROUP_MATCHES)
+                and not self.is_uv_lock_update
+            ):
                 prek_hooks_to_skip.add("mypy-task-sdk")
             if not self._matching_files(FileGroupForCi.ALL_DEVEL_COMMON_PYTHON_FILES, CI_FILE_GROUP_MATCHES):
                 prek_hooks_to_skip.add("mypy-devel-common")
@@ -2328,16 +2549,16 @@ class SelectiveChecks:
         return ",".join(sorted(prek_hooks_to_skip))
 
     @cached_property
-    def skip_providers_tests(self) -> bool:
+    def _no_provider_tests_selected(self) -> bool:
         if self._default_branch != "main" or self._component_branch is not None:
             return True
         if self.full_tests_needed:
             return False
-        if self._get_providers_test_types_to_run():
-            return False
-        if not self.run_unit_tests:
-            return True
-        return True
+        return not self._get_providers_test_types_to_run()
+
+    @cached_property
+    def skip_providers_tests(self) -> bool:
+        return self._no_provider_tests_selected or self._uv_lock_alone_runs_unit_tests
 
     @cached_property
     def docker_cache(self) -> str:
@@ -2468,11 +2689,11 @@ class SelectiveChecks:
         the PR's own workflow files and breeze, so a fork can request a RunsOn label directly -
         that restriction has to be enforced by the RunsOn stack and the repository's Actions
         settings, not here. Routed there: pushes, schedules and dispatches, and PRs from
-        apache/airflow branches except bots' (e.g. Dependabot's and the ``ci-upgrade-*`` PRs),
-        except the backport PRs that ``cherry_picker`` opens as ``github-actions[bot]`` from
-        ``backport-*`` branches; a committer's merge or a dispatch by a user with write access started
-        those. A fork PR goes there while it carries the ``use self-hosted runners`` label, a
-        committer has approved its head commit and no committer's request for changes is outstanding.
+        apache/airflow branches, whoever opened them. Only committers, the repository's own
+        workflows (backports, ``ci-upgrade-*``) and Dependabot, whose bumps wait out a cooldown, can
+        write those branches. A fork PR goes there while it carries the ``use self-hosted runners``
+        label, a committer has approved its head commit and no committer's request for changes is
+        outstanding.
         The repository variable ``USE_PUBLIC_RUNNERS=true`` moves every run back to public runners.
         """
         if self._github_repository != APACHE_AIRFLOW_GITHUB_REPOSITORY:
@@ -2490,15 +2711,6 @@ class SelectiveChecks:
         if NON_COMMITTER_BUILD_LABEL in self._pr_labels:
             return False
         pull_request = self._github_context_dict.get("event", {}).get("pull_request", {})
-        # The PR author, not github.actor: a committer rebasing a Dependabot PR becomes the actor.
-        # The branch too: anyone can open their own PR from a Dependabot branch.
-        user = pull_request.get("user") or {}
-        head_ref = pull_request.get("head", {}).get("ref", "")
-        is_automatic_backport = user.get("login") == "github-actions[bot]" and head_ref.startswith(
-            "backport-"
-        )
-        if not is_automatic_backport and (user.get("type") == "Bot" or head_ref.startswith("dependabot/")):
-            return False
         # A PR from a deleted fork has no head repo.
         head_repo = (pull_request.get("head", {}).get("repo") or {}).get("full_name")
         return head_repo == APACHE_AIRFLOW_GITHUB_REPOSITORY
@@ -2570,6 +2782,43 @@ class SelectiveChecks:
         return any([file.startswith("airflow-core/src/airflow/migrations/") for file in self._files])
 
     @cached_property
+    def has_added_or_renamed_files(self) -> bool:
+        if self._commit_ref is None:
+            return True
+        base: str
+        if self._fork_push:
+            if self._fork_changes_truncated or not self._fork_merge_base:
+                return True
+            base = self._fork_merge_base
+        elif self._selective_tests_on_push and self._github_event == GithubEvents.PUSH:
+            if not self._push_base_commit:
+                return True
+            base = self._push_base_commit
+        else:
+            base = f"{self._commit_ref}^"
+        cmd = ["git", "diff", "--name-only", "--diff-filter=A", "--no-renames", base, self._commit_ref]
+        result = run_command(cmd, check=False, capture_output=True, text=True, cwd=AIRFLOW_ROOT_PATH)
+        return result.returncode != 0 or bool(result.stdout.strip())
+
+    @cached_property
+    @_scoped_to_component_branch
+    def run_providers_compatibility_tests(self) -> bool:
+        """False when every changed file is hidden from the provider compatibility tests.
+
+        A Task SDK change selects all providers, but the compatibility tests run them against released
+        Airflow and Task SDK distributions, so the result cannot differ from the last canary run.
+        """
+        if self.full_tests_needed or self.upgrade_to_newer_dependencies:
+            return True
+        hidden_files = self._matching_files(FileGroupForCi.COMPAT_TESTS_HIDDEN_FILES, CI_FILE_GROUP_MATCHES)
+        if self._files and set(hidden_files) == set(self._files):
+            console_print(
+                "[warning]Provider compatibility tests skipped: every changed file is hidden from them[/]"
+            )
+            return False
+        return True
+
+    @cached_property
     def providers_compatibility_tests_matrix(self) -> str:
         """Provider compatibility input matrix for the current run.
 
@@ -2626,7 +2875,18 @@ class SelectiveChecks:
 
     @cached_property
     def testable_providers_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # A provider dependency bump runs no provider unit tests, but it can break the client/server
+        # compatibility that the provider's integration tests check.
+        provider_config_changed = bool(
+            self._matching_files(
+                FileGroupForCi.ALL_PROVIDERS_DISTRIBUTION_CONFIG_FILES, CI_FILE_GROUP_MATCHES
+            )
+        )
+        if not self.run_unit_tests and not provider_config_changed:
+            return []
+        # The integration job does not read skip-providers-tests: that output is also true when unit
+        # tests run only because uv.lock changed, and a provider dependency bump comes with uv.lock.
+        if self._no_provider_tests_selected:
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every provider integration.
@@ -2647,6 +2907,31 @@ class SelectiveChecks:
                 # No providers affected by the change.
                 selected = []
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
+
+    @cached_property
+    def testable_providers_integrations_matrix(self) -> str:
+        """
+        GitHub matrix ``include`` entries for the provider integration test jobs.
+
+        An integration listed in ``PROVIDERS_INTEGRATION_SERVER_VERSIONS`` gets one entry per server
+        version, carrying that version as ``<integration>-version``. The ``id`` is unique per entry so
+        each job gets distinct names and artifacts.
+        """
+        entries: list[dict[str, str]] = []
+        for integration in self.testable_providers_integrations:
+            versions = PROVIDERS_INTEGRATION_SERVER_VERSIONS.get(integration)
+            if not versions:
+                entries.append({"integration": integration, "id": integration})
+                continue
+            entries.extend(
+                {
+                    "integration": integration,
+                    "id": f"{integration}-{version}",
+                    f"{integration}-version": version,
+                }
+                for version in versions
+            )
+        return json.dumps(entries)
 
     @cached_property
     def is_committer_build(self):

@@ -16,13 +16,28 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { matchRoutes, type LazyRouteFunction, type RouteObject } from "react-router-dom";
+import { useEffect } from "react";
+
+import { act, render, screen } from "@testing-library/react";
+import {
+  Outlet,
+  RouterProvider,
+  createMemoryRouter,
+  matchRoutes,
+  type LazyRouteFunction,
+  type RouteObject,
+} from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { CancelablePromise } from "openapi/requests/core/CancelablePromise";
+import { DagRunService, DagService, TaskInstanceService } from "openapi/requests/services.gen";
+import type { TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { TabEntity, TaskInstanceTab } from "src/constants/tab";
 import { loadRouteModule, reloadAfterFailedRouteModuleLoad } from "src/utils/routeModule";
 import { getTabPath } from "src/utils/tab";
 
+import { client } from "./queryClient";
 import { routerConfig, taskInstanceRoutes } from "./router";
 
 vi.mock("src/pages/DagsList", () => ({ DagsList: () => null }));
@@ -39,6 +54,14 @@ const getAdditionalPath = (pathname: string) => {
     })),
     TabEntity.Dag,
   );
+};
+
+const buildPrefetchRoutes = (route: RouteObject): RouteObject => {
+  const props = { loader: route.loader, path: route.path, shouldRevalidate: route.shouldRevalidate };
+
+  return route.index === true
+    ? { ...props, index: true }
+    : { ...props, children: route.children?.map(buildPrefetchRoutes) };
 };
 
 describe("Dag route handles", () => {
@@ -64,6 +87,156 @@ describe("Dag route handles", () => {
     "/dags/example/unknown",
   ])("does not preserve a tab from %s", (pathname) => {
     expect(getAdditionalPath(pathname)).toBe("");
+  });
+});
+
+describe("nested route prefetch", () => {
+  let router: ReturnType<typeof createMemoryRouter> | undefined;
+
+  const loadPage = async (pathname: string) => {
+    const dagRoute = getDescendantRoutes(routerConfig as Array<RouteObject>).find(
+      (route) => route.path === "dags/:dagId",
+    );
+
+    if (dagRoute === undefined) {
+      throw new Error("Expected the Dag route");
+    }
+
+    const pageRouter = createMemoryRouter([buildPrefetchRoutes(dagRoute)], { initialEntries: [pathname] });
+
+    router = pageRouter;
+    await vi.waitFor(() => {
+      expect(pageRouter.state.initialized).toBe(true);
+      expect(client.isFetching()).toBe(0);
+    });
+
+    return pageRouter;
+  };
+
+  beforeEach(() => {
+    router = undefined;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    client.clear();
+    vi.spyOn(DagService, "getDag").mockResolvedValue({ dag_id: "example" } as never);
+    vi.spyOn(DagService, "getDagDetails").mockResolvedValue({ dag_id: "example" } as never);
+    vi.spyOn(DagService, "getLatestRunInfo").mockResolvedValue(null);
+    vi.spyOn(DagRunService, "getDagRun").mockResolvedValue({ dag_run_id: "run_1" } as never);
+    vi.spyOn(TaskInstanceService, "getMappedTaskInstance").mockImplementation(
+      ({ dagId, dagRunId, mapIndex, taskId }) =>
+        new CancelablePromise((resolve) => {
+          resolve({
+            dag_id: dagId,
+            dag_run_id: dagRunId,
+            map_index: mapIndex,
+            state: "success",
+            task_id: taskId,
+            try_number: 1,
+          } as TaskInstanceResponse);
+        }),
+    );
+    vi.spyOn(TaskInstanceService, "getLog").mockResolvedValue({ content: [] } as never);
+  });
+
+  afterEach(() => {
+    router?.dispose();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    client.clear();
+  });
+
+  it.each([
+    ["/dags/example", false],
+    ["/dags/example/runs/run_1", true],
+    ["/dags/example/runs/run_1/tasks/task_1/details", true],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped/0/details", true],
+    ["/dags/example/tasks/task_1", false],
+    ["/dags/example/tasks/group/group_1", false],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped", false],
+    ["/dags/example/runs/run_1/tasks/group/group_1", false],
+  ])("prefetches shared Dag data and the page queries for %s", async (pathname, hasRunLoader) => {
+    const matches = matchRoutes(routerConfig as Array<RouteObject>, pathname) ?? [];
+    const request = new Request(`http://localhost${pathname}`);
+
+    expect(matches.length).toBeGreaterThan(1);
+    await Promise.all(
+      matches.slice(1).map(({ params, route }) =>
+        typeof route.loader === "function"
+          ? route.loader({
+              context: {},
+              params,
+              pattern: route.path ?? "",
+              request,
+              url: new URL(request.url),
+            })
+          : undefined,
+      ),
+    );
+
+    await vi.waitFor(() => {
+      expect(DagService.getDag).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
+      expect(DagService.getDagDetails).toHaveBeenCalledWith(expect.objectContaining({ dagId: "example" }));
+      expect(DagService.getLatestRunInfo).toHaveBeenCalledTimes(1);
+      expect(DagRunService.getDagRun).toHaveBeenCalledTimes(hasRunLoader ? 1 : 0);
+    });
+  });
+
+  it.each([
+    ["/dags/example/runs", "?state=failed"],
+    ["/dags/example/runs/run_1", "?state=failed"],
+    ["/dags/example/runs/run_1/tasks/task_1", "?log_level=error&log_source=task"],
+    ["/dags/example/runs/run_1/tasks/task_1/logs", "?log_level=error&log_source=task"],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped/0", "?log_level=error&log_source=task"],
+    ["/dags/example/runs/run_1/tasks/task_1/mapped/0/logs", "?log_level=error&log_source=task"],
+  ])("does not refetch stale page data when only filters change on %s", async (pathname, search) => {
+    const pageRouter = await loadPage(pathname);
+    const requests = [
+      DagService.getDag,
+      DagService.getDagDetails,
+      DagService.getLatestRunInfo,
+      DagRunService.getDagRun,
+      TaskInstanceService.getMappedTaskInstance,
+      TaskInstanceService.getLog,
+    ];
+    const initialCounts = requests.map((request) => vi.mocked(request).mock.calls.length);
+
+    expect(DagService.getDag).toHaveBeenCalledTimes(1);
+    expect(TaskInstanceService.getLog).toHaveBeenCalledTimes(pathname.includes("/tasks/") ? 1 : 0);
+    vi.setSystemTime(new Date("2026-01-01T00:06:00Z"));
+
+    await pageRouter.navigate(`${pathname}${search}`);
+
+    expect(requests.map((request) => vi.mocked(request).mock.calls.length)).toEqual(initialCounts);
+  });
+
+  it.each([
+    ["/dags/example/runs", "/dags/another/runs", { dagId: "another" }],
+    ["/dags/example/runs/run_1", "/dags/example/runs/run_2", { dagId: "example", dagRunId: "run_2" }],
+    [
+      "/dags/example/runs/run_1/tasks/task_1",
+      "/dags/example/runs/run_1/tasks/task_2",
+      { dagId: "example", dagRunId: "run_1", mapIndex: -1, taskId: "task_2" },
+    ],
+    [
+      "/dags/example/runs/run_1/tasks/task_1/mapped/0",
+      "/dags/example/runs/run_1/tasks/task_1/mapped/1",
+      { dagId: "example", dagRunId: "run_1", mapIndex: 1, taskId: "task_1" },
+    ],
+  ])("prefetches new page data when navigating from %s to %s", async (from, to, expected) => {
+    const pageRouter = await loadPage(from);
+
+    vi.clearAllMocks();
+    await pageRouter.navigate(to);
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+
+    const request =
+      "taskId" in expected
+        ? TaskInstanceService.getLog
+        : "dagRunId" in expected
+          ? DagRunService.getDagRun
+          : DagService.getDag;
+
+    expect(request).toHaveBeenCalledWith(expect.objectContaining(expected));
   });
 });
 
@@ -138,5 +311,114 @@ describe("taskInstanceRoutes stay in sync with the TaskInstanceTab enum", () => 
       .filter((path): path is string => path !== undefined && !path.startsWith("plugin/"));
 
     expect(namedPaths.sort()).toStrictEqual(Object.values(TaskInstanceTab).sort());
+  });
+});
+
+type StubbableRoute = {
+  readonly children?: ReadonlyArray<StubbableRoute>;
+  readonly index?: boolean;
+  readonly path?: string;
+};
+
+const mounts = { count: 0 };
+
+const LayoutProbe = () => {
+  useEffect(() => {
+    mounts.count += 1;
+  }, []);
+
+  return (
+    <div data-testid="layout">
+      <Outlet />
+    </div>
+  );
+};
+
+const TabContent = () => <div data-testid="tab-content" />;
+
+/** The real route tree with every element replaced, so only the nesting is under test. */
+const stubElements = (route: StubbableRoute): RouteObject => {
+  if (route.children !== undefined) {
+    return { children: route.children.map(stubElements), element: <Outlet />, path: route.path };
+  }
+
+  return route.index === true
+    ? { element: <TabContent />, index: true }
+    : { element: <TabContent />, path: route.path };
+};
+
+// One per level and tab the Dag detail screen offers, including the legacy required_actions deep
+// links and the plugin routes nested under each level.
+const DAG_DETAIL_PATHS = [
+  "/dags/example",
+  "/dags/example/runs",
+  "/dags/example/tasks",
+  "/dags/example/calendar",
+  "/dags/example/required_actions",
+  "/dags/example/backfills",
+  "/dags/example/backfills/12",
+  "/dags/example/events",
+  "/dags/example/code",
+  "/dags/example/versions",
+  "/dags/example/details",
+  "/dags/example/plugin/my_view/nested/42",
+  "/dags/example/runs/run_1",
+  "/dags/example/runs/run_1/required_actions",
+  "/dags/example/runs/run_1/events",
+  "/dags/example/runs/run_1/code",
+  "/dags/example/runs/run_1/details",
+  "/dags/example/runs/run_1/asset_events",
+  "/dags/example/runs/run_1/callbacks",
+  "/dags/example/runs/run_1/plugin/my_view/nested",
+  "/dags/example/runs/run_1/tasks/task_1",
+  "/dags/example/runs/run_1/tasks/task_1/logs",
+  "/dags/example/runs/run_1/tasks/task_1/required_actions",
+  "/dags/example/runs/run_1/tasks/task_1/xcom",
+  "/dags/example/runs/run_1/tasks/task_1/task_instances",
+  "/dags/example/runs/run_1/tasks/task_1/plugin/my_view",
+  "/dags/example/runs/run_1/tasks/task_1/mapped",
+  "/dags/example/runs/run_1/tasks/task_1/mapped/details",
+  "/dags/example/runs/run_1/tasks/task_1/mapped/0",
+  "/dags/example/runs/run_1/tasks/task_1/mapped/0/logs",
+  "/dags/example/runs/run_1/tasks/group/group_1",
+  "/dags/example/runs/run_1/tasks/group/group_1/iterations",
+  "/dags/example/tasks/task_1",
+  "/dags/example/tasks/task_1/task_instances",
+  "/dags/example/tasks/task_1/required_actions",
+  "/dags/example/tasks/task_1/events",
+  "/dags/example/tasks/task_1/plugin/my_view",
+  "/dags/example/tasks/group/group_1",
+  "/dags/example/tasks/group/group_1/task_instances",
+  "/dags/example/tasks/group/group_1/required_actions",
+];
+
+describe("the Dag detail levels share one mount", () => {
+  it("reaches every level and tab without remounting dags/:dagId", async () => {
+    const children = routerConfig[0]?.children as ReadonlyArray<StubbableRoute> | undefined;
+    const dagRoute = children?.find((route) => route.path === "dags/:dagId");
+
+    if (dagRoute === undefined) {
+      throw new Error("no dags/:dagId route to mount the Dag detail screen on");
+    }
+
+    const router = createMemoryRouter([{ ...stubElements(dagRoute), element: <LayoutProbe /> }], {
+      initialEntries: [DAG_DETAIL_PATHS[0] as string],
+    });
+
+    render(<RouterProvider router={router} />);
+    expect(mounts.count).toBe(1);
+    // The node itself, not just the component: a Grid's scroll offset lives on the element.
+    const layout = screen.getByTestId("layout");
+
+    for (const pathname of DAG_DETAIL_PATHS.slice(1)) {
+      // eslint-disable-next-line no-await-in-loop
+      await act(async () => router.navigate(pathname));
+
+      expect(router.state.location.pathname).toBe(pathname);
+      expect(screen.getAllByTestId("tab-content").length).toBeGreaterThan(0);
+      expect(screen.getByTestId("layout")).toBe(layout);
+    }
+
+    expect(mounts.count).toBe(1);
   });
 });

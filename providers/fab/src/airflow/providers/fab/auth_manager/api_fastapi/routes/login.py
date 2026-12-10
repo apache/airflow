@@ -17,6 +17,8 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Generator
+from contextlib import contextmanager
 from typing import Any
 
 from fastapi import Body, HTTPException, Request, status
@@ -30,6 +32,7 @@ from airflow.providers.fab.auth_manager.api_fastapi.datamodels.login import Logi
 from airflow.providers.fab.auth_manager.api_fastapi.routes.router import auth_router
 from airflow.providers.fab.auth_manager.api_fastapi.services.login import FABAuthManagerLogin
 from airflow.providers.fab.version_compat import AIRFLOW_V_3_1_8_PLUS
+from airflow.providers.fab.www.utils import get_fab_auth_manager
 
 if AIRFLOW_V_3_1_8_PLUS:
     from airflow.api_fastapi.app import get_cookie_path
@@ -67,15 +70,59 @@ def _get_flask_app():
     return auth_manager.flask_app
 
 
+@contextmanager
+def _release_scoped_session() -> Generator[None, None, None]:
+    """
+    Remove the thread-local ``settings.Session`` when a sync FAB route returns.
+
+    FastAPI runs sync route handlers on a threadpool thread. The FAB security manager reads and
+    writes through ``settings.Session``, a ``scoped_session`` keyed by thread, so the session it
+    opens stays bound to that worker thread. ``cleanup_session_middleware`` calls
+    ``Session.remove()`` on the event-loop thread and never reaches it: the transaction opened by
+    a read such as ``find_user`` or ``find_role`` is never ended, the backend stays
+    ``idle in transaction`` and the connection is never returned to the pool. Once every worker
+    thread holds one, the pool is exhausted and the API server stops answering.
+
+    Removing the session here runs in the handler's own thread, after the response model is built.
+    """
+    try:
+        yield
+    finally:
+        from airflow import settings
+
+        if settings.Session is not None:
+            try:
+                settings.Session.remove()
+            except Exception:
+                log.warning("Failed to remove the scoped session after a FAB API call", exc_info=True)
+
+
+@contextmanager
+def _rate_limit_failed_logins(request: Request) -> Generator[None, None, None]:
+    """Reject the login with 429 once the client has reached ``[fab] auth_rate_limit``, and count it if it fails."""
+    client = request.client.host if request.client else ""
+    security_manager = get_fab_auth_manager().security_manager
+    if not security_manager.is_api_login_allowed(client):
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts")
+    try:
+        yield
+    except HTTPException as e:
+        if e.status_code == status.HTTP_401_UNAUTHORIZED:
+            security_manager.count_failed_api_login(client)
+        raise
+
+
 @auth_router.post(
     "/token",
     response_model=LoginResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED]),
+    responses=create_openapi_http_exception_doc(
+        [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS]
+    ),
 )
 def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new API token."""
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session(), _rate_limit_failed_logins(request):
         return FABAuthManagerLogin.create_token(headers=dict(request.headers), body=body)
 
 
@@ -83,11 +130,13 @@ def create_token(request: Request, body: dict[str, Any] = Body(...)) -> LoginRes
     "/token/cli",
     response_model=LoginResponse,
     status_code=status.HTTP_201_CREATED,
-    responses=create_openapi_http_exception_doc([status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED]),
+    responses=create_openapi_http_exception_doc(
+        [status.HTTP_400_BAD_REQUEST, status.HTTP_401_UNAUTHORIZED, status.HTTP_429_TOO_MANY_REQUESTS]
+    ),
 )
 def create_token_cli(request: Request, body: dict[str, Any] = Body(...)) -> LoginResponse:
     """Generate a new CLI API token."""
-    with _get_flask_app().app_context():
+    with _get_flask_app().app_context(), _release_scoped_session(), _rate_limit_failed_logins(request):
         return FABAuthManagerLogin.create_token(
             headers=dict(request.headers),
             body=body,
@@ -100,22 +149,18 @@ def create_token_cli(request: Request, body: dict[str, Any] = Body(...)) -> Logi
     status_code=status.HTTP_307_TEMPORARY_REDIRECT,
 )
 def logout(request: Request) -> RedirectResponse:
-    """Clear session cookies and redirect to the login page."""
-    with _get_flask_app().app_context():
-        login_url = get_auth_manager().get_url_login()
-        secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
-        cookie_path = get_cookie_path()
-        response = RedirectResponse(login_url)
-        response.delete_cookie(
-            key="session",
-            path=cookie_path,
-            secure=secure,
-            httponly=True,
-        )
-        response.delete_cookie(
-            key=COOKIE_NAME_JWT_TOKEN,
-            path=cookie_path,
-            secure=secure,
-            httponly=True,
-        )
-        return response
+    """Clear the API token cookie and redirect to the Flask logout view, which ends the session."""
+    # The trailing slash routes to the Flask app's own logout view. The ``session`` cookie is
+    # left in place so that the browser sends it there and the Flask session it points at is
+    # signed out.
+    flask_logout_url = f"{get_fab_auth_manager().get_url_logout()}/"
+    secure = request.base_url.scheme == "https" or bool(conf.get("api", "ssl_cert", fallback=""))
+    cookie_path = get_cookie_path()
+    response = RedirectResponse(flask_logout_url)
+    response.delete_cookie(
+        key=COOKIE_NAME_JWT_TOKEN,
+        path=cookie_path,
+        secure=secure,
+        httponly=True,
+    )
+    return response

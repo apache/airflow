@@ -132,8 +132,8 @@ CI in your fork
 
 Pull requests from contributors who are not committers or collaborators are moving to running
 their CI in the contributor's own fork, on GitHub's free runners, instead of on the shared CI
-capacity of the Apache Software Foundation (`AIP-120
-<https://cwiki.apache.org/confluence/spaces/AIRFLOW/pages/451974711/AIP-120+Run+CI+for+external+contributions+in+contributor+forks>`__).
+capacity of the Apache Software Foundation (`ADIP-12, formerly AIP-120
+<https://cwiki.apache.org/confluence/spaces/AIRFLOW/pages/451974711>`__).
 CI on a public fork costs you nothing and has no minute limit; it runs on every push to your
 fork, so you get feedback before a maintainer looks at your pull request. The change is being
 piloted: until it is switched on for everyone, it applies to pilot participants (see below) and
@@ -156,7 +156,11 @@ Set up your checkout and fork once:
       gh workflow enable ci-amd.yml -R <you>/airflow
 
    GitHub Actions must also be enabled in your fork and allow all actions: ``Tests (AMD)`` uses
-   actions from other repositories.
+   actions from other repositories. When your fork's Actions settings block the workflow, its run
+   ends in "Startup failure" before any job runs, and the fork CI monitor reports
+   ``Fork CI / Tests (AMD)`` as failed with "Author's turn: check your fork's Actions settings".
+   Open the run in your fork for GitHub's error, which can also be an invalid workflow file, fix
+   the settings under **Settings > Actions > General** in your fork, and push a new commit.
 
    Keep the workflow enabled for as long as you have open pull requests. If it gets disabled, from
    your fork's Actions tab or by GitHub after 60 days without activity in your fork, the fork CI
@@ -177,17 +181,102 @@ Set up your checkout and fork once:
 
       breeze ci audit
 
-When fork CI applies to your pull request, it is labelled ``fork ci required`` and kept in draft
-until the ``Tests (AMD)`` run in your fork for its latest commit is green. A
-``Fork CI / Tests (AMD)`` status on the pull request links to that run, and one comment on the pull
-request explains the current state. Once the run is green, a pull request the monitor drafted is
-marked ready for review and labelled ``ready for maintainer review``; a pull request you drafted
-yourself stays a draft, and gets the label, once you mark it ready. A pull request whose fork CI
-does not run for 7 days is closed with an explanation; you can reopen it after setting up fork CI. If your pull request changes
-files that decide which CI jobs run and where, such as ``.github/``, the breeze sources or
-``scripts/ci/prek/``, a green fork run is not enough: a maintainer reviews the change and runs project CI for it.
+GitHub reports a committer whose membership of the ``apache`` GitHub organisation is private as an
+external contributor, so once fork CI is switched on for everyone, their pull requests use it. Make
+the membership public at https://github.com/orgs/apache/people to avoid that; ``breeze ci audit``
+reports it.
 
-**Joining the pilot.** Open a pull request that adds your GitHub login to the ``[pilot]`` table in
+What your pull request shows
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+When fork CI applies to your pull request, it is labelled ``fork ci required``. The fork CI monitor
+checks it after each push, and about every 5 minutes for the result of the run in your fork, and
+keeps one comment on the pull request up to date. Its first line says whose turn it is and the one
+thing to do, for example **Author's turn: rebase and push**, **Maintainers' turn: review** or
+**No action needed: CI is running in the fork**. A line for you, with the exact command when there
+is one, and a line for maintainers follow; the details are under **More**. The monitor posts a new
+comment only when you need to act, for example to push again after you enabled the workflow. The
+`pull request lifecycle
+<../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#pull-request-lifecycle>`__
+diagram shows each step and who acts next.
+
+The checks of your pull request:
+
+* ``Fork CI / Tests (AMD)`` is the result of the ``Tests (AMD)`` run in your fork for the latest
+  commit and links to it: red when the workflow is not set up or the run failed, yellow while the
+  monitor waits for your push or the run is in progress, green when it passed. Its description is
+  the first line of the comment, so it says whose turn it is too. A green check can still be your
+  turn, for example to rebase or to mark your draft ready for review.
+* ``Fork CI job / <job name>`` shows each finished job of that run and links to it in your fork.
+  These are for information only.
+* ``CI run started`` turns green once the monitor sees the run in your fork. Your push starts a
+  check of your pull request, so this does not wait for the next scheduled check, unless your fork
+  lists the run late or many pushes come at once.
+* ``CI passed`` is the check that merging requires. It is set when the fork run is green, your
+  branch is close enough to the target branch (see below) and the pull request does not change
+  CI files (see below).
+
+Pushing a branch that did not change starts no run in your fork. When the comment asks you to push
+without changing anything, for example after you enabled the workflow, it gives
+``git commit --allow-empty --only -m "Trigger CI"``, which makes an empty commit and leaves out the
+changes you staged, and ``git push``.
+When the comment lists the jobs that failed, it also gives the
+``gh run rerun <run id> --failed -R <your fork>`` command, which runs only those jobs again, for a
+failure that does not come from your change. The monitor picks up the result of the re-run.
+
+Draft state and labels:
+
+* The pull request is kept in draft until the ``Tests (AMD)`` workflow runs in your fork for its
+  latest commit. A failed run does not draft it.
+* Once the run is green, a pull request the monitor drafted is marked ready for review and labelled
+  ``ready for maintainer review``. A pull request you drafted yourself stays a draft, and gets the
+  label, once you mark it ready. A new push removes the label until the new run is green.
+* Marking a draft ready needs a free slot under the `limit on open pull requests
+  <32_open_pull_request_limit.rst>`__: at the limit, GitHub refuses it, also when a maintainer
+  tries, so close or finish one of your other open pull requests first.
+* A pull request whose fork CI has not run for 30 days, with no comments or reviews from people in
+  that time, is closed with an explanation. You can reopen it after setting up fork CI; reopening
+  restarts the 30 days.
+* A maintainer can move a single pull request to project CI with the ``use project ci`` label.
+  Project CI then runs on your next push, or when a maintainer closes and reopens the pull request.
+
+Like project CI, fork CI tests your branch merged with the target branch, as the target branch was
+when the run started; a push that conflicts with it fails at once and asks you to rebase. The
+``CI passed`` check that merging requires is reported only when that commit of the target branch is
+fewer than 200 commits behind the target branch. Otherwise the pull request comment asks you to
+rebase on ``upstream/main`` (or the target branch) and push, which runs fork CI again. Details:
+`Tested base <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#tested-base>`__.
+
+Changes to CI files
+^^^^^^^^^^^^^^^^^^^
+
+If your pull request changes files that decide which CI jobs run and where (anything under
+``.github/``, ``dev/breeze/src/`` or ``scripts/ci/prek/``, or ``dev/breeze/pyproject.toml``,
+``dev/breeze/uv.lock`` or ``scripts/ci/install_breeze.sh``), a run in your fork cannot verify it,
+because that run would use the files you changed. As soon as the monitor sees such a commit, the
+pull request is labelled ``needs project ci`` instead of ``ready for maintainer review``,
+``Fork CI / Tests (AMD)`` stays yellow and ``CI passed`` fails with "Changes CI files: a maintainer
+adds ``use project ci`` after review", whatever fork CI does. There is nothing for you to fix: the
+failure only says that the pull request waits for a maintainer. If the pull request is your draft,
+it gets ``needs project ci`` only after you mark it ready for review. If your fork runs CI, its job
+checks still show, for information only. A maintainer reviews the CI change and adds
+``use project ci``, which turns ``CI passed`` to waiting for project CI. Project CI then starts on
+the next push, or when a maintainer closes and reopens the pull request.
+Why: `Trusting a green fork run
+<../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#trusting-a-green-fork-run>`__.
+
+A pull request using fork CI must not change the fork CI gate: the ``gate`` job of ``ci-amd.yml``,
+``dev/breeze/src/airflow_breeze/utils/fork_ci_gate.py``, the fork CI monitor or
+``.github/fork-ci-gate.toml``, except for your own ``[pilot]`` line. Such a pull request is closed
+with an explanation. If the change was accidental, revert it and reopen the pull request; if it is
+wanted, a maintainer adds ``use project ci``. A pull request for which project CI ran although it
+should not have is closed too, and only a maintainer can reopen it. Details: `Gate protection
+<../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md#gate-protection>`__.
+
+Joining and leaving the pilot
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+To join, open a pull request that adds your GitHub login to the ``[pilot]`` table in
 ``.github/fork-ci-gate.toml``, with a join instant after the expected merge, for example the next day
 at 00:00 UTC:
 
@@ -198,13 +287,58 @@ at 00:00 UTC:
 
 Every pull request you open after that instant uses fork CI. Your earlier pull requests keep project
 CI until you push to them, rebase them or close and reopen them after that instant, and use fork CI
-from then on. To leave the pilot, open a pull request that removes the line. Your own ``[pilot]`` line is
-the only part of the fork CI gate a pull request using fork CI may change: one that changes the
-gate's code, the rest of its configuration or the ``gate`` job of ``ci-amd.yml`` is closed with an
-explanation. A pilot entry gates your pull
-requests whatever your role, so a committer in the pilot also enables the workflow;
-``breeze ci audit`` tells you which applies to you. The design is described in
-`Fork CI for external contributors <../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md>`__.
+from then on. A pilot entry gates your pull requests whatever your role, so a committer in the pilot
+also enables the workflow; ``breeze ci audit`` tells you which applies to you.
+
+To leave, open a pull request that removes your line. Pull requests already labelled
+``fork ci required`` stay on fork CI until a maintainer adds ``use project ci`` to them.
+
+The design, for maintainers, is described in `Fork CI for external contributors
+<../dev/breeze/doc/ci/08_fork_ci_for_external_contributors.md>`__.
+
+When CI fails
+~~~~~~~~~~~~~
+
+The ``CI passed`` check is the one merging requires. When it fails, its details page (the job
+summary of the run) lists the CI jobs that failed and what to do for each:
+
+* **Static checks**: run ``prek run --from-ref main`` locally. The failing hook prints how to fix
+  the problem, for example to pass ``spec=`` or ``autospec=True`` to a new mock. Commit the fix and
+  push.
+* **Tests**: the end of the failed step's log prints the ``breeze`` command that reproduces the
+  failure locally.
+* **A timed-out job, or building images, packages or constraints**: these are rarely caused by
+  your change. Rebase onto ``main`` and push, or ask a maintainer to re-run the failed jobs.
+
+If your branch is old, rebase onto ``upstream/main`` and push first: the failure may already be fixed
+on ``main``, and CI tests your branch merged with ``main`` as it was when the run started.
+
+On a pull request that uses fork CI, the monitor's comment lists the failed jobs of your fork run,
+and ``CI passed`` says what the pull request waits for.
+
+When CI passed asks to rebase
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A green CI run tested your change merged with ``main`` as it was when the run started, and
+re-running it tests the same merge. If ``main`` has moved on a lot since then, that result may no
+longer hold: a new static check or a changed CI job on ``main`` can fail your change once it
+merges. On a pull request to ``main`` that is not a draft, ``CI passed`` therefore fails
+with "Author's turn: rebase onto main and push" when its latest green run started before
+``main`` reached a commit that is:
+
+* 199 commits behind the current ``main``, so the run tested a ``main`` 200 or more commits
+  behind, or
+* the merge of the newest pull request a maintainer labelled ``must rebase``, for example one
+  that added a static check open pull requests may fail. The status names that pull request.
+
+Maintainers add ``must rebase`` to a pull request, before or after it merges, when green CI runs
+of an older ``main`` should no longer count once it is in. What counts is when it merged, not when
+it was labelled: a run started after the merge already includes it. Use it sparingly: it holds
+every open pull request to ``main`` whose CI predates the merge until its author rebases, and each
+rebase runs CI again. Removing the label lifts the requests it caused.
+
+Rebase onto ``upstream/main`` and push. ``CI passed`` comes from the new run; re-running the old
+run does not help, as it tests the same old merge.
 
 Step 3: Connect with People
 ---------------------------

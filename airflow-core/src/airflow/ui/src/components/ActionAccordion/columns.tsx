@@ -30,7 +30,7 @@ import { StateBadge } from "src/components/StateBadge";
 // Keyed by coordinate rather than row id: a retry of the same execution comes back with a new
 // id, and an exclusion the user ticked should survive that.
 export const taskInstanceKey = (ti: TaskInstanceResponse): string =>
-  `${ti.dag_run_id}:${ti.task_id}:${ti.map_index}:${ti.region_id}:${ti.region_index}`;
+  `${ti.dag_id}:${ti.dag_run_id}:${ti.task_id}:${ti.map_index}:${ti.region_id}:${ti.region_index}`;
 
 // When provided, rows render a leading checkbox so the user can exclude individual
 // task instances from the action. Excluded keys are tracked by the caller.
@@ -62,10 +62,15 @@ const renderSelectAllHeader = (
   );
 };
 
+type ColumnOptions = {
+  readonly hasLoopIteration?: boolean;
+  readonly hasMultipleDags?: boolean;
+};
+
 export const getColumns = (
   translate: TFunction,
   selection?: RowSelection,
-  hasLoopIteration = false,
+  { hasLoopIteration = false, hasMultipleDags = false }: ColumnOptions = {},
 ): Array<MetaColumn<TaskInstanceResponse>> => [
   ...(selection
     ? [
@@ -89,8 +94,21 @@ export const getColumns = (
         } satisfies MetaColumn<TaskInstanceResponse>,
       ]
     : []),
+  // A clear can reach tasks in other Dags, and same-named tasks there would be indistinguishable.
+  ...(hasMultipleDags
+    ? [
+        {
+          accessorKey: "dag_id",
+          enableSorting: false,
+          header: translate("dagId"),
+        } satisfies MetaColumn<TaskInstanceResponse>,
+      ]
+    : []),
+  // ActionAccordion holds these rows in memory with no query behind them, so a sort has nothing to
+  // act on. DataTable never sorts client side.
   {
     accessorKey: "task_id",
+    enableSorting: false,
     header: translate("taskId"),
   },
   {
@@ -104,10 +122,12 @@ export const getColumns = (
         {state ? translate(`common:states.${state}`) : translate("common:states.no_status")}
       </StateBadge>
     ),
+    enableSorting: false,
     header: translate("state"),
   },
   {
     accessorKey: "map_index",
+    enableSorting: false,
     header: translate("mapIndex"),
   },
   ...(hasLoopIteration
@@ -123,6 +143,7 @@ export const getColumns = (
     : []),
   {
     accessorKey: "dag_run_id",
+    enableSorting: false,
     header: translate("runId"),
   },
 ];

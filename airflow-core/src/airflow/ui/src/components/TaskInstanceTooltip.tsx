@@ -43,7 +43,9 @@ type Props = {
   readonly loopMaxIterations?: number | null;
   readonly runId?: string | null;
   readonly taskInstance?:
-    LightGridTaskInstanceSummaryWithWhen | TaskInstanceHistoryResponse | TaskInstanceResponse;
+    | LightGridTaskInstanceSummaryWithWhen
+    | TaskInstanceHistoryResponse
+    | TaskInstanceResponse;
   readonly tooltip?: string | null;
 } & Omit<TooltipProps, "content">;
 
@@ -85,6 +87,16 @@ const TaskInstanceTooltip = ({
                   ? translate(`common:states.${taskInstance.state}`)
                   : translate("common:states.no_status")}
               </Text>
+              {"map_index" in taskInstance && taskInstance.map_index >= 0 ? (
+                <Text>
+                  {translate("mapIndex")}:{" "}
+                  {"rendered_map_index" in taskInstance &&
+                  taskInstance.rendered_map_index !== null &&
+                  taskInstance.rendered_map_index !== ""
+                    ? `${taskInstance.rendered_map_index} [${taskInstance.map_index}]`
+                    : taskInstance.map_index}
+                </Text>
+              ) : undefined}
               {"dag_run_id" in taskInstance || (runId !== undefined && runId !== null && runId !== "") ? (
                 <Text>
                   {translate("runId")}: {"dag_run_id" in taskInstance ? taskInstance.dag_run_id : runId}

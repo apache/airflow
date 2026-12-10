@@ -15,7 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-Scheduled reconciler for pull requests gated to fork CI (AIP-120).
+Reconciler for pull requests gated to fork CI (AIP-120), run on a schedule and for each push to them.
 
 ``classify`` is a pure function from what GitHub recorded about one pull request to the mutations
 that bring it to the desired state; ``run_reconcile`` gathers that data and applies the result.
@@ -31,12 +31,13 @@ import base64
 import functools
 import json
 import re
-from collections.abc import Callable, Collection, Iterable, Sequence
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import yaml
@@ -58,29 +59,51 @@ from airflow_breeze.utils.fork_ci_gate import (
 )
 from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
+    CANCELLED_JOBS_CONTEXT,
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
     CI_PASSED_CONTEXT,
-    CI_PASSED_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
+    CI_PASSED_PROJECT_DESCRIPTION,
     CI_PASSED_REVOKED_DESCRIPTION,
+    CI_PASSED_STALE_DOCS_URL,
+    CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
+    CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
     CI_RUN_STARTED_CONTEXT,
     CI_RUN_STARTED_DESCRIPTION,
     CI_RUN_STARTED_PROJECT_DESCRIPTION,
     JOB_STATUS_CONTEXT_PREFIX,
     JOB_STATUSES,
+    MAX_BEHIND_COMMITS,
     STALE_JOB_STATUS,
+    STATES_WITH_JOB_COUNTS,
     STATUS_CONTEXT,
     STATUS_STATES,
+    BaseCheck,
+    FailedJob,
+    JobCounts,
     Marker,
+    TurnCase,
+    cancelled_jobs_status,
+    ci_passed_description,
+    find_status_state,
+    find_turn_case,
     fork_actions_url,
     gate_modified_close_comment,
     inactivity_close_comment,
+    is_fork_ci_passed_description,
+    is_project_ci_passed_description,
+    is_stale_ci_passed_description,
     job_status_context,
     nudge_comment,
     parse_marker,
-    released_comment,
+    rebase_needed_description,
+    split_job_counts,
+    stale_ci_passed_description,
     state_comment,
     status_description,
+    strip_failed_job_list,
     tamper_close_comment,
-    ungated_comment,
     workflow_disabled_comment,
 )
 
@@ -121,13 +144,47 @@ GATED_RUN_JOBS = (
 )
 GATED_RUN_JOB_NAMES = frozenset[str]().union(*GATED_RUN_JOBS)
 CHECK_RUN_NEEDED_JOB_NAME = "Check if the run is needed"
+BUILD_INFO_JOB_NAME = "Build info"
+# The step of build-info that names the base branch commit and merge base every job of a fork run
+# merges the head commit with (ci-amd.yml).
+TESTED_MERGE_STEP = re.compile(
+    r"^Test merged with apache/airflow (?P<base_ref>\S+)@(?P<base_sha>[0-9a-f]{40}), "
+    r"merge base (?P<merge_base>[0-9a-f]{40})$"
+)
 PROJECT_CI_NOT_RUN_JOB_NAME = "CI passed (project CI not run)"
-BOT_LOGINS = frozenset({"github-actions", "github-actions[bot]"})
+CI_PASSED_CANCELLED_JOB_NAME = "CI passed (run cancelled)"
+BOT_LOGINS = frozenset(
+    {
+        "github-actions",
+        "github-actions[bot]",
+        "airflow-triage-bot",
+        "codecov",
+        "codecov[bot]",
+        "dependabot",
+        "dependabot[bot]",
+        "asf-ci[bot]",
+        "asfbot",
+    }
+)
 DISCOVERY_WINDOW = timedelta(hours=24)
 PASS_TWO_PAGE_SIZE = 25
 FORK_BATCH_SIZE = 50
+FORK_RUN_WAIT = timedelta(seconds=30)
+FORK_RUN_READ_INTERVAL = timedelta(seconds=15)
+# The cron interval of fork-ci-monitor.yml. A fork run's end, and its start when a targeted run does
+# not see it, reach a pull request only when a scheduled run sees them, so this is how late they can
+# be; the write budgets and alert thresholds below are per scheduled run and derived from it, to keep
+# their hourly totals when it changes.
+MONITOR_INTERVAL = timedelta(minutes=5)
+RUNS_PER_HOUR = timedelta(hours=1) // MONITOR_INTERVAL
+
+
+def count_runs_in(duration: timedelta) -> int:
+    return max(duration // MONITOR_INTERVAL, 1)
+
+
 # Project CI runs created this long ago or later are checked for gate tampering. Several hours
-# overlap the 15-minute cadence, so a tampered run is seen even after the pull request was
+# overlap the monitor's cadence, so a tampered run is seen even after the pull request was
 # pushed again with the gate restored.
 TAMPER_WINDOW = timedelta(hours=6)
 # A ci-amd.yml run in which only the gate executed finishes in about a minute; only longer runs
@@ -159,6 +216,13 @@ COMPARE_FILES_CAP = 300
 SLACK_SECTION_LIMIT = 3000
 SLACK_MAX_BLOCKS = 50
 SLACK_ITEM_LIMIT = 500
+# The error text a Slack item quotes; the full error is in the run log.
+ERROR_TEXT_LIMIT = 200
+# How GitHubClient ends a failed `gh` call's message, after the call's arguments.
+GH_FAILURE = re.compile(
+    r" (?:failed: |(?=still failing after \d+ attempts: )|(?=still rate limited after \d+ attempts)"
+    r"|(?=timed out after \d+s))"
+)
 # Events whose runs use the workflow files of the pull request's merge commit, so a pull request
 # can change what they run. pull_request_target and issue_comment use the base branch's files.
 MERGE_REF_EVENTS = ("pull_request", "pull_request_review", "pull_request_review_comment")
@@ -168,27 +232,46 @@ UNREPORTED_JOB_NAMES = GATED_RUN_JOB_NAMES | {GATE_JOB_NAME, "Platform: AMD"}
 RUNNING_JOB_STATUSES = frozenset({"queued", "waiting", "pending", "requested", "in_progress"})
 JOB_STATE_RANKS = {"failure": 0, "pending": 1, "success": 2}
 # Commit statuses count towards GitHub's limit of 500 content-creating requests per hour, shared by
-# every workflow of the repository. At four runs an hour this keeps job statuses to at most about
-# half of it; the rest follow on the next run, failures first. See "Job statuses" in the design doc.
-MAX_JOB_STATUSES_PER_RUN = 40
+# every workflow of the repository. This keeps job statuses under half of it; the rest follow on a
+# later run, failures first. See "Write budget" in the design doc.
+JOB_STATUSES_PER_HOUR = 240
+# GitHub starts scheduled runs later than their cron, the monitor often only every 9-10 minutes, so a
+# run gets the hourly budget for the time since the previous scheduled run started rather than for
+# MONITOR_INTERVAL. At
+# most this long is counted, so a run after a gap (a disabled workflow, a lost record) stays at half
+# of GitHub's limit of 80 content-creating requests a minute.
+MAX_JOB_STATUS_BUDGET_INTERVAL = timedelta(minutes=10)
+MONITOR_WORKFLOW_FILE = "fork-ci-monitor.yml"
+# Enough to find the previous started scheduled run behind those waiting in the concurrency group.
+MONITOR_RUNS_READ = 10
+NOT_STARTED_RUN_STATUSES = frozenset({"queued", "waiting", "pending", "requested"})
+
+
+def compute_job_status_budget(since_previous_run: timedelta | None) -> int:
+    """The job status writes a run may make; without a previous run, those of one ``MONITOR_INTERVAL``."""
+    if since_previous_run is None:
+        since_previous_run = MONITOR_INTERVAL
+    counted = min(max(since_previous_run, timedelta(0)), MAX_JOB_STATUS_BUDGET_INTERVAL)
+    return JOB_STATUSES_PER_HOUR * counted // timedelta(hours=1)
+
+
 # `CI run started` statuses of pull requests whose CI runs in apache/airflow come out of that budget
 # first: one write per new head commit, which merging waits for, while job statuses are informational.
 # At most this many, so job statuses keep the rest; the first runs after the check became required
 # catch up on the open pull requests a batch at a time, most recently updated first.
-MAX_CI_RUN_STARTED_PER_RUN = 20
+MAX_CI_RUN_STARTED_PER_RUN = 80 // RUNS_PER_HOUR
+# `CI passed` successes for pull requests carrying `use project ci`, written once per new project CI
+# pass, so far fewer than this per run. Revoking a success is never limited.
+MAX_PROJECT_CI_PASSED_PER_RUN = max(20 // RUNS_PER_HOUR, 1)
 # The GitHub Actions app, whose check suites are the workflow runs of a commit.
 GITHUB_ACTIONS_APP_ID = 15368
-# A single large fork run can need more writes than one run's budget, which the next run catches up
-# on, so deferring is only reported when it lasts this many consecutive runs: then the budget does
-# not keep up with the pull requests.
-DEFERRED_RUNS_BEFORE_ALERT = 3
 # GitHub answering with rate limits in this many consecutive runs is reported: a single burst is
 # retried, while a persisting one means the repository's shared limits are close to exhausted.
-RATE_LIMITED_RUNS_BEFORE_ALERT = 2
+RATE_LIMITED_RUNS_BEFORE_ALERT = count_runs_in(timedelta(minutes=30))
 # Reading a fork run's jobs fails now and then on GitHub server errors (HTTP 502, a reset HTTP/2
 # stream) that the next run gets past, so a pull request whose job statuses failed is only reported
 # when it failed in this many consecutive runs.
-JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT = 3
+JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT = count_runs_in(timedelta(minutes=45))
 # Fixed text, so the item is posted to Slack once while the failure persists, whatever the error;
 # the run log has each run's error.
 JOB_STATUSES_FAILED_REASON = (
@@ -196,19 +279,13 @@ JOB_STATUSES_FAILED_REASON = (
     "the run log has the errors"
 )
 # A pull request whose fork run finished this long ago with job statuses still not all posted is
-# reported by itself: deferring is expected to catch up within a few runs, not to leave one behind.
+# reported. Deferring alone is not: several full-matrix fork runs at once (about 130 statuses each)
+# keep later runs deferring for hours while every one of them makes progress.
 MIRROR_DELAY_BEFORE_ALERT = timedelta(hours=1)
 RATE_LIMITED_NOTE = (
     f"GitHub rate-limited the fork CI monitor in {RATE_LIMITED_RUNS_BEFORE_ALERT} runs in a row; the "
     "repository's shared GITHUB_TOKEN limits are close to exhausted. Consider `job_statuses = false` in "
     ".github/fork-ci-gate.toml (see dev/AGENTS.md)"
-)
-# Fixed text, so the note is posted to Slack once while deferrals persist; the run log lists the pull
-# requests.
-JOB_STATUSES_DEFERRED_NOTE = (
-    f"job statuses have not fit in the budget of {MAX_JOB_STATUSES_PER_RUN} writes per run for "
-    f"{DEFERRED_RUNS_BEFORE_ALERT} runs in a row and are posted by later runs; if this persists, set "
-    "`job_statuses = false` in .github/fork-ci-gate.toml (see dev/AGENTS.md)"
 )
 
 RUNNING_STATUSES = frozenset({"QUEUED", "IN_PROGRESS", "PENDING", "WAITING", "REQUESTED"})
@@ -222,7 +299,7 @@ class ForkState(str, Enum):
     RUNNING = "running"
     FAILED = "failed"
     GREEN = "green"
-    GREEN_UNVERIFIED = "green_unverified"
+    NEEDS_PROJECT_CI = "needs_project_ci"
     GATE_BYPASSED = "gate_bypassed"
     CLOSED = "closed"
     RELEASED = "released"
@@ -281,11 +358,13 @@ class PullRequestSnapshot:
     last_reopened_at: datetime | None = None
     last_reopened_by_anyone_at: datetime | None = None
     last_base_change_at: datetime | None = None
+    last_comment_at: datetime | None = None
     # (changed at, previous base, new base) for each retarget, oldest first.
     base_changes: tuple[tuple[datetime, str, str], ...] = ()
     current_status: tuple[str, str, str] | None = None
     status_created_at: datetime | None = None
     ci_passed_state: str | None = None
+    ci_passed_description: str | None = None
     ci_run_started_state: str | None = None
     # GateEvent.ci_run_at of a pilot's pull request created before they joined; set from its
     # `fork ci required` label by `mark_older_pilot_pull_request`.
@@ -344,12 +423,79 @@ def _set_label(plan: Plan, labels: set[str], label: str, *, present: bool) -> No
         plan.remove_labels.append(label)
 
 
+@dataclass(frozen=True)
+class Projection:
+    """
+    What a gated pull request shows in a state; None leaves its draft state or label as it is.
+
+    :param draft: whether the pull request should be a draft.
+    :param ready_for_review: whether it carries `ready for maintainer review`.
+    :param needs_project_ci: whether it carries `needs project ci`.
+    """
+
+    draft: bool | None
+    ready_for_review: bool | None
+    needs_project_ci: bool
+
+
+def compute_projection(state: ForkState, *, author_draft: bool) -> Projection:
+    """
+    Return what a pull request shows in a state.
+
+    :param author_draft: the pull request is a draft that the bot did not make, including one opened
+        as a draft. It is never undrafted and waits for its author, not for a maintainer.
+    """
+    if state in (ForkState.GREEN, ForkState.NEEDS_PROJECT_CI):
+        if author_draft:
+            return Projection(draft=None, ready_for_review=False, needs_project_ci=False)
+        return Projection(
+            draft=False,
+            ready_for_review=state == ForkState.GREEN,
+            needs_project_ci=state == ForkState.NEEDS_PROJECT_CI,
+        )
+    if state in (ForkState.RELEASED, ForkState.UNGATED):
+        return Projection(
+            draft=None if author_draft else False, ready_for_review=None, needs_project_ci=False
+        )
+    if state in (ForkState.SETUP_REQUIRED, ForkState.AWAITING_PUSH):
+        return Projection(draft=True, ready_for_review=False, needs_project_ci=False)
+    # A running or failed pull request keeps its draft state, so a flaky test after a rebase does
+    # not draft an approved one. A closed one is not drafted, since the draft-state job runs after
+    # the close and GitHub refuses to draft a closed pull request.
+    if state in (
+        ForkState.RUNNING,
+        ForkState.FAILED,
+        ForkState.CLOSED,
+        ForkState.GATE_BYPASSED,
+        ForkState.GATE_MODIFIED,
+    ):
+        return Projection(draft=None, ready_for_review=False, needs_project_ci=False)
+    raise ValueError(f"No projection for fork CI state {state.value!r}")
+
+
+def _is_author_draft(pr: PullRequestSnapshot) -> bool:
+    return pr.is_draft and not _is_bot(pr.last_draft_actor)
+
+
+def _enter_state(plan: Plan, pr: PullRequestSnapshot, labels: set[str], state: ForkState) -> None:
+    plan.state = state
+    projection = compute_projection(state, author_draft=_is_author_draft(pr))
+    if projection.draft is not None and projection.draft != pr.is_draft:
+        plan.draft = projection.draft
+    if projection.ready_for_review is not None:
+        _set_label(plan, labels, LABEL_READY_FOR_REVIEW, present=projection.ready_for_review)
+    _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=projection.needs_project_ci)
+
+
 def _workflow_file(resource_path: str | None) -> str:
     return (resource_path or "").rsplit("/", 1)[-1]
 
 
 def _is_bot(login: str | None) -> bool:
-    return login in BOT_LOGINS
+    if not login:
+        return False
+    normalized = login.casefold()
+    return normalized in BOT_LOGINS or normalized.endswith("[bot]")
 
 
 def observe_fork_state(fork: ForkObservation, marker: Marker | None) -> tuple[ForkState | None, str | None]:
@@ -466,6 +612,23 @@ def changed_paths(entries: Iterable[dict[str, Any]]) -> list[str]:
     return paths
 
 
+def describe_error(e: Exception) -> str:
+    """
+    The exception type and the first line of its message, for a Slack item.
+
+    A failed `gh` call's message starts with its arguments, which for GraphQL hold the whole query,
+    so only what `gh` reported is kept. A failure that persists gets the same text on every run, so
+    its item is still posted once.
+    """
+    message = str(e).strip()
+    failure = GH_FAILURE.search(message) if message.startswith("gh ") else None
+    if failure:
+        message = message[failure.end() :]
+    first_line = message.splitlines()[0].strip() if message else ""
+    text = f"{type(e).__name__}: {first_line}" if first_line else type(e).__name__
+    return text if len(text) <= ERROR_TEXT_LIMIT else f"{text[: ERROR_TEXT_LIMIT - 1]}…"
+
+
 def changes_ci_definition(files: Sequence[str], *, file_count: int | None = None) -> bool:
     """
     Whether a pull request's changed files can alter what its fork CI runs.
@@ -478,6 +641,16 @@ def changes_ci_definition(files: Sequence[str], *, file_count: int | None = None
         or touches(files, CI_DEFINING_PREFIXES)
         or any(path in CI_DEFINING_FILES for path in files)
     )
+
+
+def has_ci_change(list_files: Callable[[], list[dict[str, Any]]]) -> bool:
+    """
+    Whether a pull request's file listing, renames included, changes CI-defining paths.
+
+    :param list_files: the listing's call, made only when the answer is needed.
+    """
+    files = list_files()
+    return changes_ci_definition(changed_paths(files), file_count=len(files))
 
 
 def _gate_event(pr: PullRequestSnapshot, repo: str) -> GateEvent:
@@ -498,36 +671,84 @@ def status_state(status: tuple[str, str, str] | None) -> str | None:
     """The state the reconciler recorded in a commit status it posted, if it posted it."""
     if status is None:
         return None
-    return next(
-        (
-            state
-            for state, github_state in STATUS_STATES.items()
-            if (github_state, status_description(state)) == (status[0], status[2])
-        ),
-        None,
-    )
+    description, job_counts = split_job_counts(status[2])
+    state = find_status_state(status[0], description)
+    if job_counts is not None and state not in STATES_WITH_JOB_COUNTS:
+        return None
+    return state
 
 
 def _set_status(
-    plan: Plan, pr: PullRequestSnapshot, state: str, target_url: str, *, force: bool = False
+    plan: Plan,
+    pr: PullRequestSnapshot,
+    case: TurnCase,
+    target_url: str,
+    *,
+    force: bool = False,
+    job_counts: JobCounts | None = None,
 ) -> None:
-    desired = (STATUS_STATES[state], target_url, status_description(state))
+    """:param job_counts: the fork run's job counts; None keeps the counts the status already shows."""
+    if job_counts is None and pr.current_status is not None and status_state(pr.current_status) == case.state:
+        job_counts = split_job_counts(pr.current_status[2])[1]
+    desired = (STATUS_STATES[case.state], target_url, status_description(case, job_counts))
     if force or desired != pr.current_status:
         plan.status = desired
 
 
-def _set_ci_passed(plan: Plan, pr: PullRequestSnapshot, *, passed: bool, target_url: str) -> None:
+def _set_ci_passed(
+    plan: Plan, pr: PullRequestSnapshot, case: TurnCase, base: BaseCheck | None, *, target_url: str
+) -> None:
     """
     Report fork CI to the `CI passed` check the merge ruleset requires.
 
-    Only success is ever posted: a gated pull request without the status cannot merge, which is
-    what a pending or failing one would say. A success that no longer holds for the head commit,
-    such as a failed re-run in the fork, is overwritten so the pull request cannot merge on it.
+    Success is posted only for a trusted green run whose base is current enough; a gated pull
+    request without the status cannot merge. A green run on an old base gets a pending status that
+    says to rebase. A success that no longer holds for the head commit, such as a failed re-run in
+    the fork, is overwritten so the pull request cannot merge on it.
     """
-    if passed and pr.ci_passed_state != "success":
-        plan.ci_passed = ("success", target_url, CI_PASSED_DESCRIPTION)
-    elif not passed and pr.ci_passed_state == "success":
+    if case.state == ForkState.GREEN.value and base is not None:
+        if case.rebase:
+            description = rebase_needed_description(base)
+            if (pr.ci_passed_state, pr.ci_passed_description) != ("pending", description):
+                plan.ci_passed = ("pending", target_url, description)
+        elif pr.ci_passed_state != "success":
+            plan.ci_passed = ("success", target_url, ci_passed_description(base, base_ref=pr.base_ref))
+    elif pr.ci_passed_state == "success":
         plan.ci_passed = ("pending", target_url, CI_PASSED_REVOKED_DESCRIPTION)
+    elif (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
+        plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_FORK_CI_DESCRIPTION)
+
+
+def _revoke_fork_ci_passed(plan: Plan, pr: PullRequestSnapshot, target_url: str) -> None:
+    """
+    Overwrite a `CI passed` success with `pending` until project CI passes, unless project CI earned it.
+
+    The failure that asked a maintainer for `use project ci` is replaced too, once the label is there.
+    """
+    if (pr.ci_passed_state == "success" and pr.ci_passed_description != CI_PASSED_PROJECT_DESCRIPTION) or (
+        pr.ci_passed_state == "failure"
+        and pr.ci_passed_description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+    ):
+        plan.ci_passed = ("pending", target_url, CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION)
+
+
+def _fail_ci_passed_until_project_ci(
+    plan: Plan, pr: PullRequestSnapshot, target_url: str, *, changes_ci: bool
+) -> None:
+    """
+    Fail `CI passed` while the fork result cannot count, so the pull request shows what it waits for.
+
+    Without a status GitHub lists the required check as expected and waiting, which reads as CI still
+    running. A success project CI earned is kept.
+    """
+    if pr.ci_passed_state == "success" and pr.ci_passed_description == CI_PASSED_PROJECT_DESCRIPTION:
+        return
+    description = CI_PASSED_CHANGES_CI_DESCRIPTION if changes_ci else CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION
+    if (pr.ci_passed_state, pr.ci_passed_description) != ("failure", description):
+        plan.ci_passed = ("failure", target_url, description)
 
 
 def _set_ci_run_started(plan: Plan, pr: PullRequestSnapshot, fork: ForkObservation) -> None:
@@ -549,11 +770,14 @@ def classify(
     now: datetime,
     repo: str,
     find_bypass_run: Callable[[], str | None],
-    changes_ci_files: Callable[[], bool | None],
-    count_behind: Callable[[], int | None] = lambda: None,
+    changes_ci_files: Callable[[], bool],
+    compare_base: Callable[[], BaseCheck | None] = lambda: None,
     jobs_reported: str | None = None,
     head_shared_across_bases: bool = False,
     find_gate_change: Callable[[], str | None] = lambda: None,
+    find_failed_jobs: Callable[[], list[FailedJob] | None] = lambda: [],
+    verify_head_repo_unavailable: Callable[[], bool] = lambda: False,
+    job_counts: JobCounts | None = None,
 ) -> Plan:
     """
     Decide the mutations for one gated pull request.
@@ -562,12 +786,14 @@ def classify(
         branch has no gate, so its gate job runs project CI.
     :param find_bypass_run: returns the project CI run that bypassed the gate, if any; only
         called for pull requests that the gate tampering check applies to.
-    :param changes_ci_files: whether the pull request changes CI-defining paths, None when that
-        cannot be told for the snapshot's head commit; only called when a new head commit turns
-        green in the fork. On None nothing is changed, since the decision would be recorded on a
-        commit the answer may not belong to.
-    :param count_behind: how many commits the head commit is behind the base branch, None when
-        unknown; called at the same time as ``changes_ci_files``.
+    :param changes_ci_files: whether the pull request changes CI-defining paths; called before the
+        fork state is observed unless the marker records the answer for the head commit and base,
+        and before a green fork run is trusted unless the status already records it. It raises
+        ``PullRequestChangedError`` when the head commit or the base moved while the files were
+        listed, so that nothing is recorded for a commit the answer may not belong to.
+    :param compare_base: compares the head commit's base with the base branch, None when that
+        cannot be read; called when a new head commit turns green or a green one was retargeted,
+        and on later runs until it succeeds.
     :param jobs_reported: the completed fork run whose jobs are all reported as statuses, recorded
         in the marker so that later runs do not read its jobs again.
     :param head_shared_across_bases: another gated pull request has the same head commit and a
@@ -575,6 +801,11 @@ def classify(
     :param find_gate_change: describes how the pull request changes the fork CI gate, or returns
         None; only called for pull requests that the gate tampering check applies to, once per
         head commit.
+    :param find_failed_jobs: the jobs of the fork run that did not pass, None when they cannot be
+        read; only called for a failed run that started. On None the state comment is left for the
+        next run, so that a failed read does not drop the list from it.
+    :param job_counts: the passed and cancelled jobs of the fork run, shown in `Fork CI / Tests
+        (AMD)`; None when they are not known, which keeps the counts the status shows.
     """
     plan = Plan()
     labels = set(pr.labels)
@@ -583,26 +814,37 @@ def classify(
         plan.unknown.append(pr.marker_error)
         marker = None
 
-    def release(state: ForkState, comment: Callable[[Marker], str]) -> Plan:
-        plan.state = state
+    def release(state: ForkState) -> Plan:
         plan.remove_labels.append(LABEL_FORK_CI_REQUIRED)
-        _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=False)
-        if pr.is_draft and _is_bot(pr.last_draft_actor):
-            plan.draft = False
+        _enter_state(plan, pr, labels, state)
         since = marker.since if marker and marker.state == state.value else now
-        _set_marker_comment(plan, pr, comment(Marker(state.value, pr.head_sha, since)))
-        _set_status(plan, pr, state.value, f"https://github.com/{repo}/pull/{pr.number}/checks")
+        _set_marker_comment(
+            plan,
+            pr,
+            state_comment(Marker(state.value, pr.head_sha, since), run_url=None, base_ref=pr.base_ref),
+        )
+        checks_url = f"https://github.com/{repo}/pull/{pr.number}/checks"
+        _set_status(plan, pr, find_turn_case(state.value), checks_url)
+        # The pull request must not merge on the fork result once a maintainer moves it to project
+        # CI. Revoked here, in the run that sees the label, rather than only by
+        # ``report_project_ci_passed``, whose search lags behind a new label by minutes. A success
+        # that project CI earned (a retried release after that pass posted it) is kept.
+        if state == ForkState.RELEASED:
+            _revoke_fork_ci_passed(plan, pr, checks_url)
         return plan
 
     if LABEL_USE_PROJECT_CI in labels:
         if LABEL_USE_FORK_CI in labels:
             plan.attention.append("carries both `use project ci` and `use fork ci`; project CI wins")
-        return release(ForkState.RELEASED, released_comment)
+        return release(ForkState.RELEASED)
 
     if config is None:
-        return release(ForkState.UNGATED, functools.partial(ungated_comment, base_ref=pr.base_ref))
+        return release(ForkState.UNGATED)
 
     if pr.head_repo is None:
+        if not verify_head_repo_unavailable():
+            plan.unknown.append("head repository is unavailable due to GitHub API error; retrying")
+            return plan
         plan.unknown.append("head repository no longer exists")
         return plan
 
@@ -610,13 +852,8 @@ def classify(
     if reason in TAMPER_CHECKED_REASONS:
         bypass_run = find_bypass_run()
         if bypass_run is not None:
-            plan.state = ForkState.GATE_BYPASSED
-            if not pr.is_draft:
-                plan.draft = True
-            if LABEL_READY_FOR_REVIEW in labels:
-                plan.remove_labels.append(LABEL_READY_FOR_REVIEW)
-            _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=False)
-            _set_status(plan, pr, ForkState.GATE_BYPASSED.value, bypass_run)
+            _enter_state(plan, pr, labels, ForkState.GATE_BYPASSED)
+            _set_status(plan, pr, find_turn_case(ForkState.GATE_BYPASSED.value), bypass_run)
             _set_marker_comment(
                 plan,
                 pr,
@@ -637,13 +874,15 @@ def classify(
     reopened_since_closing = {
         ForkState.CLOSED.value: pr.last_reopened_by_anyone_at,
         ForkState.GATE_BYPASSED.value: pr.last_reopened_at,
-        ForkState.GATE_MODIFIED.value: pr.last_reopened_at,
+        ForkState.GATE_MODIFIED.value: max(
+            (t for t in (pr.last_reopened_by_anyone_at, pr.last_reopened_at) if t is not None),
+            default=None,
+        ),
     }
     if marker and marker.state in reopened_since_closing:
         reopened = reopened_since_closing[marker.state]
         if reopened is None or reopened <= marker.since:
-            plan.state = ForkState(marker.state)
-            _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=False)
+            _enter_state(plan, pr, labels, ForkState(marker.state))
             if plan.state == ForkState.CLOSED:
                 comment = inactivity_close_comment(days=config.close_after_days, fork=pr.head_repo)
             elif plan.state == ForkState.GATE_MODIFIED:
@@ -660,29 +899,31 @@ def classify(
             plan.close = True
             return plan
 
-    # A pull request whose CI runs in a fork must not change the gate that sent it there. Checked
-    # once per head commit: the marker records a head commit as checked only when the check ran
-    # for it (not while `use fork ci` exempted it), and a retarget since the state began changes
-    # what the pull request changes. A
-    # maintainer's reopen of one closed for it leaves the marker at gate_modified, so reopening
-    # without restoring the gate closes it again; `use project ci` is the way to accept the change.
-    gate_checked = reason in TAMPER_CHECKED_REASONS
-    already_checked = (
-        marker is not None
-        and marker.gate_checked
+    # What the state comment records about the head commit, unless a retarget since the state began
+    # changed what the pull request changes.
+    head_marker = (
+        marker
+        if marker is not None
         and marker.sha == pr.head_sha
         and (pr.last_base_change_at is None or pr.last_base_change_at < marker.since)
+        else None
     )
-    if gate_checked and not already_checked:
+
+    # A pull request whose CI runs in a fork must not change the gate that sent it there. Checked
+    # once per head commit: the marker records a head commit as checked only when the check ran
+    # for it (not while `use fork ci` exempted it). A maintainer's reopen of one closed for it
+    # leaves the marker at gate_modified, so reopening without restoring the gate closes it again;
+    # `use project ci` is the way to accept the change.
+    gate_checked = reason in TAMPER_CHECKED_REASONS
+    if gate_checked and not (head_marker is not None and head_marker.gate_checked):
         change = find_gate_change()
         if change is not None:
-            plan.state = ForkState.GATE_MODIFIED
-            if not pr.is_draft:
-                plan.draft = True
-            _set_label(plan, labels, LABEL_READY_FOR_REVIEW, present=False)
-            _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=False)
+            _enter_state(plan, pr, labels, ForkState.GATE_MODIFIED)
             _set_status(
-                plan, pr, ForkState.GATE_MODIFIED.value, f"https://github.com/{repo}/pull/{pr.number}/files"
+                plan,
+                pr,
+                find_turn_case(ForkState.GATE_MODIFIED.value),
+                f"https://github.com/{repo}/pull/{pr.number}/files",
             )
             _set_marker_comment(
                 plan,
@@ -698,63 +939,117 @@ def classify(
             )
             return plan
 
+    def enter_needs_project_ci(*, changes_ci: bool) -> Plan:
+        _enter_state(plan, pr, labels, ForkState.NEEDS_PROJECT_CI)
+        author_draft = _is_author_draft(pr)
+        _set_status(
+            plan,
+            pr,
+            find_turn_case(ForkState.NEEDS_PROJECT_CI.value, author_draft=author_draft),
+            f"https://github.com/{repo}/pull/{pr.number}/files",
+        )
+        _fail_ci_passed_until_project_ci(
+            plan, pr, f"https://github.com/{repo}/pull/{pr.number}/files", changes_ci=changes_ci
+        )
+        since = (
+            head_marker.since
+            if head_marker is not None and head_marker.state == ForkState.NEEDS_PROJECT_CI.value
+            else now
+        )
+        new_marker = Marker(
+            ForkState.NEEDS_PROJECT_CI.value,
+            pr.head_sha,
+            since,
+            jobs=jobs_reported,
+            gate_checked=gate_checked,
+            changes_ci=changes_ci,
+        )
+        _set_marker_comment(
+            plan,
+            pr,
+            state_comment(
+                new_marker,
+                fork=pr.head_repo,
+                run_url=None,
+                base_ref=pr.base_ref,
+                author_draft=author_draft,
+            ),
+        )
+        return plan
+
+    # A fork run executes the CI-defining files the pull request changes, so its result is not used
+    # for such a head commit; its job statuses still show for information.
+    recorded_changes_ci = head_marker.changes_ci if head_marker is not None else None
+    listed_now = recorded_changes_ci is None
+    if changes_ci_files() if listed_now else recorded_changes_ci:
+        return enter_needs_project_ci(changes_ci=True)
+    if head_shared_across_bases:
+        # One commit status cannot hold a result per base, and the other pull request's base may
+        # make the same head commit change CI-defining files; both wait for a maintainer instead.
+        if head_marker is None or head_marker.state != ForkState.NEEDS_PROJECT_CI.value:
+            plan.attention.append(
+                "another gated pull request to a different base has the same head commit, so its "
+                "CI-defining changes cannot be told apart; review and add `use project ci` to verify"
+            )
+        return enter_needs_project_ci(changes_ci=False)
+
     state, unknown_reason = observe_fork_state(fork, marker)
     if state is None:
         plan.unknown.append(unknown_reason or "unknown fork state")
         return plan
     refresh_status = False
-    behind = marker.behind if marker and marker.sha == pr.head_sha else None
+    base = head_marker.base if head_marker is not None else None
     if state == ForkState.GREEN:
-        # The decision is read back from the commit status on the head commit, which only
-        # apache/airflow's own tokens can write, never from a comment. The changed files depend
-        # on the base too, so a status written before the pull request was retargeted is stale.
-        previous = status_state(pr.current_status)
-        decided = previous in (ForkState.GREEN.value, ForkState.GREEN_UNVERIFIED.value)
-        stale = pr.last_base_change_at is not None and (
+        retargeted_since_status = pr.last_base_change_at is not None and (
             pr.status_created_at is None or pr.status_created_at <= pr.last_base_change_at
         )
-        if head_shared_across_bases:
-            # One commit status cannot hold a decision per base, and trusting the one written for
-            # the other pull request could skip the check; both wait for a maintainer instead.
-            unverified = True
-            if previous != ForkState.GREEN_UNVERIFIED.value:
-                plan.attention.append(
-                    "fork CI is green, but another gated pull request to a different base has the "
-                    "same head commit, so its CI-defining changes cannot be told apart; review and add "
-                    "`use project ci` to verify"
+        # The marker is in a comment, so before a green run counts, its answer is confirmed by the
+        # commit status, which only apache/airflow's own tokens write, or the files are listed again.
+        confirmed = listed_now or (
+            status_state(pr.current_status) == ForkState.GREEN.value and not retargeted_since_status
+        )
+        if not confirmed and changes_ci_files():
+            return enter_needs_project_ci(changes_ci=True)
+        # The tested base is compared with the base branch, so a comparison recorded before the pull
+        # request was last retargeted is made again. The status is written again, even unchanged,
+        # to record when.
+        if retargeted_since_status:
+            refresh_status = status_state(pr.current_status) == ForkState.GREEN.value
+            base = None
+        if base is None:
+            base = compare_base()
+            if base is None:
+                plan.unknown.append(
+                    f"fork CI is green, but the head commit could not be compared with `{pr.base_ref}`, "
+                    "so `CI passed` waits for the next run"
                 )
-        elif decided and not stale:
-            unverified = previous == ForkState.GREEN_UNVERIFIED.value
-        else:
-            # Writing the status again, even unchanged, records when this decision was made.
-            refresh_status = decided
-            # The `needs project ci` label lists these pull requests for maintainers.
-            changes = changes_ci_files()
-            if changes is None:
-                return Plan()
-            unverified = changes
-            behind = count_behind()
-        if unverified:
-            state = ForkState.GREEN_UNVERIFIED
     plan.state = state
-    since = marker.since if marker and marker.state == state.value else now
+    since = head_marker.since if head_marker is not None and head_marker.state == state.value else now
 
     if marker and marker.state == ForkState.SETUP_REQUIRED.value and state == ForkState.AWAITING_PUSH:
         plan.new_comments.append(nudge_comment(fork=pr.head_repo))
     # A new comment, because the edited state comment would not notify the author that fork CI they
-    # had working stopped running.
+    # had working stopped running. In needs_project_ci fork CI was not followed, so it is not known to
+    # have worked.
     if (
         marker
-        and marker.state not in (ForkState.SETUP_REQUIRED.value, ForkState.CLOSED.value)
+        and marker.state
+        not in (ForkState.SETUP_REQUIRED.value, ForkState.CLOSED.value, ForkState.NEEDS_PROJECT_CI.value)
         and state == ForkState.SETUP_REQUIRED
     ):
         plan.new_comments.append(
             workflow_disabled_comment(fork=pr.head_repo, workflow_state=fork.workflow_state)
         )
 
-    if state in CLOSABLE_STATES and now - since >= timedelta(days=config.close_after_days):
-        plan.state = ForkState.CLOSED
-        _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=False)
+    inactive_for_closing = pr.last_comment_at is None or now - pr.last_comment_at >= timedelta(
+        days=config.close_after_days
+    )
+    if (
+        state in CLOSABLE_STATES
+        and now - since >= timedelta(days=config.close_after_days)
+        and inactive_for_closing
+    ):
+        _enter_state(plan, pr, labels, ForkState.CLOSED)
         _set_marker_comment(
             plan,
             pr,
@@ -764,53 +1059,70 @@ def classify(
                 run_url=None,
             ),
         )
-        plan.new_comments.append(inactivity_close_comment(days=config.close_after_days, fork=pr.head_repo))
+        comment = inactivity_close_comment(days=config.close_after_days, fork=pr.head_repo or "")
+        plan.new_comments.append(comment)
         plan.close = True
         return plan
 
-    if state in (ForkState.GREEN, ForkState.GREEN_UNVERIFIED):
-        # A green run that changes CI files still needs a maintainer's review, which a draft would
-        # hide; the `needs project ci` label marks it instead of the review label.
-        if pr.is_draft and _is_bot(pr.last_draft_actor):
-            plan.draft = False
-        ready = not pr.is_draft or plan.draft is False
-        if state == ForkState.GREEN and ready and LABEL_READY_FOR_REVIEW not in labels:
-            plan.add_labels.append(LABEL_READY_FOR_REVIEW)
-        elif state == ForkState.GREEN_UNVERIFIED and LABEL_READY_FOR_REVIEW in labels:
-            plan.remove_labels.append(LABEL_READY_FOR_REVIEW)
-    else:
-        # A run in progress needs nothing from the author, and drafting on it would draft every
-        # approved pull request the moment it is rebased; it is drafted only if the run then fails.
-        if not pr.is_draft and state != ForkState.RUNNING:
-            plan.draft = True
-        if LABEL_READY_FOR_REVIEW in labels:
-            plan.remove_labels.append(LABEL_READY_FOR_REVIEW)
-    # Lets maintainers list the pull requests that only wait for them to run project CI, which
-    # otherwise look like any other pull request with a pending fork CI status.
-    _set_label(plan, labels, LABEL_NEEDS_PROJECT_CI, present=state == ForkState.GREEN_UNVERIFIED)
+    _enter_state(plan, pr, labels, state)
 
     target_url = fork.run_url or fork_actions_url(pr.head_repo)
-    _set_status(plan, pr, state.value, target_url, force=refresh_status)
-    _set_ci_passed(plan, pr, passed=state == ForkState.GREEN, target_url=target_url)
-    _set_ci_run_started(plan, pr, fork)
-    green = state in (ForkState.GREEN, ForkState.GREEN_UNVERIFIED)
-    _set_marker_comment(
+    startup_failure = state == ForkState.FAILED and fork.suite_conclusion == "STARTUP_FAILURE"
+    author_draft = _is_author_draft(pr)
+    case = find_turn_case(state.value, author_draft=author_draft, startup_failure=startup_failure, base=base)
+    _set_status(
         plan,
         pr,
-        state_comment(
-            Marker(
-                state.value,
-                pr.head_sha,
-                since,
-                behind=behind if green else None,
-                jobs=jobs_reported,
-                gate_checked=gate_checked,
-            ),
+        case,
+        target_url,
+        force=refresh_status,
+        job_counts=job_counts,
+    )
+    _set_ci_passed(plan, pr, case, base, target_url=target_url)
+    _set_ci_run_started(plan, pr, fork)
+    green = state == ForkState.GREEN
+    lists_failed_jobs = state == ForkState.FAILED and not startup_failure and fork.run_id is not None
+    new_marker = Marker(
+        state.value,
+        pr.head_sha,
+        since,
+        base=base if green else None,
+        jobs=jobs_reported,
+        failed_run=f"{fork.run_id}:{fork.run_attempt}" if lists_failed_jobs else None,
+        gate_checked=gate_checked,
+        changes_ci=False,
+    )
+
+    def render(marker: Marker, failed_jobs: list[FailedJob]) -> str:
+        return state_comment(
+            marker,
             fork=pr.head_repo,
             run_url=fork.run_url,
             base_ref=pr.base_ref,
-        ),
-    )
+            author_draft=author_draft,
+            startup_failure=startup_failure,
+            failed_jobs=failed_jobs,
+        )
+
+    failed_jobs: list[FailedJob] | None = []
+    if lists_failed_jobs:
+        # A finished run's jobs do not change, so the list already in the comment still holds.
+        if (
+            marker == new_marker
+            and pr.marker_comment_body is not None
+            and strip_failed_job_list(pr.marker_comment_body) == render(new_marker, [])
+        ):
+            return plan
+        failed_jobs = find_failed_jobs()
+    if failed_jobs is None:
+        # Only a comment that already shows this head as failed is worth keeping; anything else
+        # describes a state the pull request is no longer in.
+        if marker and marker.state == ForkState.FAILED.value and marker.sha == pr.head_sha:
+            return plan
+        failed_jobs = []
+        # Without a list, the next run reads the jobs again.
+        new_marker = replace(new_marker, failed_run=None)
+    _set_marker_comment(plan, pr, render(new_marker, failed_jobs))
     return plan
 
 
@@ -827,6 +1139,10 @@ query($q: String!, $cursor: String) {
       author { login }
       headRepository { nameWithOwner }
       labels(first: 50) { nodes { name } }
+      commits(last: 1) { nodes { commit {
+        oid
+        status { context(name: "%(context)s") { state description } }
+      } } }
     } }
   }
 }
@@ -850,17 +1166,29 @@ fragment PassTwoFields on PullRequest {
           ... on BaseRefChangedEvent { createdAt previousRefName currentRefName }
         }
       }
+      latestComments: comments(last: 10) {
+        nodes { createdAt author { login } }
+      }
+      latestReviews: reviews(last: 10) {
+        nodes {
+          createdAt
+          author { login }
+          comments(last: 10) {
+            nodes { createdAt author { login } }
+          }
+        }
+      }
       commits(last: 1) { nodes { commit {
         oid
         status {
           context(name: "%(context)s") { state targetUrl description createdAt }
-          ciPassed: context(name: "%(ci_passed)s") { state }
+          ciPassed: context(name: "%(ci_passed)s") { state description }
           ciRunStarted: context(name: "%(ci_run_started)s") { state }
         }
       } } }
       comments(first: 100) {
         pageInfo { hasNextPage endCursor }
-        nodes { databaseId body author { login } }
+        nodes { databaseId body createdAt author { login } }
       }
 }
 """
@@ -929,15 +1257,17 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
     last_reopened = None
     last_reopened_by_anyone = None
     last_base_change = None
+    last_comment_at = None
     base_changes = []
     for item in (node.get("timelineItems") or {}).get("nodes") or []:
         if item["__typename"] == "ConvertToDraftEvent":
             last_draft_actor = _login(item.get("actor"))
         elif item["__typename"] == "BaseRefChangedEvent":
             last_base_change = parse_github_datetime(item["createdAt"])
-            base_changes.append(
-                (last_base_change, item.get("previousRefName") or "", item.get("currentRefName") or "")
-            )
+            if last_base_change is not None:
+                base_changes.append(
+                    (last_base_change, item.get("previousRefName") or "", item.get("currentRefName") or "")
+                )
         elif item["__typename"] == "ReopenedEvent":
             last_reopened_by_anyone = parse_github_datetime(item["createdAt"])
             # Only a reopen by someone else counts for the gate tampering check: an author closing
@@ -949,9 +1279,27 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             if label == LABEL_USE_PROJECT_CI:
                 last_unlabel = parse_github_datetime(item["createdAt"])
 
+    for c in (node.get("latestComments") or {}).get("nodes") or []:
+        if not _is_bot(_login(c.get("author"))) and c.get("createdAt"):
+            t = parse_github_datetime(c["createdAt"])
+            if t is not None:
+                last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+
+    for r in (node.get("latestReviews") or {}).get("nodes") or []:
+        if not _is_bot(_login(r.get("author"))) and r.get("createdAt"):
+            t = parse_github_datetime(r["createdAt"])
+            if t is not None:
+                last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+        for rc in (r.get("comments") or {}).get("nodes") or []:
+            if not _is_bot(_login(rc.get("author"))) and rc.get("createdAt"):
+                t = parse_github_datetime(rc["createdAt"])
+                if t is not None:
+                    last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
+
     current_status = None
     status_created_at = None
     ci_passed_state = None
+    ci_passed_description = None
     ci_run_started_state = None
     commits = (node.get("commits") or {}).get("nodes") or []
     head_status_unread = bool(commits) and commits[0]["commit"].get("oid") != node["headRefOid"]
@@ -959,6 +1307,7 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         status = commits[0]["commit"].get("status") or {}
         if status.get("ciPassed"):
             ci_passed_state = status["ciPassed"]["state"].lower()
+            ci_passed_description = status["ciPassed"].get("description")
         if status.get("ciRunStarted"):
             ci_run_started_state = status["ciRunStarted"]["state"].lower()
         context = status.get("context")
@@ -971,6 +1320,10 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
             status_created_at = parse_github_datetime(context.get("createdAt") or "")
 
     comments = node.get("comments") or {}
+    for c in comments.get("nodes") or []:
+        if not _is_bot(_login(c.get("author"))) and c.get("createdAt"):
+            t = parse_github_datetime(c["createdAt"])
+            last_comment_at = max(filter(None, (last_comment_at, t)), default=t)
     found = find_marker_comment(comments.get("nodes") or [])
     page_info = comments.get("pageInfo") or {}
     comments_cursor = page_info.get("endCursor") if found is None and page_info.get("hasNextPage") else None
@@ -996,10 +1349,12 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
         last_reopened_at=last_reopened,
         last_reopened_by_anyone_at=last_reopened_by_anyone,
         last_base_change_at=last_base_change,
+        last_comment_at=last_comment_at,
         base_changes=tuple(base_changes),
         current_status=current_status,
         status_created_at=status_created_at,
         ci_passed_state=ci_passed_state,
+        ci_passed_description=ci_passed_description,
         ci_run_started_state=ci_run_started_state,
         marker=marker,
         marker_comment_id=marker_id,
@@ -1124,6 +1479,485 @@ def report_project_ci_runs_started(
     return reported
 
 
+PROJECT_CI_PASSED_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number headRefOid
+      commits(last: 1) { nodes { commit {
+        oid
+        status { context(name: "%(context)s") { state description } }
+        checkSuites(first: 100, filterBy: {appId: %(app_id)d}) { nodes {
+          createdAt status conclusion
+          workflowRun { url event workflow { resourcePath } }
+          checkRuns(first: 10, filterBy: {checkName: "%(context)s"}) { nodes { name conclusion } }
+          cancelled: checkRuns(first: 1, filterBy: {checkName: "%(cancelled)s"}) { totalCount }
+          notRun: checkRuns(first: 1, filterBy: {checkName: "%(not_run)s"}) { totalCount }
+        } }
+      } } }
+    } }
+  }
+}
+"""
+
+
+PROJECT_CI_HEADS_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { headRefOid } }
+  }
+}
+"""
+
+
+def find_project_ci_passed_url(node: dict[str, Any]) -> str | None:
+    """
+    The latest project CI pull_request run's URL when its `CI passed` job succeeded on the head commit.
+
+    The job reports under another name when the run was cancelled or skipped; such a run does not
+    count, nor does it hide an older run's result. A re-run keeps its check suite, so a suite that
+    also has the exact `CI passed` check run is judged by that one, its latest attempt.
+    None also when the last commit listed is not the head; ``read_project_ci_passed_url`` reads that.
+    """
+    if not is_head_listed(node):
+        return None
+    suites = [
+        suite
+        for suite in (node["commits"]["nodes"][0]["commit"].get("checkSuites") or {}).get("nodes") or []
+        if (run := suite.get("workflowRun") or {}).get("event") == "pull_request"
+        and _workflow_file((run.get("workflow") or {}).get("resourcePath")) in PROJECT_CI_WORKFLOW_FILES
+    ]
+    suites = [
+        suite
+        for suite in suites
+        if suite["checkRuns"]["nodes"]
+        or not (
+            suite["cancelled"]["totalCount"]
+            or suite["notRun"]["totalCount"]
+            or (suite["status"], suite["conclusion"]) == ("COMPLETED", "CANCELLED")
+        )
+    ]
+    latest = max(suites, key=lambda suite: suite["createdAt"], default=None)
+    if latest and any(
+        check["name"] == CI_PASSED_CONTEXT and check["conclusion"] == "SUCCESS"
+        for check in latest["checkRuns"]["nodes"]
+    ):
+        return latest["workflowRun"]["url"]
+    return None
+
+
+def read_project_ci_passed_url(client: GitHubClient, repo: str, head_sha: str) -> str | None:
+    """``find_project_ci_passed_url`` for a head commit the search did not list, read from REST."""
+    runs = [
+        run
+        for run in client.rest_get(
+            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100"
+        ).get("workflow_runs", [])
+        if _workflow_file(run.get("path")) in PROJECT_CI_WORKFLOW_FILES
+    ]
+    if not runs:
+        return None
+
+    def get_check_runs(name: str) -> list[dict[str, Any]]:
+        return client.rest_get(
+            f"repos/{repo}/commits/{head_sha}/check-runs?check_name={quote(name)}&filter=latest&per_page=100"
+        ).get("check_runs", [])
+
+    passed_checks = get_check_runs(CI_PASSED_CONTEXT)
+    skipped_suites = {
+        check["check_suite"]["id"]
+        for name in (CI_PASSED_CANCELLED_JOB_NAME, PROJECT_CI_NOT_RUN_JOB_NAME)
+        for check in get_check_runs(name)
+    } - {check["check_suite"]["id"] for check in passed_checks}
+    passed_suites = {check["check_suite"]["id"] for check in passed_checks}
+    # Cancelled before any job started, the run has no check run at all.
+    skipped_suites |= {
+        run["check_suite_id"]
+        for run in runs
+        if (run["status"], run["conclusion"]) == ("completed", "cancelled")
+        and run["check_suite_id"] not in passed_suites
+    }
+    run = next((run for run in runs if run["check_suite_id"] not in skipped_suites), None)
+    if run and any(
+        check["name"] == CI_PASSED_CONTEXT
+        and check["conclusion"] == "success"
+        and check["check_suite"]["id"] == run["check_suite_id"]
+        for check in passed_checks
+    ):
+        return run["html_url"]
+    return None
+
+
+def is_unchanged_without_project_ci(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -> bool:
+    """
+    Whether the pull request, read live, still has the head commit and no `use project ci`.
+
+    The search that lists labelled pull requests lags behind a new label by minutes, and a snapshot
+    may predate it, so a fork `success` is only posted after this read. The open pull requests of the
+    same head branch are read too, since they share the commit status. Listing by branch is what
+    finds fork pull requests; a duplicate pull request from another branch at the same commit is not.
+    """
+    live = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
+    if live["head"]["sha"] != pr.head_sha:
+        return False
+    owner = (pr.head_repo or "").split("/", 1)[0]
+    same_branch = client.rest_get(
+        f"repos/{repo}/pulls?state=open&per_page=100&head={quote(f'{owner}:{pr.head_ref}', safe=':')}"
+    )
+    return all(
+        LABEL_USE_PROJECT_CI not in {label["name"] for label in pull_request["labels"]}
+        for pull_request in [live, *same_branch]
+    )
+
+
+def find_project_ci_label_heads(client: GitHubClient, repo: str) -> set[str]:
+    """The head commits of the open pull requests carrying `use project ci`."""
+    return {
+        node["headRefOid"]
+        for node in _search(
+            client,
+            PROJECT_CI_HEADS_QUERY,
+            f'repo:{repo} is:pr is:open label:"{LABEL_USE_PROJECT_CI}"',
+        )
+    }
+
+
+def report_project_ci_passed(
+    client: GitHubClient,
+    *,
+    repo: str,
+    attention: list[tuple[int, str]],
+    budget: int = MAX_PROJECT_CI_PASSED_PER_RUN,
+) -> list[int]:
+    """
+    Keep the `CI passed` status of pull requests with `use project ci` in line with project CI.
+
+    Released pull requests leave the reconciler's pass, but a `success` it posted from the fork run
+    would still let them merge before project CI has passed. Return the numbers it wrote for.
+
+    :param budget: the most `success` statuses to write; revoking one is never limited.
+    :param attention: collects the pull requests whose status could not be read or written; the
+        others are still handled.
+    """
+    written: list[int] = []
+    successes = 0
+    for node in _search(
+        client,
+        PROJECT_CI_PASSED_QUERY
+        % {
+            "context": CI_PASSED_CONTEXT,
+            "cancelled": CI_PASSED_CANCELLED_JOB_NAME,
+            "not_run": PROJECT_CI_NOT_RUN_JOB_NAME,
+            "app_id": GITHUB_ACTIONS_APP_ID,
+        },
+        f'repo:{repo} is:pr is:open label:"{LABEL_USE_PROJECT_CI}" sort:updated-desc',
+    ):
+        try:
+            if is_head_listed(node):
+                status = (node["commits"]["nodes"][0]["commit"].get("status") or {}).get("context") or {}
+                state, description = (status.get("state") or "").lower(), status.get("description")
+                passed_url = find_project_ci_passed_url(node)
+            else:
+                rest_status = read_ci_passed_status(client, repo, node["headRefOid"])
+                state, description = rest_status.get("state"), rest_status.get("description")
+                passed_url = read_project_ci_passed_url(client, repo, node["headRefOid"])
+            # Both the status and the project check run must pass when they share a name, so a
+            # status the monitor never posted is not created here.
+            if not state:
+                continue
+            if passed_url:
+                # Whether the result is recent enough to merge on is decided by report_ci_up_to_date.
+                if (state, description) == ("success", CI_PASSED_PROJECT_DESCRIPTION) or (
+                    is_stale_ci_passed_description(description)
+                ):
+                    continue
+                if successes >= budget:
+                    console_print(
+                        f"[info]`{CI_PASSED_CONTEXT}` of more pull requests left for the next run[/]"
+                    )
+                    continue
+                change = ("success", passed_url, CI_PASSED_PROJECT_DESCRIPTION)
+            elif state == "success" or (
+                state == "failure" and description in CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS
+            ):
+                change = (
+                    "pending",
+                    f"https://github.com/{repo}/pull/{node['number']}/checks",
+                    CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+                )
+            else:
+                continue
+            client.set_status(node["number"], node["headRefOid"], *change, context=CI_PASSED_CONTEXT)
+            written.append(node["number"])
+            successes += change[0] == "success"
+        except Exception as e:
+            console_print(f"[error]#{node['number']}: `{CI_PASSED_CONTEXT}` not updated: {e}[/]")
+            attention.append((node["number"], f"`{CI_PASSED_CONTEXT}` not updated: {describe_error(e)}"))
+    return written
+
+
+# A maintainer labels a pull request with it when, once merged, it makes green CI runs of an older
+# main wrong to merge on, for example by adding a static check that open pull requests may fail.
+# The newest such pull request merged to main is the rebase floor. Labelling is limited to triage
+# rights, so a contributor cannot move the floor.
+LABEL_MUST_REBASE = "must rebase"
+STALE_BEHIND_REASON = f"the tested main is {MAX_BEHIND_COMMITS} or more commits behind"
+REBASE_FLOOR_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number mergedAt } }
+  }
+}
+"""
+
+
+def stale_floor_reason(number: int) -> str:
+    return f"main has #{number}, which all pull requests must include"
+
+
+# Rebase requests and their withdrawals the up-to-date pass writes per run; the next run continues.
+MAX_UP_TO_DATE_PER_RUN = 10
+
+UP_TO_DATE_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number headRefOid baseRefName
+      commits(last: 1) { nodes { commit {
+        oid
+        status { context(name: "%(context)s") { state description } }
+        checkSuites(first: 20, filterBy: {appId: %(app_id)d, checkName: "%(context)s"}) { nodes {
+          createdAt
+          workflowRun { url event workflow { resourcePath } }
+          checkRuns(first: 10, filterBy: {checkName: "%(context)s"}) { nodes { conclusion } }
+        } }
+      } } }
+    } }
+  }
+}
+"""
+
+
+@dataclass(frozen=True)
+class RebaseCutoff:
+    """
+    The time a project CI run of a pull request to main must have started after to be up to date.
+
+    A `pull_request` run tests the merge with the tip of main at its start, so a run started before
+    a commit landed on main did not test that commit. Commits are dated by their committer date,
+    which for a pull request merged on GitHub is the time it merged.
+    """
+
+    instant: str
+    reason: str
+
+
+def find_rebase_cutoff(client: GitHubClient, repo: str) -> RebaseCutoff | None:
+    """
+    The later of the time the commit ``MAX_BEHIND_COMMITS - 1`` behind main's tip landed and the
+    time the rebase floor, the newest pull request labelled LABEL_MUST_REBASE, merged to main. None
+    when main has neither.
+    """
+    # (time, is the floor, reason); on a tie the floor wins, as its reason says what to rebase onto.
+    candidates: list[tuple[datetime, bool, str]] = [
+        (_parse_time(commit["commit"]["committer"]["date"]), False, STALE_BEHIND_REASON)
+        for commit in client.rest_get(f"repos/{repo}/commits?sha=main&per_page=1&page={MAX_BEHIND_COMMITS}")[
+            :1
+        ]
+    ]
+    candidates.extend(
+        (_parse_time(node["mergedAt"]), True, stale_floor_reason(node["number"]))
+        for node in _search(
+            client,
+            REBASE_FLOOR_QUERY,
+            f'repo:{repo} is:pr is:merged base:main label:"{LABEL_MUST_REBASE}"',
+        )
+        if node.get("mergedAt")
+    )
+    latest = max(candidates, default=None)
+    return RebaseCutoff(latest[0].isoformat(), latest[2]) if latest else None
+
+
+def _parse_time(instant: str) -> datetime:
+    return datetime.fromisoformat(instant.replace("Z", "+00:00"))
+
+
+@dataclass(frozen=True)
+class PassedRun:
+    """
+    The latest project CI run of a head commit whose `CI passed` job succeeded.
+
+    :param url: the run's URL.
+    :param started: when the run was created.
+    :param earliest_green: when the earliest run of the head commit whose `CI passed` job succeeded
+        was created. Runs of pull requests to other branches sharing the head commit, open or not,
+        are listed too, and cannot be told apart from those of the pull request to main.
+    """
+
+    url: str
+    started: str
+    earliest_green: str
+
+
+def find_passed_run(node: dict[str, Any]) -> PassedRun | None:
+    """
+    The latest project CI `pull_request` run whose `CI passed` job ran on the listed head commit,
+    when that job succeeded.
+
+    Runs cancelled or skipped report the job under another name and are not listed, so they do not
+    hide an older result; a run still in progress does not either, until its job reports.
+    """
+    suites = [
+        suite
+        for suite in (node["commits"]["nodes"][0]["commit"].get("checkSuites") or {}).get("nodes") or []
+        if (run := suite.get("workflowRun") or {}).get("event") == "pull_request"
+        and _workflow_file((run.get("workflow") or {}).get("resourcePath")) in PROJECT_CI_WORKFLOW_FILES
+    ]
+    green = [
+        suite
+        for suite in suites
+        if any(check["conclusion"] == "SUCCESS" for check in suite["checkRuns"]["nodes"])
+    ]
+    latest = max(suites, key=lambda suite: _parse_time(suite["createdAt"]), default=None)
+    if latest is None or latest not in green:
+        return None
+    earliest = min(green, key=lambda suite: _parse_time(suite["createdAt"]))
+    return PassedRun(latest["workflowRun"]["url"], latest["createdAt"], earliest["createdAt"])
+
+
+def read_passed_run(client: GitHubClient, repo: str, head_sha: str) -> PassedRun | None:
+    """``find_passed_run`` for a head commit the search did not list, read from REST."""
+    passed = {
+        check["check_suite"]["id"]: check["conclusion"]
+        for check in client.rest_get(
+            f"repos/{repo}/commits/{head_sha}/check-runs?check_name={quote(CI_PASSED_CONTEXT)}"
+            "&filter=latest&per_page=100"
+        ).get("check_runs", [])
+    }
+    runs = [
+        run
+        for run in client.rest_get(
+            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100"
+        ).get("workflow_runs", [])
+        if _workflow_file(run.get("path")) in PROJECT_CI_WORKFLOW_FILES and run["check_suite_id"] in passed
+    ]
+    green = [run for run in runs if passed[run["check_suite_id"]] == "success"]
+    latest = max(runs, key=lambda run: _parse_time(run["created_at"]), default=None)
+    if latest is None or latest not in green:
+        return None
+    earliest = min(green, key=lambda run: _parse_time(run["created_at"]))
+    return PassedRun(latest["html_url"], latest["created_at"], earliest["created_at"])
+
+
+@dataclass
+class HeadCommit:
+    """The open pull requests sharing one head commit, and that commit's result and status."""
+
+    numbers: list[int]
+    bases: set[str]
+    passed: PassedRun | None
+    state: str
+    description: str | None
+
+
+def decide_up_to_date_status(head: HeadCommit, cutoff: RebaseCutoff | None) -> tuple[str, str, str] | None:
+    """
+    The `CI passed` status to write on a head commit, None to leave it.
+
+    A commit status belongs to the commit, so all pull requests sharing it get one decision: a
+    rebase request while one of them targets main with a stale result. The result is judged by the
+    earliest green run of the head commit: a newer one may belong to a pull request to another
+    branch sharing the commit, even one since closed, and the runs do not say which base they
+    tested. Asking for a rebase is the safe side; a push gets a new head commit, which starts over.
+    """
+    if head.passed is None:
+        return None
+    started = head.passed.earliest_green
+    if cutoff is not None and "main" in head.bases and _parse_time(started) < _parse_time(cutoff.instant):
+        change = ("failure", CI_PASSED_STALE_DOCS_URL, stale_ci_passed_description(cutoff.reason))
+    elif is_stale_ci_passed_description(head.description):
+        change = ("success", head.passed.url, CI_PASSED_PROJECT_DESCRIPTION)
+    else:
+        return None
+    return None if (head.state, head.description) == (change[0], change[2]) else change
+
+
+def report_ci_up_to_date(
+    client: GitHubClient,
+    *,
+    repo: str,
+    attention: list[tuple[int, str]],
+    cutoff: RebaseCutoff | None,
+    budget: int = MAX_UP_TO_DATE_PER_RUN,
+) -> list[int]:
+    """
+    Block the merge of pull requests to main whose green project CI tested too old a main.
+
+    CI tests a pull request merged with the base branch as it was when the run started, and a re-run
+    tests the same merge. A pull request whose last run is old can therefore merge on a result main
+    has since invalidated, for example by adding a static check the pull request fails. Every open
+    pull request that is not a draft is checked, not only approved ones, so that the status is there
+    before an approval lets auto-merge go ahead. The `CI passed` status written here fails while
+    the result is stale, and becomes the project CI success once no pull request to main has the
+    head commit, or the cutoff moves back before its earliest green run. Return the pull requests written for.
+    """
+    heads: dict[str, HeadCommit] = {}
+    # A head commit whose status could not be read is left alone, for all pull requests sharing it.
+    unread: set[str] = set()
+    for node in _search(
+        client,
+        UP_TO_DATE_QUERY % {"context": CI_PASSED_CONTEXT, "app_id": GITHUB_ACTIONS_APP_ID},
+        f'repo:{repo} is:pr is:open -is:draft -label:"{LABEL_FORK_CI_REQUIRED}" sort:updated-desc',
+    ):
+        sha = node["headRefOid"]
+        if sha in unread:
+            continue
+        if sha in heads:
+            heads[sha].numbers.append(node["number"])
+            heads[sha].bases.add(node.get("baseRefName") or "")
+            continue
+        try:
+            if is_head_listed(node):
+                passed = find_passed_run(node)
+                status = (node["commits"]["nodes"][0]["commit"].get("status") or {}).get("context") or {}
+                state, description = (status.get("state") or "").lower(), status.get("description")
+            else:
+                passed = read_passed_run(client, repo, sha)
+                rest_status = read_ci_passed_status(client, repo, sha)
+                state, description = rest_status.get("state", ""), rest_status.get("description")
+        except Exception as e:
+            console_print(f"[error]#{node['number']}: up-to-date `{CI_PASSED_CONTEXT}` not read: {e}[/]")
+            attention.append(
+                (node["number"], f"up-to-date `{CI_PASSED_CONTEXT}` not read: {describe_error(e)}")
+            )
+            unread.add(sha)
+            continue
+        heads[sha] = HeadCommit([node["number"]], {node.get("baseRefName") or ""}, passed, state, description)
+
+    written: list[int] = []
+    for sha, head in heads.items():
+        change = decide_up_to_date_status(head, cutoff)
+        if change is None:
+            continue
+        if len(written) >= budget:
+            console_print(
+                f"[info]Up-to-date `{CI_PASSED_CONTEXT}` of more pull requests left for the next run[/]"
+            )
+            break
+        number = head.numbers[0]
+        try:
+            client.set_status(number, sha, *change, context=CI_PASSED_CONTEXT)
+            written.append(number)
+        except Exception as e:
+            console_print(f"[error]#{number}: up-to-date `{CI_PASSED_CONTEXT}` not updated: {e}[/]")
+            attention.append((number, f"up-to-date `{CI_PASSED_CONTEXT}` not updated: {describe_error(e)}"))
+    return written
+
+
 def _search(client: GitHubClient, query: str, search_query: str) -> Iterable[dict[str, Any]]:
     cursor = None
     while True:
@@ -1138,12 +1972,13 @@ def fetch_open_pull_requests(
     client: GitHubClient, numbers: Sequence[int], *, repo: str
 ) -> list[dict[str, Any]]:
     """
-    Return the pass 2 nodes of the pull requests among these that are still open.
+    Return the pass 2 nodes of the pull requests among these that are still open, each once.
 
     Reads them by number rather than through the search index, which can take minutes to list a
     pull request under a label added moments before.
     """
     owner, name = repo.split("/", 1)
+    numbers = list(dict.fromkeys(numbers))
     nodes: list[dict[str, Any]] = []
     for start in range(0, len(numbers), PASS_TWO_PAGE_SIZE):
         batch = numbers[start : start + PASS_TWO_PAGE_SIZE]
@@ -1161,6 +1996,30 @@ def fetch_open_pull_requests(
         )
         nodes.extend(node for node in result.values() if node and node["state"] == "OPEN")
     return nodes
+
+
+HEAD_COMMIT_QUERY = """
+query($q: String!, $cursor: String) {
+  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number headRefOid } }
+  }
+}
+"""
+
+
+def find_pull_requests_with_head(client: GitHubClient, repo: str, head_sha: str) -> list[int]:
+    """
+    The open pull requests whose head commit is this one, whatever their head branch.
+
+    A search for the commit lists the pull requests that contain it, those from forks included, which
+    GitHub's listings of a commit's pull requests leave out.
+    """
+    return [
+        node["number"]
+        for node in _search(client, HEAD_COMMIT_QUERY, f"repo:{repo} is:pr is:open {head_sha}")
+        if node["headRefOid"] == head_sha
+    ]
 
 
 def _is_not_found(error: GitHubError) -> bool:
@@ -1273,63 +2132,155 @@ def mark_older_pilot_pull_request(
     return replace(pr, ci_run_at=joined_at, pilot_joined_at=joined_at if allowed_before else None)
 
 
+def search_discovery_candidates(
+    client: GitHubClient, *, repo: str, now: datetime
+) -> Iterator[dict[str, Any]]:
+    """The open pull requests without `fork ci required` that changed lately or carry `use fork ci`."""
+    since = (now - DISCOVERY_WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for search_query in (
+        f'repo:{repo} is:pr is:open updated:>={since} -label:"{LABEL_FORK_CI_REQUIRED}"',
+        f'repo:{repo} is:pr is:open label:"{LABEL_USE_FORK_CI}" -label:"{LABEL_FORK_CI_REQUIRED}"',
+    ):
+        yield from _search(client, DISCOVERY_QUERY % {"context": CI_PASSED_CONTEXT}, search_query)
+
+
+class Discovery(NamedTuple):
+    labelled: list[int]
+    ungated: list[dict[str, Any]]
+
+
 def discover(
+    client: GitHubClient,
+    configs: BaseGateConfigs,
+    nodes: Iterable[dict[str, Any]],
+    *,
+    repo: str,
+    unknown: list[tuple[int, str]],
+) -> Discovery:
+    """
+    Label the newly gated pull requests among these with `fork ci required`.
+
+    :param nodes: pull requests without the label, with the fields ``DISCOVERY_QUERY`` reads.
+    :param unknown: collects the pull requests whose base branch configuration could not be read.
+    """
+    seen: set[int] = set()
+    discovery = Discovery(labelled=[], ungated=[])
+    for node in nodes:
+        if node["number"] in seen:
+            continue
+        seen.add(node["number"])
+        try:
+            config = configs.get(node["baseRefName"])
+        except (GitHubError, ValueError) as e:
+            unknown.append((node["number"], f"{type(e).__name__}: {e}"))
+            continue
+        if config is None:
+            discovery.ungated.append(node)
+            continue
+        author = _login(node.get("author"))
+        created_at = parse_github_datetime(node["createdAt"])
+        event = GateEvent(
+            event_name="pull_request",
+            repository=repo,
+            ref="",
+            head_repository=(node.get("headRepository") or {}).get("nameWithOwner") or "",
+            author_login=author,
+            author_association=node["authorAssociation"],
+            created_at=created_at,
+            labels=_labels(node),
+            ci_run_at=read_ci_run_at(
+                client,
+                repo,
+                config,
+                author=author,
+                created_at=created_at,
+                head_repo=(node.get("headRepository") or {}).get("nameWithOwner") or "",
+                head_ref=node.get("headRefName") or "",
+                head_sha=node.get("headRefOid") or "",
+            ),
+        )
+        if decide(event, config).reason in GATED_REASONS:
+            client.add_labels(node["number"], [LABEL_FORK_CI_REQUIRED])
+            discovery.labelled.append(node["number"])
+        else:
+            discovery.ungated.append(node)
+    return discovery
+
+
+class SearchDiscovery(NamedTuple):
+    labelled: list[int]
+    ci_passed_written: list[int]
+
+
+def discover_by_search(
     client: GitHubClient,
     configs: BaseGateConfigs,
     *,
     repo: str,
     now: datetime,
-    unknown: list[tuple[int, str]] | None = None,
-) -> list[int]:
+    unknown: list[tuple[int, str]],
+) -> SearchDiscovery:
     """
-    Label newly gated pull requests with `fork ci required` and return their numbers.
+    Label the newly gated pull requests the discovery search lists, and recover the others' `CI passed`.
 
-    :param unknown: collects the pull requests whose base branch configuration could not be read.
+    Return the numbers labelled, and those whose `CI passed` got project CI's `success`, see
+    ``report_orphaned_ci_passed``.
     """
-    since = (now - DISCOVERY_WINDOW).strftime("%Y-%m-%dT%H:%M:%SZ")
-    queries = (
-        f'repo:{repo} is:pr is:open updated:>={since} -label:"{LABEL_FORK_CI_REQUIRED}"',
-        f'repo:{repo} is:pr is:open label:"{LABEL_USE_FORK_CI}" -label:"{LABEL_FORK_CI_REQUIRED}"',
+    discovery = discover(
+        client, configs, search_discovery_candidates(client, repo=repo, now=now), repo=repo, unknown=unknown
     )
-    labelled: list[int] = []
-    for search_query in queries:
-        for node in _search(client, DISCOVERY_QUERY, search_query):
-            if node["number"] in labelled:
-                continue
-            try:
-                config = configs.get(node["baseRefName"])
-            except (GitHubError, ValueError) as e:
-                if unknown is not None:
-                    unknown.append((node["number"], f"{type(e).__name__}: {e}"))
-                continue
-            if config is None:
-                continue
-            author = _login(node.get("author"))
-            created_at = parse_github_datetime(node["createdAt"])
-            event = GateEvent(
-                event_name="pull_request",
-                repository=repo,
-                ref="",
-                head_repository=(node.get("headRepository") or {}).get("nameWithOwner") or "",
-                author_login=author,
-                author_association=node["authorAssociation"],
-                created_at=created_at,
-                labels=_labels(node),
-                ci_run_at=read_ci_run_at(
-                    client,
-                    repo,
-                    config,
-                    author=author,
-                    created_at=created_at,
-                    head_repo=(node.get("headRepository") or {}).get("nameWithOwner") or "",
-                    head_ref=node.get("headRefName") or "",
-                    head_sha=node.get("headRefOid") or "",
-                ),
-            )
-            if decide(event, config).reason in GATED_REASONS:
-                client.add_labels(node["number"], [LABEL_FORK_CI_REQUIRED])
-                labelled.append(node["number"])
-    return labelled
+    ci_passed_written: list[int] = []
+    for node in discovery.ungated:
+        if LABEL_USE_PROJECT_CI in _labels(node):
+            continue
+        try:
+            report_orphaned_ci_passed(client, repo, node, ci_passed_written)
+        except Exception as e:
+            console_print(f"[error]#{node['number']}: `{CI_PASSED_CONTEXT}` not updated: {e}[/]")
+            unknown.append((node["number"], f"`{CI_PASSED_CONTEXT}` not updated: {describe_error(e)}"))
+    return SearchDiscovery(labelled=discovery.labelled, ci_passed_written=ci_passed_written)
+
+
+def read_ci_passed_status(client: GitHubClient, repo: str, head_sha: str) -> dict[str, Any]:
+    """The ``CI passed`` commit status of a head commit that the search did not list, from REST."""
+    statuses = client.rest_get(
+        f"repos/{repo}/commits/{head_sha}/status?per_page=100", paginate=True, items_key="statuses"
+    )
+    return next((status for status in statuses if status["context"] == CI_PASSED_CONTEXT), {})
+
+
+def report_orphaned_ci_passed(
+    client: GitHubClient, repo: str, node: dict[str, Any], written: list[int]
+) -> None:
+    """
+    Post the project CI `success` for a pull request that is not gated but has a stale `CI passed` status.
+
+    A pull request that left the gated flow, for example by losing `use project ci` or `use fork ci`
+    while the gate is off, keeps the `pending` or fork status the reconciler wrote, and a status and
+    a check run of one name must both pass. Only a status the reconciler wrote counts, and only
+    discovery's 24 hour window sees the pull request.
+    """
+    commit = ((node.get("commits") or {}).get("nodes") or [{}])[0].get("commit") or {}
+    if commit.get("oid") == node["headRefOid"]:
+        status = (commit.get("status") or {}).get("context") or {}
+    else:
+        status = read_ci_passed_status(client, repo, node["headRefOid"])
+    if (
+        (status.get("state") or "").lower() in ("", "success")
+        or not is_fork_ci_passed_description(status.get("description"))
+        or len(written) >= MAX_PROJECT_CI_PASSED_PER_RUN
+    ):
+        return
+    if passed_url := read_project_ci_passed_url(client, repo, node["headRefOid"]):
+        client.set_status(
+            node["number"],
+            node["headRefOid"],
+            "success",
+            passed_url,
+            CI_PASSED_PROJECT_DESCRIPTION,
+            context=CI_PASSED_CONTEXT,
+        )
+        written.append(node["number"])
 
 
 def fetch_fork_observations(
@@ -1363,13 +2314,19 @@ def fetch_fork_observations(
             suites = [
                 suite
                 for suite in (commit.get("checkSuites") or {}).get("nodes") or []
-                if (run := suite.get("workflowRun") or {}).get("event") == "push"
+                if (run := suite.get("workflowRun") or {}).get("event") in ("push", "workflow_dispatch")
                 and _workflow_file((run.get("workflow") or {}).get("resourcePath")) == CI_WORKFLOW_FILE
             ]
             if not suites:
                 observations[pr.number] = ForkObservation()
                 continue
-            latest = max(suites, key=lambda suite: suite["createdAt"])
+            latest = max(
+                suites,
+                key=lambda suite: (
+                    suite["createdAt"],
+                    (suite.get("workflowRun") or {}).get("runAttempt") or 1,
+                ),
+            )
             observations[pr.number] = ForkObservation(
                 suite_status=latest["status"],
                 suite_conclusion=latest["conclusion"],
@@ -1385,6 +2342,72 @@ def fetch_fork_observations(
     return observations
 
 
+def wait_for_fork_run(client: GitHubClient, pr: PullRequestSnapshot) -> ForkObservation | None:
+    """Read the fork's runs of the head commit again until one is listed; None if none is in time."""
+    for _ in range(FORK_RUN_WAIT // FORK_RUN_READ_INTERVAL):
+        time.sleep(FORK_RUN_READ_INTERVAL.total_seconds())
+        fork = fetch_fork_observations(client, [pr])[pr.number]
+        if fork.suite_status is not None or fork.error is not None:
+            return fork
+    return None
+
+
+def observe_for_targeted_run(
+    client: GitHubClient, pr: PullRequestSnapshot, fork: ForkObservation
+) -> ForkObservation | None:
+    """
+    What a targeted run acts on for a pull request; None when it leaves it to the scheduled runs.
+
+    A targeted run can read the fork before the fork lists its run of the push, which would look like
+    a fork waiting for a push, so it waits for the run. It leaves a green run alone: whether the run
+    may count for `CI passed` depends on whether a pull request with `use project ci` has the same
+    head commit, which only a scheduled run lists.
+    """
+    if observe_fork_state(fork, pr.marker)[0] == ForkState.AWAITING_PUSH:
+        waited = wait_for_fork_run(client, pr)
+        if waited is None:
+            console_print(f"[info]#{pr.number}: the fork lists no run of the head commit; left for later[/]")
+            return None
+        fork = waited
+    if observe_fork_state(fork, pr.marker)[0] == ForkState.GREEN:
+        console_print(f"[info]#{pr.number}: the fork run is green; left for later[/]")
+        return None
+    return fork
+
+
+def count_jobs(jobs: Iterable[dict[str, Any]]) -> JobCounts:
+    """The finished jobs of a fork run that passed and that were cancelled, of those job statuses cover."""
+    conclusions = [
+        job.get("conclusion")
+        for job in jobs
+        if job["name"] not in UNREPORTED_JOB_NAMES and job.get("status") not in RUNNING_JOB_STATUSES
+    ]
+    return JobCounts(conclusions.count("success"), conclusions.count("cancelled"))
+
+
+def find_job_counts(
+    fork: ForkObservation, read_jobs: ReadJobs, jobs_reported: str | None
+) -> JobCounts | None:
+    """
+    The job counts of the fork run, from its jobs when this reconciler run read them, or else from
+    the key of the completed run whose jobs are all reported.
+    """
+    if fork.run_id is None:
+        return None
+    jobs = read_jobs.get(fork.run_id)
+    if jobs is not None:
+        return count_jobs(jobs)
+    return parse_job_counts(jobs_reported)
+
+
+def parse_job_counts(jobs_reported: str | None) -> JobCounts | None:
+    """The job counts in a completed run's key, ``<run id>:<attempt>:<conclusion>:<passed>:<cancelled>``."""
+    parts = (jobs_reported or "").split(":")
+    if len(parts) != 5 or not (parts[3].isdigit() and parts[4].isdigit()):
+        return None
+    return JobCounts(int(parts[3]), int(parts[4]))
+
+
 def build_job_statuses(jobs: Iterable[dict[str, Any]]) -> dict[str, tuple[str, str, str]]:
     """The ``(state, target URL, description)`` to report for each finished fork job, by context."""
     statuses: dict[str, tuple[str, str, str]] = {}
@@ -1394,9 +2417,10 @@ def build_job_statuses(jobs: Iterable[dict[str, Any]]) -> dict[str, tuple[str, s
         if job["name"] in UNREPORTED_JOB_NAMES:
             continue
         outcome = "" if job.get("status") in RUNNING_JOB_STATUSES else job.get("conclusion") or ""
-        if outcome not in JOB_STATUSES:
-            # Unfinished jobs are left to `Fork CI / Tests (AMD)`; skipped and neutral ones did no work
-            # worth a check on the pull request.
+        if outcome not in JOB_STATUSES or outcome == "cancelled":
+            # Unfinished and cancelled jobs are left to `Fork CI / Tests (AMD)`, which counts the
+            # cancelled ones: a cancelled run cancels dozens at once. Skipped and neutral ones did no
+            # work worth a check on the pull request.
             continue
         state, description = JOB_STATUSES[outcome]
         context = contexts.setdefault(
@@ -1409,6 +2433,100 @@ def build_job_statuses(jobs: Iterable[dict[str, Any]]) -> dict[str, tuple[str, s
     return statuses
 
 
+def find_failed_jobs(jobs: Iterable[dict[str, Any]]) -> list[FailedJob]:
+    """The finished jobs of a fork run that did not pass, by name, leaving out the jobs every run has."""
+    failed: dict[str, FailedJob] = {}
+    for job in jobs:
+        if job["name"] in UNREPORTED_JOB_NAMES or job.get("status") in RUNNING_JOB_STATUSES:
+            continue
+        conclusion = job.get("conclusion") or ""
+        if JOB_STATUSES.get(conclusion, ("",))[0] != "failure":
+            continue
+        listed = failed.get(job["name"])
+        # Of jobs sharing a name, one that failed is listed rather than one cancelled or timed out.
+        if listed is None or (listed.conclusion != "failure" and conclusion == "failure"):
+            failed[job["name"]] = FailedJob(job["name"], job["html_url"], conclusion)
+    # Failures first: the cap on the listed jobs must not hide them behind cancelled or timed-out ones.
+    return sorted(failed.values(), key=lambda job: (job.conclusion != "failure", job.name))
+
+
+# The jobs of fork runs read in this reconciler run, by run id. None records a read that failed after
+# its retries, so the next reader gives up at once instead of repeating them; the next run reads again.
+ReadJobs = dict[int, list[dict[str, Any]] | None]
+
+
+def read_run_jobs(
+    client: GitHubClient,
+    pr: PullRequestSnapshot,
+    fork: ForkObservation,
+    read_jobs: ReadJobs,
+) -> list[dict[str, Any]] | None:
+    """
+    The jobs of the pull request's fork run; None when they cannot be read.
+
+    :param read_jobs: the jobs already read in this reconciler run; a read made here is recorded too.
+    """
+    if fork.run_id is None or not pr.head_repo:
+        return None
+    if fork.run_id not in read_jobs:
+        try:
+            read_jobs[fork.run_id] = client.get_run_jobs(pr.head_repo, fork.run_id)
+        except GitHubError as e:
+            console_print(f"[warning]#{pr.number}: could not read the jobs of {fork.run_url}: {e}[/]")
+            read_jobs[fork.run_id] = None
+    return read_jobs[fork.run_id]
+
+
+def read_failed_jobs(
+    client: GitHubClient,
+    pr: PullRequestSnapshot,
+    fork: ForkObservation,
+    read_jobs: ReadJobs,
+) -> list[FailedJob] | None:
+    """``find_failed_jobs`` of the pull request's fork run; None when its jobs cannot be read."""
+    if fork.run_id is None or not pr.head_repo:
+        return []
+    jobs = read_run_jobs(client, pr, fork, read_jobs)
+    return None if jobs is None else find_failed_jobs(jobs)
+
+
+class ForkRunMerge(NamedTuple):
+    """The base branch commit a fork run merged the head commit with, as its build-info job names it."""
+
+    base_ref: str
+    base_sha: str
+    merge_base: str
+
+
+def find_tested_merge(jobs: Iterable[dict[str, Any]]) -> ForkRunMerge | None:
+    """The merge a fork run tested, from the name of a step of its `Build info` job; None if it named none."""
+    for job in jobs:
+        if job.get("name") != BUILD_INFO_JOB_NAME:
+            continue
+        for step in job.get("steps") or []:
+            match = TESTED_MERGE_STEP.match(step.get("name") or "")
+            if match and step.get("conclusion") == "success":
+                return ForkRunMerge(match["base_ref"], match["base_sha"], match["merge_base"])
+    return None
+
+
+def read_tested_merge(
+    client: GitHubClient,
+    pr: PullRequestSnapshot,
+    fork: ForkObservation,
+    read_jobs: ReadJobs,
+) -> ForkRunMerge | None:
+    """
+    ``find_tested_merge`` of the pull request's fork run.
+
+    :raises GitHubError: when its jobs cannot be read, which says nothing about whether it merged.
+    """
+    jobs = read_run_jobs(client, pr, fork, read_jobs)
+    if jobs is None:
+        raise GitHubError(f"could not read the jobs of {fork.run_url}")
+    return find_tested_merge(jobs)
+
+
 class JobStatusReporter:
     """Reports each job of a pull request's fork run as a commit status, within a per-run budget."""
 
@@ -1417,14 +2535,20 @@ class JobStatusReporter:
         client: GitHubClient,
         *,
         repo: str,
-        budget: int = MAX_JOB_STATUSES_PER_RUN,
-        now: datetime | None = None,
+        budget: int = compute_job_status_budget(None),
+        alert_delays_as_of: datetime | None = None,
+        read_jobs: ReadJobs | None = None,
     ):
-        """:param now: when given, deferring the statuses of a run that finished long ago is reported."""
+        """
+        :param alert_delays_as_of: when given, deferring the statuses of a run that finished long
+            before it is reported.
+        :param read_jobs: where the jobs read, or a failed read, are kept, for the state comment to reuse.
+        """
         self._client = client
         self._repo = repo
-        self._now = now
+        self._alert_delays_as_of = alert_delays_as_of
         self.remaining = budget
+        self.read_jobs = {} if read_jobs is None else read_jobs
         self.deferred: list[int] = []
         # (pull request, attention item) for runs whose statuses are deferred long after they finished.
         self.delayed: list[tuple[int, str]] = []
@@ -1432,9 +2556,9 @@ class JobStatusReporter:
     def _defer(self, pr: PullRequestSnapshot, fork: ForkObservation) -> None:
         self.deferred.append(pr.number)
         if (
-            self._now is not None
+            self._alert_delays_as_of is not None
             and fork.completed_at is not None
-            and self._now - fork.completed_at >= MIRROR_DELAY_BEFORE_ALERT
+            and self._alert_delays_as_of - fork.completed_at >= MIRROR_DELAY_BEFORE_ALERT
         ):
             # Fixed text per run, so it is posted to Slack once while the delay lasts.
             self.delayed.append(
@@ -1452,7 +2576,7 @@ class JobStatusReporter:
         The key is recorded in the marker, so a completed run's jobs are read once. A run in
         progress, or one whose statuses did not all fit in the budget, is read again next time. The
         key holds the run attempt, so a re-run in the fork is read again even when it ends with the
-        same conclusion.
+        same conclusion, and the run's passed jobs, which later runs show without reading the jobs.
         """
         if fork.run_id is None or not pr.head_repo:
             return None
@@ -1462,14 +2586,25 @@ class JobStatusReporter:
             else None
         )
         recorded = pr.marker.jobs if pr.marker is not None and pr.marker.sha == pr.head_sha else None
-        if key is not None and key == recorded:
-            return key
+        # Recorded before the job counts were, a key has none; its jobs are then read once more.
+        if (
+            key is not None
+            and recorded is not None
+            and recorded.startswith(f"{key}:")
+            and parse_job_counts(recorded) is not None
+        ):
+            return recorded
         # Without writes left, the reads are spent for nothing: a backlog of hundreds of pull requests
         # would otherwise cost two reads each on every run.
         if self.remaining == 0:
             self._defer(pr, fork)
             return None
-        jobs = self._client.get_run_jobs(pr.head_repo, fork.run_id)
+        try:
+            jobs = self._client.get_run_jobs(pr.head_repo, fork.run_id)
+        except Exception:
+            self.read_jobs[fork.run_id] = None
+            raise
+        self.read_jobs[fork.run_id] = jobs
         # By the case-folded context, as GitHub compares them.
         current = {
             status["context"].casefold(): (
@@ -1483,12 +2618,29 @@ class JobStatusReporter:
             )
         }
         desired = build_job_statuses(jobs)
+        counts = count_jobs(jobs)
+        cancelled_state, cancelled_description = cancelled_jobs_status(counts.cancelled)
+        desired[CANCELLED_JOBS_CONTEXT] = (cancelled_state, fork.run_url or "", cancelled_description)
         if key is not None:
-            # Jobs of an earlier run of this commit that the completed run did not run, or skipped.
-            wanted = {context.casefold() for context in desired}
+            # Jobs of an earlier run of this commit that the completed run did not run, or skipped. A
+            # cancelled job keeps what an earlier run reported for it.
+            wanted = {context.casefold() for context in desired} | {
+                job_status_context(job["name"]).casefold()
+                for job in jobs
+                if job.get("conclusion") == "cancelled" and job.get("status") not in RUNNING_JOB_STATUSES
+            }
             for folded, (context, (_, target_url, _)) in current.items():
                 if context.startswith(JOB_STATUS_CONTEXT_PREFIX) and folded not in wanted:
                     desired[context] = (STALE_JOB_STATUS[0], target_url, STALE_JOB_STATUS[1])
+        # Passed jobs are only counted in `Fork CI / Tests (AMD)`: a full-matrix run has about 130, and
+        # each status is a write. A success is posted only over a failure from an earlier run of the
+        # commit, which would otherwise keep showing; so is the cancelled jobs' one.
+        desired = {
+            context: status
+            for context, status in desired.items()
+            if status[0] != "success"
+            or current.get(context.casefold(), ("", ("success", "", "")))[1][0] != "success"
+        }
         changes = sorted(
             (
                 (context, status)
@@ -1504,7 +2656,9 @@ class JobStatusReporter:
             self._client.set_status(pr.number, pr.head_sha, state, target_url, description, context=context)
             # Charged per write, so writes made before a later one fails still count.
             self.remaining -= 1
-        return key
+        if key is None:
+            return None
+        return f"{key}:{counts.passed}:{counts.cancelled}"
 
 
 def fetch_workflow_state(client: GitHubClient, fork: str) -> str:
@@ -1550,7 +2704,7 @@ def load_workflow_triggers(workflows_dir: Path) -> dict[str, frozenset[str]]:
     """Map each workflow file name of a checkout to the events that trigger it."""
     triggers = {}
     for path in sorted(workflows_dir.glob("*.y*ml")):
-        workflow = yaml.safe_load(path.read_text()) or {}
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         triggers[path.name] = get_workflow_triggers(workflow if isinstance(workflow, dict) else {})
     return triggers
 
@@ -1700,12 +2854,18 @@ class BypassFinder:
             paginate=True,
         )
         window_start = self._now - TAMPER_WINDOW
-        return [
-            pull["number"]
-            for pull in pulls
-            if pull["number"] != pr.number
-            and (pull.get("closed_at") is None or parse_github_datetime(pull["closed_at"]) >= window_start)
-        ]
+        active_pulls = []
+        for pull in pulls:
+            if pull["number"] == pr.number:
+                continue
+            closed_at_str = pull.get("closed_at")
+            if closed_at_str is None:
+                active_pulls.append(pull["number"])
+            else:
+                closed_at = parse_github_datetime(closed_at_str)
+                if closed_at is not None and closed_at >= window_start:
+                    active_pulls.append(pull["number"])
+        return active_pulls
 
     def find(self, pr: PullRequestSnapshot) -> str | None:
         if not pr.head_repo:
@@ -1879,6 +3039,31 @@ class PullRequestChangedError(RuntimeError):
     """The pull request's head or base changed while it was checked; the next run checks it again."""
 
 
+def list_pull_request_files(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -> list[dict[str, Any]]:
+    """
+    The files the pull request changes, as listed for the head commit and base of the snapshot.
+
+    :raises PullRequestChangedError: when the head commit or the base changed while they were listed.
+    """
+    files = client.rest_get(f"repos/{repo}/pulls/{pr.number}/files?per_page=100", paginate=True)
+    # The listing is of the pull request as it is now, while the head commit recorded as checked
+    # and the base whose gate configuration classifies the result are those read at the start
+    # of the run: a push in between would record another commit's files, and after a retarget the
+    # files would be judged with the old base's gate configuration.
+    current = client.rest_get(f"repos/{repo}/pulls/{pr.number}")
+    current_head = current["head"]["sha"]
+    if current_head != pr.head_sha:
+        raise PullRequestChangedError(
+            f"head moved from {pr.head_sha[:8]} to {current_head[:8]} while its files were listed"
+        )
+    current_base = current["base"]["ref"]
+    if current_base != pr.base_ref:
+        raise PullRequestChangedError(
+            f"base changed from {pr.base_ref} to {current_base} while its files were listed"
+        )
+    return files
+
+
 class GateChangeFinder:
     """Finds how a pull request changes the fork CI gate, from its changed files."""
 
@@ -1904,25 +3089,9 @@ class GateChangeFinder:
         except Exception:
             return True
 
-    def find(self, pr: PullRequestSnapshot) -> str | None:
-        files = self._client.rest_get(
-            f"repos/{self._repo}/pulls/{pr.number}/files?per_page=100", paginate=True
-        )
-        # The listing is of the pull request as it is now, while the head commit recorded as checked
-        # and the base whose gate configuration classifies the result are those read at the start
-        # of the run: a push in between would mark a commit checked by another one's files, and a
-        # retarget would close for a gate change a pull request whose new base has no gate.
-        current = self._client.rest_get(f"repos/{self._repo}/pulls/{pr.number}")
-        current_head = current["head"]["sha"]
-        if current_head != pr.head_sha:
-            raise PullRequestChangedError(
-                f"head moved from {pr.head_sha[:8]} to {current_head[:8]} during the gate check"
-            )
-        current_base = current["base"]["ref"]
-        if current_base != pr.base_ref:
-            raise PullRequestChangedError(
-                f"base changed from {pr.base_ref} to {current_base} during the gate check"
-            )
+    def find(self, pr: PullRequestSnapshot, list_files: Callable[[], list[dict[str, Any]]]) -> str | None:
+        """:param list_files: ``list_pull_request_files`` of the pull request."""
+        files = list_files()
         # A listing at GitHub's cap may leave out a gate file, so it is not trusted.
         if len(files) >= PULL_REQUEST_FILES_CAP:
             return f"it changes {len(files)} or more files, more than GitHub lists, so the gate cannot be checked"
@@ -1956,7 +3125,7 @@ query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) { pullRequest(number: $number) {
     comments(first: 100, after: $cursor) {
       pageInfo { hasNextPage endCursor }
-      nodes { databaseId body author { login } }
+      nodes { databaseId body createdAt author { login } }
     }
   } }
 }
@@ -1971,6 +3140,10 @@ def find_state_comment(client: GitHubClient, repo: str, pr: PullRequestSnapshot)
         comments = client.graphql(
             COMMENTS_QUERY, {"owner": owner, "name": name, "number": pr.number, "cursor": cursor}
         )["repository"]["pullRequest"]["comments"]
+        for c in comments.get("nodes") or []:
+            if not _is_bot(_login(c.get("author"))) and c.get("createdAt"):
+                t = parse_github_datetime(c["createdAt"])
+                pr = replace(pr, last_comment_at=max(filter(None, (pr.last_comment_at, t)), default=t))
         found = find_marker_comment(comments["nodes"])
         if found is not None:
             marker, comment_id, body, error = found
@@ -2008,36 +3181,111 @@ def read_head_status(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -
         ),
         status_created_at=parse_github_datetime(status.get("created_at") or "") if status else None,
         ci_passed_state=ci_passed["state"] if ci_passed else None,
+        ci_passed_description=ci_passed.get("description") if ci_passed else None,
         ci_run_started_state=ci_run_started["state"] if ci_run_started else None,
         head_status_unread=False,
     )
 
 
-def pull_request_changes_ci_files(client: GitHubClient, repo: str, number: int, head_sha: str) -> bool | None:
+def compare_tested_merge(
+    client: GitHubClient, repo: str, pr: PullRequestSnapshot, tested: ForkRunMerge
+) -> BaseCheck | None:
     """
-    Whether the pull request at ``head_sha`` changes CI-defining paths; None when it cannot tell.
+    Check the merge a fork run reports it tested against GitHub; None when it does not hold.
 
-    The files endpoint lists the current head, which a push may have moved since the snapshot.
-    When the head moved while the files were read, the listing may belong to another commit, so
-    no answer is given; the next run decides for the new head.
+    The run's own report is trusted as far as its green result is: both come from the workflow of
+    the head commit, which a pull request changing CI-defining files does not get trusted with. The
+    reported commit must still be on the pull request's base branch and have the reported merge base
+    with the head commit, so that the merge is the one project CI would test.
     """
-    files = client.rest_get(f"repos/{repo}/pulls/{number}/files?per_page=100", paginate=True)
-    if client.rest_get(f"repos/{repo}/pulls/{number}")["head"]["sha"] != head_sha:
-        return None
-    return changes_ci_definition(changed_paths(files), file_count=len(files))
-
-
-def count_commits_behind(client: GitHubClient, repo: str, pr: PullRequestSnapshot) -> int | None:
-    """Commits on the base branch that the head commit does not have; None when not readable."""
-    owner = (pr.head_repo or "").split("/", 1)[0]
-    try:
-        compare = client.rest_get(
-            f"repos/{repo}/compare/{quote(pr.base_ref, safe='')}...{owner}:{pr.head_sha}?per_page=1"
+    if tested.base_ref != pr.base_ref:
+        console_print(
+            f"[warning]#{pr.number}: the fork run merged with {tested.base_ref}, not {pr.base_ref}[/]"
         )
-    except GitHubError as e:
-        console_print(f"[warning]#{pr.number}: could not count commits behind {pr.base_ref}: {e}[/]")
         return None
-    return compare.get("behind_by")
+    owner = (pr.head_repo or "").split("/", 1)[0]
+    base_ref = quote(pr.base_ref, safe="")
+    try:
+        head_side = client.rest_get(
+            f"repos/{repo}/compare/{tested.base_sha}...{owner}:{pr.head_sha}?per_page=1"
+        )
+        base_side = client.rest_get(f"repos/{repo}/compare/{tested.base_sha}...{base_ref}?per_page=1")
+        merge_base = head_side["merge_base_commit"]["sha"]
+        status = base_side["status"]
+        behind = base_side["ahead_by"]
+    except (GitHubError, KeyError, TypeError) as e:
+        console_print(f"[warning]#{pr.number}: could not check the merge the fork run tested: {e}[/]")
+        return None
+    if merge_base != tested.merge_base or status not in ("ahead", "identical"):
+        console_print(
+            f"[warning]#{pr.number}: the fork run's merge with {tested.base_sha} does not match GitHub "
+            f"(merge base {merge_base}, {pr.base_ref} {status})[/]"
+        )
+        return None
+    return BaseCheck(tested.base_sha, behind, (), merged=True)
+
+
+def compare_with_base(
+    client: GitHubClient,
+    repo: str,
+    pr: PullRequestSnapshot,
+    *,
+    find_tested_merge: Callable[[], ForkRunMerge | None] = lambda: None,
+) -> BaseCheck | None:
+    """
+    Compare the base a fork run tested with the base branch; None when not readable.
+
+    A fork run that reports the merge it tested is checked with ``compare_tested_merge``, and gets
+    None when the merge does not hold. Otherwise it tested the head commit, so its base is the merge
+    base with the base branch. Two
+    three-dot compares from it give the files the pull request changes and the files the base branch
+    changed since; a file in both means the merged result differs from what the fork run tested
+    in a file the pull request changes. Compares list at most 300 files (on their first page, which
+    ``per_page`` does not limit): a pull request with more is listed with the files endpoint instead,
+    while a base branch that changed more cannot be checked until the branch is rebased.
+
+    :param find_tested_merge: the merge the fork run reports it tested, None when it reports none;
+        raises GitHubError when the report cannot be read.
+    """
+    try:
+        tested = find_tested_merge()
+    except GitHubError as e:
+        console_print(f"[warning]#{pr.number}: could not read which merge the fork run tested: {e}[/]")
+        return None
+    if tested is not None:
+        # The jobs tested that merge, not the head commit as it is, so the head commit's own base
+        # says nothing about what was tested.
+        return compare_tested_merge(client, repo, pr, tested)
+    owner = (pr.head_repo or "").split("/", 1)[0]
+    base_ref = quote(pr.base_ref, safe="")
+    try:
+        head_side = client.rest_get(f"repos/{repo}/compare/{base_ref}...{owner}:{pr.head_sha}?per_page=1")
+        merge_base = head_side["merge_base_commit"]["sha"]
+        behind = head_side["behind_by"]
+        base_side = (
+            client.rest_get(f"repos/{repo}/compare/{merge_base}...{base_ref}?per_page=1") if behind else {}
+        )
+        head_files = head_side.get("files") or []
+        if len(head_files) >= COMPARE_FILES_CAP:
+            head_files = client.rest_get(f"repos/{repo}/pulls/{pr.number}/files?per_page=100", paginate=True)
+    except (GitHubError, KeyError, TypeError) as e:
+        console_print(f"[warning]#{pr.number}: could not compare with {pr.base_ref}: {e}[/]")
+        return None
+    base_files = base_side.get("files") or []
+    if len(head_files) >= PULL_REQUEST_FILES_CAP or len(base_files) >= COMPARE_FILES_CAP:
+        return BaseCheck(merge_base, behind, None)
+    overlap = set(changed_paths(head_files)) & set(changed_paths(base_files))
+    return BaseCheck(merge_base, behind, tuple(sorted(overlap)))
+
+
+def check_head_repo_unavailable(client: GitHubClient, repo: str, pr_number: int) -> bool:
+    try:
+        pr_data = client.rest_get(f"repos/{repo}/pulls/{pr_number}")
+        if not isinstance(pr_data, dict):
+            return False
+        return (pr_data.get("head") or {}).get("repo") is None
+    except Exception:
+        return False
 
 
 def find_heads_shared_across_bases(prs: Iterable[PullRequestSnapshot]) -> set[str]:
@@ -2159,7 +3407,7 @@ def drop_reported(
     attention: list[tuple[int, str]],
     notes: list[str],
     record: bool = True,
-    deferred_runs: int = 0,
+    targeted: bool = False,
     rate_limited_runs: int = 0,
     job_status_failure_runs: dict[int, int] | None = None,
 ) -> tuple[list[tuple[int, str]], list[tuple[int, str]], list[str]]:
@@ -2169,7 +3417,8 @@ def drop_reported(
     Only the previous run's items are kept, so an item that went away and comes back is posted
     again. A missing or unreadable file reports everything.
 
-    :param deferred_runs: the consecutive runs that deferred job statuses, recorded for the next run.
+    :param targeted: the run saw only some pull requests, so its new items are added to the record,
+        which keeps everything else, the counts included, until the next scheduled run replaces it.
     :param rate_limited_runs: the consecutive runs GitHub rate-limited, recorded for the next run.
     :param job_status_failure_runs: per pull request, the consecutive runs whose job statuses failed,
         recorded for the next run.
@@ -2178,7 +3427,6 @@ def drop_reported(
         "unknown": [list(item) for item in unknown],
         "attention": [list(item) for item in attention],
         "notes": notes,
-        "deferred_runs": deferred_runs,
         "rate_limited_runs": rate_limited_runs,
         "job_status_failure_runs": {
             str(number): runs for number, runs in (job_status_failure_runs or {}).items()
@@ -2191,7 +3439,13 @@ def drop_reported(
     if not isinstance(previous, dict):
         previous = {}
     if record:
-        reported_file.write_text(json.dumps(current, indent=2))
+        recorded = current
+        if targeted:
+            recorded = dict(previous)
+            for key in ("unknown", "attention", "notes"):
+                seen = previous.get(key) or []
+                recorded[key] = [*seen, *(stored for stored in current[key] if stored not in seen)]
+        reported_file.write_text(json.dumps(recorded, indent=2))
 
     def drop(key: str, items: list[Any]) -> list[Any]:
         seen = previous.get(key) or []
@@ -2213,6 +3467,58 @@ def read_run_count(reported_file: Path | None, key: str) -> int | None:
     # A record written before the count was kept has none.
     count = previous.get(key, 0)
     return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
+def find_time_since_previous_monitor_run(
+    client: GitHubClient, repo: str, *, run_url: str
+) -> timedelta | None:
+    """
+    The time between the previous scheduled monitor run's start and this one's; None when it cannot be told.
+
+    Both starts are read from GitHub, so they are the same boundary of each run, setup included, and a
+    failed run or a failed Slack post, which leave the record the monitor carries between runs
+    unchanged, still counts. A re-run of this run counts from its previous attempt's start. Only
+    scheduled runs are read, since a targeted run posts no job statuses; a run started by hand is not
+    among them, so it gets None.
+    """
+    match = re.search(r"/actions/runs/(\d+)", run_url)
+    if match is None:
+        return None
+    run_id = int(match[1])
+    try:
+        runs = client.rest_get(
+            f"repos/{repo}/actions/workflows/{MONITOR_WORKFLOW_FILE}/runs"
+            f"?event=schedule&per_page={MONITOR_RUNS_READ}"
+        )["workflow_runs"]
+    except Exception as e:
+        console_print(f"[warning]Could not read the monitor's earlier runs: {e}[/]")
+        return None
+    current = next((run for run in runs if run["id"] == run_id), None)
+    started = parse_github_datetime(current.get("run_started_at")) if current else None
+    if current is None or started is None:
+        return None
+    # Runs waiting in the concurrency group have not started, so they posted nothing.
+    boundaries = [
+        start
+        for run in runs
+        if run["id"] != run_id and run.get("status") not in NOT_STARTED_RUN_STATUSES
+        for start in [parse_github_datetime(run.get("run_started_at"))]
+        if start is not None and start <= started
+    ]
+    attempt = current.get("run_attempt") or 1
+    if attempt > 1:
+        try:
+            previous_attempt = client.rest_get(f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt - 1}")
+        except Exception as e:
+            console_print(f"[warning]Could not read the previous attempt of this run: {e}[/]")
+            return None
+        previous_start = parse_github_datetime(previous_attempt.get("run_started_at"))
+        if previous_start is None:
+            return None
+        boundaries.append(previous_start)
+    if not boundaries:
+        return None
+    return started - max(boundaries)
 
 
 def read_job_status_failure_runs(reported_file: Path | None) -> dict[int, int]:
@@ -2249,6 +3555,172 @@ def log_rate_limits(client: GitHubClient) -> None:
     console_print(f"[info]Rate limits left: {left}; rate-limited calls this run: {client.rate_limited}[/]")
 
 
+class TargetedPullRequests(NamedTuple):
+    prs: list[PullRequestSnapshot]
+    # The other gated pull requests with the head commit of one of them. A targeted run does not
+    # reconcile them, but they decide whether that head commit is shared across bases.
+    same_head_others: list[PullRequestSnapshot]
+
+
+def read_targeted_pull_requests(
+    client: GitHubClient,
+    configs: BaseGateConfigs,
+    numbers: Sequence[int],
+    *,
+    repo: str,
+    unknown: list[tuple[int, str]],
+) -> TargetedPullRequests:
+    """
+    The gated pull requests among these, for a targeted run, and the other gated pull requests with
+    the same head commits, from any head branch; those newly gated are labelled.
+    """
+    try:
+        nodes = fetch_open_pull_requests(client, numbers, repo=repo)
+        others = [
+            number
+            for head_sha in dict.fromkeys(node["headRefOid"] for node in nodes)
+            for number in find_pull_requests_with_head(client, repo, head_sha)
+            if number not in numbers
+        ]
+        nodes.extend(fetch_open_pull_requests(client, others, repo=repo))
+    except GitHubError as e:
+        console_print(f"[warning]Pull requests {list(numbers)} are left for the scheduled runs: {e}[/]")
+        return TargetedPullRequests(prs=[], same_head_others=[])
+    prs = [parse_pull_request(node) for node in nodes]
+    labelled = discover(
+        client,
+        configs,
+        [node for node, pr in zip(nodes, prs) if LABEL_FORK_CI_REQUIRED not in pr.labels],
+        repo=repo,
+        unknown=unknown,
+    ).labelled
+    gated = [pr for pr in prs if LABEL_FORK_CI_REQUIRED in pr.labels or pr.number in labelled]
+    return TargetedPullRequests(
+        prs=[pr for pr in gated if pr.number in numbers],
+        same_head_others=[pr for pr in gated if pr.number not in numbers],
+    )
+
+
+@dataclass
+class ScheduledWork:
+    """
+    What only a scheduled run does, because it needs every open pull request in view.
+
+    That is discovery by search, the `CI run started` and `CI passed` statuses of the pull requests
+    whose CI runs in apache/airflow, and spending the job status budget.
+    """
+
+    prs: list[PullRequestSnapshot]
+    # Commit statuses belong to a commit, so a fork `success` posted for any pull request on one of
+    # these would also let a pull request with `use project ci` merge. None when they could not be
+    # listed: no fork `success` is then posted at all.
+    project_ci_heads: set[str] | None
+    job_status_budget: int
+    ci_passed_written: list[int]
+    notes: list[str]
+
+    @classmethod
+    def label_and_report(
+        cls,
+        client: GitHubClient,
+        configs: BaseGateConfigs,
+        *,
+        repo: str,
+        now: datetime,
+        run_url: str,
+        unknown: list[tuple[int, str]],
+    ) -> ScheduledWork:
+        """
+        Label the newly gated pull requests and list every gated one.
+
+        Also report `CI run started`, and recover `CI passed`, for the pull requests whose CI runs in
+        apache/airflow, and compute the job status budget that leaves.
+        """
+        discovery = discover_by_search(client, configs, repo=repo, now=now, unknown=unknown)
+        labelled = discovery.labelled
+        prs = [
+            parse_pull_request(node)
+            for node in _search(
+                client,
+                PASS_TWO_QUERY % {"page": PASS_TWO_PAGE_SIZE, **PASS_TWO_CONTEXTS},
+                f'repo:{repo} is:pr is:open label:"{LABEL_FORK_CI_REQUIRED}"',
+            )
+        ]
+        found = {pr.number for pr in prs}
+        unlisted = [number for number in labelled if number not in found]
+        try:
+            prs.extend(
+                parse_pull_request(node) for node in fetch_open_pull_requests(client, unlisted, repo=repo)
+            )
+        except GitHubError as e:
+            console_print(f"[warning]Pull requests {unlisted} are left for the next run: {e}[/]")
+        notes: list[str] = []
+        try:
+            ci_run_started_writes = len(
+                report_project_ci_runs_started(
+                    client, repo=repo, skip={*labelled, *(pr.number for pr in prs)}
+                )
+            )
+        except Exception as e:
+            console_print(f"[error]Reporting `{CI_RUN_STARTED_CONTEXT}` for project CI failed: {e}[/]")
+            # Writes made before the failure are not known, so the whole allowance is charged.
+            ci_run_started_writes = MAX_CI_RUN_STARTED_PER_RUN
+            notes.append(f"reporting `{CI_RUN_STARTED_CONTEXT}` for project CI failed: {describe_error(e)}")
+        project_ci_heads: set[str] | None
+        try:
+            project_ci_heads = find_project_ci_label_heads(client, repo)
+            ci_passed_reserved = min(MAX_PROJECT_CI_PASSED_PER_RUN, len(project_ci_heads))
+        except Exception as e:
+            console_print(f"[error]Listing the pull requests with `{LABEL_USE_PROJECT_CI}` failed: {e}[/]")
+            project_ci_heads = None
+            ci_passed_reserved = MAX_PROJECT_CI_PASSED_PER_RUN
+            notes.append(
+                f"listing the pull requests with `{LABEL_USE_PROJECT_CI}` failed: {describe_error(e)}"
+            )
+        job_status_budget = compute_job_status_budget(
+            find_time_since_previous_monitor_run(client, repo, run_url=run_url)
+        )
+        return cls(
+            prs=prs,
+            project_ci_heads=project_ci_heads,
+            job_status_budget=max(job_status_budget - ci_run_started_writes - ci_passed_reserved, 0),
+            ci_passed_written=discovery.ci_passed_written,
+            notes=notes,
+        )
+
+    def report_project_ci_results(
+        self, client: GitHubClient, *, repo: str, attention: list[tuple[int, str]]
+    ) -> None:
+        """
+        Report `CI passed` for the pull requests with `use project ci`, and fail it for those whose
+        project CI result tested too old a main.
+
+        Called once the gated pull requests are reconciled, since it reads the labels and statuses
+        that leaves.
+        """
+        try:
+            report_project_ci_passed(
+                client,
+                repo=repo,
+                attention=attention,
+                budget=MAX_PROJECT_CI_PASSED_PER_RUN - len(self.ci_passed_written),
+            )
+        except Exception as e:
+            console_print(
+                f"[error]Reporting `{CI_PASSED_CONTEXT}` for `{LABEL_USE_PROJECT_CI}` failed: {e}[/]"
+            )
+            self.notes.append(
+                f"reporting `{CI_PASSED_CONTEXT}` for `{LABEL_USE_PROJECT_CI}` failed: {describe_error(e)}"
+            )
+        try:
+            report_ci_up_to_date(
+                client, repo=repo, attention=attention, cutoff=find_rebase_cutoff(client, repo)
+            )
+        except Exception as e:
+            console_print(f"[error]Checking that pull requests tested a recent main failed: {e}[/]")
+            self.notes.append(f"checking that pull requests tested a recent main failed: {describe_error(e)}")
+
+
 def run_reconcile(
     client: GitHubClient,
     config: GateConfig,
@@ -2261,41 +3733,53 @@ def run_reconcile(
     draft_changes_file: Path | None = None,
     channel: str = "internal-airflow-ci-cd",
     default_branch: str = "main",
+    pull_requests: Sequence[int] = (),
 ) -> bool:
     """
-    Reconcile every gated pull request once; return whether there are items for Slack.
+    Reconcile the gated pull requests once; return whether there are items for Slack.
 
     :param config: the gate configuration of the default branch's checkout.
     :param workflows_dir: ``.github/workflows`` of a checkout of the default branch, whose
         triggers decide which recorded runs were legitimate.
     :param reported_file: the items of the previous run, replaced by this run's. Items in it are
-        left out of the Slack message, so an item that persists is posted once. A dry run reads
-        it but leaves it unchanged, because it posts nothing.
+        left out of the Slack message, so an item that persists is posted once. A dry run reads it
+        but leaves it unchanged, and a targeted run, which sees only some pull requests, adds its new
+        items to it.
     :param draft_changes_file: where the draft state changes for the draft-state job are written,
         as a JSON list; always written, empty when there are none.
+    :param pull_requests: makes this a targeted run, which reconciles only these, see
+        ``read_targeted_pull_requests`` and ``observe_for_targeted_run``. Without them it is a
+        scheduled run, which reconciles every gated pull request and also does ``ScheduledWork``.
     """
     repo = client.repo
     unknown: list[tuple[int, str]] = []
     attention: list[tuple[int, str]] = []
     draft_changes: list[DraftChange] = []
     configs = BaseGateConfigs(client, repo=repo, default_branch=default_branch, default_config=config)
-
-    labelled = discover(client, configs, repo=repo, now=now, unknown=unknown)
-
-    prs = [
-        parse_pull_request(node)
-        for node in _search(
-            client,
-            PASS_TWO_QUERY % {"page": PASS_TWO_PAGE_SIZE, **PASS_TWO_CONTEXTS},
-            f'repo:{repo} is:pr is:open label:"{LABEL_FORK_CI_REQUIRED}"',
+    read_jobs: ReadJobs = {}
+    targeted = bool(pull_requests)
+    scheduled: ScheduledWork | None = None
+    project_ci_heads: set[str] | None = None
+    same_head_others: list[PullRequestSnapshot] = []
+    if targeted:
+        prs, same_head_others = read_targeted_pull_requests(
+            client, configs, pull_requests, repo=repo, unknown=unknown
         )
-    ]
-    found = {pr.number for pr in prs}
-    unlisted = [number for number in labelled if number not in found]
-    try:
-        prs.extend(parse_pull_request(node) for node in fetch_open_pull_requests(client, unlisted, repo=repo))
-    except GitHubError as e:
-        console_print(f"[warning]Pull requests {unlisted} are left for the next run: {e}[/]")
+        job_status_budget = 0
+    else:
+        scheduled = ScheduledWork.label_and_report(
+            client, configs, repo=repo, now=now, run_url=run_url, unknown=unknown
+        )
+        prs = scheduled.prs
+        job_status_budget = scheduled.job_status_budget
+        project_ci_heads = scheduled.project_ci_heads
+    job_reporter = JobStatusReporter(
+        client,
+        repo=repo,
+        budget=job_status_budget,
+        alert_delays_as_of=None if targeted else now,
+        read_jobs=read_jobs,
+    )
     observations = fetch_fork_observations(client, prs)
 
     def is_gated_base(base_ref: str) -> bool:
@@ -2312,25 +3796,9 @@ def run_reconcile(
         base_triggers=load_workflow_triggers(workflows_dir),
         is_gated_base=is_gated_base,
     )
-    ci_run_started_note = None
-    try:
-        ci_run_started_writes = len(
-            report_project_ci_runs_started(client, repo=repo, skip={*labelled, *(pr.number for pr in prs)})
-        )
-    except Exception as e:
-        console_print(f"[error]Reporting `{CI_RUN_STARTED_CONTEXT}` for project CI failed: {e}[/]")
-        # Writes made before the failure are not known, so the whole allowance is charged.
-        ci_run_started_writes = MAX_CI_RUN_STARTED_PER_RUN
-        ci_run_started_note = (
-            f"reporting `{CI_RUN_STARTED_CONTEXT}` for project CI failed: {type(e).__name__}"
-        )
-    job_reporter = JobStatusReporter(
-        client, repo=repo, budget=max(MAX_JOB_STATUSES_PER_RUN - ci_run_started_writes, 0), now=now
-    )
-
     previous_job_status_failure_runs = read_job_status_failure_runs(reported_file)
     job_status_failure_runs: dict[int, int] = {}
-    shared_heads = find_heads_shared_across_bases(prs)
+    shared_heads = find_heads_shared_across_bases([*prs, *same_head_others])
     gate_change_finder = GateChangeFinder(client, repo=repo)
     for listed in prs:
         try:
@@ -2341,7 +3809,15 @@ def run_reconcile(
             # Read on every run, not only until the workflow is first seen enabled: it can be
             # disabled later, and a pull request waiting for a push would then wait forever.
             if pr.head_repo and fork.suite_status is None and fork.error is None:
-                fork = ForkObservation(workflow_state=fetch_workflow_state(client, pr.head_repo))
+                try:
+                    fork = ForkObservation(workflow_state=fetch_workflow_state(client, pr.head_repo))
+                except GitHubError as e:
+                    fork = ForkObservation(error=f"fork {pr.head_repo} is not readable: {describe_error(e)}")
+            if targeted:
+                targeted_fork = observe_for_targeted_run(client, pr, fork)
+                if targeted_fork is None:
+                    continue
+                fork = targeted_fork
             jobs_reported = None
             if config.job_statuses:
                 # Job statuses are informational; failing to post them must not keep the pull request
@@ -2361,6 +3837,8 @@ def run_reconcile(
             base_config = configs.get(pr.base_ref)
             if base_config is not None:
                 pr = mark_older_pilot_pull_request(pr, base_config, repo=repo, now=now)
+            # One listing serves both gate protection and the CI-defining files check.
+            list_files = functools.cache(functools.partial(list_pull_request_files, client, repo, pr))
             plan = classify(
                 pr,
                 fork,
@@ -2368,14 +3846,39 @@ def run_reconcile(
                 now=now,
                 repo=repo,
                 find_bypass_run=functools.partial(bypass_finder.find, pr),
-                changes_ci_files=functools.partial(
-                    pull_request_changes_ci_files, client, repo, pr.number, pr.head_sha
+                changes_ci_files=functools.partial(has_ci_change, list_files),
+                compare_base=functools.partial(
+                    compare_with_base,
+                    client,
+                    repo,
+                    pr,
+                    find_tested_merge=functools.partial(read_tested_merge, client, pr, fork, read_jobs),
                 ),
-                count_behind=functools.partial(count_commits_behind, client, repo, pr),
                 jobs_reported=jobs_reported,
                 head_shared_across_bases=pr.head_sha in shared_heads,
-                find_gate_change=functools.partial(gate_change_finder.find, pr),
+                find_gate_change=functools.partial(gate_change_finder.find, pr, list_files),
+                find_failed_jobs=functools.partial(read_failed_jobs, client, pr, fork, read_jobs),
+                verify_head_repo_unavailable=functools.partial(
+                    check_head_repo_unavailable, client, repo, pr.number
+                ),
+                job_counts=find_job_counts(fork, read_jobs, jobs_reported),
             )
+            # A revocation to `pending` always goes through: it is idempotent and must not depend on
+            # `report_project_ci_passed` succeeding later in this run.
+            if (
+                plan.ci_passed
+                and plan.ci_passed[0] == "success"
+                and (
+                    pr.head_sha in (project_ci_heads or ())
+                    or project_ci_heads is None
+                    or not is_unchanged_without_project_ci(client, repo, pr)
+                )
+            ):
+                plan.ci_passed = None
+            # Such a status belongs to a pull request whose CI runs in apache/airflow, which a targeted
+            # run does not read, and the next scheduled run would write it back.
+            if targeted and is_project_ci_passed_description(pr.ci_passed_description):
+                plan.ci_passed = None
             draft_change = apply_plan(client, pr, plan)
             if draft_change is not None:
                 draft_changes.append(draft_change)
@@ -2393,22 +3896,17 @@ def run_reconcile(
             console_print(f"[error]#{listed.number}: {e}[/]")
             unknown.append((listed.number, f"{type(e).__name__}: {e}"))
 
+    notes = [bypass_finder.incomplete] if bypass_finder.incomplete else []
+    if scheduled is not None:
+        scheduled.report_project_ci_results(client, repo=repo, attention=attention)
+        notes.extend(scheduled.notes)
     attention.extend(bypass_finder.ambiguous)
     attention.extend(job_reporter.delayed)
-    notes = [bypass_finder.incomplete] if bypass_finder.incomplete else []
-    if ci_run_started_note:
-        notes.append(ci_run_started_note)
-    previous_deferred_runs = read_run_count(reported_file, "deferred_runs")
-    deferred_runs = (previous_deferred_runs or 0) + 1 if job_reporter.deferred else 0
     if job_reporter.deferred:
         console_print(
-            f"[info]Job statuses of {len(job_reporter.deferred)} pull requests left for the next run "
-            f"({deferred_runs} runs in a row): {job_reporter.deferred}[/]"
+            f"[info]Job statuses of {len(job_reporter.deferred)} pull requests left for the next run, "
+            f"after a budget of {job_status_budget} writes: {job_reporter.deferred}[/]"
         )
-        # Without a record of earlier runs, deferring is reported at once, as it cannot be told apart
-        # from a budget that does not keep up.
-        if previous_deferred_runs is None or deferred_runs >= DEFERRED_RUNS_BEFORE_ALERT:
-            notes.append(JOB_STATUSES_DEFERRED_NOTE)
     # The full list for the run log; Slack may show only part of a very long one.
     for number, reason in [*unknown, *attention]:
         console_print(f"[warning]#{number}: {reason}[/]")
@@ -2429,7 +3927,7 @@ def run_reconcile(
             attention=attention,
             notes=notes,
             record=not client.dry_run,
-            deferred_runs=deferred_runs,
+            targeted=targeted,
             rate_limited_runs=rate_limited_runs,
             job_status_failure_runs=job_status_failure_runs,
         )

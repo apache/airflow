@@ -26,8 +26,9 @@ import structlog
 from airflow.sdk import BaseOperator, TaskInstanceState, task_group
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions._internal.templater import LiteralValue
 from airflow.sdk.definitions.dag import DAG
-from airflow.sdk.definitions.xcom_arg import PlainXComArg
+from airflow.sdk.definitions.xcom_arg import LiteralKeysXComArg, PlainXComArg, serialize_xcom_arg
 from airflow.sdk.exceptions import AirflowSkipException
 from airflow.sdk.execution_time.comms import (
     GetXCom,
@@ -384,6 +385,42 @@ def test_xcom_concat(run_ti, mock_supervisor_comms):
     assert agg_results == {"a", "b", "c", 1, 2}
 
 
+def test_xcom_concat_expand_with_other_argument(run_ti, mock_supervisor_comms):
+    results = set()
+
+    with DAG("test") as dag:
+
+        @dag.task
+        def push_letters():
+            return ["a", "b", "c"]
+
+        @dag.task
+        def push_numbers():
+            return [1, 2]
+
+        @dag.task
+        def pull(x, y):
+            results.add((x, y))
+
+        # The concat argument is declared last, so it is the first to divide map_index.
+        pull.expand(x=[10, 20], y=push_letters().concat(push_numbers()))
+
+    def xcom_get(msg):
+        if not isinstance(msg, GetXCom):
+            return mock.DEFAULT
+        if msg.task_id == "push_letters":
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=push_letters.function())
+        if msg.task_id == "push_numbers":
+            return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=push_numbers.function())
+        return mock.DEFAULT
+
+    mock_supervisor_comms.send.side_effect = xcom_get
+
+    states = [run_ti(dag, "pull", map_index) for map_index in range(10)]
+    assert states == [TaskInstanceState.SUCCESS] * 10
+    assert results == {(x, y) for x in (10, 20) for y in ("a", "b", "c", 1, 2)}
+
+
 class TestPlainXComArgResolveMappedGroup:
     """Resolving a task inside a mapped task group from a task outside that group.
 
@@ -399,7 +436,6 @@ class TestPlainXComArgResolveMappedGroup:
     @staticmethod
     def _make_ti(*, computed):
         ti = mock.MagicMock()
-        ti._upstream_map_indexes = None
         ti._cached_template_context = {"expanded_ti_count": 1}
         ti.run_id = "run-1"
         ti.get_relevant_upstream_map_indexes.return_value = computed
@@ -447,6 +483,22 @@ class TestPlainXComArgResolveMappedGroup:
         assert ti.xcom_pull.call_args.kwargs["map_indexes"] == 0
 
 
+class TestPlainXComArgResolveUnmapped:
+    """An unmapped upstream is pulled at map index -1, sparing the server a lookup of how it is defined."""
+
+    def test_resolve_outside_a_mapped_task_group_pulls_minus_one(self):
+        operator = mock.MagicMock()
+        operator.is_mapped = False
+        operator.task_id = "upstream"
+        operator.dag_id = "test_dag"
+        operator.get_closest_mapped_task_group.return_value = None
+        ti = mock.MagicMock()
+        ti.xcom_pull.return_value = "value"
+
+        assert PlainXComArg(operator=operator, key="test").resolve({"ti": ti}) == "value"
+        assert ti.xcom_pull.call_args.kwargs["map_indexes"] == -1
+
+
 class TestPlainXComArgResolveLoopTask:
     @pytest.fixture
     def dag(self):
@@ -485,3 +537,42 @@ class TestPlainXComArgResolveLoopTask:
 
         assert resolved == "value"
         assert isinstance(mock_supervisor_comms.send.call_args.args[0], GetXCom)
+
+
+class TestLiteralKeysXComArg:
+    @staticmethod
+    def _make():
+        with DAG("test"):
+            source = BaseOperator(task_id="source")
+        return LiteralKeysXComArg(source, litkeys={"a"}), PlainXComArg(source)
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            pytest.param({"a": "{{ ds }}", "b": 1}, {"a": LiteralValue("{{ ds }}"), "b": 1}, id="mapping"),
+            pytest.param("not a row", "not a row", id="string"),
+            pytest.param(3, 3, id="scalar"),
+        ],
+    )
+    def test_resolve_one(self, value, expected):
+        arg, _ = self._make()
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=value):
+            assert arg.resolve({}) == expected
+
+    def test_resolve_sequence_lazily(self):
+        arg, _ = self._make()
+        rows = [{"a": "x"}, ("not", "a", "row")]
+        with mock.patch.object(PlainXComArg, "resolve", autospec=True, return_value=rows):
+            resolved = arg.resolve({})
+        assert len(resolved) == 2
+        assert resolved[0] == {"a": LiteralValue("x")}
+        assert resolved[1] == ("not", "a", "row")
+
+    def test_repr(self):
+        arg, plain = self._make()
+        assert repr(arg) == f"{repr(plain)[:-1]}, litkeys=['a'])"
+
+    def test_serializes_as_plain_reference(self):
+        arg, plain = self._make()
+        assert serialize_xcom_arg(arg) == serialize_xcom_arg(plain)
+        assert list(arg.iter_references()) == list(plain.iter_references())

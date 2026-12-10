@@ -23,6 +23,7 @@
     "partitionsAffected_other": "{{count, number}} partitions will be backfilled:",
     "partitionsNone": "No partitions matching selected range.",
     "permissionDenied": "Dry Run Failed: User does not have permission to create backfills.",
+    "progressSummary": "{{success, number}} succeeded, {{failed, number}} failed, {{remaining, number}} remaining",
     "reprocessBehavior": "Reprocess Behavior",
     "run": "Run Backfill",
     "running": "Running",
@@ -61,13 +62,16 @@
   "dagWarnings": {
     "error_one": "1 Error",
     "errorAndWarning": "1 Error and {{warningText}}",
+    "failingWatcher": "Watcher {{watcherName}} on {{assetName}} is failing",
     "types": {
       "asset conflict": "Asset conflict",
+      "asset partition pending": "Pending partitioned Dag runs",
       "duplicate dag id": "Duplicate Dag ID",
       "non-existent pool": "Non-existent pool",
       "runtime varying value": "Runtime-varying value",
       "task group cycle": "Task group cycle"
     },
+    "viewTrigger": "View trigger",
     "warning_one": "1 Warning",
     "warning_other": "{{count, number}} Warnings"
   },
@@ -113,6 +117,8 @@
     "downloadImage": "Download graph image",
     "downloadImageError": "Failed to download graph image.",
     "downloadImageErrorTitle": "Download Failed",
+    "mappedCount_one": "{{count, number}} Mapped",
+    "mappedCount_other": "{{count, number}} Mapped",
     "otherDagRuns": "+Other Dag Runs",
     "taskCount_one": "{{count, number}} Task",
     "taskCount_other": "{{count, number}} Tasks",

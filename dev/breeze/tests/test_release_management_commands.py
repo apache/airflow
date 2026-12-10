@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
 from contextlib import nullcontext
 from pathlib import Path
@@ -41,8 +42,27 @@ from airflow_breeze.commands.release_management_commands import (
     publish_docs_to_s3,
 )
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils import shared_options
+from airflow_breeze.utils.path_utils import (
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
+)
 from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish
+
+
+@mock.patch("airflow_breeze.commands.release_management_commands.execute_command_in_shell", autospec=True)
+def test_generate_constraints_uses_container_lockfile(mock_execute):
+    shell_params = ShellParams(airflow_constraints_mode="constraints-no-providers")
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) in shell_params.compose_file.split(os.pathsep)
+    mock_execute.return_value.returncode = 0
+
+    release_management_commands.run_generate_constraints(shell_params, output=None)
+
+    container_params = mock_execute.call_args.args[0]
+    compose_files = container_params.compose_file.split(os.pathsep)
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) not in compose_files
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH) in compose_files
 
 
 @pytest.mark.parametrize(
@@ -511,3 +531,49 @@ def test_publish_docs_to_s3_rejects_invalid_options(
     mock_generate_packages_metadata.assert_not_called()
     mock_publish_all.assert_not_called()
     mock_publish_stable.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("slim_flag", "expected_constraints_mode"),
+    [
+        pytest.param([], None, id="regular-uses-dockerfile-default"),
+        pytest.param(["--slim-images"], "constraints-no-providers", id="slim-without-providers"),
+    ],
+)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+@mock.patch.object(release_management_commands, "check_remote_ghcr_io_commands", autospec=True)
+@mock.patch.object(release_management_commands, "check_airflow_cache_builder_configured", autospec=True)
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_release_prod_images_constraints_mode(
+    mock_run_command,
+    mock_builder,
+    mock_ghcr,
+    mock_environment,
+    mock_buildx,
+    slim_flag,
+    expected_constraints_mode,
+    tmp_path,
+):
+    result = CliRunner().invoke(
+        release_management_commands.release_prod_images,
+        [
+            "--airflow-version",
+            "3.2.0",
+            "--python",
+            "3.12",
+            "--platform",
+            "linux/amd64",
+            "--metadata-folder",
+            str(tmp_path),
+            "--skip-latest",
+            *slim_flag,
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    command = mock_run_command.call_args.args[0]
+    build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
+    assert build_args.get("AIRFLOW_CONSTRAINTS_MODE") == expected_constraints_mode
+    assert "AIRFLOW_CONSTRAINTS" not in build_args

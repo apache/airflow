@@ -477,11 +477,24 @@ Its first parameter is an ``airflow.Context``, which gives it what Airflow provi
 that runs under ``context.WithoutCancel(actx)``. A helper that takes a plain ``context.Context`` gets the
 ``airflow.Context`` back with ``airflow.FromContext``.
 
-``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
-or ``len`` to check for configuration entries.
+When the task runs past its ``execution_timeout``, ``Done()`` fires with ``sdk.TaskTimeout`` as the cause, so
+``errors.Is(context.Cause(actx), sdk.TaskTimeout)`` tells a timeout from Airflow stopping the task. The task then
+has :ref:`core.killed_task_cleanup_time <config:core__killed_task_cleanup_time>` seconds to clean up and return.
+It fails with the timeout whatever it returns, and retries if it has retries. A value it returns after the timeout
+is not pushed as an XCom. A task that has not returned by then is reported as timed out and its process is stopped.
+As in Python, only the task function counts against the timeout: reading its arguments from upstream XComs,
+pushing its return value and skipping downstream tasks do not.
 
-A value the task returns becomes its ``return_value`` XCom. A non-nil ``error``, or a panic, fails the task, and
-retries it if the task has retries.
+``Conf`` is a ``map[string]any`` whose values follow the :ref:`XCom type mapping <go-sdk/types>`. Use a map lookup
+or ``len`` to check for configuration entries, or :ref:`read the conf into a struct <go-sdk/dag-run-conf>` with
+typed fields.
+
+A value the task returns becomes its ``return_value`` XCom. A function that returns only ``error`` pushes nothing.
+A nil pointer or nil interface stores null. A nil slice or map is pushed as an empty one, which stores an empty
+list or mapping, or an empty string for a ``[]byte``. A nil slice or map whose type has its own ``MarshalJSON``
+or ``MarshalText`` method is not replaced, so that method decides what is stored. A nil ``json.RawMessage``
+stores null.
+A non-nil ``error``, or a panic, fails the task, and retries it if the task has retries.
 
 ``airflow.NewContext`` builds a Context, so a unit test calls a task as an ordinary function:
 
@@ -493,6 +506,36 @@ retries it if the task has retries.
         airflow.DagRun{DagID: "simple_dag", RunID: "run1"},
     )
     require.NoError(t, transform(actx, "uk", map[string]any{"rows": 42}))
+
+.. _go-sdk/dag-run-conf:
+
+Reading the Dag run conf
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Reading ``Conf`` directly gives the value of a key as an ``any``, so a task that reads several keys asserts a Go
+type per key. ``UnmarshalConf`` reads the conf into a struct with typed fields instead:
+
+.. code-block:: go
+
+    type etlConf struct {
+        TargetTable string
+        Limit       int
+        Since       time.Time
+    }
+
+    func load(actx airflow.Context) error {
+        etl := etlConf{Limit: 100}
+        if err := actx.DagRun().UnmarshalConf(&etl); err != nil {
+            return err
+        }
+        ...
+    }
+
+For a run triggered with the conf ``{"target_table": "sales", "since": "2024-01-31T00:00:00Z"}``,
+``etl.TargetTable`` is ``"sales"``, ``etl.Since`` is that date, and ``etl.Limit`` stays ``100``.
+
+For how keys match fields and when it returns an error,
+see `DagRun.UnmarshalConf <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#DagRun.UnmarshalConf>`__.
 
 .. _go-sdk/client:
 
@@ -518,14 +561,17 @@ The ``sdk.Client``
      - A ``Connection`` with ``ID``, ``Type``, ``Host``, ``Port``, ``Login``, ``Password``, ``Path`` and ``Extra``,
        and a ``GetURI()`` helper.
    * - ``GetXCom(ctx, dagID, runID, taskID, mapIndex, key, nil)``
-     - An XCom value, as an ``any``. See :ref:`go-sdk/types`.
+     - An XCom value, as an ``any``, or ``nil`` when none was pushed. A ``nil`` ``mapIndex`` reads the task's
+       result: its value, or for a mapped task the values of all its instances in a ``[]any`` ordered by map
+       index. A map index reads one instance of a mapped task; one that selects no task instance reads ``nil``.
+       See :ref:`go-sdk/types`.
    * - ``PushXCom(ctx, ti, key, value)``
-     - Publishes an XCom value.
+     - Publishes an XCom value. ``nil``, including a nil slice or map, stores null.
    * - ``TaskStateStore()``
      - This task instance's key/value store. See :ref:`go-sdk/task-state-store`.
 
-A missing value returns an error that wraps ``sdk.VariableNotFound``, ``sdk.ConnectionNotFound``,
-``sdk.XComNotFound`` or ``sdk.TaskStateNotFound``, so test for it with ``errors.Is``.
+A missing Variable, Connection or task state value returns an error that wraps ``sdk.VariableNotFound``,
+``sdk.ConnectionNotFound`` or ``sdk.TaskStateNotFound``, so test for it with ``errors.Is``.
 
 ``sdk.Client`` is made of ``VariableClient``, ``ConnectionClient``, ``XComClient`` and ``TaskStateStoreClient``,
 so a helper can take only the one it needs, and a test can pass a fake.
@@ -570,11 +616,14 @@ retries, which makes it a good place to record an external job id or a checkpoin
         return waitForSparkJob(actx, jobID)
     }
 
-The store has ``Get``, ``UnmarshalJSONValue`` (decodes an object or array into a pointer), ``Set``, ``Delete``
+The store has ``Get``, ``UnmarshalJSONValue`` (decodes the value into a pointer), ``Set``, ``Delete``
 and ``Clear``.
 
-* A value must be JSON, and not ``nil``. A ``time.Time``, a non-finite float or a ``[]byte`` is refused before it
-  is sent, so store a time as ``value.Format(time.RFC3339)``.
+* A value must be JSON, and not ``nil``. It is stored as ``encoding/json`` writes it, so a ``time.Time`` becomes
+  an RFC 3339 string and a ``[]byte`` a base64 string, and ``UnmarshalJSONValue`` reads them back. A float stays
+  a float, even a whole number such as ``5.0``, except in the cases that
+  `PushXCom <https://pkg.go.dev/github.com/apache/airflow/go-sdk/sdk#XComClient.PushXCom>`__ describes. A
+  non-finite float is refused before it is sent.
 * ``Set`` without options keeps the key for ``[state_store] default_retention_days``.
   ``sdk.WithRetention(d)`` keeps it for a positive ``time.Duration``, and ``sdk.NeverExpire`` keeps it forever.
 * ``[workers] state_store_backend`` is not used from Go tasks, so values are always stored in the database. A
@@ -602,7 +651,7 @@ XCom type mapping
 -----------------
 
 XComs are stored as JSON, so a value read with ``GetXCom`` arrives as the matching Go type. The same mapping
-applies to the values in ``actx.DagRun().Conf``:
+applies to a value read with ``TaskStateStore().Get`` and to the values in ``actx.DagRun().Conf``:
 
 .. list-table::
    :header-rows: 1
@@ -613,7 +662,7 @@ applies to the values in ``actx.DagRun().Conf``:
      - Go type
    * - ``int``
      - number (integer)
-     - an integer type (see note)
+     - ``int64`` (see note)
    * - ``float``
      - number (decimal)
      - ``float64``
@@ -635,11 +684,11 @@ applies to the values in ``actx.DagRun().Conf``:
 
 .. note::
 
-  An integer arrives as a Go integer type whose width depends on the value. In ``actx.DagRun().Conf``, it
-  arrives as ``int64`` instead, or as ``uint64`` when it is above ``math.MaxInt64``, including in nested maps
-  and arrays. Type-switch over the integer types you expect, or round-trip the value through ``json.Marshal``
-  and ``json.Unmarshal`` into a typed Go value. A task input from ``airflow.Inputs`` or a TaskFlow argument is
-  already decoded into its parameter type.
+  An integer arrives as ``int64``, or as ``uint64`` when it is above ``math.MaxInt64``. This also applies to
+  values in nested maps and arrays. To get a typed Go value, round-trip the value through ``json.Marshal`` and
+  ``json.Unmarshal``. A task input from ``airflow.Inputs`` or a TaskFlow argument is already decoded into its
+  parameter type. In a parameter of type ``any``, ``map[string]any`` or ``[]any``, every number is a ``float64``,
+  integers included.
 
 .. _go-sdk/build:
 

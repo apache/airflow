@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import signal
@@ -32,6 +33,7 @@ import celery.contrib.testing.tasks  # noqa: F401
 import pytest
 import time_machine
 from celery import Celery
+from celery.backends.base import BaseBackend
 from celery.result import AsyncResult
 from kombu.asynchronous import set_event_loop
 
@@ -101,6 +103,8 @@ def _prepare_test_bodies():
 
 
 class FakeCeleryResult:
+    backend = mock.MagicMock(spec=BaseBackend)
+
     @property
     def state(self):
         raise Exception(FAKE_EXCEPTION_MSG)
@@ -481,6 +485,23 @@ class TestCeleryExecutor:
 
 def test_operation_timeout_config():
     assert celery_executor_utils.OPERATION_TIMEOUT == 1
+
+
+def test_bulk_state_fetcher_reads_failed_task_state_from_db_backend(tmp_path):
+    db_app = Celery("test_db_backend", broker="memory://", backend=f"db+sqlite:///{tmp_path}/results.db")
+    db_app.backend.mark_as_failure("failed-task", ValueError("fail"))
+    db_app.backend.mark_as_done("succeeded-task", None)
+
+    fetcher = celery_executor_utils.BulkStateFetcher(1, celery_app=db_app)
+    result = fetcher.get_many(
+        [db_app.AsyncResult(task_id) for task_id in ("failed-task", "succeeded-task", "unknown-task")]
+    )
+
+    assert result == {
+        "failed-task": ("FAILURE", None),
+        "succeeded-task": ("SUCCESS", None),
+        "unknown-task": ("PENDING", None),
+    }
 
 
 class MockWorkload:
@@ -961,30 +982,42 @@ def test_result_backend_transport_options_with_multiple_options():
     assert result_backend_opts["master_name"] == "mymaster"
 
 
-@conf_vars(
-    {
-        ("celery", "result_backend"): None,
-        ("database", "sql_alchemy_conn"): "postgresql://user:pass@host/db",
-    }
+@pytest.mark.parametrize(
+    ("result_backend", "use_psycopg3", "expected"),
+    [
+        pytest.param(None, True, "db+postgresql+psycopg://user:pass@host/db", id="derived"),
+        pytest.param(None, False, "db+postgresql+psycopg2://user:pass@host/db", id="derived-no-psycopg3"),
+        pytest.param(
+            "db+postgresql://user:pass@host/db",
+            True,
+            "db+postgresql+psycopg://user:pass@host/db",
+            id="explicit-driverless",
+        ),
+        pytest.param(
+            "db+postgresql://user:pass@host/db",
+            False,
+            "db+postgresql+psycopg2://user:pass@host/db",
+            id="explicit-driverless-no-psycopg3",
+        ),
+        pytest.param(
+            "db+postgresql+psycopg2://user:pass@host/db",
+            True,
+            "db+postgresql+psycopg2://user:pass@host/db",
+            id="explicit-driver-kept",
+        ),
+    ],
 )
-def test_result_backend_derived_from_sql_alchemy_conn_uses_psycopg(monkeypatch):
-    """A driverless sql_alchemy_conn must derive a psycopg (v3) result_backend, not psycopg2."""
-    monkeypatch.setattr(default_celery, "_USE_PSYCOPG3", True)
-    config = default_celery.get_default_celery_config(conf)
-    assert config["result_backend"] == "db+postgresql+psycopg://user:pass@host/db"
-
-
-@conf_vars(
-    {
-        ("celery", "result_backend"): None,
-        ("database", "sql_alchemy_conn"): "postgresql://user:pass@host/db",
-    }
-)
-def test_result_backend_falls_back_to_psycopg2_without_psycopg3(monkeypatch):
-    """Without psycopg/SQLAlchemy 2.0 available, the derivation must fall back to psycopg2."""
-    monkeypatch.setattr(default_celery, "_USE_PSYCOPG3", False)
-    config = default_celery.get_default_celery_config(conf)
-    assert config["result_backend"] == "db+postgresql+psycopg2://user:pass@host/db"
+def test_result_backend_postgres_driver(monkeypatch, result_backend, use_psycopg3, expected):
+    """A driverless PostgreSQL result_backend gets Airflow's default sync driver; a named driver is kept."""
+    monkeypatch.setattr(default_celery, "_USE_PSYCOPG3", use_psycopg3)
+    with conf_vars(
+        {
+            ("celery", "result_backend"): result_backend,
+            ("database", "sql_alchemy_conn"): "postgresql://user:pass@host/db",
+        }
+    ):
+        config = default_celery.get_default_celery_config(conf)
+    assert config["result_backend"] == expected
 
 
 @conf_vars({("celery_result_backend_transport_options", "sentinel_kwargs"): "invalid_json"})
@@ -1287,6 +1320,48 @@ def test_execute_workload_runs_execute_task_before_airflow_3_3(execute_task_work
     assert str(mock_supervise.call_args.kwargs["dag_rel_path"]) == "test_dag.py"
     assert mock_supervise.call_args.kwargs["token"] == "test-token"
     assert mock_supervise.call_args.kwargs["log_path"] == "test.log"
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="ExecuteCallback requires Airflow 3.2+")
+@pytest.mark.parametrize(
+    ("callback_result", "expected_error"),
+    [
+        pytest.param((True, None), None, id="callback-succeeds"),
+        pytest.param((False, "Callback failed"), "Callback failed", id="callback-fails"),
+    ],
+)
+def test_execute_workload_runs_execute_callback_before_airflow_3_3(
+    mock_celery_app, monkeypatch, callback_result, expected_error
+):
+    """The pre-3.3 fallback executes ExecuteCallback with the Airflow 3.2 callback helper."""
+    from airflow.executors import workloads
+    from airflow.executors.workloads.callback import CallbackDTO
+
+    workload = workloads.ExecuteCallback(
+        callback=CallbackDTO(
+            id="00000000-0000-0000-0000-000000000003",
+            fetch_method=workloads.CallbackFetchMethod.IMPORT_PATH,
+            data={"path": "tests.callbacks.test_callback", "kwargs": {}},
+        ),
+        dag_rel_path=Path("test_dag.py"),
+        bundle_info=workloads.BundleInfo(name="test-bundle", version=None),
+        token="test-token",
+        log_path="callback.log",
+    )
+    monkeypatch.setattr(celery_executor_utils, "AIRFLOW_V_3_3_PLUS", False)
+    with mock.patch(
+        "airflow.executors.workloads.callback.execute_callback_workload",
+        create=True,
+        return_value=callback_result,
+    ) as mock_execute_callback:
+        execute = celery_executor_utils.execute_workload.__wrapped__
+        if expected_error:
+            with pytest.raises(RuntimeError, match=expected_error):
+                execute(workload.model_dump_json())
+        else:
+            execute(workload.model_dump_json())
+
+    mock_execute_callback.assert_called_once_with(workload.callback, celery_executor_utils.log)
 
 
 @pytest.mark.skipif(not AIRFLOW_V_3_0_PLUS, reason="execute_workload is only used for Airflow 3+")
@@ -1935,3 +2010,150 @@ def test_celery_task_and_callback_results_keep_distinct_states(identity_executor
     assert type(events[callback.key][0]) is type(callback.failure_state)
     assert not executor.running
     assert not executor.workloads
+
+
+class _StoredException(Exception):
+    """Exception class named in the stored results below; counts how often it is built."""
+
+    built = 0
+
+    def __init__(self, *args):
+        type(self).built += 1
+        super().__init__(*args)
+
+
+_STORED_EXCEPTION = {"exc_module": __name__, "exc_type": _StoredException.__name__, "exc_message": []}
+
+
+def _get_stored_meta(task_id, status):
+    return {
+        "task_id": task_id,
+        "status": status,
+        "result": _STORED_EXCEPTION,
+        "traceback": None,
+        "children": [],
+    }
+
+
+@pytest.fixture(params=["kv", "db"])
+def stored_failure_executor(request, mocker, tmp_path):
+    """CeleryExecutor whose result backend holds a FAILURE result for Celery task ``celery-a``."""
+    backend = f"file://{tmp_path}" if request.param == "kv" else f"db+sqlite:///{tmp_path}/results.db"
+    app = Celery("stored-result-test", broker="memory://", backend=backend)
+    app.backend.store_result("celery-a", _STORED_EXCEPTION, "FAILURE")
+    mocker.patch.object(celery_executor_utils, "create_celery_app", autospec=True, return_value=app)
+    _StoredException.built = 0
+    yield CeleryExecutor()
+    app.close()
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        "sync",
+        "end",
+        pytest.param(
+            "adopt",
+            marks=pytest.mark.skipif(not AIRFLOW_V_3_2_PLUS, reason="Adoption DTOs require Airflow 3.2+"),
+        ),
+    ],
+)
+def test_reading_task_state_does_not_load_stored_result(
+    stored_failure_executor, identity_workload, read, mocker
+):
+    executor, ti = stored_failure_executor, identity_workload.ti
+    key = TaskInstanceUuid(ti.id) if executor.supports_task_instance_uuid else ti.key
+    result = executor.celery_app.AsyncResult("celery-a")
+    if read == "adopt":
+        mocker.patch("celery.result.AsyncResult", autospec=True, return_value=result)
+        assert executor.try_adopt_task_instances([ti]) == []
+    else:
+        executor.running.add(key)
+        executor.workloads[key] = result
+        if read == "sync":
+            executor.sync()
+        else:
+            executor.end(synchronous=True)
+    assert executor.get_event_buffer() == {key: (State.FAILED, None)}
+    assert _StoredException.built == 0
+
+
+def test_fetch_celery_task_state_does_not_rebuild_stored_exception():
+    class StoredFailureBackend(BaseBackend):
+        def _get_task_meta_for(self, task_id):
+            return self.meta_from_decoded(_get_stored_meta(task_id, "FAILURE"))
+
+    app = Celery("stored-result-test", broker="memory://")
+    _StoredException.built = 0
+    async_result = AsyncResult("celery-a", backend=StoredFailureBackend(app=app))
+    assert celery_executor_utils.fetch_celery_task_state(async_result) == (
+        "celery-a",
+        "FAILURE",
+        _STORED_EXCEPTION,
+    )
+    assert _StoredException.built == 0
+    assert isinstance(async_result.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
+
+
+@conf_vars({("celery", "broker_url"): "memory://", ("celery", "result_backend"): "redis://"})
+def test_send_workload_does_not_rebuild_stored_exception_after_redis_reconnect(identity_workload, mocker):
+    redis = pytest.importorskip("redis")
+    app = celery_executor_utils._get_celery_app_for_workload(None)
+    client = mock.MagicMock(spec=redis.Redis)
+    client.connection_pool = mock.MagicMock(spec=redis.ConnectionPool)
+    mocker.patch.object(type(app.backend), "client", new=mock.PropertyMock(return_value=client))
+    # A failed subscribe makes Celery reconnect and read the stored results of subscribed tasks.
+    client.pubsub.return_value.subscribe.side_effect = [redis.ConnectionError, None]
+    # The Celery task id is pre-assigned only on Airflow versions whose workload carries
+    # external_executor_id, so answer for whichever id was subscribed.
+    client.mget.side_effect = lambda keys: [
+        json.dumps(_get_stored_meta(key.decode().removeprefix("celery-task-meta-"), "RETRY")) for key in keys
+    ]
+    _StoredException.built = 0
+
+    _, _, result = celery_executor_utils.send_workload_to_executor(
+        (identity_workload.ti.key, identity_workload, "default", None)
+    )
+
+    client.mget.assert_called_once_with({f"celery-task-meta-{result.task_id}".encode()})
+    assert _StoredException.built == 0
+    assert isinstance(app.backend.exception_to_python(_STORED_EXCEPTION), _StoredException)
+    app.close()
+
+
+def test_disable_exception_rebuild_nested_restores_on_outermost_exit():
+    app = Celery("stored-result-test", broker="memory://")
+    backend = BaseBackend(app=app)
+    with celery_executor_utils._disable_exception_rebuild(backend):
+        with celery_executor_utils._disable_exception_rebuild(backend):
+            pass
+        assert backend.exception_to_python(_STORED_EXCEPTION) is _STORED_EXCEPTION
+    assert "exception_to_python" not in vars(backend)
+    app.close()
+
+
+def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
+    executor = CeleryExecutor()
+    done = mock.MagicMock(spec=AsyncResult, task_id="done")
+    running = mock.MagicMock(spec=AsyncResult, task_id="running")
+    executor.workloads = {"a": done, "b": running}
+    mocker.patch.object(executor, "sync", autospec=True)
+    sleep = mocker.patch.object(celery_executor.time, "sleep", autospec=True)
+    get_many = mocker.patch.object(
+        executor.bulk_state_fetcher,
+        "get_many",
+        autospec=True,
+        side_effect=[
+            # The fetch for "running" failed, so it is missing; it must still be waited for.
+            {"done": ("SUCCESS", None)},
+            # "done" is no longer polled, so its result expiring cannot block the loop.
+            {"running": ("SUCCESS", None)},
+        ],
+    )
+
+    executor.end(synchronous=True)
+
+    assert get_many.call_count == 2
+    assert get_many.call_args_list[1].args[0] == [running]
+    sleep.assert_called_once_with(5)

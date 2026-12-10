@@ -51,9 +51,25 @@ class DatabricksAgentInvocationTimeout(DatabricksAgentInvocationError):
 class DatabricksApiError(AirflowException):
     """Raised when a Databricks REST API call returns an error response."""
 
-    def __init__(self, message: str, *, http_status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, *, http_status_code: int | None = None, error_code: str | None = None
+    ) -> None:
         super().__init__(message)
         self.http_status_code = http_status_code
+        self.error_code = error_code
+
+
+class DatabricksDeltaTableError(AirflowException):
+    """Raised when a Delta table cannot be read or its version cannot be determined."""
+
+
+class DatabricksGenieError(DatabricksApiError):
+    """
+    Raised when a Databricks Genie request fails or returns a result that cannot be used.
+
+    ``http_status_code`` holds the HTTP status Genie answered with, or ``None`` when there was no usable
+    response, for example after a timeout, a connection error or an invalid body.
+    """
 
 
 class DatabricksUnityMCPError(DatabricksApiError):

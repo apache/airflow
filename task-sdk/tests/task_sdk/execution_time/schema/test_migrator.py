@@ -36,7 +36,7 @@ from typing import Literal
 from uuid import UUID
 
 import pytest
-from cadwyn import (
+from cadwyn_core import (
     HeadVersion,
     Version,
     VersionBundle,
@@ -63,7 +63,10 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstance,
     TIRunContext,
 )
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    DeferTask,
+    ErrorResponse,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
@@ -158,6 +161,40 @@ def test_put_variable_value_from_older_runtime_is_kept():
     upgraded = get_schema_version_migrator().upgrade(body, PutVariable, "2026-10-30")
 
     assert upgraded["value"] == "x"
+
+
+@pytest.mark.parametrize(
+    ("trigger_kwargs", "accepted"),
+    [
+        pytest.param({"key": "value"}, True, id="dict"),
+        pytest.param('{"key": "value"}', False, id="string"),
+    ],
+)
+def test_defer_task_trigger_kwargs_from_older_runtime(trigger_kwargs, accepted):
+    body = {
+        "type": "DeferTask",
+        "classpath": "my-classpath",
+        "trigger_kwargs": trigger_kwargs,
+        "next_method": "execute_callback",
+    }
+
+    if accepted:
+        upgraded = get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+        assert upgraded["trigger_kwargs"] == trigger_kwargs
+    else:
+        with pytest.raises(ValidationError):
+            get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+
+
+def test_defer_task_trigger_kwargs_is_string_only_before_2026_12_01():
+    from airflow.sdk.execution_time.schema.versions import bundle
+
+    versioned = generate_versioned_models(bundle)
+    fields = {"classpath": "my-classpath", "trigger_kwargs": "{}", "next_method": "execute_callback"}
+
+    assert versioned["2026-10-30"][DeferTask](**fields).trigger_kwargs == "{}"
+    with pytest.raises(ValidationError):
+        versioned["2026-12-01"][DeferTask](**fields)
 
 
 @pytest.mark.parametrize(
@@ -449,11 +486,11 @@ class TestResolveBodyClass:
 
 
 class TestLazyCadwynImport:
-    """``cadwyn`` (which imports FastAPI/Starlette/Jinja2) must stay off the worker import path.
+    """``cadwyn_core`` must stay off the worker import path, and ``cadwyn`` and FastAPI must never load.
 
-    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn`` is
-    only needed on the foreign-language-SDK migration path, so its import is deferred. Each check runs
-    in a fresh interpreter because ``sys.modules`` is process-global and other tests import cadwyn.
+    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn_core``
+    is only needed on the foreign-language-SDK migration path, so its import is deferred. Each check
+    runs in a fresh interpreter because ``sys.modules`` is process-global and other tests import Cadwyn.
     """
 
     @pytest.mark.parametrize(
@@ -466,17 +503,20 @@ class TestLazyCadwynImport:
     def test_importing_worker_path_does_not_load_cadwyn(self, module):
         code = (
             f"import sys; import {module}; "
-            "assert 'cadwyn' not in sys.modules, sorted(m for m in sys.modules if 'cadwyn' in m); "
+            "loaded = sorted(m for m in sys.modules if m.partition('.')[0] in ('cadwyn', 'cadwyn_core')); "
+            "assert not loaded, loaded; "
             "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
-    def test_accessing_bundle_loads_cadwyn(self):
-        # The foreign-SDK migration path does need cadwyn; accessing the bundle is where it loads.
+    def test_accessing_bundle_loads_cadwyn_core_only(self):
+        # The foreign-SDK migration path does need cadwyn_core; accessing the bundle is where it loads.
         code = (
             "import sys; from airflow.sdk.execution_time.schema import bundle; "
             "assert bundle.versions, 'bundle should be built'; "
-            "assert 'cadwyn' in sys.modules, 'cadwyn should load when the bundle is accessed'"
+            "assert 'cadwyn_core' in sys.modules, 'cadwyn_core should load when the bundle is accessed'; "
+            "assert 'cadwyn' not in sys.modules, 'cadwyn was imported'; "
+            "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
@@ -656,6 +696,30 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleXComBackendError:
+    """A runtime whose version has no type for an XCom backend failure gets a generic one."""
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            pytest.param("2027-02-28", ErrorType.XCOM_BACKEND_ERROR, id="head"),
+            pytest.param("2026-10-30", ErrorType.GENERIC_ERROR, id="3.4.0"),
+            pytest.param("2026-06-16", ErrorType.GENERIC_ERROR, id="oldest"),
+        ],
+    )
+    def test_downgrade_reports_the_error_the_version_knows(self, real_migrator, version, expected):
+        msg = ErrorResponse(error=ErrorType.XCOM_BACKEND_ERROR, detail={"message": "backend refused"})
+
+        out = real_migrator.downgrade(msg, version)
+
+        assert out.error.value == expected.value
+        assert out.detail == {"message": "backend refused"}
 
 
 class TestRealBundleFirstTaskRescheduleStartDate:

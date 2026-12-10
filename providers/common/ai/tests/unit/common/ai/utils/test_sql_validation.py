@@ -466,12 +466,17 @@ class TestCollectTableReferences:
         scan = collect_table_references(parse_sql(sql, dialect="snowflake"))
         assert scan.unverifiable_sources
 
-    def test_flags_table_shorthand_as_unverifiable(self):
-        """The TABLE <name> shorthand is mis-parsed by sqlglot, so reject it."""
+    def test_table_shorthand_is_flagged_or_reported_as_a_table(self):
+        """The TABLE <name> shorthand never hides the table it reads.
+
+        Older sqlglot (e.g. 30.29) mis-parses it, so it must be flagged as unverifiable; newer
+        sqlglot (e.g. 30.36) parses it as ``SELECT * FROM <name>``, so the table must be reported
+        for the allow-list to check.
+        """
         scan = collect_table_references(
             parse_sql("TABLE secret UNION SELECT * FROM orders", dialect="postgres")
         )
-        assert scan.unverifiable_sources
+        assert scan.unverifiable_sources or ("", "", "secret") in scan.tables
 
     @pytest.mark.parametrize(
         "sql",
@@ -665,13 +670,13 @@ _WRITE_STATEMENTS = {
     "alter": "ALTER TABLE t ADD COLUMN c INT",
     "copy": "COPY t FROM '/tmp/x'",
     "grant": "GRANT SELECT ON t TO u",
-    "cte_delete": "WITH d AS (DELETE FROM t RETURNING *) SELECT * FROM d",
-    "cte_insert": "WITH d AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM d",
+    # No RETURNING in the CTE writes: sqlglot 30.27 refuses it for Snowflake, so the statement would
+    # stop at the parser and never reach the deep scan these cases exist to exercise.
+    "cte_delete": "WITH d AS (DELETE FROM t) SELECT * FROM d",
+    "cte_insert": "WITH d AS (INSERT INTO t VALUES (1)) SELECT * FROM d",
     # THEN DELETE is required: with THEN UPDATE the nested Update is still rejected once Merge
     # leaves the deny-list, which hides the gap.
-    "cte_merge": (
-        "WITH d AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE RETURNING *) SELECT * FROM d"
-    ),
+    "cte_merge": "WITH d AS (MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE) SELECT * FROM d",
     "select_into": "SELECT * INTO n FROM t",
 }
 

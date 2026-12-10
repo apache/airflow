@@ -29,8 +29,8 @@
     "lastUpdatedByWatcher": "Watcher",
     "title": "Magazyn stanu zasobu"
   },
-  "consumingDags": "Przetwarzanie Dagów",
-  "consumingTasks": "Przetwarzanie zadań",
+  "consumingDags": "Dagi konsumujące",
+  "consumingTasks": "Zadania konsumujące",
   "createEvent": {
     "button": "Utwórz zdarzenie",
     "manual": {
@@ -39,15 +39,15 @@
       "label": "Ręcznie"
     },
     "materialize": {
-      "description": "Wykonaj Dag zależny od tego zasobu",
-      "descriptionWithDag": "Wykonaj Dag zależny od tego zasobu: {{dagName}}",
+      "description": "Uruchom Daga nadrzędnego względem tego zasobu",
+      "descriptionWithDag": "Uruchom Daga nadrzędnego względem tego zasobu: {{dagName}}",
       "label": "Materializuj",
-      "unpauseDag": "Wznów {{dagName}} przy wywołaniu"
+      "unpauseDag": "Wznów {{dagName}} przy uruchomieniu"
     },
     "success": {
       "manualDescription": "Ręczne utworzenie zdarzenia zasobu zakończone sukcesem.",
       "manualTitle": "Zdarzenie zasobu utworzone",
-      "materializeDescription": "Zależny Dag {{dagId}} został pomyślnie wywołany.",
+      "materializeDescription": "Nadrzędny Dag {{dagId}} został pomyślnie uruchomiony.",
       "materializeTitle": "Materializowanie zasobu"
     },
     "title": "Utwórz zdarzenie zasobu dla {{name}}"
@@ -61,6 +61,15 @@
   "group": "Grupa",
   "lastAssetEvent": "Ostatnie zdarzenie zasobu",
   "name": "Nazwa",
+  "partitions": {
+    "consumerRuns": "Wykonania konsumentów",
+    "consumerRunsHelp": "Wykonania Dagów, które skonsumowały ostatnie zdarzenie zasobu w tej partycji",
+    "lastProducerRun": "Ostatnie wykonanie producenta",
+    "status": {
+      "in_progress": "W toku",
+      "materialized": "Zmaterializowana"
+    }
+  },
   "producingTasks": "Zadania produkujące",
   "scheduledDags": "Zaplanowane Dagi",
   "scheduling": "Planowanie",
@@ -70,5 +79,13 @@
   "watcher_many": "Watcherów",
   "watcher_one": "Watcher",
   "watcher_other": "Watchery",
+  "watcherFailing_few": "Watchery z błędami",
+  "watcherFailing_many": "Watcherów z błędami",
+  "watcherFailing_one": "Watcher z błędami",
+  "watcherFailing_other": "Watchery z błędami",
+  "watcherOrphaned_few": "Osierocone watchery",
+  "watcherOrphaned_many": "Osieroconych watcherów",
+  "watcherOrphaned_one": "Osierocony watcher",
+  "watcherOrphaned_other": "Osierocone watchery",
   "watchers": "Watchery"
 }
