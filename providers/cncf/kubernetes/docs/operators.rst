@@ -55,67 +55,21 @@ Ultimately, it allows Airflow to act a job orchestrator - no matter the language
 OpenLineage pod identities
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-When the optional OpenLineage provider and client are installed and OpenLineage emission is enabled,
-``KubernetesPodOperator`` reports the pod it launches or actually reattaches to as **workload** identity.
-This is distinct from the **worker** pod running the Airflow task. The worker can be in a different
-namespace or cluster, or need not be a Kubernetes pod at all.
+With the optional OpenLineage provider and client installed, ``KubernetesPodOperator`` and its
+pod-launching subclasses (excluding ``KubernetesJobOperator`` and ``SparkKubernetesOperator``)
+report confirmed created or reattached pod identity in the standard ``tags`` run facet on normal
+worker-side ``COMPLETE`` and ``FAIL`` events, not the initial ``START`` event.
+Execution uses the actual Kubernetes creation response, not the request manifest, for polling,
+XCom pod identity, cleanup and deferral.
 
-The workload identity uses the standard OpenLineage ``tags`` run facet
-(``openlineage.client.facet_v2.tags_run.TagsRunFacet``), with exactly these two entries from this operator:
+- ``airflow.workload.pod.name``
+- ``airflow.workload.pod.namespace``
 
-.. code-block:: json
-
-    {
-      "tags": [
-        {
-          "key": "airflow.workload.pod.name",
-          "value": "actual-workload-pod-name",
-          "source": "KubernetesPodOperator"
-        },
-        {
-          "key": "airflow.workload.pod.namespace",
-          "value": "actual-workload-namespace",
-          "source": "KubernetesPodOperator"
-        }
-      ]
-    }
-
-The client supplies the published, immutable standard
-`TagsRunFacet schema <https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json>`__; this is not a
-custom facet. The initial ``START`` event omits workload identity because pod submission has not
-yet happened. Normal worker-side ``COMPLETE`` and ``FAIL`` extraction includes these tags only
-when both the actual pod name and namespace are known. Failed creation does not report the
-requested pod name or a namespace default as if a pod had been created.
-If the creation response has no pod or no metadata, optional OpenLineage capture omits workload
-identity. This does not make an incomplete response valid for execution or required durable
-identity persistence.
-
-Execution uses the pod returned by Kubernetes, including server-generated names, for polling,
-XCom pod identity, cleanup, and deferral. The original request manifest remains separate.
-
-Identity is captured from the successful Kubernetes creation response, an actual reattachment,
-or the existing trigger event on deferrable re-entry. It remains available after normal pod cleanup
-and when a pod has already been deleted before re-entry (including a ``404`` response). The feature
-does not change whether those execution paths succeed or fail. Each execution attempt resets its
-in-memory identity; mapped task instances have separate identities. A retry may report the same
-pod only if the operator actually reattaches to it. No XCom fallback is used to recover identity
-from another attempt or mapped task instance.
-
-This metadata adds no Kubernetes API lookups, cluster enumeration, or RBAC permissions. It does
-not change submission, cleanup, retries, or deferral. Ordinary KubernetesPodOperator import and
-execution do not require installing OpenLineage. Terminal events emitted outside the executing
-worker's normal completion or failure path, such as scheduler-side external failure handling or
-an abrupt worker loss, are not guaranteed to have workload tags. The triggerer does not emit this
-operator facet itself; the resumed worker extracts it.
-
-Worker identity remains separate in the OpenLineage ``environmentVariables`` run facet: opt in
-to ``POD_NAME`` and ``POD_NAMESPACE`` in the OpenLineage environment-variable configuration and
-populate those variables on task-running workers using the Kubernetes Downward API. These values
-identify the worker, not the launched workload; do not substitute scheduler or triggerer pod
-variables. Workload tags do not enable worker environment-variable collection globally.
-
-Workload pod tags apply to ``KubernetesPodOperator`` and its pod-launching subclasses.
-These tags do not apply to ``KubernetesJobOperator`` or ``SparkKubernetesOperator``.
+These tags identify the workload pod, not the Airflow worker. To collect worker identity separately
+in ``environmentVariables``, opt in to ``POD_NAME`` and ``POD_NAMESPACE`` through the
+`OpenLineage client configuration <https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_
+and populate them on task-running workers using the Kubernetes Downward API (see the
+`Helm chart environment parameters <https://airflow.apache.org/docs/helm-chart/stable/parameters-ref.html>`_).
 
 Debugging KubernetesPodOperator
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
