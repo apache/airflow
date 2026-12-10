@@ -1417,3 +1417,12 @@ def test_should_enable_hot_reload(dev_flag, env_var, expected):
 
     with mock.patch.dict(os.environ, env, clear=True):
         assert cli.should_enable_hot_reload(args) is expected
+
+
+@pytest.mark.parametrize("field", ["uri", "extra"])
+def test_conn_json_field_named_as_sensitive_is_masked_whole(field):
+    """A ``--conn-json`` field listed in ``sensitive_var_conn_names`` is masked whole, not redacted by part."""
+    value = json.dumps({field: "postgres://private-login@db.example/db", "host": "h"})
+    with mock.patch.object(cli, "_should_hide_key", autospec=True, side_effect=lambda key: key == field):
+        redacted = json.loads(cli._redact_conn_json_argument(value))
+    assert redacted == {field: cli.MASKED_VALUE, "host": "h"}

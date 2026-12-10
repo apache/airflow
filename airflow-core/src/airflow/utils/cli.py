@@ -419,7 +419,10 @@ def _redact_conn_json_argument(value: str) -> str:
         return MASKED_VALUE
     redacted: dict[str, Any] = {}
     for key, item in parsed.items():
-        if key == "extra":
+        if _should_hide_key(key):
+            # A field named in ``sensitive_var_conn_names`` stays masked whole, as before.
+            redacted[key] = MASKED_VALUE
+        elif key == "extra":
             if isinstance(item, str):
                 try:
                     extra = json.loads(item)
@@ -432,8 +435,6 @@ def _redact_conn_json_argument(value: str) -> str:
                 redacted[key] = _redact_connection_extra(item)
         elif key == "uri" and isinstance(item, str):
             redacted[key] = _redact_uri_argument(item, mask_all_query_values=True)
-        elif _should_hide_key(key):
-            redacted[key] = MASKED_VALUE
         else:
             redacted[key] = _redact_structure(item)
     return json.dumps(redacted)
