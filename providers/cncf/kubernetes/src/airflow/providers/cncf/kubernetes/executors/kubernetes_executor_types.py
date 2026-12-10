@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from airflow.utils.state import TaskInstanceState
 
     if AIRFLOW_V_3_3_PLUS:
-        from airflow.executors.workloads import ExecuteCallback, ExecuteTask
+        from airflow.executors.workloads import ExecuteCallback, ExecuteTask, TestConnection
         from airflow.executors.workloads.types import (
             WorkloadKey as _WorkloadKey,
             WorkloadState as _WorkloadState,
@@ -39,7 +39,9 @@ if TYPE_CHECKING:
 
         WorkloadKey: TypeAlias = _WorkloadKey
         WorkloadState: TypeAlias = _WorkloadState
-        WorkloadCommand: TypeAlias = Sequence[str] | Sequence[ExecuteTask] | Sequence[ExecuteCallback]
+        WorkloadCommand: TypeAlias = (
+            Sequence[str] | Sequence[ExecuteTask] | Sequence[ExecuteCallback] | Sequence[TestConnection]
+        )
     else:
         WorkloadKey: TypeAlias = TaskInstanceKey  # type: ignore[no-redef, misc]
         WorkloadState: TypeAlias = TaskInstanceState  # type: ignore[no-redef, misc]
@@ -112,11 +114,15 @@ So we want events on a revoked pod to be ignored.
 :meta private:
 """
 
-# Label key marking a pod as running a callback rather than a task instance.
+# Label key naming the workload a pod runs when it is not a task instance: a callback or a connection test.
 CALLBACK_WORKLOAD_TYPE_KEY = "airflow-workload-type"
 
 # Key of the pod annotation that holds the callback ID; the watcher rebuilds the ``CallbackKey`` from this.
 CALLBACK_POD_ANNOTATION_KEY = "callback_id"
+
+# Key of the pod annotation and label that hold the connection-test ID.  The watcher rebuilds the
+# ``ConnectionTestKey`` from the annotation; the executor finds the pod of a reaped test by the label.
+CONNECTION_TEST_POD_ANNOTATION_KEY = "connection_test_id"
 
 TASK_INSTANCE_ID_ANNOTATION = "task_instance_id"
 TASK_INSTANCE_ID_LABEL = "ti_id"
@@ -131,6 +137,15 @@ def get_callback_id(annotations: dict[str, str] | None) -> str | None:
     a dict, as annotations, so this reads them with ``.get()``.
     """
     return (annotations or {}).get(CALLBACK_POD_ANNOTATION_KEY) if AIRFLOW_V_3_3_PLUS else None
+
+
+def get_connection_test_id(annotations: dict[str, str] | None) -> str | None:
+    """
+    Return the connection-test ID of a connection-test pod, or ``None`` for any other pod.
+
+    Always ``None`` before Airflow 3.3, for the same reason as :func:`get_callback_id`.
+    """
+    return (annotations or {}).get(CONNECTION_TEST_POD_ANNOTATION_KEY) if AIRFLOW_V_3_3_PLUS else None
 
 
 def task_instance_id_from_pod(pod: k8s.V1Pod) -> UUID | None:
