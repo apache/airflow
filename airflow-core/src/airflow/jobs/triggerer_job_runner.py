@@ -402,6 +402,8 @@ class _TriggerFailures:
     started_at: float | None = None
     # When the trigger may be re-created after failing; None until it has failed.
     next_attempt_at: float | None = None
+    # The shared stream it reads, so a watcher that joins one already backing off takes its wait.
+    shared_key: str | None = None
 
 
 def _trigger_failure_backoff() -> tuple[float, float]:
@@ -485,14 +487,28 @@ class TriggerFailureTracker:
             return None
         return state.next_attempt_at - now
 
-    def record_failure(self, trigger_id: int, now: float) -> int:
+    def record_failure(self, trigger_id: int, now: float, shared_key: str | None = None) -> int:
         """Count a failure and return the trigger's consecutive failures."""
+        joined = trigger_id not in self.failures
         state = self.failures.setdefault(trigger_id, _TriggerFailures())
         if state.started_at is not None and now - state.started_at >= self.recovery_uptime:
             state.consecutive = 0
         state.consecutive += 1
         state.started_at = None
+        state.shared_key = shared_key
         state.next_attempt_at = now + self._retry_delay(state.consecutive)
+        if joined and shared_key is not None:
+            # A watcher added while its stream waits is created on its own and fails alone. Take the wait its
+            # stream has left, even if shorter than its own, so it is re-created with the watchers it shares
+            # the stream with instead of on its own schedule.
+            stream_deadlines = [
+                deadline
+                for other_id, other in self.failures.items()
+                if other_id != trigger_id and other.shared_key == shared_key
+                if (deadline := other.next_attempt_at) is not None and deadline > now
+            ]
+            if stream_deadlines:
+                state.next_attempt_at = max(stream_deadlines)
         return state.consecutive
 
     def share_delay(self, trigger_ids: Iterable[int], now: float) -> float | None:
@@ -943,7 +959,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     groups[shared_key].append(trigger_id)
                 for shared_key, trigger_ids in groups.items():
                     consecutive_by_id = {
-                        trigger_id: self.failure_tracker.record_failure(trigger_id, now)
+                        trigger_id: self.failure_tracker.record_failure(
+                            trigger_id, now, shared_key=shared_key
+                        )
                         for trigger_id in trigger_ids
                     }
                     for trigger_id in trigger_ids:

@@ -6693,6 +6693,15 @@ class TestTriggerFailureBackoff:
         assert tracker.retry_in(1, 1005.0) == 10.0
         assert tracker.retry_in(2, 1005.0) is None
 
+    @conf_vars(BACKOFF)
+    def test_a_trigger_failing_alone_takes_its_streams_deadline(self):
+        tracker = TriggerFailureTracker(recovery_uptime=10, jitter=_no_jitter)
+        tracker.record_failure(1, now=100.0, shared_key="stream-a")
+        tracker.record_failure(2, now=103.0, shared_key="stream-a")
+
+        assert tracker.retry_in(1, 103.0) == 2.0
+        assert tracker.retry_in(2, 103.0) == 2.0
+
     def test_continue_from_honours_the_recorded_deadline(self, mocker):
         mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=100.0)
         tracker = TriggerFailureTracker(recovery_uptime=10, jitter=_no_jitter)
@@ -6727,9 +6736,9 @@ class TestTriggerFailureBackoff:
         return jobless_supervisor
 
     @staticmethod
-    def _fail(supervisor, trigger_id, req_id=1, error="ValueError: boom\n", log=None):
+    def _fail(supervisor, trigger_id, req_id=1, error="ValueError: boom\n", log=None, shared_key=None):
         supervisor._handle_request(
-            messages.TriggerStateChanges(failures=[(trigger_id, [error], None)], finished=[trigger_id]),
+            messages.TriggerStateChanges(failures=[(trigger_id, [error], shared_key)], finished=[trigger_id]),
             log=log or MagicMock(),
             req_id=req_id,
         )
@@ -6825,6 +6834,34 @@ class TestTriggerFailureBackoff:
 
         assert supervisored.failure_tracker.retry_in(1, clock.return_value) == 30.0
         assert supervisored.failure_tracker.retry_in(2, clock.return_value) == 30.0
+
+    @conf_vars(BACKOFF)
+    def test_a_watcher_failing_alone_joins_its_streams_wait(self, supervisored, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        build = mocker.patch.object(
+            TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[]
+        )
+        supervisored._handle_request(
+            messages.TriggerStateChanges(
+                failures=[(1, None, "stream-a"), (2, None, "stream-a")], finished=[1, 2]
+            ),
+            log=MagicMock(),
+            req_id=1,
+        )
+        supervisored.handle_failed_triggers()
+
+        clock.return_value += 3.0
+        self._fail(supervisored, 3, req_id=2, shared_key="stream-a")
+        supervisored.handle_failed_triggers()
+
+        assert supervisored.failure_tracker.retry_in(3, clock.return_value) == 2.0
+        assert supervisored.failure_tracker.retry_in(1, clock.return_value) == 2.0
+        supervisored.update_triggers({1, 2, 3})
+        build.assert_not_called()
+
+        clock.return_value += 2.0
+        supervisored.update_triggers({1, 2, 3})
+        build.assert_called_once_with(supervisored, {1, 2, 3})
 
     @conf_vars(BACKOFF)
     def test_watchers_on_different_streams_get_their_own_wait(self, supervisored, mocker, clock):
