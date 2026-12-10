@@ -24,7 +24,7 @@ from unittest import mock
 from unittest.mock import MagicMock, call
 
 import pytest
-from google.cloud.bigquery import DEFAULT_RETRY, Table
+from google.cloud.bigquery import DEFAULT_RETRY, LoadJob, Table
 from google.cloud.exceptions import Conflict
 from sqlalchemy import select
 
@@ -278,6 +278,47 @@ class TestGCSToBigQueryOperator:
                 time_partitioning={"field": "created", "type": "DAY"},
                 range_partitioning={"field": "grade", "range": {"start": 0, "end": 100, "interval": 20}},
             )
+
+    @pytest.mark.parametrize(
+        ("kwargs", "expected_partitioning"),
+        [
+            pytest.param({}, {}, id="decorator-only"),
+            pytest.param(
+                {"time_partitioning": {"type": "HOUR", "field": "event_ts"}},
+                {"timePartitioning": {"type": "HOUR", "field": "event_ts"}},
+                id="explicit-time-partitioning",
+            ),
+            pytest.param(
+                {"range_partitioning": {"field": "id", "range": {"start": 0, "end": 1000, "interval": 10}}},
+                {"rangePartitioning": {"field": "id", "range": {"start": 0, "end": 1000, "interval": 10}}},
+                id="range-partitioning",
+            ),
+        ],
+    )
+    @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"), autospec=True)
+    def test_partition_decorator_sends_only_given_partitioning(self, hook, kwargs, expected_partitioning):
+        hook.return_value.insert_job.return_value = MagicMock(
+            spec=LoadJob, job_id=REAL_JOB_ID, error_result=None
+        )
+        hook.return_value.generate_job_id.return_value = REAL_JOB_ID
+        hook.return_value.split_tablename.return_value = (PROJECT_ID, DATASET, f"{TABLE}$2024010112")
+        operator = GCSToBigQueryOperator(
+            task_id=TASK_ID,
+            bucket=TEST_BUCKET,
+            source_objects=TEST_SOURCE_OBJECTS,
+            schema_fields=SCHEMA_FIELDS,
+            destination_project_dataset_table=f"{TEST_EXPLICIT_DEST}$2024010112",
+            project_id=JOB_PROJECT_ID,
+            **kwargs,
+        )
+
+        operator.execute(context=MagicMock(spec=dict))
+
+        load_config = hook.return_value.insert_job.call_args_list[0].kwargs["configuration"]["load"]
+        partitioning = {
+            key: load_config[key] for key in ("timePartitioning", "rangePartitioning") if key in load_config
+        }
+        assert partitioning == expected_partitioning
 
     @mock.patch(GCS_TO_BQ_PATH.format("BigQueryHook"))
     def test_max_value_should_throw_ex_when_query_returns_no_rows(self, hook):

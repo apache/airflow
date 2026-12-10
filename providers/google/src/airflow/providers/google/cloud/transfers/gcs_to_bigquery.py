@@ -154,11 +154,12 @@ class GCSToBigQueryOperator(BaseOperator):
         operator params. Nested dicts are replaced entirely, not deep-merged.
     :param external_table: Flag to specify if the destination table should be
         a BigQuery external table. Default Value is False.
-    :param time_partitioning: configure optional time partitioning fields i.e.
-        partition by field, type and  expiration as per API specifications.
-        Note that 'field' is not available in concurrency with
-        dataset.table$partition.
-        Ignored if 'range_partitioning' is set.
+    :param time_partitioning: Optional time partitioning for a time-unit column or
+        ingestion-time partitioned table, e.g. ``type``, ``field`` and ``expirationMs``
+        as per API specifications. Only needed when the job creates the destination table.
+        When writing to a partition decorator such as ``dataset.table$20240101``, leave it
+        unset to use the destination table's partitioning, or make it match that partitioning.
+        Cannot be combined with ``range_partitioning``.
     :param range_partitioning: configure optional range partitioning fields i.e.
         partition by field and integer interval as per API specifications.
     :param cluster_fields: Request that the result of this load be stored sorted
@@ -683,9 +684,6 @@ class GCSToBigQueryOperator(BaseOperator):
                 "ignoreUnknownValues": self.ignore_unknown_values,
             },
         }
-        self.time_partitioning = self._cleanse_time_partitioning(
-            self.destination_project_dataset_table, self.time_partitioning
-        )
         if self.time_partitioning:
             self.configuration["load"].update({"timePartitioning": self.time_partitioning})
         if self.range_partitioning:
@@ -858,18 +856,6 @@ class GCSToBigQueryOperator(BaseOperator):
                 raise ValueError(f"{k} is not a valid src_fmt_configs for type {source_format}.")
 
         return valid_src_fmt_configs
-
-    def _cleanse_time_partitioning(
-        self, destination_dataset_table: str | None, time_partitioning_in: dict | None
-    ) -> dict:  # if it is a partitioned table ($ is in the table name) add partition load option
-        if time_partitioning_in is None:
-            time_partitioning_in = {}
-
-        time_partitioning_out = {}
-        if destination_dataset_table and "$" in destination_dataset_table:
-            time_partitioning_out["type"] = "DAY"
-        time_partitioning_out.update(time_partitioning_in)
-        return time_partitioning_out
 
     def on_kill(self) -> None:
         if self.job_id and self.cancel_on_kill:
