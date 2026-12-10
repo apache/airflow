@@ -1143,7 +1143,6 @@ def _fail_lang_sdk_task(what: StartupDetails, coordinator_classpath: str, log: L
     except Exception:
         log.exception("Failed to report terminal task state to supervisor", state=TaskInstanceState.FAILED)
         sys.exit(1)
-    # The supervisor keeps the reported state only when the process exits with 0.
     sys.exit(0)
 
 
@@ -1888,12 +1887,12 @@ def run(
                 # finalize() at the call site would be skipped.
                 #
                 # SKIPPED / UP_FOR_RESCHEDULE / DEFERRED are intentionally
-                # not fail-closed: supervisor's final_state would misclassify
-                # them too, but exiting non-zero would map them to FAILED,
-                # which is strictly worse than the default. Those need a
-                # separate fix in supervisor's final_state. Whenever the task
-                # raised, though, FAILED beats a silent SUCCESS, including when
-                # a retry policy turned the exception into a reschedule.
+                # not fail-closed: without the report, supervisor's final_state
+                # would misclassify them too, but exiting non-zero would map
+                # them to FAILED, which is strictly worse than the default.
+                # Whenever the task raised, though, FAILED beats a silent
+                # SUCCESS, including when a retry policy turned the exception
+                # into a reschedule.
                 if error is not None or state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
                     ti._terminal_state_send_failed = True
             else:
