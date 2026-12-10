@@ -7902,6 +7902,134 @@ class TestSchedulerJob:
         session.rollback()
         session.close()
 
+    @mock.patch.object(DagRun, "verify_integrity", autospec=True, side_effect=DagRun.verify_integrity)
+    @mock.patch.object(DagModel, "get_dagmodel", autospec=True, side_effect=DagModel.get_dagmodel)
+    @mock.patch.object(
+        DagRun,
+        "check_version_id_exists_in_dr",
+        autospec=True,
+        side_effect=DagRun.check_version_id_exists_in_dr,
+    )
+    @mock.patch.object(
+        DagVersion, "get_latest_version", autospec=True, side_effect=DagVersion.get_latest_version
+    )
+    def test_schedule_all_dag_runs_reads_dag_models_and_versions_once(
+        self,
+        mock_get_latest_version,
+        mock_check_version,
+        mock_get_dagmodel,
+        mock_verify_integrity,
+        dag_maker,
+        session,
+    ):
+        with dag_maker("batched_unchanged", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        first_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        second_run = dag_maker.create_dagrun_after(first_run, run_type=DagRunType.SCHEDULED)
+        with dag_maker("batched_changed", serialized=False, session=session) as changed_dag:
+            BashOperator(task_id="task", bash_command="echo 1")
+        changed_run = dag_maker.create_dagrun()
+        BashOperator(task_id="added", bash_command="echo 1", dag=changed_dag)
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(changed_dag), bundle_name=dag_maker.bundle_name, session=session
+        )
+        run_ids = [first_run.id, second_run.id, changed_run.id]
+        session.commit()
+        # Load the runs fresh, as _do_scheduling does.
+        session.expunge_all()
+        dag_runs = session.scalars(select(DagRun).where(DagRun.id.in_(run_ids)).order_by(DagRun.id)).all()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        for spy in (mock_get_latest_version, mock_check_version, mock_get_dagmodel, mock_verify_integrity):
+            spy.reset_mock()
+
+        with prohibit_commit(session) as guard:
+            self.job_runner._schedule_all_dag_runs(guard, dag_runs, session=session)
+
+        mock_get_latest_version.assert_not_called()
+        mock_check_version.assert_not_called()
+        mock_get_dagmodel.assert_not_called()
+        # Only the run of the changed Dag goes through verify_integrity, which adds the new task.
+        assert [call.args[0].id for call in mock_verify_integrity.call_args_list] == [changed_run.id]
+        assert {
+            (ti.run_id, ti.task_id): ti.state
+            for ti in session.scalars(
+                select(TaskInstance).where(TaskInstance.dag_id.in_(["batched_unchanged", "batched_changed"]))
+            )
+        } == {
+            (first_run.run_id, "task"): State.SCHEDULED,
+            (second_run.run_id, "task"): State.SCHEDULED,
+            (changed_run.run_id, "task"): State.SCHEDULED,
+            (changed_run.run_id, "added"): State.SCHEDULED,
+        }
+
+    @mock.patch.object(
+        SchedulerJobRunner,
+        "_get_latest_dag_versions",
+        autospec=True,
+        side_effect=SchedulerJobRunner._get_latest_dag_versions,
+    )
+    def test_schedule_all_dag_runs_reads_latest_versions_only_for_unversioned_runs(
+        self, mock_get_latest_dag_versions, dag_maker, session
+    ):
+        with dag_maker("batched_versioned", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        versioned_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        versioned_run.bundle_version = "v1-sha"
+        with dag_maker("batched_unversioned", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        unversioned_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        session.commit()
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+
+        with prohibit_commit(session) as guard:
+            self.job_runner._schedule_all_dag_runs(guard, [versioned_run, unversioned_run], session=session)
+
+        mock_get_latest_dag_versions.assert_called_once_with({"batched_unversioned"}, session=session)
+
+    def test_get_latest_dag_versions_and_find_runs_on_them(self, dag_maker, session):
+        with dag_maker("versions_changed", serialized=False, session=session) as changed_dag:
+            task = BashOperator(task_id="task", bash_command="echo 1")
+        old_run = dag_maker.create_dagrun(run_type=DagRunType.SCHEDULED)
+        new_run = dag_maker.create_dagrun_after(old_run, run_type=DagRunType.SCHEDULED)
+        archived_run = dag_maker.create_dagrun_after(new_run, run_type=DagRunType.SCHEDULED)
+        task.bash_command = "echo 2"
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(changed_dag), bundle_name=dag_maker.bundle_name, session=session
+        )
+        session.commit()
+        new_version_id = DagVersion.get_latest_version("versions_changed", session=session).id
+        session.execute(
+            update(TaskInstance)
+            .where(
+                TaskInstance.run_id.in_([new_run.run_id, archived_run.run_id]),
+                TaskInstance.dag_id == "versions_changed",
+            )
+            .values(dag_version_id=new_version_id)
+        )
+        # Like check_version_id_exists_in_dr, an archived attempt on the version counts.
+        archived_ti = archived_run.get_task_instance("task", session=session)
+        archived_ti.state = State.SUCCESS
+        archived_ti.archive(reason="retry", session=session)
+        with dag_maker("versions_unchanged", serialized=False, session=session):
+            BashOperator(task_id="task", bash_command="echo 1")
+        unchanged_run = dag_maker.create_dagrun()
+        session.commit()
+
+        latest_versions = SchedulerJobRunner._get_latest_dag_versions(
+            {"versions_changed", "versions_unchanged", "no_such_dag"}, session=session
+        )
+        runs_on_latest = SchedulerJobRunner._find_runs_on_dag_versions(
+            [old_run.id, new_run.id, archived_run.id, unchanged_run.id],
+            latest_versions,
+            session=session,
+        )
+
+        assert latest_versions == {
+            dag_id: DagVersion.get_latest_version(dag_id, session=session).id
+            for dag_id in ("versions_changed", "versions_unchanged")
+        }
+        assert runs_on_latest == {new_run.id, archived_run.id, unchanged_run.id}
+
     def test_verify_integrity_updates_dag_version_for_waiting_tasks(self, dag_maker, session):
         with dag_maker("test_version_update_with_waiting_task", serialized=False, session=session) as dag:
             upstream = BashOperator(task_id="upstream", bash_command="echo upstream")

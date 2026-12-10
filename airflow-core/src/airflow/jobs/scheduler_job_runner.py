@@ -29,7 +29,7 @@ import threading
 import time
 from bisect import bisect_right, insort
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
@@ -4583,9 +4583,35 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     ) -> list[tuple[DagRun, DagCallbackRequest]]:
         """Make scheduling decisions for all `dag_runs` and return the callbacks to send."""
         callback_tuples: list[tuple[DagRun, DagCallbackRequest]] = []
+        dag_runs = list(dag_runs)
+        # Each examination needs the Dag model, the latest version of the Dag and whether the run already has
+        # a task instance on that version: read them once for all the runs.
+        dag_ids = {run.dag_id for run in dag_runs}
+        dag_models = (
+            {dm.dag_id: dm for dm in session.scalars(select(DM).where(DM.dag_id.in_(dag_ids)))}
+            if dag_ids
+            else {}
+        )
+        # Only runs that DBDagBag._version_from_dag_run resolves to the latest version use it. This includes
+        # the runs with no bundle version, the only ones _verify_integrity_if_dag_changed checks.
+        latest_versions = self._get_latest_dag_versions(
+            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
+            session=session,
+        )
+        runs_on_latest = self._find_runs_on_dag_versions(
+            [run.id for run in dag_runs if not run.bundle_version],
+            latest_versions,
+            session=session,
+        )
         for run in dag_runs:
             try:
-                callback = self._schedule_dag_run(run, session=session)
+                callback = self._schedule_dag_run(
+                    run,
+                    session=session,
+                    dag_model=dag_models.get(run.dag_id),
+                    latest_versions=latest_versions,
+                    runs_on_latest=runs_on_latest,
+                )
                 if callback is not None:
                     callback_tuples.append((run, callback))
             except DBAPIError:
@@ -4595,21 +4621,86 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         guard.commit()
         return callback_tuples
 
+    @staticmethod
+    def _get_latest_dag_versions(dag_ids: Collection[str], *, session: Session) -> dict[str, UUID]:
+        """Return the latest version id of each Dag of ``dag_ids``, as ``DagVersion.get_latest_version``."""
+        if not dag_ids:
+            return {}
+        latest = (
+            select(DagVersion.dag_id, func.max(DagVersion.version_number).label("version_number"))
+            .where(DagVersion.dag_id.in_(dag_ids))
+            .group_by(DagVersion.dag_id)
+            .subquery()
+        )
+        return {
+            dag_id: version_id
+            for dag_id, version_id in session.execute(
+                select(DagVersion.dag_id, DagVersion.id).join(
+                    latest,
+                    and_(
+                        DagVersion.dag_id == latest.c.dag_id,
+                        DagVersion.version_number == latest.c.version_number,
+                    ),
+                )
+            )
+        }
+
+    @staticmethod
+    def _find_runs_on_dag_versions(
+        run_ids: Collection[int], version_ids: Mapping[str, UUID], *, session: Session
+    ) -> set[int]:
+        """
+        Return the Dag runs of ``run_ids`` with a task instance on their Dag's version in ``version_ids``.
+
+        This is ``DagRun.check_version_id_exists_in_dr`` for several runs in one query. Like the ``LIMIT 1``
+        there, the ``EXISTS`` stops at the first such task instance of each run.
+        """
+        if not run_ids or not version_ids:
+            return set()
+        has_ti_on_version = (
+            select(TI.id)
+            .where(
+                TI.dag_id == DagRun.dag_id,
+                TI.run_id == DagRun.run_id,
+                tuple_(TI.dag_id, TI.dag_version_id).in_(list(version_ids.items())),
+            )
+            .exists()
+        )
+        return set(
+            session.scalars(
+                select(DagRun.id)
+                .where(DagRun.id.in_(run_ids), has_ti_on_version)
+                .execution_options(include_all_attempts=True)
+            )
+        )
+
     def _schedule_dag_run(
         self,
         dag_run: DagRun,
         session: Session,
+        *,
+        dag_model: DagModel | None = None,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
 
         :param dag_run: The DagRun to schedule
+        :param dag_model: The model of the run's Dag, when read in advance for several runs.
+        :param latest_versions: The latest version id of each Dag, when read in advance for several runs.
+        :param runs_on_latest: The ids of the runs with a task instance on their Dag's latest version, read
+            along with ``latest_versions``.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
 
-        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
-        dag_model = DM.get_dagmodel(dag_run.dag_id, session=session)
+        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run,
+            session=session,
+            latest_version_id=latest_versions.get(dag_run.dag_id) if latest_versions is not None else None,
+        )
+        dag_model = dag_model or DM.get_dagmodel(dag_run.dag_id, session=session)
         if not dag_model:
             self.log.error("Couldn't find DAG model %s in database!", dag_run.dag_id)
             return callback
@@ -4694,7 +4785,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             return callback
 
         if not dag_run.bundle_version and not self._verify_integrity_if_dag_changed(
-            dag_run=dag_run, session=session
+            dag_run=dag_run, session=session, latest_versions=latest_versions, runs_on_latest=runs_on_latest
         ):
             self.log.warning("The DAG disappeared before verifying integrity: %s. Skipping.", dag_run.dag_id)
             return callback
@@ -4726,23 +4817,42 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         return callback_to_run
 
-    def _verify_integrity_if_dag_changed(self, dag_run: DagRun, session: Session) -> bool:
+    def _verify_integrity_if_dag_changed(
+        self,
+        dag_run: DagRun,
+        session: Session,
+        *,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
+    ) -> bool:
         """
         Only run DagRun.verify integrity if Serialized DAG has changed since it is slow.
 
         Return True if we determine that DAG still exists.
-        """
-        latest_dag_version = DagVersion.get_latest_version(dag_run.dag_id, session=session)
-        if latest_dag_version is None:
-            return False
-        if TYPE_CHECKING:
-            assert latest_dag_version
 
-        if dag_run.check_version_id_exists_in_dr(latest_dag_version.id, session=session):
+        :param latest_versions: See ``_schedule_dag_run``; read from the database when not given.
+        :param runs_on_latest: See ``_schedule_dag_run``; read from the database when not given.
+        """
+        if latest_versions is not None:
+            latest_version_id = latest_versions.get(dag_run.dag_id)
+        elif latest_dag_version := DagVersion.get_latest_version(dag_run.dag_id, session=session):
+            latest_version_id = latest_dag_version.id
+        else:
+            latest_version_id = None
+        if latest_version_id is None:
+            return False
+
+        if (
+            dag_run.id in runs_on_latest
+            if runs_on_latest is not None
+            else dag_run.check_version_id_exists_in_dr(latest_version_id, session=session)
+        ):
             self.log.debug("DAG %s not changed structure, skipping dagrun.verify_integrity", dag_run.dag_id)
             return True
-        # Refresh the DAG
-        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
+        # Refresh the DAG from the version compared above, so it matches the version given to the TIs.
+        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        )
         if not dag_run.dag:
             return False
         # Bulk update dag_version_id for unfinished TIs instead of loading all TIs into memory.
@@ -4754,13 +4864,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TI.run_id == dag_run.run_id,
                 or_(TI.state.in_(State.unfinished), TI.state.is_(None)),
             )
-            .values(dag_version_id=latest_dag_version.id),
+            .values(dag_version_id=latest_version_id),
             execution_options={"synchronize_session": False},
         )
         # Expire task_instances relationship so next access fetches fresh data from DB
         session.expire(dag_run, ["task_instances"])
         # Verify integrity also takes care of session.flush
-        dag_run.verify_integrity(dag_version_id=latest_dag_version.id, session=session)
+        dag_run.verify_integrity(dag_version_id=latest_version_id, session=session)
 
         return True
 
