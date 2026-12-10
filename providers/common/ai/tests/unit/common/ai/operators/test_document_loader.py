@@ -298,6 +298,47 @@ class TestJsonLinesParser:
         assert result[0]["text"] == "name: kept"
 
 
+class TestHtmlParser:
+    @pytest.mark.parametrize("name", ["page.html", "filing.htm", "UPPER.HTML"])
+    def test_html_file(self, tmp_path, name):
+        f = tmp_path / name
+        f.write_text("<html><body><h1>Annual report</h1><p>First paragraph.</p></body></html>")
+
+        result = DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})
+
+        assert result == [
+            {
+                "text": "Annual report\n\nFirst paragraph.",
+                "metadata": {"file_name": name, "file_path": str(f)},
+            }
+        ]
+
+    def test_html_decoded_with_encoding(self):
+        op = DocumentLoaderOperator(
+            task_id="test",
+            source_bytes="<p>Fa\u00e7ade \u2013 na\u00efve</p>".encode("cp1252"),
+            file_type=".htm",
+            encoding="cp1252",
+        )
+
+        assert op.execute(context={})[0]["text"] == "Fa\u00e7ade \u2013 na\u00efve"
+
+    def test_html_that_does_not_decode_fails_without_retry(self, tmp_path):
+        f = tmp_path / "page.html"
+        f.write_bytes(b"<p>na\xefve</p>")
+
+        with pytest.raises(AirflowFailException, match=re.escape(f"Failed to decode {f} as 'utf-8'")):
+            DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})
+
+    def test_directory_recognizes_html_extensions(self, tmp_path):
+        (tmp_path / "a.html").write_text("<p>From html</p>")
+        (tmp_path / "b.htm").write_text("<p>From htm</p>")
+
+        result = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path)).execute(context={})
+
+        assert sorted(doc["text"] for doc in result) == ["From htm", "From html"]
+
+
 class _PypdfDependencyError(Exception):
     """Stands in for ``pypdf.errors.DependencyError``."""
 
