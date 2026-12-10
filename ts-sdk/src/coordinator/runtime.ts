@@ -117,14 +117,26 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
   return { commAddr, logsAddr };
 }
 
-/** Node writes to a pipe or socket asynchronously and drops what is still queued when the
- *  process exits. On macOS the supervisor's stderr socket holds 8 KiB, less than the minified
- *  line Node prints before an uncaught error, so without this the error itself is lost. */
+/** Node makes stdout and stderr non-blocking and prints an uncaught error with plain writes, so
+ *  whatever does not fit in the socket is dropped. On macOS the supervisor's stderr socket holds
+ *  8 KiB, less than the minified line Node prints before the error, so the error itself is lost.
+ *  This only runs once the task is crashing: blocking writes while it runs could deadlock with the
+ *  supervisor, which sends replies with a blocking `sendall` from the loop that drains stdio. */
 function blockOnStdio(): void {
   for (const stream of [process.stdout, process.stderr]) {
     (stream as { _handle?: { setBlocking?: (blocking: boolean) => void } })._handle?.setBlocking?.(
       true,
     );
+  }
+}
+
+/** Only when the error will end the process: a Dag's own handler may catch it and keep running. */
+function blockOnCrash(): void {
+  if (
+    process.listenerCount("uncaughtException") === 0 &&
+    !process.hasUncaughtExceptionCaptureCallback()
+  ) {
+    blockOnStdio();
   }
 }
 
@@ -145,7 +157,9 @@ export async function startCoordinator(
     );
     return;
   }
-  blockOnStdio();
+  if (!process.listeners("uncaughtExceptionMonitor").includes(blockOnCrash)) {
+    process.on("uncaughtExceptionMonitor", blockOnCrash);
+  }
   const parsed =
     opts.commAddr && opts.logsAddr
       ? { commAddr: opts.commAddr, logsAddr: opts.logsAddr }

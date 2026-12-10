@@ -37,18 +37,18 @@ describe("bundle.serve()", () => {
     return `127.0.0.1:${(server.address() as AddressInfo).port}`;
   }
 
-  it("keeps all output of a task process that fails with more queued than a socket holds", async () => {
+  it("keeps the error of a task that fails, without blocking stdio while it runs", async () => {
     const args = [`--comm=${await listen()}`, `--logs=${await listen()}`];
     // spawn gives the child a socketpair for each stream, like the supervisor does.
     const child = spawn(process.execPath, ["--import", "tsx", CRASH_FIXTURE, ...args]);
-    const stdout: Buffer[] = [];
     const stderr: Buffer[] = [];
-    child.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+    child.stdout.resume();
     child.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
     await new Promise((resolve) => child.on("close", resolve));
 
-    expect(Buffer.concat(stdout).toString()).toBe("o".repeat(1 << 20) + "\n");
-    expect(Buffer.concat(stderr).toString()).toContain("e".repeat(1 << 20) + "\n");
-    expect(Buffer.concat(stderr).toString()).toContain("Error: final failure");
+    const log = Buffer.concat(stderr).toString();
+    // Blocking writes while the task runs can deadlock with the supervisor's blocking replies.
+    expect(log).toContain("stdout queued: true");
+    expect(log).toContain("Error: final failure");
   });
 });
