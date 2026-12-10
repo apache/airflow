@@ -26,7 +26,6 @@ import pytest
 
 from airflow.configuration import ensure_secrets_loaded
 from airflow.exceptions import (
-    AirflowException,
     AirflowFileParseException,
     ConnectionNotUnique,
     FileSyntaxError,
@@ -247,20 +246,24 @@ class TestLoadConnection:
             assert expected_connection_uris == connection_uris_by_conn_id
 
     @pytest.mark.parametrize(
-        ("file_content", "expected_connection_uris"),
+        ("file_content", "expected_exception", "expected_connection_uris"),
         [
-            ({"CONN_ID": None}, "Unexpected value type: <class 'NoneType'>."),
-            ({"CONN_ID": 1}, "Unexpected value type: <class 'int'>."),
-            ({"CONN_ID": [2]}, "Unexpected value type: <class 'int'>."),
-            ({"CONN_ID": [None]}, "Unexpected value type: <class 'NoneType'>."),
-            ({"CONN_ID": {"AAA": "mysql://host_1"}}, "The object have illegal keys: AAA."),
-            ({"CONN_ID": {"conn_id": "BBBB"}}, "Mismatch conn_id."),
-            ({"CONN_ID": ["mysql://", "mysql://"]}, "Found multiple values for CONN_ID in a.json."),
+            ({"CONN_ID": None}, TypeError, "Unexpected value type: <class 'NoneType'>."),
+            ({"CONN_ID": 1}, TypeError, "Unexpected value type: <class 'int'>."),
+            ({"CONN_ID": [2]}, TypeError, "Unexpected value type: <class 'int'>."),
+            ({"CONN_ID": [None]}, TypeError, "Unexpected value type: <class 'NoneType'>."),
+            ({"CONN_ID": {"AAA": "mysql://host_1"}}, ValueError, "The object have illegal keys: AAA."),
+            ({"CONN_ID": {"conn_id": "BBBB"}}, ValueError, "Mismatch conn_id."),
+            (
+                {"CONN_ID": ["mysql://", "mysql://"]},
+                ConnectionNotUnique,
+                "Found multiple values for CONN_ID in a.json.",
+            ),
         ],
     )
-    def test_env_file_invalid_input(self, file_content, expected_connection_uris):
+    def test_env_file_invalid_input(self, file_content, expected_exception, expected_connection_uris):
         with mock_local_file(json.dumps(file_content)):
-            with pytest.raises(AirflowException, match=re.escape(expected_connection_uris)):
+            with pytest.raises(expected_exception, match=re.escape(expected_connection_uris)):
                 local_filesystem.load_connections_dict("a.json")
 
     def test_missing_file(self):
@@ -401,7 +404,7 @@ class TestLoadConnection:
     )
     def test_yaml_invalid_extra(self, file_content, expected_message):
         with mock_local_file(file_content):
-            with pytest.raises(AirflowException, match=re.escape(expected_message)):
+            with pytest.raises(ValueError, match=re.escape(expected_message)):
                 local_filesystem.load_connections_dict("a.yaml")
 
     @pytest.mark.parametrize("file_content", ["CONN_ID=mysql://host_1/\nCONN_ID=mysql://host_2/"])
