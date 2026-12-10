@@ -66,9 +66,17 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
      the `get_dagbag_import_timeout` policy). Passing it, or a sidecar crash, stops the sidecar and
      is an import error for the file.
    - A step error, or a sidecar error for one request, is an import error for that Dag only.
-   - `parsing_result` is set after the last step, as today. `validate_serialized_dag` still runs a
-     plugin timetable's or mapper's `deserialize()` in the Dag processor manager, and again in the
-     API server when the Dag processor publishes through the Execution API.
+   - When the runtime's parse result arrives, the Dag processor records that it has one and rejects
+     a second, as it does today. It sets `parsing_result` after the last step. The runtime may exit
+     while the exchange runs, so the file is ready only once the runtime has exited and the
+     exchange has finished. The import-timeout kill covers the runtime until its result arrives, and
+     the exchange deadline covers the rest. The "exited without a parse result" import error applies
+     only when no result arrived.
+   - `validate_serialized_dag` still runs a registered plugin timetable's or mapper's
+     `deserialize()` in the Dag processor manager, and in the API server when the Dag processor
+     publishes through the Execution API, as it does for a Python Dag. That is code the Deployment
+     Manager installed, which the scheduler also runs. The sidecar keeps only Dag-author input, such
+     as constructor kwargs and URI handlers, out of the manager.
    - The stored Dag, the UI and `dag_dependencies` show the normalized URI.
    - An SDK checks a subset that needs no Python: a non-empty name or URI, a scheme other than
      `airflow`, a JSON `extra`, and cron and preset syntax.
@@ -92,9 +100,13 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    - a datetime with an offset, as a `datetime`, and a duration, as a `timedelta`;
    - an asset, ref, alias or `all`/`any` condition, as its Python class.
 
-   Scalars and lists pass through, and the SDK wraps a map and a typed value in their
-   `BaseSerialization` tags. A timetable or mapper ref is sent as `{"__type": <import path>,
-   "__kwargs": {...}}`. The parse-time sidecar constructs the class and returns its stored form
+   Scalars pass through. The SDK encodes a list element by element and wraps a map and a typed
+   value in their `BaseSerialization` tags, at any depth. NaN and infinite numbers are rejected at
+   build time. A timetable or mapper ref is sent as `{"__type": <import path>, "__kwargs": {...}}`.
+   The parse-time sidecar accepts only an import path that the decoders accept, a core class or one
+   a plugin registers (`is_core_*_import_path`, `find_registered_custom_*`), and fails any other
+   before importing it. A watcher trigger class must be a `BaseEventTrigger`, checked before it is
+   constructed. The sidecar then constructs the class and returns its stored form
    (`BuildTimetables`, `BuildPartitionMappers`, `BuildWatcherTriggers`), so a plugin's `serialize()`
    format stays private to the plugin and the stored format does not change. Future Python
    references, such as callbacks and retry policies, go in the same module.
@@ -111,9 +123,11 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    follow the Python constructors, including which are required, such as the timezone of a cron
    timetable, and a constructor error is an import error. Positional varargs are sent as a list
    under a fixed key: `mappers` for `ChainMapper` and `ProductMapper`, which need two or more, and
-   `crons` for `MultipleCronTriggerTimetable`. A CI test checks that each builder covers every
-   constructor parameter, except `presorted` of `EventsTimetable`: the events builder sorts the
-   dates itself and does not send it. A duration is sent as seconds, and the Dag processor passes it
+   `crons` for `MultipleCronTriggerTimetable`. Core commits a generated JSON snapshot of these
+   constructors' parameters, which a prek hook keeps current. Each SDK vendors it, as it vendors
+   `dag-schema.json`, and a CI test checks that each builder covers every parameter in it. The
+   snapshot marks `presorted` of `EventsTimetable` as not sent, since the events builder sorts the
+   dates itself. A duration is sent as seconds, and the Dag processor passes it
    to the constructor as a `timedelta`. A boolean `run_immediately` is passed as is.
 8. **`schedule` accepts a timetable.** Cron expressions and presets keep their current meaning, and
    a timetable is now accepted too. An SDK sends a string schedule as the string in the Dag JSON's
@@ -124,15 +138,18 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
    schedule is sent as null and becomes `NullTimetable`, as Python's `None` does. An SDK rejects an
    empty or blank string at build time, as TS and Java do today, and keeps its cron and preset check
    (decision 4). A string is accepted only as the whole schedule; a built-in that takes a timetable,
-   such as `assetOrTime`, takes a timetable builder. TS and Java widen the field in place; Go
+   such as `assetOrTime`, takes a timetable builder, and every SDK rejects `none()` there at build
+   time. TS and Java widen the field in place; Go
    changes its type, as its ADR records. Durations are seconds and datetimes carry an offset.
    Calendar durations (`relativedelta`) are out of scope; use `timetableRef`.
 9. **Accessors take an asset or a ref**, so a stub TaskHandler can name an asset by `name` or `uri`.
    Outlet events and triggering events are on the task context, since they are local. Triggering
    events come from `consumed_asset_events` in the start-up details, so they have no `id` or asset
-   `group` and add the source alias names; each SDK gives them their own type. A lookup needs no
-   round trip: an `Asset` matches an event's asset by name and normalized URI (decision 5), an
-   `AssetNameRef` by name and an `AssetUriRef` by its raw URI, as Python matches them. Inlet events
+   `group` and add the source alias names; each SDK gives them their own type. An `Asset` matches an
+   event's asset by name and normalized URI (decision 5), with no round trip. A ref is resolved as
+   Python resolves it: the runtime fetches the asset with `GetAssetByName` or `GetAssetByUri`,
+   caches it for the task instance and matches by its name and URI. A missing asset throws, and an
+   asset with no events gives an empty list. Inlet events
    and the asset state store (`get`, `set`, `delete`, `clear`) are on the client, since each call is
    a round trip. The asset state store addresses an `Asset` or an `AssetNameRef` by name and an
    `AssetUriRef` by URI, as Python does. It throws for an asset that is not among the task's inlets
@@ -154,23 +171,27 @@ This ADR fixes the contract every SDK shares. Each SDK records its own spelling 
     in Python. An alias event names a destination asset or ref and its `extra`; it registers only
     when the alias is among the task's outlets. On `add()` the runtime resolves the destination as
     Python does: it only normalizes a concrete asset's URI (decision 5), and the server creates a
-    missing destination asset. It fetches a ref with the existing `GetAssetByName` or
-    `GetAssetByUri` message, since the event needs the asset's name, URI and `extra`, and a missing
-    ref throws. Two cases throw: an alias event on a non-alias accessor, and an
-    outlet event for an asset that is not among the task's outlets. Python drops these events
-    silently today. A separate Python change makes them raise
+    missing destination asset. Accessing an outlet event by ref, to set its `extra` or partition
+    key, or adding a ref to an alias fetches the asset with the existing `GetAssetByName` or
+    `GetAssetByUri` message on first use and caches it, since the event needs the asset's name, URI
+    and `extra`. A missing ref throws, as in Python. Two cases throw: an alias event on a non-alias
+    accessor, and an outlet event for an asset that is not among the task's outlets. Python drops
+    these events silently today. A separate Python change makes them raise
     ([#77759](https://github.com/apache/airflow/pull/77759)), and the SDKs land after it.
 12. **A task can read its run's partition.** This ADR adds `partitionKey` (string, nullable) and
     `partitionDate` (timestamp, nullable) to the `dagRun` of
     [ADR-0018](0018-task-execution-context-across-lang-sdks.md), read from the start-up `dag_run`,
     as Python's task context exposes `partition_key` and `partition_date`.
 13. **Not supported for now**: an `@asset`-style asset-producing Dag and a trigger written in a
-    Lang SDK. An asset watcher takes a `triggerRef` only.
+    Lang SDK. An asset watcher takes a `triggerRef` only. Python's `yield Metadata(...)` has no
+    counterpart; a task writes the same `extra` and alias events through outlet events
+    (decision 11).
 14. **An SDK that sends this Dag JSON declares a new `supervisor_schema_version`.** Even a plain
     `@daily` schedule is now sent as a string, which an older core's `validate_serialized_dag`
     rejects. An older core does not know the new version, so parsing the bundle fails with an
-    import error and launching its task fails with a `TaskLaunchError` that does not retry. Each
-    SDK ADR records it.
+    import error and launching its task fails with a `TaskLaunchError` that does not retry. The
+    same version adds `task_assets` and `NormalizeAssetUris` to the supervisor schema, and a
+    `VersionChange` drops `task_assets` for a runtime on an older version. Each SDK ADR records it.
 
 ## Post-parse steps
 
@@ -228,7 +249,9 @@ Pre-validate steps, in order:
   or nested) or a mapper on `ctx` is a rollup.
 - **`BuildTimetables`** (`BuildTimetableRef` per plugin timetable): turns a string or null
   `timetable` into a timetable (decision 8), builds a built-in around the mappers on `ctx` and the
-  decoded plugin timetables, and replaces `timetable` with `encode_timetable` of the whole tree.
+  decoded plugin timetables, and replaces `timetable` with `encode_timetable` of the whole tree. A
+  `{"__type", "__var"}` envelope, which a bundle built before this ADR sends for a cron, `@once` or
+  null schedule, passes through unchanged, and `validate_serialized_dag` decodes it as today.
 
 Post-validate steps, in order:
 
@@ -366,16 +389,17 @@ class TIRunContext(BaseModel):  # existing Execution API model, one new field
 - **Schedule assets.** They include the condition inside `assetOrTime`, `assetAndTime` and
   `partitionedAsset`, so a task can read the triggering events of a schedule asset it does not
   declare, as in Python. Refs and aliases in the schedule are left out, since triggering events
-  match them by name, raw URI or alias name (decision 9). An asset that is both declared and in the
-  schedule is sent once.
+  resolve a ref through the server and match an alias by name (decision 9). An asset that is both
+  declared and in the schedule is in every list it belongs to.
 - **Own definitions.** A task in a Lang SDK Dag finds a concrete asset of its own definition in
   `task_assets` by name, which is unique among active assets, and takes its normalized URI.
-- **Refs.** Before the handler runs, the runtime resolves each ref among the task's inlets and
-  outlets with the existing `GetAssetByName` or `GetAssetByUri`. An outlet event needs the asset's
-  name and URI, and `inletEvents(asset)` matches an inlet declared as a ref, as Python's
-  `build_lookups` does. A missing ref is recorded, and an inlet or outlet event for it throws when
-  the handler asks for it, as Python raises on the accessor lookup. An `AssetUriRef` is sent raw, as
-  Python sends it.
+- **Refs.** Before the handler runs, the runtime resolves each inlet ref with the existing
+  `GetAssetByName` or `GetAssetByUri`, as Python's `build_lookups` does, so `inletEvents(asset)`
+  matches an inlet declared as a ref. A missing inlet ref fails the task before the handler runs.
+  An outlet ref is resolved when the handler first adds an event for it (decision 11), and a missing
+  one throws there, as Python's accessor raises. In `task_outlets` an outlet ref is sent as it is,
+  and the server skips a missing one with a warning, as for a Python task. An `AssetUriRef` is
+  sent raw, as Python sends it.
 - **URIs built at run time.** The runtime sends `NormalizeAssetUris` for a URI that is not in
   `task_assets`, such as an alias destination, and caches each result for the task instance. When
   `task_assets` is `None`, the API server is older than the worker. A task in a Lang SDK Dag then
@@ -385,10 +409,11 @@ class TIRunContext(BaseModel):  # existing Execution API model, one new field
 - **Version skew.** The field comes in a new Execution API version, and Cadwyn drops it for an
   older client. A task that declares outlets would succeed on such a client without its asset
   events, so `ti_run` fails the task instance through its normal failure handling, honoring its
-  retries, and answers 422 with the reason `task_assets_need_newer_client`, as
-  [ADR-0016](0016-mapped-tasks-across-lang-sdks.md) does for stored bindings. A retry on an
-  upgraded worker then emits the events. A task with only inlets, or no assets, still runs on an
-  older client, as today.
+  retries, commits the failure and then answers 422 with the reason
+  `task_assets_need_newer_client`. It commits first because the route's session rolls back when the
+  handler raises, which would leave the task instance queued and its failure reported as killed
+  externally. A retry on an upgraded worker then emits the events. A task with only inlets, or no
+  assets, still runs on an older client, as today.
 
 ## Flows
 
@@ -430,7 +455,7 @@ sequenceDiagram
         HP-->>SV: normalized URIs or an error
         SV-->>RT: NormalizedAssetUris or ErrorResponse
     end
-    RT->>SV: GetAssetByName or GetAssetByUri per inlet or outlet ref
+    RT->>SV: GetAssetByName or GetAssetByUri per inlet ref
     RT->>SV: ValidateInletsAndOutlets
     RT->>RT: the handler
     opt a URI built at run time
@@ -514,6 +539,8 @@ parsing flow writes.
 - No scheduler or triggerer change. The core changes are:
   - the supervisor: the `NormalizeAssetUris` handler and the asset state store backend path, both
     through the Python sidecar process, which must land first;
+  - the supervisor schema: a new version with `task_assets` and `NormalizeAssetUris`, and a
+    `VersionChange` that drops `task_assets` for an older runtime (decision 14);
   - the Execution API: `TIRunContext.task_assets` in a new version, and the
     `task_assets_need_newer_client` 422 for a task with outlets on an older client;
   - the Lang SDK Dag processor: the registered post-parse steps, one sidecar batch per parse, a
@@ -539,8 +566,6 @@ parsing flow writes.
 - For assets, a task starts the per-task sidecar only to normalize a URI built at run time, or its
   declared assets when the API server is older. Today the sidecar starts only for a custom XCom
   backend.
-- A runtime that gets an unknown-message error for `NormalizeAssetUris` fails the task with a
-  message naming the minimum Airflow version.
 - Until a worker is upgraded, a task that declares outlets fails on it with
   `task_assets_need_newer_client` and retries.
 - A worker needs the same providers as the Dag processor only to normalize a URI built at run time
