@@ -9759,11 +9759,6 @@ export const $TriggerResponse = {
             type: 'string',
             title: 'Classpath'
         },
-        kwargs: {
-            type: 'string',
-            title: 'Kwargs',
-            deprecated: true
-        },
         created_date: {
             type: 'string',
             format: 'date-time',
@@ -9790,10 +9785,17 @@ export const $TriggerResponse = {
                 }
             ],
             title: 'Triggerer Id'
+        },
+        kwargs: {
+            type: 'string',
+            title: 'Kwargs',
+            description: 'Return empty trigger kwargs, kept for backwards compatibility.',
+            deprecated: true,
+            readOnly: true
         }
     },
     type: 'object',
-    required: ['id', 'classpath', 'kwargs', 'created_date', 'queue', 'triggerer_id'],
+    required: ['id', 'classpath', 'created_date', 'queue', 'triggerer_id', 'kwargs'],
     title: 'TriggerResponse',
     description: 'Trigger serializer for responses.'
 } as const;
