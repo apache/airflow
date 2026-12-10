@@ -23,6 +23,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import type { TriggerDetailResponse } from "openapi/requests/types.gen";
 
+import { TIMEZONE_KEY } from "src/constants/localStorage";
 import { assetWithDependencies } from "src/mocks/handlers/assets";
 import { alsoWatching, triggers } from "src/mocks/handlers/triggers";
 import { server } from "src/mocks/server";
@@ -32,7 +33,7 @@ import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 await preloadAppRoutes(["/triggers/1", "/triggers/1/used_by"]);
 
 // The times below are in UTC, and TimezoneProvider otherwise follows the host's timezone.
-beforeEach(() => localStorage.setItem("timezone", JSON.stringify("UTC")));
+beforeEach(() => localStorage.setItem(TIMEZONE_KEY, JSON.stringify("UTC")));
 
 const renderAt = (path: string) => render(<AppWrapper initialEntries={[path]} />);
 

@@ -245,10 +245,26 @@ describe("Dags list filtered from the URL", () => {
 
     expect(dagsRequests).toHaveLength(1);
     expect(dagsRequests.every((url) => url.searchParams.get("paused") === "false")).toBe(true);
+    // Not scheduling_state=active, which would also hide draining Dags.
+    expect(dagsRequests.every((url) => !url.searchParams.has("scheduling_state"))).toBe(true);
+  });
+
+  it("keeps draining Dags under the paused default, since they are not paused yet", async () => {
+    server.use(dagsListHandler([...defaultDags, drainingDag]));
+    renderAt("/dags", <DagsList />);
+
+    expect(await screen.findByText("draining_dag")).toBeInTheDocument();
+    expect(screen.queryByText("paused_dag")).not.toBeInTheDocument();
   });
 
   it.each([
     { entry: "/dags?paused=true", hidden: "tutorial_taskflow_api_success", shown: "paused_dag" },
+    // The dashboard's Active Dags link: running Dags only, so neither paused nor draining.
+    {
+      entry: "/dags?scheduling_state=active",
+      hidden: "draining_dag",
+      shown: "tutorial_taskflow_api_success",
+    },
     {
       entry: "/dags?timetable_type=CronTriggerTimetable",
       hidden: "tutorial_taskflow_api_success",
@@ -257,7 +273,7 @@ describe("Dags list filtered from the URL", () => {
     { entry: "/dags?has_import_errors=true", hidden: "tutorial_taskflow_api_success", shown: "broken_dag" },
     { entry: "/dags?has_import_errors=false", hidden: "broken_dag", shown: "tutorial_taskflow_api_success" },
   ])("shows only the matching Dags for $entry", async ({ entry, hidden, shown }) => {
-    server.use(dagsListHandler([...defaultDags, brokenDag]));
+    server.use(dagsListHandler([...defaultDags, drainingDag, brokenDag]));
     renderPage(entry);
 
     expect(await screen.findByText(shown)).toBeInTheDocument();
@@ -286,7 +302,7 @@ describe("Asset-based schedule filter", () => {
     },
   ])("filters dags by has_asset_schedule=$param", async ({ expected, param, unexpected }) => {
     server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
-    render(<AppWrapper initialEntries={[`/dags?has_asset_schedule=${param}`]} />);
+    renderPage(`/dags?has_asset_schedule=${param}`);
 
     await waitFor(() => {
       for (const dagId of expected) {
@@ -304,7 +320,7 @@ describe("Asset-based schedule filter", () => {
     { hidden: "asset_scheduled_dag", option: "false", shown: "tutorial_taskflow_api_failed" },
   ])("filters dags after picking $option from the menu", async ({ hidden, option, shown }) => {
     server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
-    render(<AppWrapper initialEntries={["/dags"]} />);
+    renderPage("/dags");
 
     await waitFor(() => expect(screen.getByText(hidden)).toBeInTheDocument());
 
@@ -317,7 +333,7 @@ describe("Asset-based schedule filter", () => {
 
   it("shows asset, timetable and manual Dags when the filter is unset", async () => {
     server.use(dagsListHandler([...defaultDags, assetScheduledDag]));
-    render(<AppWrapper initialEntries={["/dags"]} />);
+    renderPage("/dags");
 
     await waitFor(() => expect(screen.getByText("asset_scheduled_dag")).toBeInTheDocument());
     expect(screen.getByText("tutorial_taskflow_api_success")).toBeInTheDocument();

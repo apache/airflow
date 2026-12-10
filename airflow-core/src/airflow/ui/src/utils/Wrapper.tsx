@@ -28,7 +28,6 @@ export const BaseWrapper = ({ children }: PropsWithChildren) => {
   // No retries: React Query's default backoff holds an error back for seconds, longer than a test
   // waits for it. src/queryClient.test.ts covers the app's own retry rules.
   // useState rather than useMemo: React may drop a memoized value, and with it the cache.
-  // eslint-disable-next-line react/hook-use-state -- the client is created once and never replaced
   const [queryClient] = useState(
     () =>
       new QueryClient({
