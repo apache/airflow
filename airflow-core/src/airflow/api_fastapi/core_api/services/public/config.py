@@ -31,9 +31,9 @@ from airflow.configuration import conf
 # (e.g. Vault role_id / secret_id) as the registered ``backend_kwargs``
 # option, so they need the same redaction treatment when
 # ``display_sensitive=False``.
-# These match literal section names only, so a team scoped spelling of the same option -- the
-# ``[<team>=secrets]`` section, or ``AIRFLOW__<TEAM>___SECRETS__BACKEND_KWARG__*``, which is
-# reported under a section named after the team -- is not recognised. Nothing leaks today because
+# These match the ``secrets`` and ``workers`` sections only, so a team scoped spelling of the same
+# option -- the ``[<team>=secrets]`` section, or ``AIRFLOW__<TEAM>___SECRETS__BACKEND_KWARG__*``,
+# which is reported under a section named after the team -- is not recognised. Nothing leaks today because
 # the secrets backend is not team aware; tracked at
 # https://github.com/apache/airflow/issues/71037
 _PER_KEY_SENSITIVE_PREFIXES: dict[str, str] = {
@@ -42,10 +42,20 @@ _PER_KEY_SENSITIVE_PREFIXES: dict[str, str] = {
 }
 
 
+_PER_KEY_SENSITIVE_ENV_VAR_PREFIXES: tuple[str, ...] = tuple(
+    conf._env_var_name(section, prefix) for section, prefix in _PER_KEY_SENSITIVE_PREFIXES.items()
+)
+
+
 def _is_per_key_sensitive_option(section: str, option: str) -> bool:
-    """Return True for synthetic per-key secrets-backend-kwarg options."""
-    prefix = _PER_KEY_SENSITIVE_PREFIXES.get(section)
-    return prefix is not None and option.startswith(prefix)
+    """
+    Return True for synthetic per-key secrets-backend-kwarg options.
+
+    The value is read from the environment variable the section and option name, so the check
+    compares that variable name rather than the spelling: a non-ASCII letter that upper-cases to an
+    ASCII one, or ``__`` moved across the section / option split, names the same variable.
+    """
+    return conf._env_var_name(section, option).startswith(_PER_KEY_SENSITIVE_ENV_VAR_PREFIXES)
 
 
 def _mask_per_key_sensitive_options(conf_dict: dict) -> None:

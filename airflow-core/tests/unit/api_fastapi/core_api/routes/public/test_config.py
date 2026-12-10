@@ -564,6 +564,37 @@ class TestPerKeyBackendKwargMasking(TestConfigEndpoint):
         assert response.json()["sections"][0]["options"][0]["value"] == OPTION_VALUE_SENSITIVE_HIDDEN
 
 
+class TestPerKeyBackendKwargSpellings(TestConfigEndpoint):
+    """Other spellings of a per-key secrets-backend-kwarg option read the same environment variable."""
+
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            pytest.param("secrets", "backend_kwarg__role_id", id="secrets"),
+            pytest.param("\u017fecrets", "backend_kwarg__role_id", id="secrets-non-ascii-section"),
+            pytest.param("secrets__backend_kwarg", "role_id", id="secrets-split-moved"),
+            pytest.param("workers", "secrets_backend_kwarg__role_id", id="workers"),
+            pytest.param("worker\u017f", "secrets_backend_kwarg__role_id", id="workers-non-ascii-section"),
+            pytest.param("workers", "\u017fecrets_backend_kwarg__role_id", id="workers-non-ascii-option"),
+        ],
+    )
+    def test_get_config_value_masks_per_key_option(self, test_client, section, option):
+        with (
+            conf_vars(AIRFLOW_CONFIG_ENABLE_EXPOSE_CONFIG),
+            patch.dict(
+                os.environ,
+                {
+                    "AIRFLOW__SECRETS__BACKEND_KWARG__ROLE_ID": PER_KEY_VALUE,
+                    "AIRFLOW__WORKERS__SECRETS_BACKEND_KWARG__ROLE_ID": PER_KEY_VALUE,
+                },
+            ),
+        ):
+            response = test_client.get(f"/config/section/{section}/option/{option}", headers=HEADERS_JSON)
+
+        assert response.status_code == 200
+        assert response.json()["sections"][0]["options"][0]["value"] == OPTION_VALUE_SENSITIVE_HIDDEN
+
+
 TEAM_NAME = "team_a"
 SECTION_TEAM_DATABASE = f"{TEAM_NAME}={SECTION_DATABASE}"
 SECTION_TEAM_CORE = f"{TEAM_NAME}={SECTION_CORE}"
