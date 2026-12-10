@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Union
 import attrs
 
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
+from airflow.sdk.definitions._internal.templater import LiteralValue
 
 if TYPE_CHECKING:
     from typing import TypeGuard
@@ -165,7 +166,7 @@ class DictOfListsExpandInput(ResolveMixin):
             if isinstance(x, XComArg):
                 yield from x.iter_references()
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         map_index: int | None = context["ti"].map_index
         if map_index is None or map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -182,9 +183,26 @@ class DictOfListsExpandInput(ResolveMixin):
         all_lengths = self._get_map_lengths(sized_resolved)
 
         data = {k: self._expand_mapped_field(k, v, map_index, all_lengths) for k, v in resolved.items()}
-        literal_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
-        resolved_oids = {id(v) for k, v in data.items() if k not in literal_keys}
-        return data, resolved_oids
+        parse_time_keys = {k for k, _ in self._iter_parse_time_resolved_kwargs()}
+        return _unwrap_literal_values(data, (k for k in data if k not in parse_time_keys))
+
+
+def _unwrap_literal_values(
+    data: Mapping[str, Any], resolved_keys: Iterable[str]
+) -> tuple[dict[str, Any], set[str]]:
+    """
+    Unwrap ``literal()`` values and add their keys to *resolved_keys*.
+
+    A resolved value is used as it is, without rendering. This is the point
+    of ``literal()``, so its value counts as resolved.
+    """
+    unwrapped = dict(data)
+    resolved = set(resolved_keys)
+    for k, v in data.items():
+        if isinstance(v, LiteralValue):
+            unwrapped[k] = v.value
+            resolved.add(k)
+    return unwrapped, resolved
 
 
 def _describe_type(value: Any) -> str:
@@ -215,7 +233,7 @@ class ListOfDictsExpandInput(ResolveMixin):
                 if isinstance(x, XComArg):
                     yield from x.iter_references()
 
-    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[int]]:
+    def resolve(self, context: Mapping[str, Any]) -> tuple[Mapping[str, Any], set[str]]:
         map_index = context["ti"].map_index
         if map_index < 0:
             raise RuntimeError("can't resolve task-mapping argument without expanding")
@@ -240,10 +258,8 @@ class ListOfDictsExpandInput(ResolveMixin):
                     f"expand_kwargs() input dict keys must all be str, "
                     f"but {key!r} is of type {_describe_type(key)}"
                 )
-        # filter out parse time resolved values from the resolved_oids
-        resolved_oids = {id(v) for k, v in mapping.items() if not _is_parse_time_mappable(v)}
 
-        return mapping, resolved_oids
+        return _unwrap_literal_values(mapping, ())
 
 
 EXPAND_INPUT_EMPTY = DictOfListsExpandInput({})  # Sentinel value.
