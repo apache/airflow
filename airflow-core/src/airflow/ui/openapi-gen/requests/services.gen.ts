@@ -440,7 +440,7 @@ export class AssetService {
      * @param data.lastAssetEventTimestampLte
      * @param data.lastAssetEventTimestampLt
      * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, name, uri, group, created_at, updated_at, last_asset_event_timestamp`
-     * @returns AssetCollectionResponse Successful Response
+     * @returns AssetCollectionResponse1 Successful Response
      * @throws ApiError
      */
     public static getAssetsUi(data: GetAssetsUiData = {}): CancelablePromise<GetAssetsUiResponse> {
