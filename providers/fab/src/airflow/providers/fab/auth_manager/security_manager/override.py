@@ -665,7 +665,16 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             # Keep pending changes (such as the new password) unflushed while reading, so the reads
             # do not start a write transaction that would be held until the end of the scan.
             with session.no_autoflush:
-                user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
+                user_session_ids, scanned_max_id = self._find_user_session_ids(
+                    session, interface, user_session_model, user
+                )
+                # Sessions created while the table was read (for example a login with the old
+                # password, which is not saved yet) are above the scanned range: read them too.
+                if scanned_max_id is not None:
+                    late_ids, _ = self._find_user_session_ids(
+                        session, interface, user_session_model, user, after_id=scanned_max_id
+                    )
+                    user_session_ids.extend(late_ids)
             delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
             for start in range(0, len(user_session_ids), delete_batch_size):
                 batch = user_session_ids[start : start + delete_batch_size]
@@ -673,12 +682,19 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             session.commit()
 
     @staticmethod
-    def _find_user_session_ids(session, interface, user_session_model, user: User) -> list[int]:
-        """Return the ids of the session rows of ``user``, reading the table in batches."""
+    def _find_user_session_ids(
+        session, interface, user_session_model, user: User, after_id: int | None = None
+    ) -> tuple[list[int], int | None]:
+        """
+        Return the ids of the session rows of ``user`` and the highest id read.
+
+        The table is read in batches, from the row after ``after_id`` (or the first row) up to the
+        highest id present when the call starts.
+        """
         user_session_ids: list[int] = []
         # Read only the rows that exist now, so sessions created meanwhile cannot keep it going.
         max_id = session.execute(select(func.max(user_session_model.id))).scalar()
-        last_id = None
+        last_id = after_id
         while max_id is not None:
             query = (
                 select(user_session_model.id, user_session_model.data)
@@ -704,7 +720,7 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
                 if session_user_id is not None and str(session_user_id) == str(user.id):
                     user_session_ids.append(session_row_id)
             last_id = rows[-1][0]
-        return user_session_ids
+        return user_session_ids, max_id
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
