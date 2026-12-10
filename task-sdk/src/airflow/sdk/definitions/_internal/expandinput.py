@@ -30,6 +30,7 @@ import attrs
 
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.exceptions import UnmappableXComTypePushed, XComForMappingNotPushed
+from airflow.sdk.execution_time.executor import raise_stop_iteration_as_runtime_error
 
 if TYPE_CHECKING:
     from typing import TypeGuard
@@ -143,7 +144,7 @@ class Source:
             return value[index]
         if hasattr(value, "aget"):
             return await value.aget(index)
-        return await asyncio.to_thread(value.__getitem__, index)
+        return await asyncio.to_thread(raise_stop_iteration_as_runtime_error, value.__getitem__, index)
 
     def shared(self) -> Source:
         """

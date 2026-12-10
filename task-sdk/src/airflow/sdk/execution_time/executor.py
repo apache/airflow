@@ -50,6 +50,20 @@ class MapInterrupted(Exception):
         self.in_flight = in_flight
 
 
+def raise_stop_iteration_as_runtime_error(func: Callable[..., Any], /, *args, **kwargs) -> Any:
+    """
+    Call ``func``, to be run in a worker thread whose result a coroutine awaits.
+
+    Before Python 3.13 asyncio cannot pass a ``StopIteration`` from a thread on to the coroutine:
+    storing it fails in a loop callback, and the coroutine waits forever. Raise it as a
+    ``RuntimeError``, as a generator does for one raised in its body (PEP 479).
+    """
+    try:
+        return func(*args, **kwargs)
+    except StopIteration as stop_iteration:
+        raise RuntimeError("a call in a worker thread raised StopIteration") from stop_iteration
+
+
 class AsyncAwareExecutor(Executor):
     """
     Executes both sync and async functions concurrently.
@@ -224,7 +238,9 @@ class AsyncAwareExecutor(Executor):
         item would run without the log bindings and the span its caller has, and would see the
         context variables the previous item on that thread set.
         """
-        return self._thread_pool.submit(contextvars.copy_context().run, func, *args, **kwargs)
+        return self._thread_pool.submit(
+            contextvars.copy_context().run, raise_stop_iteration_as_runtime_error, func, *args, **kwargs
+        )
 
     def imap_unordered(
         self,

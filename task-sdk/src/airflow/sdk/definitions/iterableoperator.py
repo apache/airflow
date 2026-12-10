@@ -63,7 +63,11 @@ from airflow.sdk.exceptions import (
     TaskDeferred,
 )
 from airflow.sdk.execution_time.context import build_asset_context
-from airflow.sdk.execution_time.executor import AsyncAwareExecutor, MapInterrupted
+from airflow.sdk.execution_time.executor import (
+    AsyncAwareExecutor,
+    MapInterrupted,
+    raise_stop_iteration_as_runtime_error,
+)
 from airflow.sdk.execution_time.task_runner import (
     CheckpointDeserializationError,
     CheckpointSerializationError,
@@ -2429,7 +2433,9 @@ class IterationRun:
             # ``{{ var.value.x }}``, ``{{ conn.x }}``): on the loop thread that call would hold up
             # every indexed task for its round trip, from a worker thread it waits its turn while the
             # loop runs, as in XComArg.aresolve.
-            task = await asyncio.to_thread(self.unmapper.unmap, index, mapped_kwargs)
+            task = await asyncio.to_thread(
+                raise_stop_iteration_as_runtime_error, self.unmapper.unmap, index, mapped_kwargs
+            )
         except Exception as exception:
             return IndexedTaskOutcome(UnreadIndex(task_id, index), exception=exception)
         return await IndexedTaskLifecycle(self, task, executor).run()

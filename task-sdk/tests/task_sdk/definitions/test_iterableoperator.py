@@ -3609,6 +3609,35 @@ class TestIterableOperator:
                 with pytest.raises(AirflowFailException):
                     iterable_op.execute(context=context)
 
+    def test_a_stop_iteration_in_a_sync_indexed_task_fails_it(self):
+        """As it fails a mapped task instance; before Python 3.13 the iterated task would hang."""
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag, ListOfDictsExpandInput([{"raise_exception": StopIteration()}]), task_id="finds_nothing"
+            )
+
+            with mock_context(task=iterable_op) as context:
+                with pytest.raises(RuntimeError, match="raised StopIteration") as raised:
+                    iterable_op.execute(context=context)
+
+        assert isinstance(raised.value.__cause__, StopIteration)
+
+    def test_a_stop_iteration_while_rendering_an_indexed_task_fails_it(self):
+        """Rendering runs in a worker thread too, and may call a user's macro or ``.map()`` callable."""
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag, ListOfDictsExpandInput([{"arg1": 1}]), task_id="finds_nothing_while_rendering"
+            )
+
+            with mock_context(task=iterable_op) as context:
+                with mock.patch.object(
+                    IndexedTaskUnmapper, "unmap", autospec=True, side_effect=StopIteration()
+                ):
+                    with pytest.raises(RuntimeError, match="raised StopIteration") as raised:
+                        iterable_op.execute(context=context)
+
+        assert isinstance(raised.value.__cause__, StopIteration)
+
     @pytest.mark.parametrize(
         "exit_", [SystemExit(1), KeyboardInterrupt()], ids=["SystemExit", "KeyboardInterrupt"]
     )

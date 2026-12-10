@@ -579,3 +579,22 @@ class TestAsyncAwareExecutor:
                 second = loop.run_until_complete(run("second"))
 
         assert (first, second) == ("caller of first", "caller of second")
+
+    @pytest.mark.parametrize("call", ["run_sync", "submit"])
+    def test_a_stop_iteration_of_a_sync_call_reaches_the_caller_as_a_runtime_error(self, call):
+        """Before Python 3.13 asyncio cannot hand it over: the caller would wait forever."""
+
+        def find_in_nothing():
+            return next(iter(()))
+
+        async def run():
+            if call == "run_sync":
+                return await executor.run_sync(find_in_nothing)
+            return await executor.submit(find_in_nothing)
+
+        with event_loop() as loop:
+            with AsyncAwareExecutor(loop=loop, max_workers=1) as executor:
+                with pytest.raises(RuntimeError, match="raised StopIteration") as raised:
+                    loop.run_until_complete(asyncio.wait_for(run(), timeout=30))
+
+        assert isinstance(raised.value.__cause__, StopIteration)

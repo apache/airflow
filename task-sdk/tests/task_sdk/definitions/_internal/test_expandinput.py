@@ -374,6 +374,24 @@ class TestSource:
         assert all(thread is not threading.current_thread() for thread in threads)
         assert asyncio.get_running_loop().is_running()
 
+    @pytest.mark.asyncio
+    async def test_a_stop_iteration_of_a_read_off_the_loop_thread_is_raised_as_a_runtime_error(self):
+        """A ``.map()`` callable may raise it; before Python 3.13 the read would never return."""
+
+        class FindsNothing:
+            def __len__(self):
+                return 1
+
+            def __getitem__(self, index):
+                return next(iter(()))
+
+        source = Source(FindsNothing())
+
+        with pytest.raises(RuntimeError, match="raised StopIteration") as raised:
+            await asyncio.wait_for(source.aget(0), timeout=30)
+
+        assert isinstance(raised.value.__cause__, StopIteration)
+
 
 class TestSharedReadsSource:
     """A lazy source of a cross product, which shares the reads of the positions asked for recently."""
