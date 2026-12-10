@@ -779,7 +779,7 @@ def get_user_provided_run_facets(ti: TaskInstance, ti_state: TaskInstanceState) 
     custom_facets: dict[str, RunFacet] = {}
 
     # Append custom run facets by executing the custom_run_facet functions.
-    for custom_facet_func in conf.custom_run_facets():
+    for custom_facet_func in sorted(conf.custom_run_facets()):
         try:
             func: Callable[[TaskInstance, TaskInstanceState], dict[str, RunFacet]] | None = (
                 try_import_from_string(custom_facet_func)

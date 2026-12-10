@@ -2592,6 +2592,7 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
 @conf_vars(
     {
         ("openlineage", "custom_run_facets"): (
+            "unit.openlineage.utils.custom_facet_fixture.get_task_tags;"
             "unit.openlineage.utils.custom_facet_fixture.get_dag_tags;"
             "unit.openlineage.utils.custom_facet_fixture.get_task_tags"
         )
@@ -2601,10 +2602,36 @@ def test_get_user_provided_run_facets_combines_tags():
     facets = get_user_provided_run_facets(
         SimpleNamespace(dag_id="test-dag", task_id="test-task"), TaskInstanceState.RUNNING
     )
-    assert {(tag.key, tag.value, tag.source) for tag in facets["tags"].tags} == {
+    assert [(tag.key, tag.value, tag.source) for tag in facets["tags"].tags] == [
         ("dag", "test-dag", "CUSTOM"),
         ("task", "test-task", "CUSTOM"),
+    ]
+
+
+@patch("airflow.providers.openlineage.conf.custom_run_facets", autospec=True, return_value=("z", "a"))
+@patch(f"{_UTILS}.try_import_from_string", autospec=True)
+def test_get_user_provided_run_facets_applies_lexical_precedence(mock_import, _mock_config):
+    first = tags_run.TagsRunFacet(
+        tags=[tags_run.TagsRunFacetFields("shared", "duplicate", "CUSTOM")], producer="https://a.example"
+    )
+    last = tags_run.TagsRunFacet(
+        tags=[tags_run.TagsRunFacetFields("shared", "duplicate", "CUSTOM")], producer="https://z.example"
+    )
+    functions = {
+        "a": lambda *_: {"tags": first, "collision": "a"},
+        "z": lambda *_: {"tags": last, "collision": "z"},
     }
+    mock_import.side_effect = functions.__getitem__
+
+    facets = get_user_provided_run_facets(SimpleNamespace(), TaskInstanceState.RUNNING)
+
+    assert mock_import.call_args_list == [mock.call("a"), mock.call("z")]
+    assert facets["tags"].tags == [*first.tags, *last.tags]
+    assert facets["tags"]._producer == "https://z.example"
+    assert facets["tags"]._schemaURL == (
+        "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
+    )
+    assert facets["collision"] == "z"
 
 
 @patch(
