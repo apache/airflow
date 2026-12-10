@@ -1028,12 +1028,9 @@ class XComIterable(Sequence):
         from airflow.sdk.execution_time.xcom import XCom
 
         if isinstance(key, slice):
-            # TODO: This issues one XCom.get_one call per element — N round-trips for a full slice.
-            # XComIterable stores results under distinct keys (return_value_0, return_value_1, …)
-            # with the same map_index, so the existing GetXComSequenceSlice endpoint (which ranges
-            # over map_index for a single key) cannot be reused.  A new POST endpoint that accepts
-            # a list of keys and returns values in a single query is needed; once that lands, replace
-            # this loop with a single batched fetch.
+            # TODO: One request per element: the keys differ (return_value_<index>), so the
+            # GetXComSequenceSlice endpoint, which ranges over map_index, cannot read them at once.
+            # Known issue #78599, addressed by PR #70223 (one request for several keys).
             start, stop, step = key.indices(len(self))
             return [self[i] for i in range(start, stop, step)]
 
