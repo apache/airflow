@@ -12,7 +12,7 @@
         ],
         "outputs": [
             {
-                "namespace": "gs://bucket_gcs_upload_download_default",
+                "namespace": "gs://bucket_gcs_upload_download_{{ env_var('SYSTEM_TESTS_ENV_ID', 'default') }}",
                 "name": "example_upload.txt"
             }
         ]
@@ -30,7 +30,7 @@
         ],
         "outputs": [
             {
-                "namespace": "gs://bucket_gcs_upload_download_default",
+                "namespace": "gs://bucket_gcs_upload_download_{{ env_var('SYSTEM_TESTS_ENV_ID', 'default') }}",
                 "name": "example_upload.txt"
             }
         ]
@@ -43,7 +43,7 @@
         },
         "inputs": [
             {
-                "namespace": "gs://bucket_gcs_upload_download_default",
+                "namespace": "gs://bucket_gcs_upload_download_{{ env_var('SYSTEM_TESTS_ENV_ID', 'default') }}",
                 "name": "example_upload.txt"
             }
         ],
@@ -61,7 +61,7 @@
         },
         "inputs": [
             {
-                "namespace": "gs://bucket_gcs_upload_download_default",
+                "namespace": "gs://bucket_gcs_upload_download_{{ env_var('SYSTEM_TESTS_ENV_ID', 'default') }}",
                 "name": "example_upload.txt"
             }
         ],
