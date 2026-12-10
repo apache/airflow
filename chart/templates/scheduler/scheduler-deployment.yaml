@@ -21,7 +21,7 @@
 ## Airflow Scheduler Deployment/StatefulSet
 ###########################################
 {{- if .Values.scheduler.enabled }}
-{{- $local := contains "Local" .Values.executor }}
+{{- $local := contains "LocalExecutor" .Values.executor }}
 # This is important because in $local mode, the scheduler assumes the role of the worker
 {{- $stateful := and $local .Values.workers.celery.persistence.enabled }}
 # We can skip Dags mounts on scheduler if dagProcessor is enabled, except with $local mode
