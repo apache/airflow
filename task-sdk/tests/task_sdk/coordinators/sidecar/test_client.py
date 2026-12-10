@@ -75,6 +75,14 @@ class _TimedCall(SidecarCall[_EchoReply]):
         return None if self.fallback_value is None else _EchoReply(value=self.fallback_value)
 
 
+def _make_finish() -> MagicMock:
+    """Return a mock of the callback that takes a call's outcome."""
+
+    def finish(outcome: object) -> None: ...
+
+    return create_autospec(finish)
+
+
 @attrs.define
 class _Starter:
     """Stands in for ``PythonSidecar.start``, and keeps every sidecar it hands out."""
@@ -147,8 +155,8 @@ def _run_past_its_deadline(sidecar: PythonSidecar, call: _TimedCall) -> None:
 
 class TestSidecarClient:
     def test_starts_one_sidecar_for_the_task(self, client, starter):
-        client.call(LoadXCom(key="first", row=1), MagicMock())
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="first", row=1), _make_finish())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
 
         assert len(starter.sidecars) == 1
         assert starter.mock_start.call_args.kwargs == {
@@ -167,17 +175,17 @@ class TestSidecarClient:
 
     def test_replaces_a_sidecar_that_cannot_answer(self, client, starter):
         """A call queued on a process that has exited would wait for an answer that never comes."""
-        client.call(LoadXCom(key="first", row=1), MagicMock())
+        client.call(LoadXCom(key="first", row=1), _make_finish())
         dead = starter.sidecars[0]
         dead._open_sockets.clear()
 
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
 
         assert len(starter.sidecars) == 2
         assert starter.sidecars[1] is not dead
 
     def test_stops_the_sidecar_with_the_calls_it_did_not_answer(self, client, starter):
-        on_result = MagicMock()
+        on_result = _make_finish()
         client.call(LoadXCom(key="first", row=1), on_result)
         sidecar = starter.sidecars[0]
         sidecar._exit_code = 0
@@ -187,12 +195,12 @@ class TestSidecarClient:
 
         on_result.assert_called_once_with(SidecarCallFailed(error="It took too long"))
 
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
 
         assert len(starter.sidecars) == 2
 
     def test_a_call_after_close_fails_without_starting_a_sidecar(self, client, starter):
-        on_result = MagicMock()
+        on_result = _make_finish()
         client.close()
 
         client.call(LoadXCom(key="late", row=1), on_result)
@@ -202,8 +210,8 @@ class TestSidecarClient:
 
     def test_a_call_sent_while_closing_fails_without_starting_a_sidecar(self, client, starter):
         """Stopping services the task's selector, so a task that is still alive can send a call meanwhile."""
-        client.call(LoadXCom(key="first", row=1), MagicMock())
-        on_result = MagicMock()
+        client.call(LoadXCom(key="first", row=1), _make_finish())
+        on_result = _make_finish()
 
         def stop(sidecar, error):
             client.call(LoadXCom(key="late", row=1), on_result)
@@ -216,7 +224,7 @@ class TestSidecarClient:
 
     @pytest.mark.parametrize("seconds", [pytest.param(0.0, id="zero"), pytest.param(-1.0, id="negative")])
     def test_a_call_with_a_timeout_that_is_not_positive_is_refused(self, client, starter, seconds):
-        on_result = MagicMock()
+        on_result = _make_finish()
 
         with pytest.raises(ValueError, match="a timeout must be positive"):
             client.call(_TimedCall(seconds=seconds), on_result)
@@ -232,7 +240,7 @@ class TestSidecarClient:
             client.close()
 
         with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
-            client.call(_OtherCall(), MagicMock())
+            client.call(_OtherCall(), _make_finish())
 
         assert starter.sidecars == []
 
@@ -245,10 +253,10 @@ class TestSidecarClient:
 
     def test_moves_its_sidecar_to_another_selector(self, client, starter):
         """The sidecar keeps running, with its state, once the task's selector closes."""
-        client.call(LoadXCom(key="first", row=1), MagicMock())
+        client.call(LoadXCom(key="first", row=1), _make_finish())
         sidecar = starter.sidecars[0]
         ours, theirs = socket.socketpair()
-        handler = (MagicMock(), MagicMock())
+        handler = (object(), object())
         client.selector.register(ours, selectors.EVENT_READ, handler)
         sidecar._open_sockets[ours] = "logs"
         task_selector, other = client.selector, selectors.DefaultSelector()
@@ -265,7 +273,7 @@ class TestSidecarClient:
             theirs.close()
 
     def test_services_its_sidecar_for_a_caller_with_no_task(self, client, starter):
-        client.call(LoadXCom(key="first", row=1), MagicMock())
+        client.call(LoadXCom(key="first", row=1), _make_finish())
         sidecar = starter.sidecars[0]
 
         with (
@@ -283,7 +291,7 @@ class TestRetired:
 
     @pytest.fixture
     def dead(self, client, starter) -> PythonSidecar:
-        client.call(LoadXCom(key="first", row=1), MagicMock())
+        client.call(LoadXCom(key="first", row=1), _make_finish())
         dead = starter.sidecars[0]
         dead._open_sockets.clear()
         dead._process.wait.side_effect = psutil.TimeoutExpired(1)
@@ -291,13 +299,13 @@ class TestRetired:
 
     def test_is_not_stopped_while_it_is_replaced(self, client, starter, dead):
         with patch.object(PythonSidecar, "stop", autospec=True) as mock_stop:
-            client.call(LoadXCom(key="second", row=1), MagicMock())
+            client.call(LoadXCom(key="second", row=1), _make_finish())
 
         mock_stop.assert_not_called()
         assert len(starter.sidecars) == 2
 
     def test_is_reaped_once_it_exits(self, client, dead):
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
         client.check_deadlines()
         assert [each.sidecar for each in client._retired] == [dead]
 
@@ -309,7 +317,7 @@ class TestRetired:
         dead._process.send_signal.assert_not_called()
 
     def test_is_killed_if_it_does_not_exit_in_time(self, client, dead):
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
         client._retired[0].kill_at = time.monotonic() - 1
 
         client.check_deadlines()
@@ -318,7 +326,7 @@ class TestRetired:
         dead._process.send_signal.assert_called_once_with(signal.SIGKILL)
 
     def test_is_killed_when_the_client_closes(self, client, dead):
-        client.call(LoadXCom(key="second", row=1), MagicMock())
+        client.call(LoadXCom(key="second", row=1), _make_finish())
 
         client.close()
 
@@ -335,7 +343,7 @@ def _stop(sidecar: PythonSidecar) -> None:
 class TestFallback:
     @pytest.fixture
     def on_result(self) -> MagicMock:
-        return MagicMock()
+        return _make_finish()
 
     @pytest.fixture
     def send(self, client, starter, on_result):
@@ -398,7 +406,7 @@ class TestFallback:
 class TestDeadlines:
     @pytest.fixture
     def on_result(self) -> MagicMock:
-        return MagicMock()
+        return _make_finish()
 
     def test_a_call_past_its_deadline_fails_and_the_process_is_replaced(self, client, starter, on_result):
         stuck = _TimedCall(seconds=_TIMEOUT)
@@ -420,7 +428,7 @@ class TestDeadlines:
         client.call(stuck, on_result)
         old = starter.sidecars[0]
         _ask_for_a_call(old)
-        on_queued = [MagicMock(), MagicMock()]
+        on_queued = [_make_finish(), _make_finish()]
         for key, finish in zip(["first", "second"], on_queued):
             client.call(LoadXCom(key=key, row=1), finish)
         _run_past_its_deadline(old, stuck)
@@ -487,7 +495,7 @@ class TestDeadlines:
         client.call(stuck, on_result)
         old = starter.sidecars[0]
         _ask_for_a_call(old)
-        on_queued = [MagicMock(), MagicMock()]
+        on_queued = [_make_finish(), _make_finish()]
         for key, finish in zip(["first", "second"], on_queued):
             client.call(LoadXCom(key=key, row=1), finish)
         _run_past_its_deadline(old, stuck)
@@ -505,7 +513,7 @@ class TestDeadlines:
         client.call(_TimedCall(seconds=_TIMEOUT), on_result)
         old = starter.sidecars[0]
         _ask_for_a_call(old)
-        on_queued = MagicMock()
+        on_queued = _make_finish()
         client.call(LoadXCom(key="first", row=1), on_queued)
 
         old._on_socket_closed(old.stdin)
@@ -520,7 +528,7 @@ class TestDeadlines:
 
 class TestRestart:
     def test_fails_the_running_call_and_moves_the_queued_ones(self, client, starter):
-        on_running, on_queued = MagicMock(), MagicMock()
+        on_running, on_queued = _make_finish(), _make_finish()
         client.call(LoadXCom(key="running", row=1), on_running)
         old = starter.sidecars[0]
         _ask_for_a_call(old)
@@ -534,13 +542,13 @@ class TestRestart:
         assert _sent_keys(starter.sidecars[1]) == ["queued"]
 
     def test_starts_no_process_when_no_call_is_queued(self, client, starter):
-        client.call(LoadXCom(key="running", row=1), MagicMock())
+        client.call(LoadXCom(key="running", row=1), _make_finish())
         _ask_for_a_call(starter.sidecars[0])
 
         client.restart()
 
         assert len(starter.sidecars) == 1
 
-        client.call(LoadXCom(key="next", row=1), MagicMock())
+        client.call(LoadXCom(key="next", row=1), _make_finish())
 
         assert len(starter.sidecars) == 2
