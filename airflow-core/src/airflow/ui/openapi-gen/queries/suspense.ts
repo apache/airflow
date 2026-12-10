@@ -23,17 +23,17 @@ import * as Common from "./common";
 * @throws ApiError
 */
 export const useAssetServiceGetAssetsSuspense = <TData = Common.AssetServiceGetAssetsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[];
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  onlyActive?: boolean;
-  orderBy?: string[];
-  triggerId?: number;
-  uri?: string[];
-  uriPattern?: string;
-  uriPrefixPattern?: string;
+  dagIds?: string[] | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  onlyActive?: boolean | undefined;
+  orderBy?: string[] | undefined;
+  triggerId?: number | null | undefined;
+  uri?: string[] | undefined;
+  uriPattern?: string | null | undefined;
+  uriPrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetsKeyFn({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }, queryKey), queryFn: () => AssetService.getAssets({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }) as TData, ...options });
 /**
 * Get Asset Aliases
@@ -48,11 +48,11 @@ export const useAssetServiceGetAssetsSuspense = <TData = Common.AssetServiceGetA
 * @throws ApiError
 */
 export const useAssetServiceGetAssetAliasesSuspense = <TData = Common.AssetServiceGetAssetAliasesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, namePattern, namePrefixPattern, offset, orderBy }: {
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetAliasesKeyFn({ limit, namePattern, namePrefixPattern, offset, orderBy }, queryKey), queryFn: () => AssetService.getAssetAliases({ limit, namePattern, namePrefixPattern, offset, orderBy }) as TData, ...options });
 /**
 * Get Asset Alias
@@ -92,25 +92,25 @@ export const useAssetServiceGetAssetAliasSuspense = <TData = Common.AssetService
 * @throws ApiError
 */
 export const useAssetServiceGetAssetEventsSuspense = <TData = Common.AssetServiceGetAssetEventsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }: {
-  assetId?: number;
-  extra?: string[];
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  orderBy?: string[];
-  partitionKey?: string;
-  partitionKeyRegexpPattern?: string;
-  sourceDagId?: string;
-  sourceMapIndex?: number;
-  sourceRunId?: string;
-  sourceTaskId?: string;
-  sourceTaskInstanceId?: string;
-  timestampGt?: string;
-  timestampGte?: string;
-  timestampLt?: string;
-  timestampLte?: string;
-  triggerId?: number;
+  assetId?: number | null | undefined;
+  extra?: string[] | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  partitionKey?: string | null | undefined;
+  partitionKeyRegexpPattern?: string | null | undefined;
+  sourceDagId?: string | null | undefined;
+  sourceMapIndex?: number | null | undefined;
+  sourceRunId?: string | null | undefined;
+  sourceTaskId?: string | null | undefined;
+  sourceTaskInstanceId?: string | null | undefined;
+  timestampGt?: string | null | undefined;
+  timestampGte?: string | null | undefined;
+  timestampLt?: string | null | undefined;
+  timestampLte?: string | null | undefined;
+  triggerId?: number | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetEventsKeyFn({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }, queryKey), queryFn: () => AssetService.getAssetEvents({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }) as TData, ...options });
 /**
 * Get Asset Queued Events
@@ -123,7 +123,7 @@ export const useAssetServiceGetAssetEventsSuspense = <TData = Common.AssetServic
 */
 export const useAssetServiceGetAssetQueuedEventsSuspense = <TData = Common.AssetServiceGetAssetQueuedEventsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, before }: {
   assetId: number;
-  before?: string;
+  before?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetQueuedEventsKeyFn({ assetId, before }, queryKey), queryFn: () => AssetService.getAssetQueuedEvents({ assetId, before }) as TData, ...options });
 /**
 * Get Asset
@@ -146,7 +146,7 @@ export const useAssetServiceGetAssetSuspense = <TData = Common.AssetServiceGetAs
 * @throws ApiError
 */
 export const useAssetServiceGetDagAssetQueuedEventsSuspense = <TData = Common.AssetServiceGetDagAssetQueuedEventsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ before, dagId }: {
-  before?: string;
+  before?: string | null | undefined;
   dagId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetDagAssetQueuedEventsKeyFn({ before, dagId }, queryKey), queryFn: () => AssetService.getDagAssetQueuedEvents({ before, dagId }) as TData, ...options });
 /**
@@ -161,7 +161,7 @@ export const useAssetServiceGetDagAssetQueuedEventsSuspense = <TData = Common.As
 */
 export const useAssetServiceGetDagAssetQueuedEventSuspense = <TData = Common.AssetServiceGetDagAssetQueuedEventDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, before, dagId }: {
   assetId: number;
-  before?: string;
+  before?: string | null | undefined;
   dagId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetDagAssetQueuedEventKeyFn({ assetId, before, dagId }, queryKey), queryFn: () => AssetService.getDagAssetQueuedEvent({ assetId, before, dagId }) as TData, ...options });
 /**
@@ -189,23 +189,23 @@ export const useAssetServiceGetDagAssetQueuedEventSuspense = <TData = Common.Ass
 * @throws ApiError
 */
 export const useAssetServiceGetAssetsUiSuspense = <TData = Common.AssetServiceGetAssetsUiDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[];
-  groupPattern?: string;
-  groupPrefixPattern?: string;
-  hasEvents?: boolean;
-  lastAssetEventTimestampGt?: string;
-  lastAssetEventTimestampGte?: string;
-  lastAssetEventTimestampLt?: string;
-  lastAssetEventTimestampLte?: string;
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  onlyActive?: boolean;
-  orderBy?: string[];
-  uri?: string[];
-  uriPattern?: string;
-  uriPrefixPattern?: string;
+  dagIds?: string[] | undefined;
+  groupPattern?: string | null | undefined;
+  groupPrefixPattern?: string | null | undefined;
+  hasEvents?: boolean | null | undefined;
+  lastAssetEventTimestampGt?: string | null | undefined;
+  lastAssetEventTimestampGte?: string | null | undefined;
+  lastAssetEventTimestampLt?: string | null | undefined;
+  lastAssetEventTimestampLte?: string | null | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  onlyActive?: boolean | undefined;
+  orderBy?: string[] | undefined;
+  uri?: string[] | undefined;
+  uriPattern?: string | null | undefined;
+  uriPrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetsUiKeyFn({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }, queryKey), queryFn: () => AssetService.getAssetsUi({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }) as TData, ...options });
 /**
 * Next Run Assets
@@ -232,11 +232,11 @@ export const useAssetServiceNextRunAssetsSuspense = <TData = Common.AssetService
 */
 export const useAssetServiceGetAssetPartitionsSuspense = <TData = Common.AssetServiceGetAssetPartitionsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, limit, offset, orderBy, partitionKeyPattern, status }: {
   assetId: number;
-  limit?: number;
-  offset?: number;
-  orderBy?: string;
-  partitionKeyPattern?: string;
-  status?: ("materialized" | "in_progress" | "failed")[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string | undefined;
+  partitionKeyPattern?: string | null | undefined;
+  status?: ("materialized" | "in_progress" | "failed")[] | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetServiceGetAssetPartitionsKeyFn({ assetId, limit, offset, orderBy, partitionKeyPattern, status }, queryKey), queryFn: () => AssetService.getAssetPartitions({ assetId, limit, offset, orderBy, partitionKeyPattern, status }) as TData, ...options });
 /**
 * List Backfills
@@ -250,9 +250,9 @@ export const useAssetServiceGetAssetPartitionsSuspense = <TData = Common.AssetSe
 */
 export const useBackfillServiceListBackfillsSuspense = <TData = Common.BackfillServiceListBackfillsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, limit, offset, orderBy }: {
   dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillsKeyFn({ dagId, limit, offset, orderBy }, queryKey), queryFn: () => BackfillService.listBackfills({ dagId, limit, offset, orderBy }) as TData, ...options });
 /**
 * Get Backfill
@@ -277,9 +277,9 @@ export const useBackfillServiceGetBackfillSuspense = <TData = Common.BackfillSer
 */
 export const useBackfillServiceListBackfillDagRunsSuspense = <TData = Common.BackfillServiceListBackfillDagRunsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ backfillId, limit, offset, orderBy }: {
   backfillId: number;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy }, queryKey), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy }) as TData, ...options });
 /**
 * List Backfills Ui
@@ -318,36 +318,36 @@ export const useBackfillServiceListBackfillDagRunsSuspense = <TData = Common.Bac
 * @throws ApiError
 */
 export const useBackfillServiceListBackfillsUiSuspense = <TData = Common.BackfillServiceListBackfillsUiDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean;
-  completedAtGt?: string;
-  completedAtGte?: string;
-  completedAtLt?: string;
-  completedAtLte?: string;
-  createdAtGt?: string;
-  createdAtGte?: string;
-  createdAtLt?: string;
-  createdAtLte?: string;
-  dagId?: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  fromDateGt?: string;
-  fromDateGte?: string;
-  fromDateLt?: string;
-  fromDateLte?: string;
-  limit?: number;
-  maxActiveRunsGt?: number;
-  maxActiveRunsGte?: number;
-  maxActiveRunsLt?: number;
-  maxActiveRunsLte?: number;
-  offset?: number;
-  orderBy?: string[];
-  reprocessBehavior?: ReprocessBehavior;
-  toDateGt?: string;
-  toDateGte?: string;
-  toDateLt?: string;
-  toDateLte?: string;
+  active?: boolean | null | undefined;
+  completedAtGt?: string | null | undefined;
+  completedAtGte?: string | null | undefined;
+  completedAtLt?: string | null | undefined;
+  completedAtLte?: string | null | undefined;
+  createdAtGt?: string | null | undefined;
+  createdAtGte?: string | null | undefined;
+  createdAtLt?: string | null | undefined;
+  createdAtLte?: string | null | undefined;
+  dagId?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  fromDateGt?: string | null | undefined;
+  fromDateGte?: string | null | undefined;
+  fromDateLt?: string | null | undefined;
+  fromDateLte?: string | null | undefined;
+  limit?: number | undefined;
+  maxActiveRunsGt?: number | null | undefined;
+  maxActiveRunsGte?: number | null | undefined;
+  maxActiveRunsLt?: number | null | undefined;
+  maxActiveRunsLte?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  reprocessBehavior?: ReprocessBehavior | null | undefined;
+  toDateGt?: string | null | undefined;
+  toDateGte?: string | null | undefined;
+  toDateLt?: string | null | undefined;
+  toDateLte?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }, queryKey), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) as TData, ...options });
 /**
 * Get Backfill Progress
@@ -395,11 +395,11 @@ export const useConnectionServiceGetConnectionTestSuspense = <TData = Common.Con
 * @throws ApiError
 */
 export const useConnectionServiceGetConnectionsSuspense = <TData = Common.ConnectionServiceGetConnectionsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }: {
-  connectionIdPattern?: string;
-  connectionIdPrefixPattern?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  connectionIdPattern?: string | null | undefined;
+  connectionIdPrefixPattern?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseConnectionServiceGetConnectionsKeyFn({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }, queryKey), queryFn: () => ConnectionService.getConnections({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }) as TData, ...options });
 /**
 * Hook Meta Data
@@ -488,54 +488,54 @@ export const useDagRunServiceGetDagRunSuspense = <TData = Common.DagRunServiceGe
 * @throws ApiError
 */
 export const useDagRunServiceGetDagRunsSuspense = <TData = Common.DagRunServiceGetDagRunsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
-  bundleVersion?: string;
-  confContains?: string;
-  consumingAssetPattern?: string;
-  cursor?: string;
+  bundleVersion?: string | null | undefined;
+  confContains?: string | undefined;
+  consumingAssetPattern?: string | null | undefined;
+  cursor?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagVersion?: number[];
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  offset?: number;
-  orderBy?: string[];
-  partitionDateGte?: string;
-  partitionDateLte?: string;
-  partitionKeyPattern?: string;
-  partitionKeyPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  triggeringUserNamePattern?: string;
-  triggeringUserNamePrefixPattern?: string;
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagVersion?: number[] | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  partitionDateGte?: string | null | undefined;
+  partitionDateLte?: string | null | undefined;
+  partitionKeyPattern?: string | null | undefined;
+  partitionKeyPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  triggeringUserNamePattern?: string | null | undefined;
+  triggeringUserNamePrefixPattern?: string | null | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagRunServiceGetDagRunsKeyFn({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }, queryKey), queryFn: () => DagRunService.getDagRuns({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }) as TData, ...options });
 /**
 * Get Upstream Asset Events
@@ -565,7 +565,7 @@ export const useDagRunServiceWaitDagRunUntilFinishedSuspense = <TData = Common.D
   dagId: string;
   dagRunId: string;
   interval: number;
-  result?: string[];
+  result?: string[] | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagRunServiceWaitDagRunUntilFinishedKeyFn({ dagId, dagRunId, interval, result }, queryKey), queryFn: () => DagRunService.waitDagRunUntilFinished({ dagId, dagRunId, interval, result }) as TData, ...options });
 /**
 * Get Dag Run Stats
@@ -601,12 +601,12 @@ export const useDagRunServiceGetDagRunStatsSuspense = <TData = Common.DagRunServ
 export const useDagRunServiceGetExecutionSuspense = <TData = Common.DagRunServiceGetExecutionDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  limit?: number;
-  offset?: number;
-  regionId?: string;
-  regionIndex?: number;
-  taskId?: string;
-  tryNumber?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  taskId?: string | null | undefined;
+  tryNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagRunServiceGetExecutionKeyFn({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }, queryKey), queryFn: () => DagRunService.getExecution({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }) as TData, ...options });
 /**
 * Experimental: Wait for a dag run to complete, and return task results if requested.
@@ -623,7 +623,7 @@ export const useExperimentalServiceWaitDagRunUntilFinishedSuspense = <TData = Co
   dagId: string;
   dagRunId: string;
   interval: number;
-  result?: string[];
+  result?: string[] | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseExperimentalServiceWaitDagRunUntilFinishedKeyFn({ dagId, dagRunId, interval, result }, queryKey), queryFn: () => ExperimentalService.waitDagRunUntilFinished({ dagId, dagRunId, interval, result }) as TData, ...options });
 /**
 * Experimental: Compare what two stored versions of a Dag currently hold.
@@ -641,7 +641,7 @@ export const useExperimentalServiceWaitDagRunUntilFinishedSuspense = <TData = Co
 export const useExperimentalServiceGetDagVersionDiffSuspense = <TData = Common.ExperimentalServiceGetDagVersionDiffDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
   baseVersionNumber: number;
   dagId: string;
-  maxChanges?: number;
+  maxChanges?: number | undefined;
   targetVersionNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseExperimentalServiceGetDagVersionDiffKeyFn({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }, queryKey), queryFn: () => ExperimentalService.getDagVersionDiff({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }) as TData, ...options });
 /**
@@ -655,9 +655,9 @@ export const useExperimentalServiceGetDagVersionDiffSuspense = <TData = Common.E
 * @throws ApiError
 */
 export const useDagSourceServiceGetDagSourceSuspense = <TData = Common.DagSourceServiceGetDagSourceDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, dagId, versionNumber }: {
-  accept?: "application/json" | "text/plain" | "*/*";
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
   dagId: string;
-  versionNumber?: number;
+  versionNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagSourceServiceGetDagSourceKeyFn({ accept, dagId, versionNumber }, queryKey), queryFn: () => DagSourceService.getDagSource({ accept, dagId, versionNumber }) as TData, ...options });
 /**
 * Get Dag Bundles
@@ -676,9 +676,9 @@ export const useDagSourceServiceGetDagSourceSuspense = <TData = Common.DagSource
 * @throws ApiError
 */
 export const useDagBundleServiceGetDagBundlesSuspense = <TData = Common.DagBundleServiceGetDagBundlesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, orderBy }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagBundleServiceGetDagBundlesKeyFn({ limit, offset, orderBy }, queryKey), queryFn: () => DagBundleService.getDagBundles({ limit, offset, orderBy }) as TData, ...options });
 /**
 * Get Dag Bundle
@@ -719,8 +719,8 @@ export const useDagBundleServiceGetDagBundleSuspense = <TData = Common.DagBundle
 */
 export const useDagBundleServiceGetDagBundleFilesSuspense = <TData = Common.DagBundleServiceGetDagBundleFilesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ bundleName, limit, offset }: {
   bundleName: string;
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagBundleServiceGetDagBundleFilesKeyFn({ bundleName, limit, offset }, queryKey), queryFn: () => DagBundleService.getDagBundleFiles({ bundleName, limit, offset }) as TData, ...options });
 /**
 * Get Dag Bundle Count
@@ -744,7 +744,7 @@ export const useDagBundleServiceGetDagBundleCountSuspense = <TData = Common.DagB
 * @throws ApiError
 */
 export const useDagStatsServiceGetDagStatsSuspense = <TData = Common.DagStatsServiceGetDagStatsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagIds }: {
-  dagIds?: string[];
+  dagIds?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagStatsServiceGetDagStatsKeyFn({ dagIds }, queryKey), queryFn: () => DagStatsService.getDagStats({ dagIds }) as TData, ...options });
 /**
 * Get Config
@@ -755,8 +755,8 @@ export const useDagStatsServiceGetDagStatsSuspense = <TData = Common.DagStatsSer
 * @throws ApiError
 */
 export const useConfigServiceGetConfigSuspense = <TData = Common.ConfigServiceGetConfigDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, section }: {
-  accept?: "application/json" | "text/plain" | "*/*";
-  section?: string;
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
+  section?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, section }, queryKey), queryFn: () => ConfigService.getConfig({ accept, section }) as TData, ...options });
 /**
 * Get Config Value
@@ -768,7 +768,7 @@ export const useConfigServiceGetConfigSuspense = <TData = Common.ConfigServiceGe
 * @throws ApiError
 */
 export const useConfigServiceGetConfigValueSuspense = <TData = Common.ConfigServiceGetConfigValueDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, option, section }: {
-  accept?: "application/json" | "text/plain" | "*/*";
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
   option: string;
   section: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseConfigServiceGetConfigValueKeyFn({ accept, option, section }, queryKey), queryFn: () => ConfigService.getConfigValue({ accept, option, section }) as TData, ...options });
@@ -795,11 +795,11 @@ export const useConfigServiceGetConfigsSuspense = <TData = Common.ConfigServiceG
 * @throws ApiError
 */
 export const useDagWarningServiceListDagWarningsSuspense = <TData = Common.DagWarningServiceListDagWarningsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, limit, offset, orderBy, warningType }: {
-  dagId?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  warningType?: string;
+  dagId?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  warningType?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagWarningServiceListDagWarningsKeyFn({ dagId, limit, offset, orderBy, warningType }, queryKey), queryFn: () => DagWarningService.listDagWarnings({ dagId, limit, offset, orderBy, warningType }) as TData, ...options });
 /**
 * Get Dags
@@ -839,36 +839,36 @@ export const useDagWarningServiceListDagWarningsSuspense = <TData = Common.DagWa
 * @throws ApiError
 */
 export const useDagServiceGetDagsSuspense = <TData = Common.DagServiceGetDagsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }: {
-  assetDependency?: string;
-  bundleName?: string;
-  bundleVersion?: string;
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagRunEndDateGt?: string;
-  dagRunEndDateGte?: string;
-  dagRunEndDateLt?: string;
-  dagRunEndDateLte?: string;
-  dagRunStartDateGt?: string;
-  dagRunStartDateGte?: string;
-  dagRunStartDateLt?: string;
-  dagRunStartDateLte?: string;
-  dagRunState?: string[];
-  excludeStale?: boolean;
-  hasAssetSchedule?: boolean;
-  hasImportErrors?: boolean;
-  isFavorite?: boolean;
-  isScheduled?: boolean;
-  lastDagRunState?: DagRunState;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  owners?: string[];
-  paused?: boolean;
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  timetableType?: string[];
+  assetDependency?: string | null | undefined;
+  bundleName?: string | null | undefined;
+  bundleVersion?: string | null | undefined;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagRunEndDateGt?: string | null | undefined;
+  dagRunEndDateGte?: string | null | undefined;
+  dagRunEndDateLt?: string | null | undefined;
+  dagRunEndDateLte?: string | null | undefined;
+  dagRunStartDateGt?: string | null | undefined;
+  dagRunStartDateGte?: string | null | undefined;
+  dagRunStartDateLt?: string | null | undefined;
+  dagRunStartDateLte?: string | null | undefined;
+  dagRunState?: string[] | undefined;
+  excludeStale?: boolean | undefined;
+  hasAssetSchedule?: boolean | null | undefined;
+  hasImportErrors?: boolean | null | undefined;
+  isFavorite?: boolean | null | undefined;
+  isScheduled?: boolean | null | undefined;
+  lastDagRunState?: DagRunState | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owners?: string[] | undefined;
+  paused?: boolean | null | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  timetableType?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagServiceGetDagsKeyFn({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }, queryKey), queryFn: () => DagService.getDags({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }) as TData, ...options });
 /**
 * Get Dag
@@ -905,11 +905,11 @@ export const useDagServiceGetDagDetailsSuspense = <TData = Common.DagServiceGetD
 * @throws ApiError
 */
 export const useDagServiceGetDagTagsSuspense = <TData = Common.DagServiceGetDagTagsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  tagNamePattern?: string;
-  tagNamePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  tagNamePattern?: string | null | undefined;
+  tagNamePrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagServiceGetDagTagsKeyFn({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }, queryKey), queryFn: () => DagService.getDagTags({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }) as TData, ...options });
 /**
 * Get Dags
@@ -947,34 +947,34 @@ export const useDagServiceGetDagTagsSuspense = <TData = Common.DagServiceGetDagT
 * @throws ApiError
 */
 export const useDagServiceGetDagsUiSuspense = <TData = Common.DagServiceGetDagsUiDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }: {
-  assetDependency?: string;
-  bundleName?: string;
-  bundleVersion?: string;
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagIds?: string[];
-  dagRunsLimit?: number;
-  dagRunState?: DagRunState;
-  dagRunStateWithinHours?: number;
-  excludeStale?: boolean;
-  hasAssetSchedule?: boolean;
-  hasImportErrors?: boolean;
-  hasPendingActions?: boolean;
-  isFavorite?: boolean;
-  lastDagRunState?: DagRunState;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  owners?: string[];
-  paused?: boolean;
-  relativeFilelocPrefix?: string;
-  schedulingState?: DagSchedulingState;
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  timetableType?: string[];
+  assetDependency?: string | null | undefined;
+  bundleName?: string | null | undefined;
+  bundleVersion?: string | null | undefined;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagIds?: string[] | null | undefined;
+  dagRunsLimit?: number | undefined;
+  dagRunState?: DagRunState | null | undefined;
+  dagRunStateWithinHours?: number | null | undefined;
+  excludeStale?: boolean | undefined;
+  hasAssetSchedule?: boolean | null | undefined;
+  hasImportErrors?: boolean | null | undefined;
+  hasPendingActions?: boolean | null | undefined;
+  isFavorite?: boolean | null | undefined;
+  lastDagRunState?: DagRunState | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owners?: string[] | undefined;
+  paused?: boolean | null | undefined;
+  relativeFilelocPrefix?: string | null | undefined;
+  schedulingState?: DagSchedulingState | null | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  timetableType?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagServiceGetDagsUiKeyFn({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }, queryKey), queryFn: () => DagService.getDagsUi({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }) as TData, ...options });
 /**
 * Get Dag Timetable Types
@@ -987,9 +987,9 @@ export const useDagServiceGetDagsUiSuspense = <TData = Common.DagServiceGetDagsU
 * @throws ApiError
 */
 export const useDagServiceGetDagTimetableTypesUiSuspense = <TData = Common.DagServiceGetDagTimetableTypesUiDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, timetableTypePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  timetableTypePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  timetableTypePrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, offset, timetableTypePrefixPattern }, queryKey), queryFn: () => DagService.getDagTimetableTypesUi({ limit, offset, timetableTypePrefixPattern }) as TData, ...options });
 /**
 * Get Dag Folders
@@ -1112,37 +1112,37 @@ export const useEventLogServiceGetEventLogSuspense = <TData = Common.EventLogSer
 * @throws ApiError
 */
 export const useEventLogServiceGetEventLogsSuspense = <TData = Common.EventLogServiceGetEventLogsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }: {
-  after?: string;
-  before?: string;
-  cursor?: string;
-  dagId?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  event?: string;
-  eventPattern?: string;
-  eventPrefixPattern?: string;
-  excludedEvents?: string[];
-  includedEvents?: string[];
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  orderBy?: string[];
-  owner?: string;
-  ownerDisplayNamePattern?: string;
-  ownerDisplayNamePrefixPattern?: string;
-  ownerPattern?: string;
-  ownerPrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  runId?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  taskId?: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  taskInstanceId?: string;
-  teams?: string[];
-  tryNumber?: number;
+  after?: string | null | undefined;
+  before?: string | null | undefined;
+  cursor?: string | null | undefined;
+  dagId?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  event?: string | null | undefined;
+  eventPattern?: string | null | undefined;
+  eventPrefixPattern?: string | null | undefined;
+  excludedEvents?: string[] | null | undefined;
+  includedEvents?: string[] | null | undefined;
+  limit?: number | undefined;
+  mapIndex?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owner?: string | null | undefined;
+  ownerDisplayNamePattern?: string | null | undefined;
+  ownerDisplayNamePrefixPattern?: string | null | undefined;
+  ownerPattern?: string | null | undefined;
+  ownerPrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  runId?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  taskId?: string | null | undefined;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  taskInstanceId?: string | null | undefined;
+  teams?: string[] | undefined;
+  tryNumber?: number | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseEventLogServiceGetEventLogsKeyFn({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }, queryKey), queryFn: () => EventLogService.getEventLogs({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }) as TData, ...options });
 /**
 * Get Extra Links
@@ -1161,11 +1161,11 @@ export const useEventLogServiceGetEventLogsSuspense = <TData = Common.EventLogSe
 export const useExtraLinksServiceGetExtraLinksSuspense = <TData = Common.ExtraLinksServiceGetExtraLinksDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber?: number;
+  tryNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseExtraLinksServiceGetExtraLinksKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }, queryKey), queryFn: () => ExtraLinksService.getExtraLinks({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) as TData, ...options });
 /**
 * Get Extra Links
@@ -1184,11 +1184,11 @@ export const useExtraLinksServiceGetExtraLinksSuspense = <TData = Common.ExtraLi
 export const useTaskInstanceServiceGetExtraLinksSuspense = <TData = Common.TaskInstanceServiceGetExtraLinksDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber?: number;
+  tryNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetExtraLinksKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }, queryKey), queryFn: () => TaskInstanceService.getExtraLinks({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) as TData, ...options });
 /**
 * Get Task Instance
@@ -1205,8 +1205,8 @@ export const useTaskInstanceServiceGetExtraLinksSuspense = <TData = Common.TaskI
 export const useTaskInstanceServiceGetTaskInstanceSuspense = <TData = Common.TaskInstanceServiceGetTaskInstanceDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceKeyFn({ dagId, dagRunId, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getTaskInstance({ dagId, dagRunId, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1267,52 +1267,52 @@ export const useTaskInstanceServiceGetTaskInstanceSuspense = <TData = Common.Tas
 export const useTaskInstanceServiceGetMappedTaskInstancesSuspense = <TData = Common.TaskInstanceServiceGetMappedTaskInstancesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
   dagId: string;
   dagRunId: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executor?: string[];
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  mapIndex?: number[];
-  offset?: number;
-  operator?: string[];
-  operatorNamePattern?: string;
-  operatorNamePrefixPattern?: string;
-  orderBy?: string[];
-  pool?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
-  queue?: string[];
-  queueNamePattern?: string;
-  queueNamePrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  renderedMapIndexPattern?: string;
-  renderedMapIndexPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executor?: string[] | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  mapIndex?: number[] | undefined;
+  offset?: number | undefined;
+  operator?: string[] | undefined;
+  operatorNamePattern?: string | null | undefined;
+  operatorNamePrefixPattern?: string | null | undefined;
+  orderBy?: string[] | undefined;
+  pool?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
+  queue?: string[] | undefined;
+  queueNamePattern?: string | null | undefined;
+  queueNamePrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  renderedMapIndexPattern?: string | null | undefined;
+  renderedMapIndexPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
   taskId: string;
-  tryNumber?: number[];
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
-  versionNumber?: number[];
+  tryNumber?: number[] | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
+  versionNumber?: number[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }, queryKey), queryFn: () => TaskInstanceService.getMappedTaskInstances({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }) as TData, ...options });
 /**
 * Get Task Instance Dependencies
@@ -1331,8 +1331,8 @@ export const useTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexSuspense
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getTaskInstanceDependenciesByMapIndex({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1351,9 +1351,9 @@ export const useTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexSuspense
 export const useTaskInstanceServiceGetTaskInstanceDependenciesSuspense = <TData = Common.TaskInstanceServiceGetTaskInstanceDependenciesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceDependenciesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getTaskInstanceDependencies({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1374,9 +1374,9 @@ export const useTaskInstanceServiceGetTaskInstanceDependenciesSuspense = <TData 
 export const useTaskInstanceServiceGetTaskInstanceTriesSuspense = <TData = Common.TaskInstanceServiceGetTaskInstanceTriesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceTriesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getTaskInstanceTries({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1398,8 +1398,8 @@ export const useTaskInstanceServiceGetMappedTaskInstanceTriesSuspense = <TData =
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getMappedTaskInstanceTries({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1419,8 +1419,8 @@ export const useTaskInstanceServiceGetMappedTaskInstanceSuspense = <TData = Comm
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getMappedTaskInstance({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1503,65 +1503,65 @@ export const useTaskInstanceServiceGetMappedTaskInstanceSuspense = <TData = Comm
 * @throws ApiError
 */
 export const useTaskInstanceServiceGetTaskInstancesSuspense = <TData = Common.TaskInstanceServiceGetTaskInstancesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
-  cursor?: string;
+  cursor?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
   dagRunId: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executor?: string[];
-  iteration?: number;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  loopId?: string;
-  mapIndex?: number[];
-  offset?: number;
-  operator?: string[];
-  operatorNamePattern?: string;
-  operatorNamePrefixPattern?: string;
-  orderBy?: string[];
-  pool?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
-  queue?: string[];
-  queueNamePattern?: string;
-  queueNamePrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  renderedMapIndexPattern?: string;
-  renderedMapIndexPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  taskDisplayNamePattern?: string;
-  taskDisplayNamePrefixPattern?: string;
-  taskGroupId?: string;
-  taskId?: string;
-  teams?: string[];
-  tryNumber?: number[];
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
-  versionNumber?: number[];
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executor?: string[] | undefined;
+  iteration?: number | null | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  loopId?: string | null | undefined;
+  mapIndex?: number[] | undefined;
+  offset?: number | undefined;
+  operator?: string[] | undefined;
+  operatorNamePattern?: string | null | undefined;
+  operatorNamePrefixPattern?: string | null | undefined;
+  orderBy?: string[] | undefined;
+  pool?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
+  queue?: string[] | undefined;
+  queueNamePattern?: string | null | undefined;
+  queueNamePrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  renderedMapIndexPattern?: string | null | undefined;
+  renderedMapIndexPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  taskDisplayNamePattern?: string | null | undefined;
+  taskDisplayNamePrefixPattern?: string | null | undefined;
+  taskGroupId?: string | null | undefined;
+  taskId?: string | null | undefined;
+  teams?: string[] | undefined;
+  tryNumber?: number[] | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
+  versionNumber?: number[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstancesKeyFn({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }, queryKey), queryFn: () => TaskInstanceService.getTaskInstances({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }) as TData, ...options });
 /**
 * Get Task Instance Try Details
@@ -1580,9 +1580,9 @@ export const useTaskInstanceServiceGetTaskInstancesSuspense = <TData = Common.Ta
 export const useTaskInstanceServiceGetTaskInstanceTryDetailsSuspense = <TData = Common.TaskInstanceServiceGetTaskInstanceTryDetailsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   taskTryNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceTryDetailsKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }, queryKey), queryFn: () => TaskInstanceService.getTaskInstanceTryDetails({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }) as TData, ...options });
@@ -1603,8 +1603,8 @@ export const useTaskInstanceServiceGetMappedTaskInstanceTryDetailsSuspense = <TD
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   taskTryNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceTryDetailsKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }, queryKey), queryFn: () => TaskInstanceService.getMappedTaskInstanceTryDetails({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }) as TData, ...options });
@@ -1626,15 +1626,15 @@ export const useTaskInstanceServiceGetMappedTaskInstanceTryDetailsSuspense = <TD
 * @throws ApiError
 */
 export const useTaskInstanceServiceGetLogSuspense = <TData = Common.TaskInstanceServiceGetLogDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
   dagId: string;
   dagRunId: string;
-  fullContent?: boolean;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  fullContent?: boolean | undefined;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  token?: string;
+  token?: string | null | undefined;
   tryNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetLogKeyFn({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }, queryKey), queryFn: () => TaskInstanceService.getLog({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }) as TData, ...options });
 /**
@@ -1654,9 +1654,9 @@ export const useTaskInstanceServiceGetLogSuspense = <TData = Common.TaskInstance
 export const useTaskInstanceServiceGetExternalLogUrlSuspense = <TData = Common.TaskInstanceServiceGetExternalLogUrlDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   tryNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetExternalLogUrlKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }, queryKey), queryFn: () => TaskInstanceService.getExternalLogUrl({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) as TData, ...options });
@@ -1677,8 +1677,8 @@ export const useTaskInstanceServiceGetHitlDetailSuspense = <TData = Common.TaskI
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskInstanceService.getHitlDetail({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1699,10 +1699,10 @@ export const useTaskInstanceServiceGetHitlDetailTryDetailSuspense = <TData = Com
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber: number;
+  tryNumber: number | null;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailTryDetailKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }, queryKey), queryFn: () => TaskInstanceService.getHitlDetailTryDetail({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) as TData, ...options });
 /**
 * Get Hitl Details
@@ -1736,30 +1736,30 @@ export const useTaskInstanceServiceGetHitlDetailTryDetailSuspense = <TData = Com
 * @throws ApiError
 */
 export const useTaskInstanceServiceGetHitlDetailsSuspense = <TData = Common.TaskInstanceServiceGetHitlDetailsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }: {
-  bodySearch?: string;
-  createdAtGt?: string;
-  createdAtGte?: string;
-  createdAtLt?: string;
-  createdAtLte?: string;
+  bodySearch?: string | null | undefined;
+  createdAtGt?: string | null | undefined;
+  createdAtGte?: string | null | undefined;
+  createdAtLt?: string | null | undefined;
+  createdAtLte?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
   dagRunId: string;
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  orderBy?: string[];
-  regionId?: string;
-  regionIndex?: number;
-  respondedByUserId?: string[];
-  respondedByUserName?: string[];
-  responseReceived?: boolean;
-  state?: string[];
-  subjectSearch?: string;
-  taskId?: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  teams?: string[];
+  limit?: number | undefined;
+  mapIndex?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  respondedByUserId?: string[] | undefined;
+  respondedByUserName?: string[] | undefined;
+  responseReceived?: boolean | null | undefined;
+  state?: string[] | undefined;
+  subjectSearch?: string | null | undefined;
+  taskId?: string | null | undefined;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  teams?: string[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailsKeyFn({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }, queryKey), queryFn: () => TaskInstanceService.getHitlDetails({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }) as TData, ...options });
 /**
 * Get Import Error
@@ -1787,13 +1787,13 @@ export const useImportErrorServiceGetImportErrorSuspense = <TData = Common.Impor
 * @throws ApiError
 */
 export const useImportErrorServiceGetImportErrorsSuspense = <TData = Common.ImportErrorServiceGetImportErrorsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
-  bundleName?: string;
-  filename?: string;
-  filenamePattern?: string;
-  filenamePrefixPattern?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  bundleName?: string | null | undefined;
+  filename?: string | null | undefined;
+  filenamePattern?: string | null | undefined;
+  filenamePrefixPattern?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseImportErrorServiceGetImportErrorsKeyFn({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }, queryKey), queryFn: () => ImportErrorService.getImportErrors({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }) as TData, ...options });
 /**
 * Get Jobs
@@ -1821,24 +1821,24 @@ export const useImportErrorServiceGetImportErrorsSuspense = <TData = Common.Impo
 * @throws ApiError
 */
 export const useJobServiceGetJobsSuspense = <TData = Common.JobServiceGetJobsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }: {
-  dagId?: string;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executorClass?: string;
-  hostname?: string;
-  isAlive?: boolean;
-  jobState?: string;
-  jobType?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  teams?: string[];
+  dagId?: string | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executorClass?: string | null | undefined;
+  hostname?: string | null | undefined;
+  isAlive?: boolean | null | undefined;
+  jobState?: string | null | undefined;
+  jobType?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  teams?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseJobServiceGetJobsKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }, queryKey), queryFn: () => JobService.getJobs({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }) as TData, ...options });
 /**
 * Get Plugins
@@ -1849,8 +1849,8 @@ export const useJobServiceGetJobsSuspense = <TData = Common.JobServiceGetJobsDef
 * @throws ApiError
 */
 export const usePluginServiceGetPluginsSuspense = <TData = Common.PluginServiceGetPluginsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset }: {
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UsePluginServiceGetPluginsKeyFn({ limit, offset }, queryKey), queryFn: () => PluginService.getPlugins({ limit, offset }) as TData, ...options });
 /**
 * Import Errors
@@ -1882,11 +1882,11 @@ export const usePoolServiceGetPoolSuspense = <TData = Common.PoolServiceGetPoolD
 * @throws ApiError
 */
 export const usePoolServiceGetPoolsSuspense = <TData = Common.PoolServiceGetPoolsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UsePoolServiceGetPoolsKeyFn({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }, queryKey), queryFn: () => PoolService.getPools({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }) as TData, ...options });
 /**
 * Get Providers
@@ -1898,8 +1898,8 @@ export const usePoolServiceGetPoolsSuspense = <TData = Common.PoolServiceGetPool
 * @throws ApiError
 */
 export const useProviderServiceGetProvidersSuspense = <TData = Common.ProviderServiceGetProvidersDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset }: {
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseProviderServiceGetProvidersKeyFn({ limit, offset }, queryKey), queryFn: () => ProviderService.getProviders({ limit, offset }) as TData, ...options });
 /**
 * Get Provider
@@ -1924,8 +1924,8 @@ export const useProviderServiceGetProviderSuspense = <TData = Common.ProviderSer
 */
 export const useAssetStateStoreServiceListAssetStateStoreSuspense = <TData = Common.AssetStateStoreServiceListAssetStateStoreDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, limit, offset }: {
   assetId: number;
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseAssetStateStoreServiceListAssetStateStoreKeyFn({ assetId, limit, offset }, queryKey), queryFn: () => AssetStateStoreService.listAssetStateStore({ assetId, limit, offset }) as TData, ...options });
 /**
 * Get Asset State Store
@@ -1959,12 +1959,12 @@ export const useAssetStateStoreServiceGetAssetStateStoreSuspense = <TData = Comm
 export const useTaskStateStoreServiceListTaskStateStoreSuspense = <TData = Common.TaskStateStoreServiceListTaskStateStoreDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  includeReserved?: boolean;
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  regionId?: string;
-  regionIndex?: number;
+  includeReserved?: boolean | undefined;
+  limit?: number | undefined;
+  mapIndex?: number | undefined;
+  offset?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskStateStoreServiceListTaskStateStoreKeyFn({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskStateStoreService.listTaskStateStore({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -1985,9 +1985,9 @@ export const useTaskStateStoreServiceGetTaskStateStoreSuspense = <TData = Common
   dagId: string;
   dagRunId: string;
   key: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskStateStoreServiceGetTaskStateStoreKeyFn({ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => TaskStateStoreService.getTaskStateStore({ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -2009,11 +2009,11 @@ export const useTaskStateStoreServiceGetTaskStateStoreSuspense = <TData = Common
 export const useXcomServiceGetXcomEntrySuspense = <TData = Common.XcomServiceGetXcomEntryDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }: {
   dagId: string;
   dagRunId: string;
-  deserialize?: boolean;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
-  stringify?: boolean;
+  deserialize?: boolean | undefined;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  stringify?: boolean | undefined;
   taskId: string;
   xcomKey: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseXcomServiceGetXcomEntryKeyFn({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }, queryKey), queryFn: () => XcomService.getXcomEntry({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }) as TData, ...options });
@@ -2056,35 +2056,35 @@ export const useXcomServiceGetXcomEntrySuspense = <TData = Common.XcomServiceGet
 * @throws ApiError
 */
 export const useXcomServiceGetXcomEntriesSuspense = <TData = Common.XcomServiceGetXcomEntriesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }: {
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
   dagId: string;
   dagRunId: string;
-  excludeInternalKeys?: boolean;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  mapIndex?: number;
-  mapIndexFilter?: number;
-  offset?: number;
-  orderBy?: string[];
-  regionId?: string;
-  regionIndex?: number;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
+  excludeInternalKeys?: boolean | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  mapIndex?: number | null | undefined;
+  mapIndexFilter?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
   taskId: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  teams?: string[];
-  xcomKey?: string;
-  xcomKeyPattern?: string;
-  xcomKeyPrefixPattern?: string;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  teams?: string[] | undefined;
+  xcomKey?: string | null | undefined;
+  xcomKeyPattern?: string | null | undefined;
+  xcomKeyPrefixPattern?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseXcomServiceGetXcomEntriesKeyFn({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }, queryKey), queryFn: () => XcomService.getXcomEntries({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }) as TData, ...options });
 /**
 * Get Tasks
@@ -2097,7 +2097,7 @@ export const useXcomServiceGetXcomEntriesSuspense = <TData = Common.XcomServiceG
 */
 export const useTaskServiceGetTasksSuspense = <TData = Common.TaskServiceGetTasksDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, orderBy }: {
   dagId: string;
-  orderBy?: string;
+  orderBy?: string | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskServiceGetTasksKeyFn({ dagId, orderBy }, queryKey), queryFn: () => TaskService.getTasks({ dagId, orderBy }) as TData, ...options });
 /**
 * Get Task
@@ -2116,7 +2116,7 @@ export const useTaskServiceGetTasksSuspense = <TData = Common.TaskServiceGetTask
 export const useTaskServiceGetTaskSuspense = <TData = Common.TaskServiceGetTaskDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, taskId, versionNumber }: {
   dagId: string;
   taskId: unknown;
-  versionNumber?: number;
+  versionNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTaskServiceGetTaskKeyFn({ dagId, taskId, versionNumber }, queryKey), queryFn: () => TaskService.getTask({ dagId, taskId, versionNumber }) as TData, ...options });
 /**
 * Get Triggers
@@ -2139,16 +2139,16 @@ export const useTaskServiceGetTaskSuspense = <TData = Common.TaskServiceGetTaskD
 * @throws ApiError
 */
 export const useTriggerServiceGetTriggersSuspense = <TData = Common.TriggerServiceGetTriggersDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }: {
-  assetId?: number;
-  dagId?: string;
-  kind?: TriggerKind[];
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  scheduledDagId?: string;
-  status?: TriggerStatus[];
-  teams?: string[];
-  triggererHostname?: string;
+  assetId?: number | null | undefined;
+  dagId?: string | null | undefined;
+  kind?: TriggerKind[] | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  scheduledDagId?: string | null | undefined;
+  status?: TriggerStatus[] | undefined;
+  teams?: string[] | undefined;
+  triggererHostname?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTriggerServiceGetTriggersKeyFn({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }, queryKey), queryFn: () => TriggerService.getTriggers({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }) as TData, ...options });
 /**
 * Get Trigger
@@ -2186,9 +2186,9 @@ export const useTriggerServiceGetTriggerSuspense = <TData = Common.TriggerServic
 * @throws ApiError
 */
 export const useTriggerServiceGetTriggerLogsSuspense = <TData = Common.TriggerServiceGetTriggerLogsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, tailLines, token, triggerId }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson";
-  tailLines?: number;
-  token?: string;
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
+  tailLines?: number | undefined;
+  token?: string | null | undefined;
   triggerId: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTriggerServiceGetTriggerLogsKeyFn({ accept, tailLines, token, triggerId }, queryKey), queryFn: () => TriggerService.getTriggerLogs({ accept, tailLines, token, triggerId }) as TData, ...options });
 /**
@@ -2215,11 +2215,11 @@ export const useVariableServiceGetVariableSuspense = <TData = Common.VariableSer
 * @throws ApiError
 */
 export const useVariableServiceGetVariablesSuspense = <TData = Common.VariableServiceGetVariablesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  variableKeyPattern?: string;
-  variableKeyPrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  variableKeyPattern?: string | null | undefined;
+  variableKeyPrefixPattern?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseVariableServiceGetVariablesKeyFn({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }, queryKey), queryFn: () => VariableService.getVariables({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }) as TData, ...options });
 /**
 * Experimental: Compare what two stored versions of a Dag currently hold.
@@ -2237,7 +2237,7 @@ export const useVariableServiceGetVariablesSuspense = <TData = Common.VariableSe
 export const useDagVersionServiceGetDagVersionDiffSuspense = <TData = Common.DagVersionServiceGetDagVersionDiffDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
   baseVersionNumber: number;
   dagId: string;
-  maxChanges?: number;
+  maxChanges?: number | undefined;
   targetVersionNumber: number;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagVersionServiceGetDagVersionDiffKeyFn({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }, queryKey), queryFn: () => DagVersionService.getDagVersionDiff({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }) as TData, ...options });
 /**
@@ -2270,13 +2270,13 @@ export const useDagVersionServiceGetDagVersionSuspense = <TData = Common.DagVers
 * @throws ApiError
 */
 export const useDagVersionServiceGetDagVersionsSuspense = <TData = Common.DagVersionServiceGetDagVersionsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }: {
-  bundleName?: string;
-  bundleVersion?: string;
+  bundleName?: string | undefined;
+  bundleVersion?: string | null | undefined;
   dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  versionNumber?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  versionNumber?: number | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDagVersionServiceGetDagVersionsKeyFn({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }, queryKey), queryFn: () => DagVersionService.getDagVersions({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }) as TData, ...options });
 /**
 * Get Health
@@ -2300,7 +2300,7 @@ export const useVersionServiceGetVersionSuspense = <TData = Common.VersionServic
 * @throws ApiError
 */
 export const useLoginServiceLoginSuspense = <TData = Common.LoginServiceLoginDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ next }: {
-  next?: string;
+  next?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseLoginServiceLoginKeyFn({ next }, queryKey), queryFn: () => LoginService.login({ next }) as TData, ...options });
 /**
 * Get Cli Login Metadata
@@ -2341,10 +2341,10 @@ export const useAuthLinksServiceGetCurrentUserInfoSuspense = <TData = Common.Aut
 * @throws ApiError
 */
 export const usePartitionedDagRunServiceGetPartitionedDagRunsSuspense = <TData = Common.PartitionedDagRunServiceGetPartitionedDagRunsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, hasCreatedDagRunId, limit, offset }: {
-  dagId?: string;
-  hasCreatedDagRunId?: boolean;
-  limit?: number;
-  offset?: number;
+  dagId?: string | null | undefined;
+  hasCreatedDagRunId?: boolean | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UsePartitionedDagRunServiceGetPartitionedDagRunsKeyFn({ dagId, hasCreatedDagRunId, limit, offset }, queryKey), queryFn: () => PartitionedDagRunService.getPartitionedDagRuns({ dagId, hasCreatedDagRunId, limit, offset }) as TData, ...options });
 /**
 * Get Pending Partitioned Dag Run
@@ -2358,7 +2358,7 @@ export const usePartitionedDagRunServiceGetPartitionedDagRunsSuspense = <TData =
 */
 export const usePartitionedDagRunServiceGetPendingPartitionedDagRunSuspense = <TData = Common.PartitionedDagRunServiceGetPendingPartitionedDagRunDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, partitionedDagRunId, partitionKey }: {
   dagId: string;
-  partitionedDagRunId?: number;
+  partitionedDagRunId?: number | null | undefined;
   partitionKey: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UsePartitionedDagRunServiceGetPendingPartitionedDagRunKeyFn({ dagId, partitionedDagRunId, partitionKey }, queryKey), queryFn: () => PartitionedDagRunService.getPendingPartitionedDagRun({ dagId, partitionedDagRunId, partitionKey }) as TData, ...options });
 /**
@@ -2371,8 +2371,8 @@ export const usePartitionedDagRunServiceGetPendingPartitionedDagRunSuspense = <T
 * @throws ApiError
 */
 export const useDependenciesServiceGetDependenciesSuspense = <TData = Common.DependenciesServiceGetDependenciesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dependencyType, nodeId }: {
-  dependencyType?: "scheduling" | "data";
-  nodeId?: string;
+  dependencyType?: "scheduling" | "data" | undefined;
+  nodeId?: string | null | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId }, queryKey), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId }) as TData, ...options });
 /**
 * Historical Metrics
@@ -2384,7 +2384,7 @@ export const useDependenciesServiceGetDependenciesSuspense = <TData = Common.Dep
 * @throws ApiError
 */
 export const useDashboardServiceHistoricalMetricsSuspense = <TData = Common.DashboardServiceHistoricalMetricsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ endDate, startDate }: {
-  endDate?: string;
+  endDate?: string | null | undefined;
   startDate: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDashboardServiceHistoricalMetricsKeyFn({ endDate, startDate }, queryKey), queryFn: () => DashboardService.historicalMetrics({ endDate, startDate }) as TData, ...options });
 /**
@@ -2422,19 +2422,19 @@ export const useDashboardServiceDagStatsSuspense = <TData = Common.DashboardServ
 export const useDeadlinesServiceGetDeadlinesSuspense = <TData = Common.DeadlinesServiceGetDeadlinesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }: {
   dagId: string;
   dagRunId: string;
-  deadlineTimeGt?: string;
-  deadlineTimeGte?: string;
-  deadlineTimeLt?: string;
-  deadlineTimeLte?: string;
-  lastUpdatedAtGt?: string;
-  lastUpdatedAtGte?: string;
-  lastUpdatedAtLt?: string;
-  lastUpdatedAtLte?: string;
-  limit?: number;
-  missed?: boolean;
-  offset?: number;
-  orderBy?: string[];
-  teams?: string[];
+  deadlineTimeGt?: string | null | undefined;
+  deadlineTimeGte?: string | null | undefined;
+  deadlineTimeLt?: string | null | undefined;
+  deadlineTimeLte?: string | null | undefined;
+  lastUpdatedAtGt?: string | null | undefined;
+  lastUpdatedAtGte?: string | null | undefined;
+  lastUpdatedAtLt?: string | null | undefined;
+  lastUpdatedAtLte?: string | null | undefined;
+  limit?: number | undefined;
+  missed?: boolean | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  teams?: string[] | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDeadlinesServiceGetDeadlinesKeyFn({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }, queryKey), queryFn: () => DeadlinesService.getDeadlines({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }) as TData, ...options });
 /**
 * Get Dag Deadline Alerts
@@ -2451,11 +2451,11 @@ export const useDeadlinesServiceGetDeadlinesSuspense = <TData = Common.Deadlines
 */
 export const useDeadlinesServiceGetDagDeadlineAlertsSuspense = <TData = Common.DeadlinesServiceGetDagDeadlineAlertsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, limit, namePattern, offset, orderBy, versionNumber }: {
   dagId: string;
-  limit?: number;
-  namePattern?: string;
-  offset?: number;
-  orderBy?: string[];
-  versionNumber?: number;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  versionNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDeadlinesServiceGetDagDeadlineAlertsKeyFn({ dagId, limit, namePattern, offset, orderBy, versionNumber }, queryKey), queryFn: () => DeadlinesService.getDagDeadlineAlerts({ dagId, limit, namePattern, offset, orderBy, versionNumber }) as TData, ...options });
 /**
 * Get Callback Logs
@@ -2469,7 +2469,7 @@ export const useDeadlinesServiceGetDagDeadlineAlertsSuspense = <TData = Common.D
 * @throws ApiError
 */
 export const useDeadlinesServiceGetCallbackLogsSuspense = <TData = Common.DeadlinesServiceGetCallbackLogsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ accept, callbackId, dagId, dagRunId }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
   callbackId: string;
   dagId: string;
   dagRunId: string;
@@ -2490,9 +2490,9 @@ export const useDeadlinesServiceGetCallbackLogsSuspense = <TData = Common.Deadli
 export const useDurableExecutionServiceGetDurableExecutionSuspense = <TData = Common.DurableExecutionServiceGetDurableExecutionDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseDurableExecutionServiceGetDurableExecutionKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }, queryKey), queryFn: () => DurableExecutionService.getDurableExecution({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) as TData, ...options });
 /**
@@ -2510,11 +2510,11 @@ export const useDurableExecutionServiceGetDurableExecutionSuspense = <TData = Co
 */
 export const useStructureServiceStructureDataSuspense = <TData = Common.StructureServiceStructureDataDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }: {
   dagId: string;
-  depth?: number;
-  includeDownstream?: boolean;
-  includeUpstream?: boolean;
-  root?: string;
-  versionNumber?: number;
+  depth?: number | null | undefined;
+  includeDownstream?: boolean | undefined;
+  includeUpstream?: boolean | undefined;
+  root?: string | null | undefined;
+  versionNumber?: number | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseStructureServiceStructureDataKeyFn({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }, queryKey), queryFn: () => StructureService.structureData({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }) as TData, ...options });
 /**
 * Get Dag Structure
@@ -2543,23 +2543,23 @@ export const useStructureServiceStructureDataSuspense = <TData = Common.Structur
 */
 export const useGridServiceGetDagStructureSuspense = <TData = Common.GridServiceGetDagStructureDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
   dagId: string;
-  depth?: number;
-  includeDownstream?: boolean;
-  includeUpstream?: boolean;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  root?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  state?: string[];
-  triggeringUser?: string;
-  triggeringUserPrefix?: string;
+  depth?: number | null | undefined;
+  includeDownstream?: boolean | undefined;
+  includeUpstream?: boolean | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  root?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  state?: string[] | undefined;
+  triggeringUser?: string | null | undefined;
+  triggeringUserPrefix?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGridServiceGetDagStructureKeyFn({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }, queryKey), queryFn: () => GridService.getDagStructure({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }) as TData, ...options });
 /**
 * Get Grid Runs
@@ -2584,19 +2584,19 @@ export const useGridServiceGetDagStructureSuspense = <TData = Common.GridService
 */
 export const useGridServiceGetGridRunsSuspense = <TData = Common.GridServiceGetGridRunsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
   dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  state?: string[];
-  triggeringUser?: string;
-  triggeringUserPrefix?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  state?: string[] | undefined;
+  triggeringUser?: string | null | undefined;
+  triggeringUserPrefix?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGridServiceGetGridRunsKeyFn({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }, queryKey), queryFn: () => GridService.getGridRuns({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }) as TData, ...options });
 /**
 * Get Grid Ti Summaries Stream
@@ -2625,15 +2625,15 @@ export const useGridServiceGetGridRunsSuspense = <TData = Common.GridServiceGetG
 */
 export const useGridServiceGetGridTiSummariesStreamSuspense = <TData = Common.GridServiceGetGridTiSummariesStreamDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  runIds?: string[];
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  runIds?: string[] | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGridServiceGetGridTiSummariesStreamKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }, queryKey), queryFn: () => GridService.getGridTiSummariesStream({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }) as TData, ...options });
 /**
 * Get Loop Summary
@@ -2649,7 +2649,7 @@ export const useGridServiceGetGridTiSummariesStreamSuspense = <TData = Common.Gr
 export const useGridServiceGetLoopSummarySuspense = <TData = Common.GridServiceGetLoopSummaryDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, groupId, loopRegionId, runId }: {
   dagId: string;
   groupId: string;
-  loopRegionId?: string;
+  loopRegionId?: string | null | undefined;
   runId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGridServiceGetLoopSummaryKeyFn({ dagId, groupId, loopRegionId, runId }, queryKey), queryFn: () => GridService.getLoopSummary({ dagId, groupId, loopRegionId, runId }) as TData, ...options });
 /**
@@ -2665,7 +2665,7 @@ export const useGridServiceGetLoopSummarySuspense = <TData = Common.GridServiceG
 export const useGridServiceGetLoopHistorySuspense = <TData = Common.GridServiceGetLoopHistoryDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, groupId, limit }: {
   dagId: string;
   groupId: string;
-  limit?: number;
+  limit?: number | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGridServiceGetLoopHistoryKeyFn({ dagId, groupId, limit }, queryKey), queryFn: () => GridService.getLoopHistory({ dagId, groupId, limit }) as TData, ...options });
 /**
 * Get Gantt Data
@@ -2689,18 +2689,18 @@ export const useGridServiceGetLoopHistorySuspense = <TData = Common.GridServiceG
 */
 export const useGanttServiceGetGanttDataSuspense = <TData = Common.GanttServiceGetGanttDataDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  mapIndexGte?: number;
-  mapIndexLte?: number;
-  mappedTaskIds?: string[];
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  mapIndexGte?: number | null | undefined;
+  mapIndexLte?: number | null | undefined;
+  mappedTaskIds?: string[] | null | undefined;
   runId: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }, queryKey), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }) as TData, ...options });
 /**
 * Get Calendar
@@ -2721,15 +2721,15 @@ export const useGanttServiceGetGanttDataSuspense = <TData = Common.GanttServiceG
 */
 export const useCalendarServiceGetCalendarSuspense = <TData = Common.CalendarServiceGetCalendarDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }: {
   dagId: string;
-  granularity?: "hourly" | "daily";
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  partitionDateGt?: string;
-  partitionDateGte?: string;
-  partitionDateLt?: string;
-  partitionDateLte?: string;
+  granularity?: "hourly" | "daily" | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  partitionDateGt?: string | null | undefined;
+  partitionDateGte?: string | null | undefined;
+  partitionDateLt?: string | null | undefined;
+  partitionDateLte?: string | null | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseCalendarServiceGetCalendarKeyFn({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }, queryKey), queryFn: () => CalendarService.getCalendar({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }) as TData, ...options });
 /**
 * Get Calendar Deadlines
@@ -2746,11 +2746,11 @@ export const useCalendarServiceGetCalendarSuspense = <TData = Common.CalendarSer
 */
 export const useCalendarServiceGetCalendarDeadlinesSuspense = <TData = Common.CalendarServiceGetCalendarDeadlinesDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }: {
   dagId: string;
-  deadlineTimeGt?: string;
-  deadlineTimeGte?: string;
-  deadlineTimeLt?: string;
-  deadlineTimeLte?: string;
-  granularity?: "hourly" | "daily";
+  deadlineTimeGt?: string | null | undefined;
+  deadlineTimeGte?: string | null | undefined;
+  deadlineTimeLt?: string | null | undefined;
+  deadlineTimeLte?: string | null | undefined;
+  granularity?: "hourly" | "daily" | undefined;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseCalendarServiceGetCalendarDeadlinesKeyFn({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }, queryKey), queryFn: () => CalendarService.getCalendarDeadlines({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }) as TData, ...options });
 /**
 * List Teams
@@ -2762,7 +2762,7 @@ export const useCalendarServiceGetCalendarDeadlinesSuspense = <TData = Common.Ca
 * @throws ApiError
 */
 export const useTeamsServiceListTeamsSuspense = <TData = Common.TeamsServiceListTeamsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ limit, offset, orderBy }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useSuspenseQuery<TData, TError>({ queryKey: Common.UseTeamsServiceListTeamsKeyFn({ limit, offset, orderBy }, queryKey), queryFn: () => TeamsService.listTeams({ limit, offset, orderBy }) as TData, ...options });
