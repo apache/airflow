@@ -120,6 +120,7 @@ TESTABLE_PROVIDERS_INTEGRATIONS = [
     "mongo",
     "mssql",
     "pinot",
+    "polaris",
     "qdrant",
     "redis",
     "trino",
@@ -152,6 +153,7 @@ TESTABLE_PROVIDERS_INTEGRATION_OWNERS = {
     "mongo": "mongo",
     "mssql": "microsoft.mssql",
     "pinot": "apache.pinot",
+    "polaris": "apache.polaris",
     "qdrant": "qdrant",
     "redis": "redis",
     "trino": "trino",
@@ -262,6 +264,11 @@ ALLOWED_EXECUTORS = [
 
 SIMPLE_AUTH_MANAGER = "SimpleAuthManager"
 FAB_AUTH_MANAGER = "FabAuthManager"
+KEYCLOAK_AUTH_MANAGER = "KeycloakAuthManager"
+# The realm and client the keycloak integration creates, and KeycloakAuthManager uses.
+KEYCLOAK_AIRFLOW_REALM = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_ID = "airflow"
+KEYCLOAK_AIRFLOW_CLIENT_SECRET = "airflow-client-secret"
 
 JAVA_SDK = "java"
 TYPESCRIPT_SDK = "typescript"
@@ -276,7 +283,7 @@ JAVA_SDK_VERSION = "17"
 TYPESCRIPT_SDK_NODE_VERSION = "22"
 
 DEFAULT_ALLOWED_EXECUTOR = ALLOWED_EXECUTORS[0]
-ALLOWED_AUTH_MANAGERS = [SIMPLE_AUTH_MANAGER, FAB_AUTH_MANAGER]
+ALLOWED_AUTH_MANAGERS = [SIMPLE_AUTH_MANAGER, FAB_AUTH_MANAGER, KEYCLOAK_AUTH_MANAGER]
 START_AIRFLOW_ALLOWED_EXECUTORS = [LOCAL_EXECUTOR, CELERY_EXECUTOR, EDGE_EXECUTOR]
 START_AIRFLOW_DEFAULT_ALLOWED_EXECUTOR = START_AIRFLOW_ALLOWED_EXECUTORS[0]
 ALLOWED_CELERY_EXECUTORS = [CELERY_EXECUTOR, CELERY_K8S_EXECUTOR]
@@ -340,7 +347,7 @@ if MYSQL_INNOVATION_RELEASE:
 ALLOWED_INSTALL_MYSQL_CLIENT_TYPES = ["mariadb"]
 
 PIP_VERSION = "26.3"
-UV_VERSION = "0.13.7"
+UV_VERSION = "0.13.13"
 
 # packages that providers docs
 REGULAR_DOC_PACKAGES = [
@@ -545,6 +552,7 @@ DOCKER_BUILDKIT = 1
 DRILL_HOST_PORT = "28047"
 FLOWER_HOST_PORT = "25555"
 GREMLIN_HOST_PORT = "8182"
+KEYCLOAK_HOST_PORT = "48080"
 MSSQL_HOST_PORT = "21433"
 MYSQL_HOST_PORT = "23306"
 POSTGRES_HOST_PORT = "25433"
@@ -926,13 +934,13 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     {
         "python-version": "3.11",
         "airflow-version": "2.11.1",
-        "remove-providers": "anthropic common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal opensearch",
+        "remove-providers": "anthropic apache.polaris common.messaging common.dataquality edge3 fab git huggingface keycloak informatica modal opensearch",
         "run-unit-tests": "true",
     },
     {
         "python-version": "3.11",
         "airflow-version": "3.0.6",
-        "remove-providers": "",
+        "remove-providers": "apache.polaris",
         "run-unit-tests": "true",
     },
     {

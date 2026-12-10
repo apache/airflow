@@ -17,12 +17,14 @@
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlsplit
 
 from datafusion import SessionContext
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import BaseHook, Connection
 from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.exceptions import (
@@ -158,14 +160,6 @@ class DataFusionEngine(LoggingMixin):
         credentials: dict[str, Any] = {}
         extra_config: dict[str, Any] = {}
 
-        def _get_gcp_extra_field(extra_dejson: dict[str, Any], field_name: str) -> Any:
-            # Older Airflow connection UIs wrote custom extra fields as
-            # extra__google_cloud_platform__<field_name> instead of the bare key; GoogleBaseHook
-            # still reads that legacy spelling as a fallback, so this must too.
-            if field_name in extra_dejson:
-                return extra_dejson[field_name]
-            return extra_dejson.get(f"extra__google_cloud_platform__{field_name}")
-
         def _get_wasb_extra_field(extra_dejson: dict[str, Any], field_name: str) -> Any:
             # Older Airflow connection UIs wrote custom extra fields as
             # extra__wasb__<field_name> instead of the bare key; WasbHook still reads that
@@ -173,26 +167,6 @@ class DataFusionEngine(LoggingMixin):
             return extra_dejson.get(field_name, extra_dejson.get(f"extra__wasb__{field_name}"))
 
         match conn.conn_type:
-            case "google_cloud_platform":
-                extra_dejson = conn.extra_dejson
-                for unsupported_field in ("key_secret_name", "credential_config_file", "impersonation_chain"):
-                    if _get_gcp_extra_field(extra_dejson, unsupported_field):
-                        raise ValueError(
-                            f"Connection field {unsupported_field!r} is not supported for DataFusion "
-                            "GCS access; only key_path, keyfile_dict, GOOGLE_APPLICATION_CREDENTIALS, or "
-                            "ambient credentials (gcloud ADC file / metadata server) are used."
-                        )
-                key_path = _get_gcp_extra_field(extra_dejson, "key_path") or None
-                keyfile_dict = _get_gcp_extra_field(extra_dejson, "keyfile_dict") or None
-                if key_path and keyfile_dict:
-                    raise ValueError(
-                        "The `keyfile_dict` and `key_path` fields are mutually exclusive. "
-                        "Please provide only one value."
-                    )
-                if not key_path and not keyfile_dict:
-                    key_path = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS")
-                credentials = self._remove_none_values({"key_path": key_path, "keyfile_dict": keyfile_dict})
-
             case "wasb":
                 extra_dejson = conn.extra_dejson
                 for unsupported_field in (
@@ -384,7 +358,28 @@ class DataFusionEngine(LoggingMixin):
         # Azure storage account names are capped at 24 characters.
         return netloc.split(".", 1)[0][:24]
 
-    def get_schema(self, table_name: str):
-        """Get the schema of a table."""
-        schema = str(self.session_context.table(table_name).schema())
-        return schema
+    def get_table_schema(self, table_name: str) -> list[dict[str, str]]:
+        """
+        Return column names and types for a table from its Arrow schema.
+
+        :param table_name: Name of the table registered in the session context.
+        :return: List of dicts with ``name`` and ``type`` keys, the same shape as
+            ``DbApiHook.get_table_schema()``.
+        """
+        table = self.session_context.table(table_name)
+        return [{"name": f.name, "type": str(f.type)} for f in table.schema()]
+
+    def get_schema(self, table_name: str) -> str:
+        """
+        Return the Arrow schema of a table as a string.
+
+        Deprecated: use :meth:`get_table_schema`, which returns structured column metadata.
+
+        :param table_name: Name of the table registered in the session context.
+        """
+        warnings.warn(
+            "DataFusionEngine.get_schema() is deprecated. Use DataFusionEngine.get_table_schema() instead.",
+            AirflowProviderDeprecationWarning,
+            stacklevel=2,
+        )
+        return str(self.session_context.table(table_name).schema())

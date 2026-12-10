@@ -35,13 +35,17 @@ import {
   COORDINATOR_RESPONSE_TIMEOUT_MS,
   startCoordinator,
 } from "../../src/coordinator/runtime.js";
+import { CommChannel } from "../../src/coordinator/comm-channel.js";
 import { Dag } from "../../src/sdk/dag.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext } from "../../src/sdk/task.js";
+import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
+import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
+import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
+import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
 
 /** The arguments `py_dag.bound`'s Python call site passes, as its handler
  *  spells them. Folding absorbs the snake_case on the wire. */
@@ -72,6 +76,8 @@ interface MockResult {
   firstResponse: { id: number; body: unknown; isResponse: boolean } | null;
   logRecords: Record<string, unknown>[];
   runtimeRequests: { type: string; body: Record<string, unknown> }[];
+  /** Codes the runtime ended the process with, in place of `process.exit`. */
+  exitCodes: number[];
 }
 
 /** Callback used by `driveSupervisor` to answer runtime-initiated
@@ -130,7 +136,16 @@ function makeStartupDetails(
     dag_rel_path: "test.py",
     bundle_info: { name: "test", version: null },
     start_date: "2026-04-23T00:00:00Z",
-    ti_context: tiContext,
+    ti_context: {
+      ...tiContext,
+      dag_run: {
+        dag_id: dagId,
+        run_id: runId,
+        run_after: "2026-04-23T00:00:00Z",
+        run_type: "manual",
+        ...(tiContext["dag_run"] as Record<string, unknown> | undefined),
+      },
+    },
     sentry_integration: "",
   };
 }
@@ -177,10 +192,18 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   const commAccept = acceptOne(comm.server);
   const logsAccept = acceptOne(logs.server);
 
+  const exitCodes: number[] = [];
   const runtimeDone = startCoordinator(bundle, {
     commAddr: `127.0.0.1:${comm.port}`,
     logsAddr: `127.0.0.1:${logs.port}`,
     argv: [],
+    exitProcess: (code): never => {
+      exitCodes.push(code);
+      throw new Error(`exit ${code}`);
+    },
+  }).catch((err: unknown) => {
+    // The stubbed exit, which ends the run as the real one ends the process.
+    if (exitCodes.length === 0) throw err;
   });
 
   const [commSock, logsSock] = await Promise.all([commAccept, logsAccept]);
@@ -233,7 +256,7 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   const lines = Buffer.concat(logChunks).toString("utf8").split("\n").filter(Boolean);
   const logRecords = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  return { firstResponse, logRecords, runtimeRequests };
+  return { firstResponse, logRecords, runtimeRequests, exitCodes };
 }
 
 describe("coordinator runtime integration", () => {
@@ -286,7 +309,16 @@ describe("coordinator runtime integration", () => {
       runId: "r1",
       tryNumber: 1,
       mapIndex: -1,
-      conf: {},
+      dagRun: {
+        dagId: "test_dag",
+        runId: "r1",
+        logicalDate: null,
+        dataIntervalStart: null,
+        dataIntervalEnd: null,
+        runAfter: new Date("2026-04-23T00:00:00Z"),
+        runType: "manual",
+        conf: {},
+      },
     });
     expect(result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task succeeded")).toBe(
       true,
@@ -306,7 +338,7 @@ describe("coordinator runtime integration", () => {
   it("hands a handler the Dag run conf", async () => {
     let observedConf: unknown = null;
     testDag.task("read_conf", async () => {
-      observedConf = getContext<{ date: string; regions: string[] }>().conf;
+      observedConf = getContext<{ date: string; regions: string[] }>().dagRun.conf;
     })();
 
     const conf = { date: "2026-01-01", regions: ["eu", "us"] };
@@ -318,10 +350,28 @@ describe("coordinator runtime integration", () => {
     expect(observedConf).toEqual(conf);
   });
 
+  it("hands a handler the Dag run's runAfter and runType", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_run_after", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_run_after", "test_dag", "r1", {
+        dag_run: { run_after: "2026-01-02T03:04:05Z", run_type: "scheduled" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({
+      dagRun: { runAfter: new Date("2026-01-02T03:04:05Z"), runType: "scheduled" },
+    });
+  });
+
   it("hands a handler an empty conf when the Dag run has none", async () => {
     let observedConf: unknown = undefined;
     testDag.task("read_null_conf", async () => {
-      observedConf = getContext().conf;
+      observedConf = getContext().dagRun.conf;
     })();
 
     const result = await driveSupervisor(
@@ -330,6 +380,55 @@ describe("coordinator runtime integration", () => {
 
     expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
     expect(observedConf).toEqual({});
+  });
+
+  it("hands a handler the Dag run dates", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_dates", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_dates", "test_dag", "r1", {
+        dag_run: {
+          logical_date: "2026-01-02T00:00:00Z",
+          data_interval_start: "2026-01-01T00:00:00Z",
+          data_interval_end: "2026-01-02T00:00:00Z",
+        },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({
+      dagRun: {
+        logicalDate: new Date("2026-01-02T00:00:00Z"),
+        dataIntervalStart: new Date("2026-01-01T00:00:00Z"),
+        dataIntervalEnd: new Date("2026-01-02T00:00:00Z"),
+      },
+    });
+  });
+
+  it("logs and drops a Dag run date it cannot parse", async () => {
+    let observedCtx: unknown = null;
+    testDag.task("read_bad_date", async () => {
+      observedCtx = getContext();
+    })();
+
+    const result = await driveSupervisor(
+      makeStartupDetails("read_bad_date", "test_dag", "r1", {
+        dag_run: { logical_date: "not-a-date" },
+      }),
+    );
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+    expect(observedCtx).toMatchObject({ dagRun: { logicalDate: null } });
+    expect(
+      result.logRecords.some(
+        (r) =>
+          r["event"] === "[ts-sdk.runtime] Ignoring unparsable date-time in run context" &&
+          r["value"] === "not-a-date",
+      ),
+    ).toBe(true);
   });
 
   it("times out when the terminal task response cannot be written", async () => {
@@ -817,7 +916,7 @@ describe("coordinator runtime integration", () => {
     let observed: unknown = "<unset>";
     testDag.task("state_store_client", async () => {
       observed = await getClient().taskStateStore.get("k");
-    });
+    })();
 
     const responder: Responder = (msgType) => {
       if (msgType === "GetTaskStateStore") {
@@ -1019,6 +1118,24 @@ describe("coordinator runtime integration", () => {
 
     const setXComReqs = result.runtimeRequests.filter((r) => r.type === "SetXCom");
     expect(setXComReqs).toHaveLength(0);
+  });
+
+  it("fails the task without pushing when the handler returns a value JSON cannot carry", async () => {
+    testDag.task("dated", async () => ({ fetchedAt: new Date(0) }))();
+
+    const result = await driveSupervisor(makeStartupDetails("dated"));
+
+    expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    expect(result.runtimeRequests.filter((r) => r.type === "SetXCom")).toHaveLength(0);
+    expect(
+      result.logRecords.some(
+        (r) =>
+          r["event"] === "[ts-sdk.runtime] Task failed" &&
+          String(r["error"]).includes(
+            "SetXCom request holds a Date at value.fetchedAt, which JSON cannot carry",
+          ),
+      ),
+    ).toBe(true);
   });
 
   describe("triggerDagRun", () => {
@@ -1907,6 +2024,933 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(resumed, "SetXCom")[0]).toMatchObject({
         value: { chosenOptions: ["Approve"], paramsInput: { amount: 80 } },
       });
+    });
+  });
+
+  describe("execution timeout", () => {
+    /** A handler that waits for its signal, records why it fired, then rethrows that reason. */
+    function waitForAbort(seen: { reason?: unknown }): () => Promise<never> {
+      return () =>
+        new Promise((_, reject) => {
+          const { signal } = getContext();
+          signal.addEventListener("abort", () => {
+            seen.reason = signal.reason;
+            reject(signal.reason as Error);
+          });
+        });
+    }
+
+    it("aborts the signal at the timeout and fails for retry with the timeout as the reason", async () => {
+      const seen: { reason?: unknown } = {};
+      testDag.task("slow", waitForAbort(seen))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(seen.reason).toBeInstanceOf(TaskTimeoutError);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      expect(result.runtimeRequests).toEqual([
+        {
+          type: "SetExecutionTimeout",
+          body: expect.objectContaining({ timeout_seconds: 0.05 }) as unknown,
+        },
+      ]);
+      expect(result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task timed out")).toBe(
+        true,
+      );
+      // Its outcome is reported, so nothing the task left running keeps the process alive.
+      expect(result.exitCodes).toEqual([0]);
+    });
+
+    it("fails without retry when the task has none left", async () => {
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("does not let a handler that returns after the timeout succeed or push its result", async () => {
+      testDag.task("returns_late", async () => {
+        const { signal } = getContext();
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        return "too late";
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("returns_late", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("succeeds as before when the handler finishes in time", async () => {
+      testDag.task("quick", async () => "fast")();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", { execution_timeout: 5 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(result.runtimeRequests.map((r) => r.type)).toEqual(["SetExecutionTimeout", "SetXCom"]);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it.each([
+      ["no", {}],
+      ["a zero", { execution_timeout: 0 }],
+    ])(
+      "neither times the handler nor sends the supervisor a timeout for %s timeout",
+      async (_, ctx) => {
+        let signal: AbortSignal | undefined;
+        testDag.task("untimed", async () => {
+          signal = getContext().signal;
+        })();
+
+        const result = await driveSupervisor(makeStartupDetails("untimed", "test_dag", "r1", ctx));
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(result.runtimeRequests).toEqual([]);
+        expect(signal!.aborted).toBe(false);
+      },
+    );
+
+    it("fails a task whose timeout has already passed without running it", async () => {
+      let ran = false;
+      testDag.task("late_start", async () => {
+        ran = true;
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("late_start", "test_dag", "r1", {
+          execution_timeout: -1,
+          should_retry: true,
+        }),
+      );
+
+      expect(ran).toBe(false);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task not run: its execution timeout is negative (-1 seconds)",
+      });
+    });
+
+    it("still enforces the timeout when the supervisor rejects SetExecutionTimeout", async () => {
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+        (msgType) =>
+          msgType === "SetExecutionTimeout"
+            ? { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Supervisor did not take SetExecutionTimeout",
+        ),
+      ).toBe(true);
+    });
+
+    it("still enforces the timeout when SetExecutionTimeout cannot be sent", async () => {
+      const request = CommChannel.prototype.request;
+      vi.spyOn(CommChannel.prototype, "request").mockImplementation(function (
+        this: CommChannel,
+        body,
+        opts,
+      ) {
+        return (body as { type?: string }).type === "SetExecutionTimeout"
+          ? Promise.reject(new Error("Response timed out: no response"))
+          : request.call(this, body, opts);
+      });
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.find(
+          (r) => r["event"] === "[ts-sdk.runtime] Could not send SetExecutionTimeout",
+        ),
+      ).toMatchObject({ error: "Response timed out: no response" });
+    });
+
+    it("reports the timeout at once when the supervisor's SIGTERM comes during cleanup", async () => {
+      testDag.task("ignores_signal", async () => {
+        // Past the timeout, as the supervisor's SIGTERM is.
+        setTimeout(() => process.emit("SIGTERM"), 100);
+        await new Promise((resolve) => setTimeout(resolve, 60_000).unref());
+      })();
+      const started = Date.now();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("ignores_signal", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      // The handler is still waiting, but the process does not wait for it.
+      expect(result.exitCodes).toEqual([0]);
+    });
+
+    it("exits non-zero after a timeout whose outcome cannot be sent", async () => {
+      vi.spyOn(CommChannel.prototype, "sendResponse").mockRejectedValue(
+        new Error("Comm channel closed"),
+      );
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse).toBeNull();
+      // The supervisor reads exit 0 without an outcome as success.
+      expect(result.exitCodes).toEqual([1]);
+    });
+
+    it("keeps reporting SIGTERM, not a timeout, when Airflow stops the task first", async () => {
+      testDag.task("stopped", async () => {
+        const { signal } = getContext();
+        process.emit("SIGTERM");
+        throw signal.reason as Error;
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", {
+          execution_timeout: 5,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task aborted by SIGTERM",
+      });
+    });
+
+    it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        { taskId: "trigger" },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true } }
+            : msgType === "GetDagRunState"
+              ? { body: { type: "DagRunStateResult", state: "running" } }
+              : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      expect(result.runtimeRequests[0]!.type).toBe("SetExecutionTimeout");
+      expect(
+        result.logRecords.find((r) => r["event"] === "[ts-sdk.runtime] Task timed out"),
+      ).toMatchObject({ task_id: "trigger", stack: expect.any(String) as unknown });
+    });
+  });
+
+  describe("task loops", () => {
+    type Metrics = { estimate: number; error: number };
+
+    /** `TIRunContext.loop` as the API server sends it, for iteration `index` of `refine`. */
+    function loopContext(index: number, overrides: Record<string, unknown> = {}) {
+      return {
+        node_id: "refine",
+        index,
+        max_iterations: 3,
+        terminal_task_id: "refine.evaluate",
+        terminal_is_mapped: false,
+        region_id: "0192f0c0-0000-7000-8000-000000000001",
+        trajectory: 0,
+        ...overrides,
+      };
+    }
+
+    /** ADR-0003's example, with the handlers observed through `seen`. */
+    function declareRefine(seen: { loop?: LoopContext; history?: XComSequence<Metrics> }) {
+      const refine = testDag.taskGroup("refine");
+      const improve = refine.task(async function improve(): Promise<number> {
+        seen.loop = await getLoop();
+        const estimate = seen.loop.getPrevious<Metrics>()?.estimate ?? 1.0;
+        return (estimate + 2.0 / estimate) / 2.0;
+      });
+      const evaluate = refine.task(async function evaluate({
+        estimate,
+      }: {
+        estimate: number;
+      }): Promise<Metrics> {
+        return { estimate, error: Math.abs(estimate * estimate - 2) };
+      });
+      async function accurateEnough({ result }: { result: Metrics }) {
+        seen.loop = await getLoop();
+        return { stop: result.error < 1e-3, reason: `error ${result.error.toExponential(1)}` };
+      }
+      const report = testDag.task(async function report({
+        history,
+      }: {
+        history: XComSequence<Metrics>;
+      }) {
+        seen.history = history;
+        const last = await history.at(-1);
+        return { iterations: await history.length(), last, all: await history.slice() };
+      });
+      const evaluated = evaluate({ estimate: improve() });
+      const loop = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 3 });
+      report({ history: loop.all(evaluated) });
+    }
+
+    it("hands a body task its iteration and the previous terminal result", async () => {
+      const seen: { loop?: LoopContext } = {};
+      declareRefine(seen);
+      const responder: Responder = (msgType, body) =>
+        msgType === "GetXCom"
+          ? {
+              body: { type: "XComResult", key: body["key"], value: { estimate: 1.5, error: 0.25 } },
+            }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.improve", "test_dag", "r1", { loop: loopContext(2) }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen.loop).toMatchObject({ index: 2, maxIterations: 3 });
+      expect(seen.loop!.getPrevious()).toEqual({ estimate: 1.5, error: 0.25 });
+      // The previous iteration is the existing call with previous_iteration set, of the terminal.
+      expect(requestsOf(result, "GetXCom")).toEqual([
+        expect.objectContaining({
+          task_id: "refine.evaluate",
+          key: "return_value",
+          map_index: null,
+          previous_iteration: true,
+        }),
+      ]);
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: (1.5 + 2 / 1.5) / 2 });
+    });
+
+    it("reads nothing for the previous result of the first iteration", async () => {
+      const seen: { loop?: LoopContext } = {};
+      declareRefine(seen);
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.improve", "test_dag", "r1", { loop: loopContext(1) }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(seen.loop!.getPrevious()).toBeNull();
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+    });
+
+    it("hands getLoop() to the handler of a Python Dag's stub task in a loop body", async () => {
+      let loop: LoopContext | undefined;
+      bundle.register(
+        new TaskHandler("py_dag", "refine.improve", async () => {
+          loop = await getLoop();
+          return loop.getPrevious<number>();
+        }),
+      );
+      const responder: Responder = (msgType, body) =>
+        msgType === "GetXCom"
+          ? { body: { type: "XComResult", key: body["key"], value: 1.5 } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.improve", "py_dag", "r1", { loop: loopContext(2) }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(loop).toMatchObject({ index: 2, maxIterations: 3 });
+      expect(requestsOf(result, "GetXCom")).toEqual([
+        expect.objectContaining({
+          dag_id: "py_dag",
+          task_id: "refine.evaluate",
+          previous_iteration: true,
+        }),
+      ]);
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ dag_id: "py_dag", value: 1.5 });
+    });
+
+    it("reads a mapped terminal's previous result as a sequence", async () => {
+      let previous: unknown;
+      const group = testDag.taskGroup("refine");
+      group.task(async function evaluate() {
+        previous = (await getLoop()).getPrevious();
+        return (await getLoop()).getPrevious<XComSequence<number>>()!.length();
+      })();
+      group.loop({ maxIterations: 3 });
+      const responder: Responder = (msgType) =>
+        msgType === "GetXComCount"
+          ? { body: { type: "XComCountResponse", len: 4 } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.evaluate", "test_dag", "r1", {
+          loop: loopContext(2, { terminal_is_mapped: true }),
+        }),
+        responder,
+      );
+
+      expect(previous).toBeInstanceOf(LazyXComSequence);
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+      expect(requestsOf(result, "GetXComCount")).toEqual([
+        expect.objectContaining({ task_id: "refine.evaluate", previous_iteration: true }),
+      ]);
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: 4 });
+    });
+
+    it("sends the gate's decision on SucceedTask and pushes no return value", async () => {
+      const seen: { loop?: LoopContext } = {};
+      declareRefine(seen);
+      const responder: Responder = (msgType, body) =>
+        msgType === "GetXCom"
+          ? {
+              body: { type: "XComResult", key: body["key"], value: { estimate: 1.4, error: 0.04 } },
+            }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("refine.accurateEnough", "test_dag", "r1", {
+          loop: loopContext(1),
+          arg_bindings: [{ name: "result", kind: "xcom", task_id: "refine.evaluate" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: false, reason: "error 4.0e-2" },
+      });
+      // Inside the loop the terminal reads as this iteration's one value.
+      expect(requestsOf(result, "GetXCom")[0]).toMatchObject({ task_id: "refine.evaluate" });
+      expect(requestsOf(result, "GetXCom")[0]).not.toHaveProperty("previous_iteration");
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+      expect(seen.loop).toMatchObject({ index: 1 });
+      const logged = result.logRecords.find(
+        (r) => r["event"] === "[ts-sdk.runtime] Loop iteration 1: continue",
+      );
+      expect(logged).toMatchObject({ index: 1, max_iterations: 3, reason: "error 4.0e-2" });
+    });
+
+    it.each([
+      [1, false],
+      [3, true],
+    ])(
+      "decides the gate of a fixed-count loop by counting, at iteration %i stop=%s",
+      async (index, stop) => {
+        const poll = testDag.taskGroup("poll");
+        poll.task("check", async () => true)();
+        poll.loop({ maxIterations: 3 });
+
+        const result = await driveSupervisor(
+          makeStartupDetails("poll.__loop_gate", "test_dag", "r1", {
+            loop: loopContext(index, { node_id: "poll", terminal_task_id: "poll.check" }),
+          }),
+        );
+
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "SucceedTask",
+          loop_decision: { stop },
+        });
+        const body = result.firstResponse!.body as { loop_decision: object };
+        expect(body.loop_decision).not.toHaveProperty("reason");
+        expect(result.runtimeRequests).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["a boolean", async () => false, undefined],
+      ["a decision with a reason", async () => ({ stop: false, reason: "still 0.4" }), "still 0.4"],
+    ])(
+      "fails the gate without a retry for %s to continue at the bound",
+      async (_label, until, reason) => {
+        const group = testDag.taskGroup("g");
+        const leaf = group.task("leaf", async () => 1)();
+        group.loop(until, { value: leaf } as never, { maxIterations: 3 });
+
+        const result = await driveSupervisor(
+          makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+            loop: loopContext(3, { node_id: "g", terminal_task_id: "g.leaf" }),
+            arg_bindings: [{ name: "value", kind: "literal", value: 1 }],
+            should_retry: true,
+          }),
+        );
+
+        // The decision goes with the failure so core keeps the reason, as Python's does.
+        expect(result.firstResponse!.body).toMatchObject({
+          type: "TaskState",
+          state: "failed",
+          loop_decision: { stop: false, ...(reason !== undefined && { reason }) },
+        });
+        const failure = result.logRecords.find(
+          (r) => r["event"] === "[ts-sdk.runtime] Task failed",
+        );
+        expect(failure?.["error"]).toBe(
+          `Loop condition remained false at max_iterations=3${reason === undefined ? "" : `: ${reason}`}`,
+        );
+      },
+    );
+
+    it("succeeds a gate that stops at the bound", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(async () => ({ stop: true }), {}, { maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(3, { node_id: "g", terminal_task_id: "g.leaf" }),
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: true },
+      });
+    });
+
+    it("passes a long reason on whole, for the supervisor to cut to core's limit", async () => {
+      const reason = "é".repeat(300);
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(async () => ({ stop: true, reason }), {}, { maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: true, reason },
+      });
+    });
+
+    it.each([
+      ["a number", 1, /must return a boolean or \{ stop, reason \}, not the number 1/],
+      ["nothing", undefined, /must return a boolean or \{ stop, reason \}, not undefined$/],
+      [
+        "a non-boolean stop",
+        { stop: "yes" },
+        /stop of a loop decision must be a boolean, not the string/,
+      ],
+      [
+        "a non-string reason",
+        { stop: true, reason: 3 },
+        /reason of a loop decision must be a string/,
+      ],
+      ["a NUL", { stop: true, reason: "a\u0000b" }, /cannot hold a NUL character or a lone/],
+      ["a lone surrogate", { stop: true, reason: "\uD800" }, /or a lone surrogate/],
+    ])("fails the gate without a retry for %s", async (_label, returned, message) => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(async () => returned as never, {}, { maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      const failure = result.logRecords.find((r) => r["event"] === "[ts-sdk.runtime] Task failed");
+      expect(String(failure?.["error"])).toMatch(message);
+    });
+
+    it("treats a bare boolean and an empty reason as a decision with no reason", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(async () => ({ stop: true, reason: "" }), {}, { maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+        }),
+      );
+
+      expect((result.firstResponse!.body as Record<string, unknown>)["loop_decision"]).toEqual({
+        stop: true,
+      });
+    });
+
+    it("retries a gate whose until handler throws, as any task", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(
+        async () => {
+          throw new Error("cannot decide");
+        },
+        {},
+        { maxIterations: 3 },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "cannot decide",
+      });
+    });
+
+    it("logs what a throwing until handler was called with, in the one failure record", async () => {
+      const group = testDag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1)();
+      group.loop(
+        async ({ value }: { value: number }) => {
+          throw new Error(`cannot decide on ${value}`);
+        },
+        { value: leaf },
+        { maxIterations: 3 },
+      );
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          arg_bindings: [{ name: "value", kind: "literal", value: 7 }],
+        }),
+      );
+
+      const failures = result.logRecords.filter(
+        (r) => r["event"] === "[ts-sdk.runtime] Task failed",
+      );
+      expect(failures).toHaveLength(1);
+      expect(failures[0]).toMatchObject({
+        task_id: "g.__loop_gate",
+        error: "cannot decide on 7",
+        stack: expect.any(String),
+        bound_args: ["value"],
+      });
+    });
+
+    it("logs a gate whose arguments cannot be bound as a handler's are", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop(async () => true, {}, { maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+          arg_bindings: [
+            { name: "region_code", kind: "literal", value: "uk" },
+            { name: "regionCode", kind: "literal", value: "de" },
+          ],
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(result.logRecords).toContainEqual(
+        expect.objectContaining({
+          event: "[ts-sdk.runtime] Cannot bind this task's call arguments",
+          error: expect.stringContaining('both fold to "regioncode"'),
+        }),
+      );
+    });
+
+    it("retries a task of a Dag that cannot be read, as a task that exits with an error", async () => {
+      const group = testDag.taskGroup("g");
+      group.loop({ maxIterations: 2, taskId: "leaf" });
+      group.task("leaf", async () => 1)();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.leaf", "test_dag", "r1", { should_retry: true }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(result.logRecords).toContainEqual(
+        expect.objectContaining({
+          event: "[ts-sdk.runtime] Task failed",
+          error: expect.stringContaining('The gate of Loop "g" cannot be added'),
+          stack: expect.any(String),
+        }),
+      );
+    });
+
+    it("lists a loop's gate among the tasks it registered", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop({ maxIterations: 2 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "g", terminal_task_id: "g.leaf" }),
+        }),
+      );
+
+      const started = result.logRecords.find(
+        (r) => r["event"] === "[ts-sdk.runtime] Coordinator runtime started",
+      );
+      expect(started!["registered_tasks"]).toMatchObject({
+        test_dag: ["g.leaf", "g.__loop_gate"],
+      });
+    });
+
+    it("fails a gate Airflow ran with no loop context, without a retry", async () => {
+      const group = testDag.taskGroup("g");
+      group.task("leaf", async () => 1)();
+      group.loop({ maxIterations: 3 });
+
+      const result = await driveSupervisor(
+        makeStartupDetails("g.__loop_gate", "test_dag", "r1", { should_retry: true }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("hands a gate every iteration of a task in another loop", async () => {
+      let seen: number | undefined;
+      const first = testDag.taskGroup("first");
+      const produced = first.task("produce", async (): Promise<number> => 1)();
+      const firstLoop = first.loop({ maxIterations: 2 });
+      const second = testDag.taskGroup("second");
+      second.task("work", async () => 1)();
+      second.loop(
+        async ({ history }: { history: XComSequence<number> }) => {
+          seen = await history.length();
+          return true;
+        },
+        { history: firstLoop.all(produced) },
+        { maxIterations: 2 },
+      );
+      const responder: Responder = (msgType) =>
+        msgType === "GetXComCount"
+          ? { body: { type: "XComCountResponse", len: 2 } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("second.__loop_gate", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "second", terminal_task_id: "second.work" }),
+          arg_bindings: [{ name: "history", kind: "xcom", task_id: "first.produce" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "SucceedTask",
+        loop_decision: { stop: true },
+      });
+      expect(seen).toBe(2);
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+    });
+
+    it("pushes a returned sequence as the values it holds, as Python's serde does", async () => {
+      const work = testDag.taskGroup("work");
+      const produced = work.task("produce", async (): Promise<number> => 1)();
+      const loop = work.loop({ maxIterations: 2 });
+      testDag.task("keep", async ({ history }: { history: XComSequence<number> }) => ({
+        history,
+      }))({ history: loop.all(produced) });
+      const responder: Responder = (msgType) =>
+        msgType === "GetXComSequenceSlice"
+          ? { body: { type: "XComSequenceSliceResult", root: [3, 4] } }
+          : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("keep", "test_dag", "r1", {
+          arg_bindings: [{ name: "history", kind: "xcom", task_id: "work.produce" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: { history: [3, 4] } });
+    });
+
+    const HITL_CREATED = { body: { type: "HITLDetailRequestResult", ti_id: "ti-1" } };
+
+    it("hands an operator task outside the loop every iteration of a body task", async () => {
+      const work = testDag.taskGroup("work");
+      const produced = work.task("produce", async (): Promise<number> => 1)();
+      const loop = work.loop({ maxIterations: 2 });
+      testDag.task(
+        "sign_off",
+        approval({
+          subject: async ({ history }: { history: XComSequence<number> }) =>
+            `Ship after ${await history.length()} runs?`,
+        }),
+      )({ history: loop.all(produced) });
+      const responder: Responder = (msgType) => {
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
+        if (msgType === "CreateHITLDetailPayload") return HITL_CREATED;
+        return { body: null };
+      };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("sign_off", "test_dag", "r1", {
+          arg_bindings: [{ name: "history", kind: "xcom", task_id: "work.produce" }],
+        }),
+        responder,
+      );
+
+      expect(requestsOf(result, "CreateHITLDetailPayload")[0]).toMatchObject({
+        subject: "Ship after 2 runs?",
+      });
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+    });
+
+    it("lets an operator task in a loop body read its loop", async () => {
+      const review = testDag.taskGroup("review");
+      review.task(
+        "check",
+        approval({ subject: async () => `Iteration ${(await getLoop()).index}?` }),
+      )();
+      review.loop({ maxIterations: 3 });
+      const responder: Responder = (msgType) =>
+        msgType === "CreateHITLDetailPayload" ? HITL_CREATED : { body: null };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("review.check", "test_dag", "r1", {
+          loop: loopContext(1, { node_id: "review", terminal_task_id: "review.check" }),
+        }),
+        responder,
+      );
+
+      expect(requestsOf(result, "CreateHITLDetailPayload")[0]).toMatchObject({
+        subject: "Iteration 1?",
+      });
+    });
+
+    it("hands a task outside the loop every iteration of a body task, read on demand", async () => {
+      const seen: { history?: XComSequence<Metrics> } = {};
+      declareRefine(seen);
+      const values = [
+        { estimate: 1.5, error: 0.25 },
+        { estimate: 1.4167, error: 0.007 },
+      ];
+      const responder: Responder = (msgType, body) => {
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
+        if (msgType === "GetXComSequenceItem") {
+          const offset = body["offset"] as number;
+          return {
+            body: { type: "XComSequenceIndexResult", root: values.at(offset) },
+          };
+        }
+        if (msgType === "GetXComSequenceSlice") {
+          return { body: { type: "XComSequenceSliceResult", root: values } };
+        }
+        return { body: null };
+      };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("report", "test_dag", "r1", {
+          arg_bindings: [{ name: "history", kind: "xcom", task_id: "refine.evaluate" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({
+        value: { iterations: 2, last: values[1], all: values },
+      });
+      // A plain GetXCom of a loop task from outside the loop is refused by the server.
+      expect(requestsOf(result, "GetXCom")).toEqual([]);
+      expect(requestsOf(result, "GetXComCount")).toEqual([
+        expect.objectContaining({
+          task_id: "refine.evaluate",
+          key: "return_value",
+          previous_iteration: false,
+        }),
+      ]);
+      expect(requestsOf(result, "GetXComSequenceItem")[0]).toMatchObject({ offset: -1 });
+      expect(requestsOf(result, "GetXComSequenceSlice")[0]).toMatchObject({
+        start: null,
+        stop: null,
+        step: null,
+      });
+    });
+
+    it("iterates a sequence, and reports an index past its end", async () => {
+      const seen: { history?: XComSequence<number> } = {};
+      const group = testDag.taskGroup("g");
+      const leaf = group.task("leaf", async () => 1)();
+      const loop = group.loop({ maxIterations: 2 });
+      testDag.task("collect", async ({ all }: { all: XComSequence<number> }) => {
+        seen.history = all;
+        const read: number[] = [];
+        for await (const value of all) read.push(value);
+        await all.length();
+        await all.length();
+        await expect(all.at(5)).rejects.toThrow(/has no value at index 5/);
+        await expect(all.at(0.5)).rejects.toThrow(RangeError);
+        await expect(all.slice(0.5)).rejects.toThrow(RangeError);
+        return read;
+      })({ all: loop.all(leaf) });
+      const responder: Responder = (msgType, body) => {
+        if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
+        if (msgType === "GetXComSequenceSlice") {
+          return { body: { type: "XComSequenceSliceResult", root: [0, 10] } };
+        }
+        if (msgType === "GetXComSequenceItem") {
+          const offset = body["offset"] as number;
+          return offset < 2
+            ? { body: { type: "XComSequenceIndexResult", root: offset * 10 } }
+            : { body: { type: "ErrorResponse", error: "XCOM_NOT_FOUND", detail: { offset } } };
+        }
+        return { body: null };
+      };
+
+      const result = await driveSupervisor(
+        makeStartupDetails("collect", "test_dag", "r1", {
+          arg_bindings: [{ name: "all", kind: "xcom", task_id: "g.leaf" }],
+        }),
+        responder,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(requestsOf(result, "SetXCom")[0]).toMatchObject({ value: [0, 10] });
+      // Iterating reads every value with one call, not one per value.
+      expect(requestsOf(result, "GetXComSequenceSlice")).toHaveLength(1);
+      // The length is asked for once however often the sequence is read.
+      expect(requestsOf(result, "GetXComCount")).toHaveLength(1);
+    });
+
+    it("throws from getLoop() in a task outside any loop", async () => {
+      let error: unknown;
+      testDag.task("plain", async () => {
+        error = await getLoop().catch((err: unknown) => err);
+      })();
+
+      await driveSupervisor(makeStartupDetails("plain"));
+
+      expect(String(error)).toMatch(/task "plain" of Dag "test_dag", which is not in a loop/);
     });
   });
 });

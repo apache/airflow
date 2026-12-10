@@ -283,6 +283,18 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     # Whether the thread holding _thread_lock is between writing a request and reading its
     # response. Only that thread can read it as True once it holds the lock itself.
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
+    _pending_request_ids: set[int] = attrs.field(factory=set, repr=False, init=False)
+    _received_api_error: bool = attrs.field(default=False, repr=False, init=False)
+
+    @property
+    def has_pending_requests(self) -> bool:
+        """Whether requests await matching responses, including requests interrupted while waiting."""
+        return bool(self._pending_request_ids)
+
+    @property
+    def has_api_errors(self) -> bool:
+        """Whether this decoder has received an API_SERVER_ERROR, even if later requests succeed."""
+        return self._received_api_error
 
     def _make_frame(self, msg: SendMsgType) -> _RequestFrame:
         carrier: dict[str, str] = {}
@@ -300,7 +312,8 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
         would never end.
         """
-        frame_bytes = self._make_frame(msg).as_bytes()
+        request_frame = self._make_frame(msg)
+        frame_bytes = request_frame.as_bytes()
         with self._thread_lock:
             # Another thread's request makes the acquire above wait for it. This thread's own lets
             # it in again: in the middle of that request, the call would wait for its own response,
@@ -308,9 +321,11 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             # channel is free and this call is exchanged whole in between.
             if self._is_exchanging:
                 raise DeadlockImminentError(msg)
-            return self._exchange(msg, frame_bytes)
+            return self._exchange(msg, request_frame.id, frame_bytes)
 
-    def _exchange(self, msg: SendMsgType, frame_bytes: bytes | bytearray) -> ReceiveMsgType | None:
+    def _exchange(
+        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray
+    ) -> ReceiveMsgType | None:
         """
         Write one request and read its response; the caller holds ``_thread_lock``.
 
@@ -319,6 +334,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         """
         self._is_exchanging = True
         try:
+            self._pending_request_ids.add(request_id)
             self.socket.sendall(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
                 if recv_fds is None:
@@ -339,7 +355,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             self._is_exchanging = False
 
     def _acquire_and_exchange(
-        self, msg: SendMsgType, frame_bytes: bytes | bytearray, abandoned: threading.Event
+        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray, abandoned: threading.Event
     ) -> ReceiveMsgType | None:
         """
         Take ``_thread_lock``, exchange one request and its response, and release it.
@@ -352,7 +368,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         with self._thread_lock:
             if abandoned.is_set():
                 return None
-            return self._exchange(msg, frame_bytes)
+            return self._exchange(msg, request_id, frame_bytes)
 
     async def asend(self, msg: SendMsgType) -> ReceiveMsgType | None:
         """
@@ -364,11 +380,17 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         sent has its response drained before the thread lets go of the channel, so the next request
         never reads a response that was not its own.
         """
-        frame_bytes = self._make_frame(msg).as_bytes()
+        request_frame = self._make_frame(msg)
+        frame_bytes = request_frame.as_bytes()
         abandoned = threading.Event()
         try:
             return await asyncio.get_running_loop().run_in_executor(
-                self._worker.get_executor(), self._acquire_and_exchange, msg, frame_bytes, abandoned
+                self._worker.get_executor(),
+                self._acquire_and_exchange,
+                msg,
+                request_frame.id,
+                frame_bytes,
+                abandoned,
             )
         except BaseException:
             abandoned.set()
@@ -425,8 +447,12 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     def _from_frame(self, frame) -> ReceiveMsgType | None:
         from airflow.sdk.exceptions import AirflowRuntimeError
 
+        # Another response must not hide a request interrupted while waiting for its own response.
+        self._pending_request_ids.discard(frame.id)
         if frame.error is not None:
             err = self.err_decoder.validate_python(frame.error)
+            if err.error == ErrorType.API_SERVER_ERROR:
+                self._received_api_error = True
             raise AirflowRuntimeError(error=err)
 
         if frame.body is None:

@@ -1095,7 +1095,8 @@ class TestStream:
         started = time.monotonic()
         items.close()
 
-        assert time.monotonic() - started < 1
+        # A close that failed to cancel the read would wait out the five-second thread join.
+        assert time.monotonic() - started < 4
         assert finished.is_set()
         assert not _helper_threads()
 

@@ -19,12 +19,14 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-from datafusion import SessionContext
+from datafusion import DataFrame, SessionContext
 from datafusion.object_store import LocalFileSystem
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.sql.config import ConnectionConfig, DataSourceConfig, StorageType
 from airflow.providers.common.sql.datafusion.base import ObjectStorageProvider
 from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
@@ -338,7 +340,11 @@ class TestDataFusionEngine:
 
         assert engine.registered_tables == {"test_table": "s3://bucket/path/"}
 
-    def test_get_connection_config_delegates_provider_owned_storage(self):
+    @pytest.mark.parametrize(
+        ("conn_id", "storage_type"),
+        [("aws_default", StorageType.S3), ("google_cloud_default", StorageType.GCS)],
+    )
+    def test_get_connection_config_delegates_provider_owned_storage(self, conn_id, storage_type):
         """A storage type owned by a provider package gets a bare ConnectionConfig without fetching the connection."""
         engine = DataFusionEngine()
 
@@ -346,10 +352,10 @@ class TestDataFusionEngine:
             "airflow.providers.common.sql.datafusion.engine.BaseHook.get_connection",
             autospec=True,
         ) as mock_get_connection:
-            result = engine._get_connection_config("aws_default", StorageType.S3)
+            result = engine._get_connection_config(conn_id, storage_type)
 
         mock_get_connection.assert_not_called()
-        assert result.conn_id == "aws_default"
+        assert result.conn_id == conn_id
         assert result.credentials == {}
         assert result.extra_config == {}
 
@@ -357,119 +363,24 @@ class TestDataFusionEngine:
         """A storage type still implemented here has its credentials resolved by the engine."""
         engine = DataFusionEngine()
         mock_conn = MagicMock()
-        mock_conn.conn_id = "google_cloud_default"
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/path/to/key.json"}
+        mock_conn.conn_id = "wasb_default"
+        mock_conn.conn_type = "wasb"
+        mock_conn.host = None
+        mock_conn.login = "myaccount"
+        mock_conn.password = None
+        mock_conn.extra_dejson = {"sas_token": "?sv=2020-08-04&sp=rl&sig=abc"}
 
         with patch(
             "airflow.providers.common.sql.datafusion.engine.BaseHook.get_connection",
             return_value=mock_conn,
         ):
-            result = engine._get_connection_config("google_cloud_default", StorageType.GCS)
+            result = engine._get_connection_config("wasb_default", StorageType.AZURE)
 
-        assert result.conn_id == "google_cloud_default"
-        assert result.credentials == {"key_path": "/path/to/key.json"}
-
-    def test_get_credentials_gcs_with_key_path(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/path/to/key.json"}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/path/to/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_with_keyfile_dict(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"keyfile_dict": '{"type": "service_account"}'}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"keyfile_dict": '{"type": "service_account"}'}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_without_key_path_uses_ambient_auth(self, monkeypatch):
-        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_uses_google_application_credentials_env_var(self, monkeypatch):
-        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/env/key.json")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/env/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_connection_key_path_takes_priority_over_env_var(self, monkeypatch):
-        monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", "/env/key.json")
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/connection/key.json"}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/connection/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_key_path_and_keyfile_dict_mutually_exclusive(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"key_path": "/path/to/key.json", "keyfile_dict": "{}"}
-        engine = DataFusionEngine()
-
-        with pytest.raises(ValueError, match="mutually exclusive"):
-            engine._get_credentials(mock_conn)
-
-    @pytest.mark.parametrize(
-        "unsupported_field", ["key_secret_name", "credential_config_file", "impersonation_chain"]
-    )
-    def test_get_credentials_gcs_rejects_unsupported_identity_fields(self, unsupported_field):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {unsupported_field: "some-value"}
-        engine = DataFusionEngine()
-
-        with pytest.raises(ValueError, match=f"{unsupported_field!r} is not supported"):
-            engine._get_credentials(mock_conn)
-
-    def test_get_credentials_gcs_reads_legacy_extra_prefixed_key_path(self):
-        """Older Airflow connection UIs wrote custom extra fields as
-        extra__google_cloud_platform__<field>; GoogleBaseHook still reads that spelling."""
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"extra__google_cloud_platform__key_path": "/path/to/key.json"}
-        engine = DataFusionEngine()
-
-        credentials, extra_config = engine._get_credentials(mock_conn)
-
-        assert credentials == {"key_path": "/path/to/key.json"}
-        assert extra_config == {}
-
-    def test_get_credentials_gcs_rejects_legacy_extra_prefixed_unsupported_field(self):
-        mock_conn = MagicMock()
-        mock_conn.conn_type = "google_cloud_platform"
-        mock_conn.extra_dejson = {"extra__google_cloud_platform__impersonation_chain": "some-chain"}
-        engine = DataFusionEngine()
-
-        with pytest.raises(ValueError, match="'impersonation_chain' is not supported"):
-            engine._get_credentials(mock_conn)
+        assert result.conn_id == "wasb_default"
+        assert result.credentials == {
+            "account": "myaccount",
+            "sas_query_pairs": [("sv", "2020-08-04"), ("sp", "rl"), ("sig", "abc")],
+        }
 
     @pytest.mark.parametrize(
         ("password", "extra_dejson", "expected_access_key"),
@@ -923,44 +834,43 @@ class TestDataFusionEngine:
         with pytest.raises(ValueError, match="Unknown connection type dummy"):
             engine._get_credentials(mock_conn)
 
-    def test_get_schema_success(self):
+    def test_get_table_schema_success(self):
         engine = DataFusionEngine()
         engine.df_ctx = MagicMock(spec=SessionContext)
-        mock_table = MagicMock()
-        mock_schema = MagicMock()
-        mock_schema.__str__ = lambda self: "id: int64, name: string"
+        mock_table = MagicMock(spec=DataFrame)
+        mock_schema = [SimpleNamespace(name="id", type="int64"), SimpleNamespace(name="name", type="string")]
         mock_table.schema.return_value = mock_schema
         engine.df_ctx.table.return_value = mock_table
 
-        result = engine.get_schema("test_table")
+        result = engine.get_table_schema("test_table")
 
         engine.df_ctx.table.assert_called_once_with("test_table")
         mock_table.schema.assert_called_once()
-        assert result == "id: int64, name: string"
+        assert result == [{"name": "id", "type": "int64"}, {"name": "name", "type": "string"}]
 
-    @patch.object(DataFusionEngine, "_get_connection_config")
-    def test_get_schema_with_local_csv(self, mock_get_conn):
-        mock_get_conn.return_value = None
-
-        with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", delete=False) as f:
-            f.write("name,age\nAlice,30\nBob,25\n")
-            csv_path = f.name
-
-        try:
-            engine = DataFusionEngine()
-            datasource_config = DataSourceConfig(
+    @pytest.fixture
+    def local_csv_engine(self, tmp_path):
+        csv_path = tmp_path / "people.csv"
+        csv_path.write_text("name,age\nAlice,30\nBob,25\n")
+        engine = DataFusionEngine()
+        engine.register_datasource(
+            DataSourceConfig(
                 table_name="test_csv",
                 uri=f"file://{csv_path}",
                 format="csv",
                 storage_type="local",
                 conn_id="",
             )
+        )
+        return engine
 
-            engine.register_datasource(datasource_config)
+    def test_get_table_schema_with_local_csv(self, local_csv_engine):
+        result = local_csv_engine.get_table_schema("test_csv")
 
-            result = engine.get_schema("test_csv")
+        assert result == [{"name": "name", "type": "string"}, {"name": "age", "type": "int64"}]
 
-            assert "name: string" in result
-            assert "age: int64" in result
-        finally:
-            os.unlink(csv_path)
+    def test_get_schema_is_deprecated_and_still_returns_the_arrow_schema_string(self, local_csv_engine):
+        with pytest.warns(AirflowProviderDeprecationWarning, match="Use DataFusionEngine.get_table_schema"):
+            result = local_csv_engine.get_schema("test_csv")
+
+        assert result == "name: string\nage: int64"
