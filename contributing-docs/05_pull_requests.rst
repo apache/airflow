@@ -270,7 +270,9 @@ and approves them automatically when all of these hold:
 
 If your PR's CI runs in your fork (it carries the ``fork ci required`` label), the CI run in
 ``apache/airflow`` only checks that, so none of the rules above apply. The ``CI run started`` check
-waits until the fork CI monitor sees your fork's run, usually within 5 to 10 minutes, and then links it. Its runs are approved
+waits until the fork CI monitor sees your fork's run, and then links it. Your push starts a check of
+your PR, so this does not wait for the next scheduled check, unless your fork lists the run late or
+many pushes come at once. The PR's runs are approved
 automatically unless the PR changes files that decide which CI jobs run and on which runners (see
 `Changes to CI files <18_contribution_workflow.rst#changes-to-ci-files>`__). Then the runs wait for
 a maintainer and a comment on the PR explains why. Changes to the other files

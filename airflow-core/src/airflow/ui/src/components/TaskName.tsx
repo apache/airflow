@@ -57,7 +57,7 @@ const EndTruncatedLabel = ({ label }: { readonly label: string }) => (
   </chakra.span>
 );
 
-const MiddleTruncatedLabel = ({ label }: { readonly label: string }) => {
+export const MiddleTruncatedLabel = ({ label }: { readonly label: string }) => {
   if (label.length <= TAIL_LENGTH * 2) {
     return <EndTruncatedLabel label={label} />;
   }
