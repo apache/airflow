@@ -38,6 +38,7 @@ from airflow.api_fastapi.core_api.security import requires_access_asset
 from airflow.models.asset import AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.state.metastore import _get_db_backend
+from airflow.utils.sqlalchemy import with_row_locks
 
 asset_state_store_router = AirflowRouter(
     tags=["Asset State Store"],
@@ -190,9 +191,12 @@ def set_asset_state_store(
 ) -> None:
     """Set an asset state store value. Creates or overwrites the key."""
     stored = session.scalar(
-        select(AssetStateStoreModel.value).where(
-            AssetStateStoreModel.asset_id == asset_id,
-            AssetStateStoreModel.key == key,
+        with_row_locks(
+            select(AssetStateStoreModel.value).where(
+                AssetStateStoreModel.asset_id == asset_id,
+                AssetStateStoreModel.key == key,
+            ),
+            session=session,
         )
     )
     check_state_store_reference(body.value, stored)
