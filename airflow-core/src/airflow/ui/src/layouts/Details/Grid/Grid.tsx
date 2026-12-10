@@ -28,6 +28,7 @@ import { useParams, useSearchParams } from "react-router-dom";
 
 import type { DagRunState, DagRunType, GridRunsResponse } from "openapi/requests";
 
+import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import type { GridCell } from "src/context/gridSelection";
 import { useGroups } from "src/context/groups";
@@ -56,7 +57,8 @@ import { useGridPagination } from "./useGridPagination";
 import { useGridRunsWithVersionFlags } from "./useGridRunsWithVersionFlags";
 import { useGridScrollRestore } from "./useGridScrollRestore";
 import { buildSelectableGroups, getCoveredCellKeys, useGridSelection } from "./useGridSelection";
-import { estimateTaskNameColumnWidthPx, flattenNodes } from "./utils";
+import { useMappedRows } from "./useMappedRows";
+import { estimateTaskNameColumnWidthPx, findUnexpandedMappedTaskIds, flattenNodes } from "./utils";
 
 dayjs.extend(dayjsDuration);
 
@@ -108,10 +110,10 @@ export const Grid = ({
   const { dagId = "", groupId: selectedGroupId, runId: selectedRunId, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
 
-  const filterRoot = searchParams.get("root") ?? undefined;
-  const includeUpstream = searchParams.get("upstream") === "true";
-  const includeDownstream = searchParams.get("downstream") === "true";
-  const depthParam = searchParams.get("depth");
+  const filterRoot = searchParams.get(TASK_STREAM_SEARCH_PARAMS.root) ?? undefined;
+  const includeUpstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.upstream) === "true";
+  const includeDownstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.downstream) === "true";
+  const depthParam = searchParams.get(TASK_STREAM_SEARCH_PARAMS.depth);
   const depth = depthParam !== null && depthParam !== "" ? parseInt(depthParam, 10) : undefined;
 
   // Over fetch gridRuns and then truncate to limit, in order to check pagination
@@ -144,6 +146,11 @@ export const Grid = ({
     runIds,
     states: gridRuns?.map((dr: GridRunsResponse) => dr.state),
   });
+
+  const unexpandedMappedTaskIds = useMemo(
+    () => findUnexpandedMappedTaskIds(summariesByRunId.values()),
+    [summariesByRunId],
+  );
 
   const { data: dagStructure } = useGridStructure({
     dagRunState,
@@ -181,7 +188,9 @@ export const Grid = ({
   const { flatNodes } = useMemo(() => flattenNodes(dagStructure, openGroupIds), [dagStructure, openGroupIds]);
   const selectableGroups = useMemo(() => buildSelectableGroups(dagStructure), [dagStructure]);
 
-  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(flatNodes) : undefined;
+  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runs: gridRuns ?? [] });
+
+  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(rows) : undefined;
 
   const taskNameColumnStyles =
     showGantt && taskNameColumnWidthPx !== undefined
@@ -232,7 +241,7 @@ export const Grid = ({
   const headerPad = usesSharedScroll ? GANTT_ROW_OFFSET_PX : GRID_INNER_SCROLL_PADDING_START_PX;
 
   const rowVirtualizer = useVirtualizer({
-    count: flatNodes.length,
+    count: rows.length,
     estimateSize: () => ROW_HEIGHT,
     // @tanstack/react-virtual: pass element resolver inline; hook tracks scroll container via its own subscriptions.
     getScrollElement: () =>
@@ -243,7 +252,7 @@ export const Grid = ({
 
   useGridScrollRestore({
     dagId,
-    flatNodes,
+    flatNodes: rows,
     headerPad,
     isRtl: i18n.dir() === "rtl",
     reservedEndWidth,
@@ -347,9 +356,11 @@ export const Grid = ({
           {...taskNameColumnStyles}
         >
           <TaskNames
-            nodes={flatNodes}
+            defaultRunId={gridRuns?.[0]?.run_id}
+            nodes={rows}
             onRowClick={handleRowClick}
             tiSummaries={selectedRunId === undefined ? undefined : summariesByRunId.get(selectedRunId)}
+            unexpandedMappedTaskIds={unexpandedMappedTaskIds}
             virtualItems={virtualItems}
           />
         </Box>
@@ -358,7 +369,8 @@ export const Grid = ({
           {gridRuns?.map((dr: GridRunsResponse) => (
             <TaskInstancesColumn
               key={dr.run_id}
-              nodes={flatNodes}
+              mappedCells={mappedCells}
+              nodes={rows}
               onCellClick={handleCellClick}
               run={dr}
               selectedCellKeys={selectedCellKeys}

@@ -19,11 +19,14 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import TYPE_CHECKING, Annotated
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
+from itsdangerous import BadSignature, URLSafeSerializer
 from sqlalchemy import select
 from sqlalchemy.orm import contains_eager, defer, selectinload
 
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
+from airflow.api_fastapi.common.headers import HeaderAcceptJsonOrNdjson
 from airflow.api_fastapi.common.parameters.base import QueryLimit, QueryOffset
 from airflow.api_fastapi.common.parameters.sort import SortParam
 from airflow.api_fastapi.common.parameters.trigger import (
@@ -38,6 +41,8 @@ from airflow.api_fastapi.common.parameters.trigger import (
     select_scheduled_dag_ids,
 )
 from airflow.api_fastapi.common.router import AirflowRouter
+from airflow.api_fastapi.common.types import Mimetype
+from airflow.api_fastapi.core_api.datamodels.log import TaskInstancesLogResponse
 from airflow.api_fastapi.core_api.datamodels.trigger import (
     TriggerAssetWatcherReferenceResponse,
     TriggerCallbackReferenceResponse,
@@ -46,7 +51,16 @@ from airflow.api_fastapi.core_api.datamodels.trigger import (
     TriggerTaskInstanceReferenceResponse,
 )
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
-from airflow.api_fastapi.core_api.security import ReadableTriggersFilterDep, requires_access_trigger
+from airflow.api_fastapi.core_api.routes.public.log import (
+    _buffered_ndjson_stream,
+    ndjson_example_response_for_get_log,
+)
+from airflow.api_fastapi.core_api.security import (
+    ReadableTriggerDep,
+    ReadableTriggersFilterDep,
+    requires_access_trigger,
+    requires_access_trigger_logs,
+)
 from airflow.models.asset import AssetWatcherModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
@@ -54,15 +68,46 @@ from airflow.models.dynamic_region import SENTINEL_REGION_ID
 from airflow.models.task_coordinates import public_map_index_expression
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.trigger import Trigger, TriggerKind
+from airflow.utils.log.trigger_log_reader import (
+    TriggerLogsBusyError,
+    read_trigger_logs_since,
+    read_trigger_logs_with_cursor,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import AsyncGenerator, Callable, Iterable
     from uuid import UUID
 
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement, Select
 
 triggers_router = AirflowRouter(tags=["Trigger"], prefix="/triggers")
+
+# Most trigger log reads at once per API server process. A read can wait seconds on a triggerer or a remote log
+# store and hold up to 64 MiB of lines: the rest are refused at once, so that they never hold the threads,
+# database connections and memory other requests need.
+TRIGGER_LOG_MAX_READS = 4
+_trigger_log_reads = 0
+
+
+def _busy() -> HTTPException:
+    return HTTPException(
+        status.HTTP_429_TOO_MANY_REQUESTS,
+        "This API server is reading the most trigger logs it reads at once. Please try again.",
+        headers={"Retry-After": "1"},
+    )
+
+
+async def _take_trigger_log_read() -> AsyncGenerator[None, None]:
+    # Async, so a refused read never waits for a thread or a database connection.
+    global _trigger_log_reads
+    if _trigger_log_reads >= TRIGGER_LOG_MAX_READS:
+        raise _busy()
+    _trigger_log_reads += 1
+    try:
+        yield
+    finally:
+        _trigger_log_reads -= 1
 
 
 def _sort_null_as_smallest(column: ColumnElement) -> list[ColumnElement]:
@@ -325,3 +370,79 @@ def get_trigger(
     if response is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"The trigger with ID `{trigger_id}` was not found")
     return response
+
+
+@triggers_router.get(
+    "/{trigger_id}/logs",
+    responses={
+        **create_openapi_http_exception_doc(
+            [
+                status.HTTP_400_BAD_REQUEST,
+                status.HTTP_403_FORBIDDEN,
+                status.HTTP_404_NOT_FOUND,
+                status.HTTP_429_TOO_MANY_REQUESTS,
+            ]
+        ),
+        status.HTTP_200_OK: {
+            "description": "Successful Response",
+            "content": ndjson_example_response_for_get_log,
+        },
+    },
+    response_model=TaskInstancesLogResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(_take_trigger_log_read), Depends(requires_access_trigger_logs(method="GET"))],
+)
+def get_trigger_logs(
+    trigger: ReadableTriggerDep,
+    accept: HeaderAcceptJsonOrNdjson,
+    request: Request,
+    session: SessionDep,
+    tail_lines: Annotated[
+        int, Query(ge=1, le=10_000, description="Number of most recent log lines to return.")
+    ] = 200,
+    token: Annotated[
+        str | None,
+        Query(
+            description="The continuation token of an earlier response, to get only the lines logged since."
+        ),
+    ] = None,
+):
+    """
+    Get the most recent lines a trigger logged, whatever its kind.
+
+    For a deferred task's trigger, the trigger part of that task try's log; for a callback's trigger, the
+    callback's log; for an asset watcher, its own log files. Lines come from the triggerer running it now,
+    from remote logging, and from the API server's own log folder, merged in time order. The trigger must be
+    visible to the caller, as in GET /triggers/{trigger_id}, and the logs of the task, callback or Dag that uses
+    it readable.
+
+    A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
+    lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
+    way any more, as when the trigger moved to another triggerer: ask again without one.
+
+    An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
+    same token.
+    """
+    serializer = URLSafeSerializer(request.app.state.secret_key)
+    if token:
+        try:
+            cursor = serializer.loads(token)
+        except BadSignature:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Bad Signature. Please use only the tokens provided by the API."
+            )
+        try:
+            log_stream, cursor = read_trigger_logs_since(trigger, cursor, session=session) or ([], None)
+        except TriggerLogsBusyError:
+            raise _busy()
+    else:
+        log_stream, cursor = read_trigger_logs_with_cursor(trigger, tail_lines=tail_lines, session=session)
+    next_token = serializer.dumps(cursor) if cursor else None
+
+    if accept == Mimetype.NDJSON:
+        return StreamingResponse(
+            media_type="application/x-ndjson",
+            content=_buffered_ndjson_stream(f"{log.model_dump_json()}\n" for log in log_stream),
+            headers={"Airflow-Continuation-Token": next_token} if next_token else None,
+        )
+    return TaskInstancesLogResponse.model_construct(content=log_stream, continuation_token=next_token)

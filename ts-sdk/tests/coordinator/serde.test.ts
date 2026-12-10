@@ -156,6 +156,7 @@ describe("serializeDag", () => {
       language: "typescript",
       template_fields: [],
       is_stub: true,
+      _needs_expansion: false,
     });
   });
 
@@ -264,7 +265,7 @@ describe("serializeDag", () => {
       transform({ options: { items: [value] } } as never);
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
-        `Input "options" of task "transform" of Dag "d" holds ${description}, which JSON cannot carry`,
+        `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
       );
     });
 

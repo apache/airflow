@@ -58,7 +58,7 @@ Run a model or an agent
      - Compares table schemas across databases and files and grades each mismatch.
      - ``common.sql``; for files, ``apache-airflow-providers-common-sql[datafusion]``
    * - :doc:`@task.llm_batch <operators/llm_batch>`
-     - Sends many prompts through the OpenAI or Anthropic batch API at about half the
+     - Sends many prompts through the OpenAI, Anthropic or Gemini batch API at about half the
        per-token price.
      - None
    * - :doc:`Document and RAG pipelines <rag_pipelines>`
@@ -129,8 +129,8 @@ checklist.
    * - :doc:`SandboxToolset <sandbox/index>`
      - Gives the agent a shell and a filesystem in an isolated sandbox: a hosted
        service, a server you run, or a microVM on your machine for local development.
-     - ``modal``, ``islo``, ``opensandbox``, ``openshell`` or ``boat``, by backend;
-       none for ``sbx``
+     - ``modal``, ``islo``, ``opensandbox``, ``openshell`` or ``boat``, by
+       :doc:`backend <sandbox/backends/index>`; none for ``sbx``
    * - :doc:`ManagedAgentToolset <toolsets/managed_agent>`
      - Sends a prompt to an agent on Bedrock AgentCore or Vertex AI Agent Engine.
      - The Amazon or Google provider's ``common.ai`` extra
@@ -230,9 +230,10 @@ Recover from failures
      - What it does
      - Extra
    * - :doc:`Durable execution <durable_execution>`
-     - With ``durable=True`` on ``@task.agent``, or the ``AirflowDurability`` capability
-       on your own agent, a retry replays the model and tool calls that finished instead
-       of paying for them again.
+     - On by default in ``AgentOperator`` and ``@task.agent`` for a task that can retry on
+       Airflow 3.3 and later, or with the ``AirflowDurability`` capability on your own
+       agent: a retry replays the model and tool calls that finished instead of paying for
+       them again.
      - None
    * - :doc:`Retry policies <retry_policies>`
      - Has a model read a failure and decide whether the task retries, and when. Works

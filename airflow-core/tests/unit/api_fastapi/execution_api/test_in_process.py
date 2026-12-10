@@ -19,7 +19,13 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
 from textwrap import dedent
+from unittest import mock
+
+import pytest
+
+from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 
 
 def test_construction_defers_execution_api_imports():
@@ -55,6 +61,34 @@ def test_construction_defers_execution_api_imports():
 
 def test_app_reexports_in_process_api():
     from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI as legacy_api
-    from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 
     assert legacy_api is InProcessExecutionAPI
+
+
+@pytest.mark.parametrize("only_version", [None, "2025-01-01"])
+@mock.patch("airflow.api_fastapi.execution_api.app.create_task_execution_api_app", autospec=True)
+def test_app_passes_only_version_through(mock_create_app, only_version):
+    InProcessExecutionAPI(only_version=only_version).app
+
+    assert mock_create_app.call_args.kwargs["only_version"] == only_version
+
+
+def test_only_version_is_keyword_only():
+    api = InProcessExecutionAPI(None, None, True)
+
+    assert api.serve_while_debugger_paused is True
+    assert api.only_version is None
+    with pytest.raises(TypeError):
+        InProcessExecutionAPI(None, None, True, "2025-01-01")
+
+
+@pytest.mark.parametrize("serve_while_debugger_paused", [True, False])
+def test_transport_loop_thread_debugger_marker(serve_while_debugger_paused):
+    before = set(threading.enumerate())
+
+    # Held until the assertion: dropping the transport stops and joins the loop thread.
+    transport = InProcessExecutionAPI(serve_while_debugger_paused=serve_while_debugger_paused).transport
+
+    (thread,) = {t for t in threading.enumerate() if t.name == "InProcessExecutionAPI-loop"} - before
+    assert getattr(thread, "pydev_do_not_trace", False) is serve_while_debugger_paused
+    del transport

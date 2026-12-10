@@ -91,9 +91,11 @@ Usage
 
 .. code-block:: python
 
-    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
-    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
     from datetime import timedelta
+
+    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
+    from airflow.sdk import task
+    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
 
     llm_policy = LLMRetryPolicy(
         llm_conn_id="pydanticai_default",
@@ -550,7 +552,7 @@ Both policies share every parameter below except ``categories``,
      - Airflow connection ID for the LLM provider.
    * - ``model_id``
      - None
-     - Override the model from the connection (e.g., ``"openai:gpt-5-mini"``).
+     - Override the model from the connection (e.g., ``"openai:gpt-6.1-terra"``).
    * - ``instructions``
      - (built-in)
      - Custom system prompt for error classification. On ``LLMRetryPolicy`` it
