@@ -2221,11 +2221,17 @@ class TestKubernetesExecutor:
             executor.end()
 
     @pytest.mark.db_test
-    @mock.patch.object(KubernetesExecutor, "_get_task_instance_state", return_value=State.SUCCESS)
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
+    @mock.patch.object(
+        KubernetesExecutor, "_get_task_instance_state", return_value=State.SUCCESS, autospec=True
+    )
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod"
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
+        autospec=True,
     )
     def test_sync_deletes_finished_pod_once(
         self, mock_delete_pod, mock_get_kube_client, mock_kubernetes_job_watcher, mock_get_ti_state
@@ -2273,7 +2279,7 @@ class TestKubernetesExecutor:
 
             watch_event("MODIFIED", "1")
             executor.sync()
-            mock_delete_pod.assert_called_once_with(pod_name="pod", namespace="default")
+            mock_delete_pod.assert_called_once_with(mock.ANY, pod_name="pod", namespace="default")
             assert executor.event_buffer[key] == (State.SUCCESS, None)
             assert executor.running == set()
 
@@ -2283,7 +2289,7 @@ class TestKubernetesExecutor:
             watch_event("MODIFIED", "2", deleted_at)
             watch_event("DELETED", "3", deleted_at)
             executor.sync()
-            mock_delete_pod.assert_called_once_with(pod_name="pod", namespace="default")
+            mock_delete_pod.assert_called_once_with(mock.ANY, pod_name="pod", namespace="default")
             assert executor.event_buffer[key] == (State.SUCCESS, None)
         finally:
             executor.end()
@@ -2293,10 +2299,14 @@ class TestKubernetesExecutor:
         ("state", "delete_worker_pods_on_failure"),
         [(State.SUCCESS, False), (State.FAILED, True), (State.FAILED, False)],
     )
-    @mock.patch("airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher")
-    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client")
     @mock.patch(
-        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod"
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.KubernetesJobWatcher",
+        autospec=True,
+    )
+    @mock.patch("airflow.providers.cncf.kubernetes.kube_client.get_kube_client", autospec=True)
+    @mock.patch(
+        "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_utils.AirflowKubernetesScheduler.delete_pod",
+        autospec=True,
     )
     def test_change_state_pod_already_being_deleted(
         self,
