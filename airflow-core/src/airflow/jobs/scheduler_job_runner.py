@@ -4748,21 +4748,23 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             try:
                 for callback in stuck_callbacks:
                     callback_id = callback.id
-                    executor.revoke_workload(callback)
                     output = (
                         f"Callback was in queued state for longer than {self._task_queued_timeout} seconds"
                     )
-                    # Only fail it if it is still QUEUED: the supervisor can move it to RUNNING after it
-                    # was selected.
-                    updated = cast(
-                        "CursorResult",
-                        session.execute(
-                            update(Callback)
-                            .where(Callback.id == callback_id, Callback.state == CallbackState.QUEUED)
-                            .values(state=CallbackState.FAILED, output=output)
-                            .execution_options(synchronize_session=False)
-                        ),
-                    )
+                    # The supervisor may have started the callback after it was selected. The savepoint undoes the
+                    # failure if the executor cannot revoke.
+                    with session.begin_nested():
+                        updated = cast(
+                            "CursorResult",
+                            session.execute(
+                                update(Callback)
+                                .where(Callback.id == callback_id, Callback.state == CallbackState.QUEUED)
+                                .values(state=CallbackState.FAILED, output=output)
+                                .execution_options(synchronize_session=False)
+                            ),
+                        )
+                        if updated.rowcount:
+                            executor.revoke_workload(callback)
                     session.expire(callback)
                     if updated.rowcount:
                         self.log.info("Callback stuck in queued; marked failed. callback_id=%s", callback_id)

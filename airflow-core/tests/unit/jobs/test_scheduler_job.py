@@ -46,7 +46,7 @@ import time_machine
 from sqlalchemy import Delete, delete, event as sa_event, false, func, inspect, select, text, update
 from sqlalchemy.dialects import mysql
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, OperationalError
-from sqlalchemy.orm import Session, joinedload, object_session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy.sql import Subquery, visitors
 
 from airflow import settings
@@ -293,13 +293,6 @@ def disable_load_example():
     with conf_vars({("core", "load_examples"): "false"}):
         with env_vars({"AIRFLOW__CORE__LOAD_EXAMPLES": "false"}):
             yield
-
-
-def _start_running_callback(callback):
-    """Stand in for a supervisor that moves the callback to RUNNING while it is being revoked."""
-    object_session(callback).execute(
-        update(Callback).where(Callback.id == callback.id).values(state=CallbackState.RUNNING)
-    )
 
 
 # Patch the MockExecutor into the dict of known executors in the Loader
@@ -1380,36 +1373,56 @@ class TestSchedulerJob:
         assert list(job_runner._get_callbacks_stuck_in_queued(session)) == [stuck]
 
     @pytest.mark.parametrize(
-        ("revoke_side_effect", "expected_state", "expected_output"),
+        ("db_state", "revoke_side_effect", "expected_state", "expected_output", "expect_revoke"),
         [
             pytest.param(
+                CallbackState.QUEUED,
                 None,
                 CallbackState.FAILED,
                 "Callback was in queued state for longer than 300 seconds",
+                True,
                 id="revoked",
             ),
-            pytest.param(NotImplementedError, CallbackState.QUEUED, None, id="executor_cannot_revoke"),
-            pytest.param(_start_running_callback, CallbackState.RUNNING, None, id="started_running"),
+            pytest.param(
+                CallbackState.QUEUED,
+                NotImplementedError,
+                CallbackState.QUEUED,
+                None,
+                True,
+                id="executor_cannot_revoke",
+            ),
+            pytest.param(
+                CallbackState.RUNNING, None, CallbackState.RUNNING, None, False, id="started_running"
+            ),
         ],
     )
     @time_machine.travel(DEFAULT_DATE, tick=False)
+    @mock.patch.object(SchedulerJobRunner, "_get_callbacks_stuck_in_queued", autospec=True)
     def test_handle_callbacks_stuck_in_queued(
-        self, dag_maker, session, mock_executors, revoke_side_effect, expected_state, expected_output
+        self,
+        mock_get_callbacks_stuck_in_queued,
+        dag_maker,
+        session,
+        mock_executors,
+        db_state,
+        revoke_side_effect,
+        expected_state,
+        expected_output,
+        expect_revoke,
     ):
         with dag_maker(dag_id="test_stuck_callbacks"):
             pass
         dag_run = dag_maker.create_dagrun()
         stuck = self._create_executor_callback(
             dag_run,
-            state=CallbackState.QUEUED,
+            state=db_state,
             queued_at=timezone.utcnow() - timedelta(seconds=301),
             queued_by_job_id=42,
         )
-        fresh = self._create_executor_callback(
-            dag_run, state=CallbackState.QUEUED, queued_at=timezone.utcnow(), queued_by_job_id=42
-        )
-        session.add_all([stuck, fresh])
+        session.add(stuck)
         session.flush()
+        # The row is selected as QUEUED and the supervisor starts it before the handler writes.
+        mock_get_callbacks_stuck_in_queued.return_value = [stuck]
         mock_executors[0].revoke_workload.side_effect = revoke_side_effect
 
         scheduler_job = Job()
@@ -1418,10 +1431,12 @@ class TestSchedulerJob:
         job_runner._task_queued_timeout = 300
         job_runner._handle_callbacks_stuck_in_queued(session=session)
 
-        mock_executors[0].revoke_workload.assert_called_once_with(stuck)
+        if expect_revoke:
+            mock_executors[0].revoke_workload.assert_called_once_with(stuck)
+        else:
+            mock_executors[0].revoke_workload.assert_not_called()
         assert stuck.state == expected_state
         assert stuck.output == expected_output
-        assert fresh.state == CallbackState.QUEUED
 
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
