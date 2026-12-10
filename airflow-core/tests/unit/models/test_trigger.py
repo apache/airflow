@@ -39,8 +39,9 @@ from airflow.models import TaskInstance, Trigger
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.callback import Callback, TriggererCallback
 from airflow.models.dag_version import DagVersion
+from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.trigger import RecordedFailure, handle_event_submit
-from airflow.models.xcom import XComModel
+from airflow.models.xcom import XComModel, XComModelV2
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.serialization.encoders import encode_trigger
@@ -60,6 +61,7 @@ from airflow.utils.state import State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
+from unit.listeners import asset_listener
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -559,6 +561,38 @@ def test_submit_event_preserves_native_asset_partition(session, partition_key):
         assert asset_event.extra == {"from_trigger": True, "payload": payload}
 
 
+def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_manager):
+    listener_manager(asset_listener)
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    other_trigger = Trigger(classpath="airflow.triggers.testing.FailureTrigger", kwargs={})
+    session.add_all([trigger, other_trigger])
+    session.flush()
+    first, second = AssetModel("watched-first"), AssetModel("watched-second")
+    first.add_trigger(trigger, "first_watcher")
+    first.add_trigger(other_trigger, "unrelated_watcher")
+    second.add_trigger(trigger, "second_watcher")
+    session.add_all([first, second])
+    session.flush()
+    trigger_id = trigger.id
+    session.expire_all()
+
+    try:
+        # The watcher's trigger is resolved from the session, not looked up again per asset.
+        with capture_orm_selects("trigger") as trigger_selects:
+            Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
+    finally:
+        emitted = list(asset_listener.emitted)
+        asset_listener.clear()
+
+    assert sorted((e.asset.name, e.source_watcher_name) for e in emitted) == [
+        ("watched-first", "first_watcher"),
+        ("watched-second", "second_watcher"),
+    ]
+    assert len(trigger_selects) == 1
+    for asset_event in emitted:
+        assert asset_event.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
+
+
 @pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 6), (5, 6)])
 @patch("airflow.models.trigger.AssetManager.register_asset_change")
 def test_submit_event_no_n_plus_one_for_assets(_, session, asset_count, expected_query_count):
@@ -986,6 +1020,47 @@ def test_submit_event_task_end_success_sends_callback_request_when_task_cannot_b
     session.flush()
 
     mock_send.assert_called_once()
+
+
+def test_submit_event_task_end_pushes_xcoms_in_the_caller_transaction(session, create_task_instance):
+    """The caller can roll back task completion, its callback request, and its XComs together."""
+    trigger = Trigger(classpath="does.not.matter", kwargs={})
+    session.add(trigger)
+    task_instance = create_task_instance(
+        session=session,
+        logical_date=timezone.utcnow(),
+        state=State.DEFERRED,
+        on_success_callback=_noop_callback,
+    )
+    task_instance.trigger_id = trigger.id
+    session.commit()
+    ti_id = task_instance.id
+    count_callback_requests = select(func.count()).select_from(DbCallbackRequest)
+    callback_requests_before = session.scalar(count_callback_requests)
+    xcom_ids = select(XComModelV2.id).where(XComModelV2.task_instance_id == ti_id)
+
+    commit_count = 0
+
+    def count_commit(committed_session):
+        nonlocal commit_count
+        commit_count += 1
+
+    event.listen(session.__class__, "after_commit", count_commit)
+    try:
+        Trigger.submit_event(
+            trigger.id, TaskSuccessEvent(xcoms={"return_value": "x", "other": "y"}), session=session
+        )
+    finally:
+        event.remove(session.__class__, "after_commit", count_commit)
+    # Written in the open transaction, so the rollback below has something to undo.
+    assert session.scalar(count_callback_requests) == callback_requests_before + 1
+    assert len(session.scalars(xcom_ids).all()) == 2
+    session.rollback()
+
+    assert commit_count == 0
+    assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti_id)) == State.DEFERRED
+    assert session.scalars(xcom_ids).all() == []
+    assert session.scalar(count_callback_requests) == callback_requests_before
 
 
 @patch("airflow.callbacks.database_callback_sink.DatabaseCallbackSink.send")

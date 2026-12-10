@@ -25,6 +25,9 @@
 Changelog
 ---------
 
+1.11.2
+......
+
 .. note::
     ``StateStoreObjectStorageBackend`` now raises ``ValueError`` when ``[common.io] state_store_objectstorage_path``
     has no URL scheme (for example ``/tmp/task-state``). Before, large values were written but reading them back
@@ -36,6 +39,20 @@ Changelog
     and ``[common.io] xcom_objectstorage_path`` has no URL scheme (for example ``""`` or ``/tmp/xcom``).
     Before, the write succeeded but reads returned the file path instead of the value. Set the path to a
     URL such as ``s3://conn_id@bucket/path``, or ``file:///path/to/xcom`` for local storage.
+
+Bug Fixes
+~~~~~~~~~
+
+* ``Fail fast when common-io state store path has no url scheme (#77435)``
+* ``Fail fast when common-io xcom object storage path has no url scheme (#77370)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
 
 1.11.1
 ......

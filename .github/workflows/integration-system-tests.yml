@@ -142,7 +142,7 @@ jobs:
 
   tests-providers-integration:
     timeout-minutes: 30
-    if: inputs.testable-providers-integrations != '[]' && inputs.skip-providers-tests != 'true'
+    if: inputs.testable-providers-integrations != '[]'
     name: "Integration: providers ${{ matrix.id }}"
     runs-on: ${{ format(fromJSON(inputs.runners)[0], '8+16', '32+64') }}
     strategy:

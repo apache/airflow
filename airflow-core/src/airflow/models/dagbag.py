@@ -51,11 +51,8 @@ class _CacheEntry(NamedTuple):
     dag: SerializedDAG
     dag_hash: str
     # Monotonic timestamp of the last time this entry's dag_hash was confirmed current against the
-    # DB. Used to throttle revalidation: a serialized DAG cannot be rewritten more often than
-    # [core] min_serialized_dag_update_interval, so within that window the cached copy is served
-    # without a DB round-trip. Because the window restarts on each confirmed hit and is on a
-    # different clock than the dag processor's write throttle, worst-case staleness is bounded to
-    # roughly one-to-two update intervals -- still bounded, vs. the previous unbounded-until-restart.
+    # DB. Entries validated within [core] min_serialized_dag_update_interval are served without a
+    # DB round-trip, so a version rewritten in place is served stale for at most that interval.
     last_validated: float
 
 
@@ -118,9 +115,6 @@ class DBDagBag:
 
         if cached is not None:
             now = time.monotonic()
-            # A serialized DAG cannot be rewritten more often than
-            # [core] min_serialized_dag_update_interval, so an entry validated within that window
-            # cannot have gone stale yet -- serve it without touching the DB.
             if now - cached.last_validated < self._revalidation_interval:
                 self._on_cache_hit()
                 return cached.dag
@@ -207,15 +201,28 @@ class DBDagBag:
         return dag_run.created_dag_version_id
 
     @staticmethod
-    def _version_from_dag_run(dag_run: DagRun, *, session: Session) -> UUID | None:
+    def _version_from_dag_run(
+        dag_run: DagRun, *, session: Session, latest_version_id: UUID | None = None
+    ) -> UUID | None:
         def get_latest_version_id(dag_id: str) -> UUID | None:
+            if latest_version_id:
+                return latest_version_id
             dag_version = DagVersion.get_latest_version(dag_id=dag_id, session=session)
             return dag_version.id if dag_version else None
 
         return DBDagBag._resolve_version_for_run(dag_run, get_latest_version_id=get_latest_version_id)
 
-    def get_dag_for_run(self, dag_run: DagRun, session: Session) -> SerializedDAG | None:
-        if version_id := self._version_from_dag_run(dag_run=dag_run, session=session):
+    def get_dag_for_run(
+        self, dag_run: DagRun, session: Session, *, latest_version_id: UUID | None = None
+    ) -> SerializedDAG | None:
+        """
+        Return the serialized Dag of the version ``dag_run`` resolves to.
+
+        :param latest_version_id: The id of the latest version of the Dag, when the caller already read it.
+        """
+        if version_id := self._version_from_dag_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        ):
             return self._get_dag(version_id=version_id, session=session)
         return None
 
