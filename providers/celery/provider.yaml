@@ -376,7 +376,8 @@ config:
           For RabbitMQ, the check is not done when the broker points to ``localhost``,
           ``127.0.0.1`` or ``::1``, when ``broker_url``, ``broker_read_url`` or
           ``broker_write_url`` lists several brokers, or when ``broker_read_url`` or
-          ``broker_write_url`` points to a different host.
+          ``broker_write_url`` points to a different host. For Redis Sentinel (``sentinel://``),
+          the certificate is checked against the master address that Sentinel reports.
         version_added: 4.1.0
         type: boolean
         example: ~

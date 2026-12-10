@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import ssl
 from typing import TYPE_CHECKING, cast
@@ -325,10 +326,11 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
                 if ssl_check_hostname and _amqp_broker_host_name_can_be_checked(
-                    # The values Celery uses, after any ``extra_celery_config`` overrides.
-                    config.get("broker_url"),
-                    config.get("broker_read_url"),
-                    config.get("broker_write_url"),
+                    # The values Celery uses: its environment variables take precedence over
+                    # the configuration, which includes any ``extra_celery_config`` overrides.
+                    os.environ.get("CELERY_BROKER_URL") or config.get("broker_url"),
+                    os.environ.get("CELERY_BROKER_READ_URL") or config.get("broker_read_url"),
+                    os.environ.get("CELERY_BROKER_WRITE_URL") or config.get("broker_write_url"),
                 ):
                     # py-amqp only checks the certificate host name when ``server_hostname`` is set;
                     # ``None`` makes kombu use the host of the broker it connects to.

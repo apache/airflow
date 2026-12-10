@@ -1838,6 +1838,30 @@ class TestAmqpsSslConfig:
         assert ("server_hostname" in broker_ssl) is expect_check
 
     @pytest.mark.parametrize(
+        "env_var",
+        ["CELERY_BROKER_URL", "CELERY_BROKER_READ_URL", "CELERY_BROKER_WRITE_URL"],
+    )
+    def test_amqp_hostname_check_considers_celery_broker_url_env_vars(self, env_var):
+        """Test that Celery's broker URL environment variables, which take precedence, are considered."""
+        with (
+            conf_vars(
+                {
+                    ("celery", "BROKER_URL"): "amqps://guest:guest@rabbitmq:5671//",
+                    ("celery", "SSL_ACTIVE"): "True",
+                    ("celery", "SSL_MUTUAL_TLS"): "False",
+                    ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+                }
+            ),
+            mock.patch.dict(
+                os.environ,
+                {env_var: "amqps://guest:guest@rabbitmq-1:5671//;amqps://guest:guest@rabbitmq-2:5671//"},
+            ),
+        ):
+            broker_ssl = default_celery.get_default_celery_config(conf)["broker_use_ssl"]
+
+        assert "server_hostname" not in broker_ssl
+
+    @pytest.mark.parametrize(
         "broker_url",
         [
             "rediss://redis:6380//",

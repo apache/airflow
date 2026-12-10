@@ -35,6 +35,8 @@ Changelog
    ``127.0.0.1`` or ``::1``, when ``broker_url``, ``broker_read_url`` or ``broker_write_url`` lists
    several brokers (separated by ``;`` or given as a list), or when ``broker_read_url`` or
    ``broker_write_url`` (set through ``extra_celery_config``) points to a different host.
+   For Redis Sentinel (``sentinel://``), the certificate is checked against the master address that
+   Sentinel reports.
 
 4.0.1
 .....
