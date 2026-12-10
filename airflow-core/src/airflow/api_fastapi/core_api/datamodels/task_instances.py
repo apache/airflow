@@ -345,7 +345,7 @@ class PatchTaskInstanceBody(StrictBaseModel):
 
     @field_validator("new_state", mode="before")
     @classmethod
-    def validate_new_state(cls, ns: str | None) -> str:
+    def validate_new_state(cls, ns: Any) -> str:
         """Validate new_state."""
         valid_states = [
             vs.name.lower()
@@ -353,6 +353,8 @@ class PatchTaskInstanceBody(StrictBaseModel):
         ]
         if ns is None:
             raise ValueError("'new_state' should not be empty")
+        if not isinstance(ns, str):
+            raise ValueError(f"'{ns}' is not one of {valid_states}")
         ns = ns.lower()
         if ns not in valid_states:
             raise ValueError(f"'{ns}' is not one of {valid_states}")
