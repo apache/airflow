@@ -1446,6 +1446,13 @@ class WatchedSubprocess:
         """
         # Ensure minimum timeout to prevent CPU spike with tight loop when timeout is 0 or negative
         timeout = max(0.01, max_wait_time)
+        if not self.selector.get_map():
+            # No registered sockets remain; wait on the process directly so we return
+            # as soon as it exits instead of sleeping for the full timeout in select().
+            return self._check_subprocess_exit(
+                raise_on_timeout=raise_on_timeout, expect_signal=expect_signal, timeout=timeout
+            )
+
         events = self.selector.select(timeout=timeout)
         for key, _ in events:
             # Retrieve the handler responsible for processing this file object (e.g., stdout, stderr)
@@ -1476,14 +1483,14 @@ class WatchedSubprocess:
         return self._check_subprocess_exit(raise_on_timeout=raise_on_timeout, expect_signal=expect_signal)
 
     def _check_subprocess_exit(
-        self, raise_on_timeout: bool = False, expect_signal: None | int = None
+        self, raise_on_timeout: bool = False, expect_signal: None | int = None, timeout: float = 0
     ) -> int | None:
         """Check if the subprocess has exited."""
         if self._exit_code is not None:
             return self._exit_code
 
         try:
-            self._exit_code = self._process.wait(timeout=0)
+            self._exit_code = self._process.wait(timeout=timeout)
         except self._process.TimeoutExpired:
             if raise_on_timeout:
                 raise
@@ -2638,7 +2645,7 @@ class InProcessTestSupervisor(ActivitySubprocess):
             return super().request(*args, **kwargs)
 
     def _check_subprocess_exit(
-        self, raise_on_timeout: bool = False, expect_signal: None | int = None
+        self, raise_on_timeout: bool = False, expect_signal: None | int = None, timeout: float = 0
     ) -> int | None:
         # InProcessSupervisor has no subprocess, so we don't need to poll anything. This is called from
         # _handle_socket_comms, so we need to override it
