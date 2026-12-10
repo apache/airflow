@@ -689,6 +689,8 @@ def get_task_instances(
     query = add_public_map_index(eager_load_task_instance_for_validation(select(TI)))
     if iteration is not None and loop_id is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "iteration requires loop_id")
+    if task_group_id.value is not None and dag_id == "~":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "task_group_id requires a specific dag_id")
     if loop_id is not None:
         if dag_id == "~" or dag_run_id == "~":
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "loop_id requires a specific Dag run")
