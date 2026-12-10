@@ -581,6 +581,7 @@ class TestCallbackSubprocessStart:
             patch("airflow.sdk.execution_time.callback_supervisor.execute_callback") as mock_execute,
             patch(
                 "airflow.sdk.execution_time.callback_supervisor.task_process_uses_exec",
+                autospec=True,
                 return_value=False,
             ) as mock_uses_exec,
         ):
