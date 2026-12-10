@@ -125,6 +125,20 @@ class TestHtmlToText:
     def test_tables(self, markup, expected):
         assert html_to_text(markup) == expected
 
+    def test_a_heading_split_across_spans_mid_word_stays_whole_on_its_own_line(self):
+        # As in MSFT's 10-K on EDGAR, which splits headings across inline spans mid-word. A
+        # reference that ends a sentence stays inside its paragraph, so only the heading starts a line.
+        markup = (
+            '<div><span style="font-weight:700">ITEM&#160;1A.&#160;RIS</span>'
+            '<span style="font-weight:700">K FACTORS</span></div>'
+            "<div>We audited internal control, appearing under Item 9A. Our responsibility is an opinion.</div>"
+        )
+
+        assert html_to_text(markup) == (
+            "ITEM 1A. RISK FACTORS\n\n"
+            "We audited internal control, appearing under Item 9A. Our responsibility is an opinion."
+        )
+
     def test_inline_xbrl_filing(self):
         # Shaped like a 10-K on SEC EDGAR: an XML declaration, the hidden inline XBRL header,
         # item headings in styled spans, numbers inside inline XBRL tags, and a page footer.
