@@ -2170,6 +2170,44 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /ui/backfills/{backfill_id}/progress:
+    get:
+      tags:
+      - Backfill
+      summary: Get Backfill Progress
+      description: Return Dag run progress counts for a backfill, excluding skipped
+        slots.
+      operationId: get_backfill_progress
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: backfill_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          minimum: 0
+          title: Backfill Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackfillProgressResponse'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /ui/grid/structure/{dag_id}:
     get:
       tags:
@@ -2833,6 +2871,42 @@ paths:
         schema:
           type: string
           title: Run Id
+      - name: mapped_task_ids
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: array
+            items:
+              type: string
+          - type: 'null'
+          description: Also return every try of these mapped tasks' instances, one
+            row per map index.
+          title: Mapped Task Ids
+        description: Also return every try of these mapped tasks' instances, one row
+          per map index.
+      - name: map_index_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Lowest map index returned for `mapped_task_ids`.
+          title: Map Index Gte
+        description: Lowest map index returned for `mapped_task_ids`.
+      - name: map_index_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: 0
+          - type: 'null'
+          description: Highest map index returned for `mapped_task_ids`.
+          title: Map Index Lte
+        description: Highest map index returned for `mapped_task_ids`.
       - name: start_date_gte
         in: query
         required: false
@@ -3600,6 +3674,27 @@ components:
       - total_entries
       title: BackfillCollectionResponse
       description: Backfill Collection serializer for responses.
+    BackfillProgressResponse:
+      properties:
+        success:
+          type: integer
+          minimum: 0.0
+          title: Success
+        failed:
+          type: integer
+          minimum: 0.0
+          title: Failed
+        total:
+          type: integer
+          minimum: 0.0
+          title: Total
+      type: object
+      required:
+      - success
+      - failed
+      - total
+      title: BackfillProgressResponse
+      description: Dag run progress counts for a backfill.
     BackfillResponse:
       properties:
         id:
@@ -5627,6 +5722,11 @@ components:
             format: date-time
           - type: 'null'
           title: Retry At
+        mapped_count:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Mapped Count
       type: object
       required:
       - task_id

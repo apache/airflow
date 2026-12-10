@@ -141,10 +141,18 @@ class _MarkerRef(BaseModel):
     ``_marker_keys`` and ``_operand_field``.
     """
 
-    model_config = ConfigDict(extra="forbid")
+    # The union tag already names the marker in an error's location; the
+    # operand's alias would repeat it, e.g. ``$x.$x``.
+    model_config = ConfigDict(extra="forbid", loc_by_alias=False)
 
     _marker_keys: ClassVar[tuple[str, ...]]
-    """The ``$`` keys that spell this marker."""
+    """
+    The ``$`` keys that spell this marker.
+
+    The first is also this class's ``Tag`` in the unions it is a member of.
+    Discriminators route instances by it, not ``isinstance``: Cadwyn validates
+    older versions with copies of the models.
+    """
 
     _operand_field: ClassVar[str]
     """Name of the field holding the operand; every other field is an option."""
@@ -358,7 +366,7 @@ class FileRef(_MarkerRef):
     @field_validator("path", mode="before")
     @classmethod
     def _reject_templated_filename(cls, v: Any) -> Any:
-        if _value_discriminator(v) == "template":
+        if _value_discriminator(v) == TemplateRef._marker_keys[0]:
             raise ValueError("templated filename ($f wrapping $t) is not supported yet")
         return v
 
@@ -411,6 +419,23 @@ def _get_marker_key(v: Any) -> str | None:
     return None
 
 
+def _get_marker_tag(v: Any, classes: Iterable[type[_MarkerRef]]) -> str | None:
+    """
+    Return the tag of the marker among *classes* that *v* is, or None.
+
+    A raw mapping is matched by its marker key, and an instance by its class's
+    marker keys; see :attr:`_MarkerRef._marker_keys`.
+    """
+    if (key := _get_marker_key(v)) is None and (marker_keys := getattr(type(v), "_marker_keys", ())):
+        key = marker_keys[0]
+    return next((cls._marker_keys[0] for cls in classes if key in cls._marker_keys), None)
+
+
+_LITERAL_TAG = "literal"
+_LIST_TAG = "list"
+_MISPLACED_TAG = "misplaced"
+
+
 class _MisplacedMarker(BaseModel):
     """A marker written where it is not valid; validation always fails with why."""
 
@@ -438,25 +463,14 @@ def _iter_source_xcom_refs(sources: Iterable[SourceNode]) -> Iterator[XComRef]:
 
 def _source_discriminator(v: Any) -> str | None:
     """Route a raw mapping source by its marker key; a list is a literal source."""
-    if isinstance(v, list):
-        return "list"
-    key = _get_marker_key(v)
-    if key in XCOM_KEYS:
-        return "xcom"
-    if key == ZIP_KEY:
-        return "zip"
-    if key == CONCAT_KEY:
-        return "concat"
-    if key == MAP_KEY:
-        return "misplaced"
-    if isinstance(v, XComRef):
-        return "xcom"
-    if isinstance(v, ZipRef):
-        return "zip"
-    if isinstance(v, ConcatRef):
-        return "concat"
-    if isinstance(v, (LiteralListSource, KwargsListSource)):
-        return "list"
+    # The list sources are the only root models among the sources, and
+    # RootModel itself is not copied by Cadwyn.
+    if isinstance(v, (list, RootModel)):
+        return _LIST_TAG
+    if tag := _get_marker_tag(v, (XComRef, ZipRef, ConcatRef)):
+        return tag
+    if _get_marker_key(v) == MAP_KEY:
+        return _MISPLACED_TAG
     return None
 
 
@@ -601,10 +615,10 @@ class ConcatRef(_MarkerRef):
 
 
 _SourceItem = Annotated[
-    Annotated[XComRef, Tag("xcom")]
-    | Annotated[ZipRef, Tag("zip")]
-    | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[ZipRef, Tag(ZipRef._marker_keys[0])]
+    | Annotated[ConcatRef, Tag(ConcatRef._marker_keys[0])]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(
         _source_discriminator,
         custom_error_type="invalid_combined_source",
@@ -615,21 +629,21 @@ _SourceItem = Annotated[
 
 
 ExpandSource = Annotated[
-    Annotated[LiteralListSource, Tag("list")]
-    | Annotated[XComRef, Tag("xcom")]
-    | Annotated[ZipRef, Tag("zip")]
-    | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[LiteralListSource, Tag(_LIST_TAG)]
+    | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[ZipRef, Tag(ZipRef._marker_keys[0])]
+    | Annotated[ConcatRef, Tag(ConcatRef._marker_keys[0])]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     _SOURCE_DISCRIMINATOR,
 ]
 """What an argument-level ``$expand`` expands over."""
 
 KwargsSource = Annotated[
-    Annotated[KwargsListSource, Tag("list")]
-    | Annotated[XComRef, Tag("xcom")]
-    | Annotated[ZipRef, Tag("zip")]
-    | Annotated[ConcatRef, Tag("concat")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[KwargsListSource, Tag(_LIST_TAG)]
+    | Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[ZipRef, Tag(ZipRef._marker_keys[0])]
+    | Annotated[ConcatRef, Tag(ConcatRef._marker_keys[0])]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     _SOURCE_DISCRIMINATOR,
 ]
 """What the ``$expand`` key of ``with:`` or ``run:`` expands over, as ``expand_kwargs()``."""
@@ -703,26 +717,11 @@ def _value_discriminator(v: Any) -> str:
     marker's options, validated by the marker. A mapping with more than one
     ``$`` key is routed to ``literal``, which rejects it.
     """
-    if (key := _get_marker_key(v)) is not None:
-        if key in XCOM_KEYS:
-            return "xcom"
-        if key in TEMPLATE_KEYS:
-            return "template"
-        if key in FILE_KEYS:
-            return "file"
-        if key == CONST_KEY:
-            return "const"
-        if key in _MISPLACED_MARKER_ERRORS:
-            return "misplaced"
-    if isinstance(v, XComRef):
-        return "xcom"
-    if isinstance(v, TemplateRef):
-        return "template"
-    if isinstance(v, FileRef):
-        return "file"
-    if isinstance(v, ConstRef):
-        return "const"
-    return "literal"
+    if tag := _get_marker_tag(v, (XComRef, TemplateRef, FileRef, ConstRef)):
+        return tag
+    if _get_marker_key(v) in _MISPLACED_MARKER_ERRORS:
+        return _MISPLACED_TAG
+    return _LITERAL_TAG
 
 
 class Literal(RootModel):
@@ -814,12 +813,12 @@ def _iter_value_xcom_refs(value: Value) -> Iterator[XComRef]:
 
 
 Value = Annotated[
-    Annotated[XComRef, Tag("xcom")]
-    | Annotated[TemplateRef, Tag("template")]
-    | Annotated[FileRef, Tag("file")]
-    | Annotated[ConstRef, Tag("const")]
-    | Annotated[Literal, Tag("literal")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[Literal, Tag(_LITERAL_TAG)]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_value_discriminator),
 ]
 """A value anywhere in ``with:`` or ``run:``, including nested in a literal."""
@@ -827,9 +826,7 @@ Value = Annotated[
 
 def _operator_argument_discriminator(v: Any) -> str:
     """Route an operator argument's whole value; it may also be ``$expand``."""
-    if _get_marker_key(v) == EXPAND_KEY or isinstance(v, ExpandRef):
-        return "expand"
-    return _value_discriminator(v)
+    return _get_marker_tag(v, (ExpandRef,)) or _value_discriminator(v)
 
 
 def _handler_argument_discriminator(v: Any) -> str:
@@ -841,33 +838,33 @@ def _handler_argument_discriminator(v: Any) -> str:
     is rejected by ``Task``'s check of what a handler binds instead, as nested
     values share ``Value``.
     """
-    if _get_marker_key(v) == KEYWORD_KEY or isinstance(v, ExpandPlaceholder):
-        return "keyword"
-    if (tag := _operator_argument_discriminator(v)) == "template":
-        return "misplaced"
+    if tag := _get_marker_tag(v, (ExpandPlaceholder,)):
+        return tag
+    if (tag := _operator_argument_discriminator(v)) == TemplateRef._marker_keys[0]:
+        return _MISPLACED_TAG
     return tag
 
 
 OperatorArgumentValue = Annotated[
-    Annotated[XComRef, Tag("xcom")]
-    | Annotated[TemplateRef, Tag("template")]
-    | Annotated[FileRef, Tag("file")]
-    | Annotated[ConstRef, Tag("const")]
-    | Annotated[ExpandRef, Tag("expand")]
-    | Annotated[Literal, Tag("literal")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[TemplateRef, Tag(TemplateRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
+    | Annotated[Literal, Tag(_LITERAL_TAG)]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_operator_argument_discriminator),
 ]
 """An argument's whole value in ``with:``."""
 
 HandlerArgumentValue = Annotated[
-    Annotated[XComRef, Tag("xcom")]
-    | Annotated[FileRef, Tag("file")]
-    | Annotated[ConstRef, Tag("const")]
-    | Annotated[ExpandRef, Tag("expand")]
-    | Annotated[ExpandPlaceholder, Tag("keyword")]
-    | Annotated[Literal, Tag("literal")]
-    | Annotated[_Misplaced, Tag("misplaced")],
+    Annotated[XComRef, Tag(XComRef._marker_keys[0])]
+    | Annotated[FileRef, Tag(FileRef._marker_keys[0])]
+    | Annotated[ConstRef, Tag(ConstRef._marker_keys[0])]
+    | Annotated[ExpandRef, Tag(ExpandRef._marker_keys[0])]
+    | Annotated[ExpandPlaceholder, Tag(ExpandPlaceholder._marker_keys[0])]
+    | Annotated[Literal, Tag(_LITERAL_TAG)]
+    | Annotated[_Misplaced, Tag(_MISPLACED_TAG)],
     Discriminator(_handler_argument_discriminator),
 ]
 """An argument's whole value in ``run:``."""

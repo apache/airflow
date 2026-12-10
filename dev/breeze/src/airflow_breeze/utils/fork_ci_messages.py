@@ -586,6 +586,19 @@ def is_fork_ci_passed_description(description: str | None) -> bool:
     )
 
 
+def is_project_ci_passed_description(description: str | None) -> bool:
+    """
+    Whether a `CI passed` status description is one the monitor writes for project CI.
+
+    The scheduled runs' passes over the pull requests whose CI runs in apache/airflow write it, and
+    write it back when a gated pull request with the same head commit overwrites it.
+    """
+    return description in (
+        CI_PASSED_PROJECT_DESCRIPTION,
+        CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+    ) or is_stale_ci_passed_description(description)
+
+
 def state_comment(
     marker: Marker,
     *,
