@@ -120,41 +120,7 @@ class _LazyDigests:
             return self._digests[path]
 
     def _read(self, path: str, items: Sequence[Any]) -> str | None:
-        """
-        Digest the lazy upstream value at ``path``, reading as few of its items as tells it apart.
-
-        - An ``XComIterable`` that records the attempt that pushed it is digested by its handle,
-          without a read: a cleared upstream pushes other items under the same keys in another
-          attempt, which the handle names (see ``XComIterable.try_number``).
-        - ``.map()``, ``.zip()`` and ``.concat()`` are digested by the values they wrap, each in turn.
-          Their callables are code, which the fingerprint leaves out as it leaves out the operator's
-          own: they are not run.
-        - Any other lazy sequence, a mapped upstream's ``LazyXComSequence`` first, is digested by its
-          items: the worker cannot tell which attempts of the mapped task instances pushed them. A
-          ``LazyXComSequence`` is read :data:`SLICE_SIZE` items per request.
-
-        Each item is serialized on its own and fed to the hash followed by a newline, which JSON never
-        leaves unescaped inside a value, so no item is held longer than it takes to digest it. A value
-        wrapped by ``.map()``, ``.zip()`` or ``.concat()`` is preceded by a line naming the wrapper, which
-        JSON never starts with, so the same items split in other ways give other digests.
-
-        An item that cannot be read or serialized is digested as a fixed marker naming the exception
-        type, and the others still count: a cleared upstream that produced other values changes the
-        digest even when that item fails on both attempts. It must not fail every indexed task either,
-        which may never read that item. A warning names the path, since the indexed tasks then run
-        again, or not, for a reason found in the upstream.
-
-        A value whose item count, or anything else beyond its items, cannot be read must not fail every
-        indexed task either, but nothing of it is known: it is digested as :data:`UNREADABLE_COUNT`
-        with a value of this run's own, so no checkpoint of another attempt matches and the indexed
-        tasks run again rather than replay a result computed from another upstream value. The digest
-        is kept like any other, so it is asked once per run, not once per indexed task, and a warning
-        names the path.
-
-        ``stop_requested`` is asked before every read, as the executor asks it before every pull: a
-        kill that lands while a large upstream is read ends the read before its next request, and the
-        value gets no digest. No indexed task runs after the kill to use it.
-        """
+        """Digest the lazy upstream at ``path``, reading only enough items to tell it apart."""
         if self._stop_requested():
             return None
         digest = hashlib.sha256()
