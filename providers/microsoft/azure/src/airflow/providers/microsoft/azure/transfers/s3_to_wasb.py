@@ -179,6 +179,13 @@ class S3ToAzureBlobStorageOperator(BaseOperator):
         # Check to see if there are indeed files to move. If so, move each of these files. Otherwise, output
         # a logging message that denotes there are no files to move
         if files_to_move:
+            # Check every destination name before the first upload, so a bad name does not leave
+            # a partial transfer behind.
+            if not self.blob_name:
+                for file_name in files_to_move:
+                    validate_blob_name(
+                        self._create_key(self.blob_name, self.blob_prefix, file_name), self.blob_prefix
+                    )
             for file_name in files_to_move:
                 self.move_file(file_name)
 
