@@ -474,6 +474,33 @@ class TestResetUserSessions:
             assert self.get_session_by_id(f"user_2_session_{i}") is not None
 
     @mock.patch(
+        "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_DELETE_BATCH_SIZE", 2
+    )
+    def test_reset_user_sessions_deletes_in_batches_below_the_parameter_limit(self):
+        """Each delete binds at most DATABASE_SESSION_DELETE_BATCH_SIZE ids, below SQLite's old 999 limit."""
+        for i in range(5):
+            self.create_user_db_session(f"user_1_session_{i}", timedelta(days=1), self.user_1.get_id())
+        self.session.commit()
+        deletes: list[int] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith("DELETE FROM SESSION"):
+                deletes.append(len(parameters))
+
+        engine = self.session.get_bind()
+        event.listen(engine, "before_cursor_execute", record)
+        try:
+            with self.app.app_context():
+                assert self.security_manager.reset_password(self.user_1.id, "new_password")
+        finally:
+            event.remove(engine, "before_cursor_execute", record)
+        self.session.commit()
+
+        assert deletes == [2, 2, 1]
+        for i in range(5):
+            assert self.get_session_by_id(f"user_1_session_{i}") is None
+
+    @mock.patch(
         "airflow.providers.fab.auth_manager.security_manager.override.DATABASE_SESSION_SCAN_BATCH_SIZE", 2
     )
     def test_reset_user_sessions_writes_only_after_reading_the_table(self):
