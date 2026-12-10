@@ -186,7 +186,21 @@ class RollupMapper(PartitionMapper):
         self.wait_policy = wait_policy
 
     def to_downstream(self, key: str) -> str | Iterable[str]:
-        return self.upstream_mapper.to_downstream(key)
+        downstream = self.upstream_mapper.to_downstream(key)
+        if self.window.direction is not self.window.Direction.BACKWARD or not isinstance(downstream, str):
+            return downstream
+        if key in self.to_upstream(downstream):
+            return downstream
+        decoded = self.upstream_mapper.decode_downstream(downstream)
+        next_period = self.window.next_period_start(decoded)
+        if next_period is None:
+            return downstream
+        next_downstream = self.upstream_mapper.to_downstream(
+            self.upstream_mapper.encode_upstream(next_period)
+        )
+        if isinstance(next_downstream, str) and key in self.to_upstream(next_downstream):
+            return next_downstream
+        return downstream
 
     def to_upstream(self, downstream_key: str) -> frozenset[str]:
         """Return the complete set of upstream partition keys required for *downstream_key*."""
