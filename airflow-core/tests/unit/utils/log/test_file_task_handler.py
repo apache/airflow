@@ -21,6 +21,8 @@ import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from airflow.utils.log.file_task_handler import FileTaskHandler, fetch_logs_from_service
 from airflow.utils.state import TaskInstanceState
 
@@ -232,6 +234,37 @@ class TestFileTaskHandlerReadFromLocal:
         external_file = external_dir / name
         external_file.write_text("external content\n")
         return external_file
+
+    def test_skips_fifo_without_waiting_for_a_writer(self, tmp_path):
+        """A FIFO at a log file's name is skipped instead of blocking the read."""
+        log_dir = tmp_path / "dag" / "run" / "task"
+        log_dir.mkdir(parents=True)
+        fifo = log_dir / "1.log"
+        os.mkfifo(fifo)
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        sources, streams = handler._read_from_local(fifo)
+
+        assert sources == []
+        assert streams == []
+
+    @pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="O_PATH is Linux only")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores permissions")
+    def test_reads_through_directories_with_search_permission_only(self, tmp_path):
+        """Directories above the log file need search permission only, as for a plain open()."""
+        log_dir = tmp_path / "dag" / "run" / "task"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "1.log"
+        log_file.write_text("legitimate log line\n")
+        search_only = tmp_path / "dag" / "run"
+        search_only.chmod(0o311)
+        try:
+            handler = FileTaskHandler(base_log_folder=str(tmp_path))
+            sources, streams = handler._read_from_local(log_file)
+            assert sources == [str(log_file)]
+            assert "legitimate log line" in self._drain(streams[0])
+        finally:
+            search_only.chmod(0o755)
 
     def test_skips_file_replaced_by_symlink_after_it_was_resolved(self, tmp_path):
         """The file is opened without following a symlink put in its place after resolution."""
