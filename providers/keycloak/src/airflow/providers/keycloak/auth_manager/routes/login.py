@@ -21,7 +21,7 @@ import base64
 import hashlib
 import logging
 import secrets
-from typing import Annotated, Literal, cast
+from typing import Annotated, Literal
 from urllib.parse import quote, urljoin
 
 from fastapi import HTTPException, Query, Request, status
@@ -265,10 +265,9 @@ def logout(request: Request) -> Response:
     if not (id_token and id_token.count(".") == 2 and all(c.isalnum() or c in ".-_" for c in id_token)):
         return RedirectResponse(post_logout_redirect_uri)
 
-    auth_manager = cast("KeycloakAuthManager", get_auth_manager())
     try:
         with translate_keycloak_outage():
-            keycloak_config = auth_manager.get_keycloak_client().well_known()
+            keycloak_config = KeycloakAuthManager.get_keycloak_client().well_known()
     except HTTPException as e:
         return HTMLResponse(e.detail, status_code=e.status_code)
 
