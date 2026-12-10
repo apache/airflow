@@ -155,9 +155,12 @@ else:
 
 log = logging.getLogger(__name__)
 
-# Number of rows of the database session table read (and of a user's sessions deleted) at a time when
-# resetting a user's sessions, so that the memory used does not grow with the size of the table.
+# Number of rows of the database session table read at a time when resetting a user's sessions,
+# so that the memory used does not grow with the size of the table.
 DATABASE_SESSION_SCAN_BATCH_SIZE = 1000
+# Largest number of session ids deleted in one statement. SQLite before 3.32 accepts at most 999
+# bound parameters in a statement, so the delete batches stay below that.
+DATABASE_SESSION_DELETE_BATCH_SIZE = 500
 
 
 class FabException(Exception):
@@ -663,8 +666,9 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
             # do not start a write transaction that would be held until the end of the scan.
             with session.no_autoflush:
                 user_session_ids = self._find_user_session_ids(session, interface, user_session_model, user)
-            for start in range(0, len(user_session_ids), DATABASE_SESSION_SCAN_BATCH_SIZE):
-                batch = user_session_ids[start : start + DATABASE_SESSION_SCAN_BATCH_SIZE]
+            delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
+            for start in range(0, len(user_session_ids), delete_batch_size):
+                batch = user_session_ids[start : start + delete_batch_size]
                 session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
             session.commit()
 
