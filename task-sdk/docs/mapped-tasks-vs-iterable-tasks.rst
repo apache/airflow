@@ -42,6 +42,11 @@ reschedule, trigger a Dag run or skip downstream tasks (``.iterate()`` refuses t
 short-circuit operators), and ``ti.map_index`` is ``-1`` in every iteration (see :ref:`the identity of an indexed task <iterate-identity>`). If you
 need any of these per item, use ``.expand()``.
 
+``execution_timeout`` is the time the whole iteration gets, not each iteration: a task that had
+five minutes per item under ``.expand()`` has five minutes for all of them under ``.iterate()``.
+``.iterate()`` is refused when the Dag is parsed for a task inside a mapped task group and for a
+stub task (``@task.stub``), whose code runs in another runtime.
+
 While both approaches allow you to apply an operation over a collection,
 they differ significantly in execution model, scheduler impact, and observability.
 This page explains the trade-offs and when to use each.
@@ -322,6 +327,14 @@ concurrent approach is dramatically faster — see the
 
 .. note::
 
+    ``iteration_concurrency`` is an integer of at least 1, given to the task itself: in
+    ``.partial()`` for an operator class, in the decorator or ``.override()`` for a ``@task``.
+    ``default_args`` do not set it. It only has a meaning for an iterated task, so a task that
+    is not iterated refuses it with a ``TypeError`` when the Dag is parsed, and so do
+    ``.expand()`` and ``.expand_kwargs()``.
+
+.. note::
+
     ``multiple_outputs`` is ignored by ``iterate()``. Each iteration's return value is pushed
     whole as ``return_value_<index>`` and the task's own return value is the lazy sequence over
     them, so a ``dict`` return annotation on the task does not fan its keys out into separate
@@ -376,6 +389,10 @@ by changing one word:
    * - ``.iterate(...)``
      - Arguments that vary: each one is an iterable or an ``XComArg`` of one
      - One item of it
+   * - ``.iterate_kwargs(...)``
+     - One list of dicts, or an ``XComArg`` of one, as ``expand_kwargs()`` takes: each dict holds
+       the arguments of one iteration
+     - The values of its own dict
 
 .. code-block:: python
 
@@ -391,6 +408,19 @@ The iterated arguments are therefore passed to ``iterate()`` and not to ``partia
 and ``iterate()`` without arguments is rejected when the Dag is parsed
 (``TypeError: no arguments to iterate against``). Naming the iterated arguments in ``iterate()``
 is also what tells them apart from the constant ones when a task has both.
+
+``iterate()`` runs every combination of its arguments. When the arguments of an iteration belong
+together, pass them as one dict per iteration to ``iterate_kwargs()``:
+
+.. code-block:: python
+
+    # Two iterations: ("pikachu", "en") and ("eevee", "fr").
+    get_pokemon.iterate_kwargs(
+        [
+            {"url": "api/v2/pokemon/pikachu", "language": "en"},
+            {"url": "api/v2/pokemon/eevee", "language": "fr"},
+        ]
+    )
 
 Why Iterable Tasks?
 ---------------------------
@@ -610,6 +640,10 @@ Comparison
    * - Pools
      - Each task instance reserves its ``pool_slots``
      - ``pool_slots`` reserved once, while up to ``iteration_concurrency`` iterations run
+   * - ``execution_timeout``
+     - Each task instance gets it for its item
+     - The one task instance gets it once, for all the iterations together; no limit applies to a
+       single iteration
    * - Retry behavior
      - Per item
      - Whole task retries, but checkpointed indexed tasks are skipped
@@ -650,6 +684,10 @@ Comparison
        as a reference to its per-iteration XComs. A result returned inside a dict, list or tuple
        is stored as that reference, which reads nothing once the iterated task is cleared or
        retried: return ``list(result)`` there
+   * - A :ref:`Dag result <apache-airflow:dag-result>` task (``@result``)
+     - The Dag run's result holds a list with one value per mapped task instance
+     - The Dag run's result holds the reference to the per-iteration XComs, not their values. To
+       return the values, mark a downstream task that returns ``list(result)`` as the result task
    * - An iteration that ends the process (``SystemExit``, ``KeyboardInterrupt``)
      - That task instance fails and is retried like any other failure
      - The whole task fails at once, without a retry
@@ -741,10 +779,11 @@ Avoid Iterable Tasks when:
   position in the input. Every indexed task runs as the one iterated task instance, with its
   ``dag_id``, ``task_id``, ``run_id`` and ``map_index``, so those cannot tell the indexed tasks
   apart. The ``KubernetesPodOperator`` looks its pod up by them
-  after creating it, on every run and not only when it reattaches: finding a sibling indexed task's
-  pod too, it keeps the newest and deletes the other under the default
-  ``on_finish_action="delete_pod"``, or fails when it reattaches (``durable``, or
-  ``reattach_on_restart`` before it). Under ``.iterate()`` it therefore needs a label that names the
+  on every run. With ``durable`` (the default; ``reattach_on_restart`` before it) it looks before
+  creating one: an indexed task that finds the running pod of a sibling takes it for its own and
+  creates none, and one that finds several fails. With ``durable=False`` it creates its pod and
+  looks afterwards: finding a sibling's pod too, it keeps the newest and deletes the other under
+  the default ``on_finish_action="delete_pod"``. Under ``.iterate()`` it therefore needs a label that names the
   indexed task, ``labels={"index": "{{ ti.index }}"}``: its lookup includes the operator's own
   labels, and every template of an indexed task renders against the indexed task's own ``ti``. An
   operator that takes no labels and only looks its work up when it reattaches, such as the
