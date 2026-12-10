@@ -153,6 +153,16 @@ OpenAI-compatible router:
         "extra": "{\"model\": \"openai:trustedrouter/auto\"}"
     }
 
+Any model ID from the service's public catalog works after the ``openai:`` prefix. For
+TrustedRouter the catalog is ``https://api.trustedrouter.com/v1/models`` (no key needed), and its
+IDs are vendor-prefixed, for example ``openai:anthropic/claude-sonnet-5.5``,
+``openai:openai/gpt-5.5`` or ``openai:deepseek/deepseek-v4-flash``. Its routing models choose
+the provider per request: ``openai:trustedrouter/auto`` fails over between providers,
+``openai:trustedrouter/zdr`` uses only providers that retain no data, and
+``openai:trustedrouter/e2e`` uses only end-to-end encrypted routes on verified (attested)
+compute. An operator's ``model_id`` overrides the connection's model for one task, so one
+connection can serve all of them.
+
 Where the model name goes
 -------------------------
 
