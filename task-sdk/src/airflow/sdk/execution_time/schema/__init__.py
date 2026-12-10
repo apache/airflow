@@ -46,7 +46,7 @@ import functools
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Any, get_args, get_origin
 
-from pydantic import BaseModel
+from pydantic import BaseModel, RootModel
 
 from airflow.sdk.execution_time.schema.migrator import (
     SchemaVersionMigrator,
@@ -108,6 +108,19 @@ def registered_models_by_name() -> dict[str, type[BaseModel]]:
     return by_name
 
 
+@functools.cache
+def _get_envelope_members_by_type(envelope: type[RootModel]) -> dict[str, type[BaseModel]]:
+    members = _iter_model_types(envelope.model_fields["root"].annotation)
+    return {member.model_fields["type"].default: member for member in members}
+
+
+def resolve_envelope_member(envelope: type[RootModel], body: Any) -> type[BaseModel] | None:
+    """Resolve a wire-body dict's ``type`` discriminator to a member of *envelope*'s union."""
+    if not isinstance(body, dict) or not isinstance(name := body.get("type"), str):
+        return None
+    return _get_envelope_members_by_type(envelope).get(name)
+
+
 def resolve_body_class(body: Any) -> type[BaseModel] | None:
     """Resolve a wire-body dict's ``type`` discriminator to its head Pydantic class."""
     if not isinstance(body, dict):
@@ -136,4 +149,5 @@ __all__ = [
     "get_schema_version_migrator",
     "registered_models_by_name",
     "resolve_body_class",
+    "resolve_envelope_member",
 ]

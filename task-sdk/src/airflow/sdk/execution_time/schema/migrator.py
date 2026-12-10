@@ -21,6 +21,14 @@ In-process bidirectional migration for supervisor schema bodies.
 :func:`~cadwyn_core.migrate_response` and :func:`~cadwyn_core.migrate_request`,
 so the supervisor can downgrade outgoing bodies and upgrade incoming bodies
 without an HTTP round-trip.
+
+A reply can be converted for the request it answers through a reply envelope:
+a ``RootModel`` over the bodies that answer one request, which names that
+request in a ``reply_to`` class variable. A Cadwyn schema converter keyed by
+the envelope runs only for replies to that request. The migrator finds
+envelopes from the converters in the bundle, and migrates replies to their
+requests with its own loop, because ``migrate_response()`` does not run the
+converters of a union's members.
 """
 
 from __future__ import annotations
@@ -29,11 +37,32 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 import attrs
-from pydantic import ValidationError
+from pydantic import RootModel, ValidationError
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from cadwyn_core import VersionBundle
     from pydantic import BaseModel
+
+
+@attrs.define
+class _BodyInfo:
+    """Stand-in for Cadwyn's ``ResponseInfo``."""
+
+    body: Any
+
+
+def _iter_reply_envelopes(bundle: VersionBundle) -> Iterator[tuple[type[BaseModel], type[RootModel]]]:
+    """Generate ``(request, envelope)`` for each reply envelope in *bundle*."""
+    for version in bundle.versions:
+        for change in version.changes:
+            for key in change.alter_response_by_schema_instructions:
+                if not isinstance(key, type) or not issubclass(key, RootModel):
+                    continue
+                if (request := getattr(key, "reply_to", None)) is None:
+                    continue
+                yield request, key
 
 
 def _validate_schema_version(instance: SchemaVersionMigrator, _, value: str) -> str:
@@ -72,6 +101,8 @@ class SchemaVersionMigrator:
         self,
         msg: BaseModel,
         target_version: str,
+        *,
+        request: type[BaseModel] | None = None,
         **dump_opts,
     ) -> BaseModel:
         """
@@ -84,6 +115,8 @@ class SchemaVersionMigrator:
             (latest) version of the bundle.
         :param target_version: Dated supervisor schema version string in
             ``YYYY-MM-DD`` format.
+        :param request: The type of the request *msg* answers. If it has a reply
+            envelope, *msg* is migrated as that envelope.
         :param dump_opts: Forwarded to ``model_dump`` when dumping *msg* for
             migration. The mode is already set to ``json`` so datetime/UUID/Path
             etc. serialize to primitives the versioned-model validators inside
@@ -93,6 +126,9 @@ class SchemaVersionMigrator:
         """
         if (target_version := self.resolve_version(target_version)) == self._supervisor_version:
             return msg
+
+        if (envelope := self._reply_envelopes.get(request)) is not None:
+            return self._downgrade_enveloped(msg, envelope, target_version, **dump_opts)
 
         # Imported here so importing this module does not import cadwyn_core.
         from cadwyn_core import migrate_response
@@ -104,6 +140,57 @@ class SchemaVersionMigrator:
             version=target_version,
             from_version=self._supervisor_version,
         ).body
+
+    @functools.cached_property
+    def _reply_envelopes(self) -> dict[type[BaseModel] | None, type[RootModel]]:
+        """Map each request to the envelope that a converter in the bundle is keyed by."""
+        pairs = set(_iter_reply_envelopes(self._bundle))
+        envelopes: dict[type[BaseModel] | None, type[RootModel]] = dict(pairs)
+        if len(envelopes) < len(pairs):  # Ensure no conflicting values to a key.
+            request = next(request for request, envelope in pairs if envelopes[request] is not envelope)
+            names = sorted(envelope.__name__ for r, envelope in pairs if r is request)
+            raise TypeError(f"{request.__name__} has more than one reply envelope: {', '.join(names)}")
+        return envelopes
+
+    def _downgrade_enveloped(
+        self,
+        msg: BaseModel,
+        envelope: type[RootModel],
+        target_version: str,
+        **dump_opts,
+    ) -> BaseModel:
+        """
+        Downgrade *msg* as a member of *envelope*.
+
+        In each version change, the converters of the body's member run first,
+        then the converters of the envelope, as Cadwyn runs a route's
+        schema converters before its path converters. The member is resolved
+        again from ``body["type"]`` for each change, so once a converter turns
+        the body into another member, older versions migrate it as that member.
+
+        Cadwyn's routes differ: they skip the members' converters in a change
+        that has converters for the union, and pick the member once, from the
+        head object.
+        """
+        # Imported here so importing this module does not import cadwyn_core.
+        from cadwyn_core import generate_versioned_models
+
+        from airflow.sdk.execution_time.schema import resolve_envelope_member
+
+        info = _BodyInfo(msg.model_dump(**dump_opts, mode="json"))
+        values = self._bundle.version_values
+        start, end = values.index(self._supervisor_version), values.index(target_version)
+        for version in self._bundle.versions[start:end]:
+            for change in version.changes:
+                if (member := resolve_envelope_member(envelope, info.body)) is None:
+                    raise ValueError(
+                        f"A reply migrated as {envelope.__name__} for version {version.value} is not "
+                        f"one of its members: {info.body!r}"
+                    )
+                instructions = change.alter_response_by_schema_instructions
+                for instruction in (*instructions.get(member, ()), *instructions.get(envelope, ())):
+                    instruction(info)  # type: ignore[arg-type]
+        return generate_versioned_models(self._bundle)[target_version][envelope].model_validate(info.body)
 
     def upgrade(
         self,
