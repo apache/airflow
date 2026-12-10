@@ -2153,6 +2153,8 @@ dagProcessor:
   #       subdir: "dags"
   #       tracking_ref: "main"
   #       refresh_interval: 60
+  #       # A kwarg can also take a list, e.g. GitDagBundle's sparse_dirs
+  #       sparse_dirs: ["dags", "includes"]
   #   - name: bundle2
   #     classpath: "airflow.providers.git.bundles.git.GitDagBundle"
   #     kwargs:
