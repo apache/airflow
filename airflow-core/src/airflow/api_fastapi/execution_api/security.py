@@ -112,7 +112,7 @@ from fastapi.params import Security as SecurityParam
 from fastapi.routing import APIRoute
 from fastapi.security import HTTPBearer, SecurityScopes
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from airflow.api_fastapi.auth.tokens import JWTGenerator, JWTValidator
 from airflow.api_fastapi.execution_api.datamodels.token import (
@@ -243,9 +243,7 @@ class JWTBearer(HTTPBearer):
             token_type = (
                 _TOKEN_MODELS.get(scope, ExecutionToken) if isinstance(scope, str) else ExecutionToken
             )
-            # Only callback exchanges sign a Dag, run, or bundle identity. Older task tokens
-            # may contain the same keys with null values after a refresh.
-            if scope == "execution" and any(claims.get(name) for name in ("dag_id", "run_id", "bundle_name")):
+            if scope == "execution" and claims.get("typ") == "callback":
                 token_type = CallbackExecutionToken
             token = token_type.model_validate({"id": claims.get("sub"), "claims": claims})
         except ValidationError as err:
@@ -416,6 +414,14 @@ def require_task_token(token: ExecutionToken = CurrentExecutionToken) -> TIToken
     if not isinstance(token, TIToken):
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="Task token required")
     return token
+
+
+def require_task_or_callback_token(
+    token: ExecutionToken = CurrentExecutionToken,
+) -> TIToken | CallbackExecutionToken:
+    if isinstance(token, CallbackExecutionToken):
+        return token
+    return require_task_token(token)
 
 
 def require_dag_processor_session_token(
@@ -613,7 +619,13 @@ def _team_name_for_requester_stmt(token: ExecutionToken):
     """Build the select statement resolving a task's or callback's token to its team name."""
     if isinstance(token.claims, CallbackClaims):
         return _team_name_for_bundle_stmt(token.claims.bundle_name)
-    return _team_name_for_ti_stmt(token.id)
+    # Execution tokens issued before the callback discriminator used only the subject.
+    return select(
+        func.coalesce(
+            _team_name_for_ti_stmt(token.id).scalar_subquery(),
+            _team_name_for_callback_stmt(token.id).scalar_subquery(),
+        )
+    ).execution_options(include_all_attempts=True)
 
 
 def _team_name_for_bundle_stmt(bundle_name):

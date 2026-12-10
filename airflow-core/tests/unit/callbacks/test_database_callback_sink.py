@@ -24,7 +24,12 @@ from sqlalchemy import select
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
 from airflow.callbacks.database_callback_sink import get_callback_sink
-from airflow.models.callback import Callback, CallbackFetchMethod, DagProcessorCallback, ExecutorCallback
+from airflow.models.callback import (
+    Callback,
+    CallbackFetchMethod,
+    DagAttributeExecutorCallback,
+    DagProcessorCallback,
+)
 from airflow.utils.state import CallbackState, TaskInstanceState
 
 from tests_common.test_utils.config import conf_vars
@@ -47,7 +52,7 @@ def _clean_callbacks():
 @pytest.mark.parametrize(
     ("route", "expected_class", "expected_state"),
     [
-        pytest.param("True", ExecutorCallback, CallbackState.SCHEDULED, id="routing-on"),
+        pytest.param("True", DagAttributeExecutorCallback, CallbackState.SCHEDULED, id="routing-on"),
         pytest.param("False", DagProcessorCallback, None, id="routing-off"),
     ],
 )

@@ -2325,38 +2325,23 @@ class TestEcsExecutorConfig:
 class TestEcsExecutorCallbackSupport:
     """Tests for ExecuteCallback support in the ECS Executor."""
 
-    @pytest.mark.db_test
     @pytest.mark.skipif(
-        not hasattr(BaseExecutor, "supports_routed_callbacks"), reason="Requires routed callbacks"
+        not hasattr(BaseExecutor, "release_unstarted_callback"), reason="Requires callback release support"
     )
     @pytest.mark.parametrize(
-        ("cloud_state", "started", "stop"),
-        [(State.QUEUED, False, True), (State.QUEUED, True, False), (State.RUNNING, False, False)],
+        ("cloud_state", "failed_before_start", "stop"),
+        [(State.QUEUED, True, True), (State.QUEUED, False, False), (State.RUNNING, True, False)],
         ids=["expired-before-start", "stale-cloud-state", "running-cloud-task"],
     )
     def test_release_only_stops_an_unstarted_expired_ecs_task(
-        self, mock_executor, session, cloud_state, started, stop
+        self, mock_executor, callback_workload, cloud_state, failed_before_start, stop
     ):
-        from airflow.callbacks.callback_requests import DagCallbackRequest
-        from airflow.models.callback import CallbackKey, ExecutorCallback
-        from airflow.utils.state import CallbackState
-
-        callback = ExecutorCallback.from_dag_processor_request(
-            DagCallbackRequest(
-                dag_id="d", run_id="r", filepath="d.py", bundle_name="testing", bundle_version=None
-            )
-        )
-        callback.state = CallbackState.FAILED
-        if started:
-            callback.started_at = timezone.utcnow()
-        session.add(callback)
-        session.commit()
-        key = CallbackKey(str(callback.id))
-        callback.output = "uncommitted scheduler update"
+        key = callback_workload.key
         mock_executor.active_workers.add_task(mock_task(ARN1, cloud_state), key, None, ["callback"], {}, 1)
-        mock_executor.release_callback(key)
-        session.rollback()
-        assert session.get_one(ExecutorCallback, callback.id).output is None
+        if failed_before_start:
+            mock_executor.release_unstarted_callback(key)
+        else:
+            mock_executor.release_callback(key)
         assert mock_executor.ecs.stop_task.call_args_list == (
             [
                 mock.call(
@@ -2499,8 +2484,9 @@ class TestEcsExecutorCallbackSupport:
             ),
         ],
     )
+    @pytest.mark.parametrize("failed_before_start", [True, False], ids=["unstarted", "settled"])
     def test_a_run_task_call_in_flight_does_not_revive_its_released_callback(
-        self, concurrent_executor, callback_workload, response, stopped
+        self, concurrent_executor, callback_workload, response, stopped, failed_before_start
     ):
         started = threading.Event()
         release = threading.Event()
@@ -2518,7 +2504,10 @@ class TestEcsExecutorCallbackSupport:
         concurrent_executor.attempt_workload_runs()
         assert started.wait(timeout=10)
 
-        concurrent_executor.release_callback(key)
+        if failed_before_start:
+            concurrent_executor.release_unstarted_callback(key)
+        else:
+            concurrent_executor.release_callback(key)
         release.set()
         wait(list(concurrent_executor._run_task_futures), timeout=10)
         concurrent_executor.attempt_workload_runs()
@@ -2527,7 +2516,9 @@ class TestEcsExecutorCallbackSupport:
         assert not concurrent_executor.pending_workloads
         assert len(concurrent_executor.active_workers) == 0
         assert key not in concurrent_executor.event_buffer
-        assert [call.kwargs["task"] for call in concurrent_executor.ecs.stop_task.call_args_list] == stopped
+        assert [call.kwargs["task"] for call in concurrent_executor.ecs.stop_task.call_args_list] == (
+            stopped if failed_before_start else []
+        )
 
     @pytest.fixture
     def callback_workload(self):

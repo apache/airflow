@@ -64,6 +64,7 @@ class EmailCallbackContext(BaseModel):
 class CallbackContextResponse(BaseModel):
     """The context of a Dag-attribute callback, read by the worker that runs it."""
 
+    team_name: str | None = None
     context: Annotated[
         DagCallbackContext | TaskCallbackContext | EmailCallbackContext, Field(discriminator="type")
     ]

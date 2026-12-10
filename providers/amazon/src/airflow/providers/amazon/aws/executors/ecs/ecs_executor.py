@@ -32,11 +32,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from copy import deepcopy
 from functools import partial
 from typing import TYPE_CHECKING, TypeAlias
-from uuid import UUID
 
 from botocore.config import Config
 from botocore.exceptions import ClientError, NoCredentialsError
-from sqlalchemy import select
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.executors.base_executor import BaseExecutor
@@ -71,9 +69,7 @@ if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
 
 if hasattr(BaseExecutor, "supports_routed_callbacks"):
-    from airflow.executors.workloads.callback import CallbackFetchMethod, CallbackLaunchUnconfirmed
-    from airflow.models.callback import ExecutorCallback
-    from airflow.utils.session import create_session
+    from airflow.executors.workloads.callback import CallbackLaunchUnconfirmed
     from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -185,8 +181,8 @@ class AwsEcsExecutor(BaseExecutor):
                 max_workers=self._run_task_threads, thread_name_prefix="ecs-run-task"
             )
         self._run_task_futures: dict[Future, EcsQueuedTask] = {}
-        # Callbacks released while their RunTask call was in flight: the ECS task it starts is stopped.
-        self._released_callback_keys: set[WorkloadKey] = set()
+        # A late RunTask result is discarded on release. Stop its task only if callback admission failed.
+        self._released_callback_futures: dict[Future, bool] = {}
 
         self.load_ecs_connection(check_connection=False)
         self.IS_BOTO_CONNECTION_HEALTHY = False
@@ -380,23 +376,13 @@ class AwsEcsExecutor(BaseExecutor):
             # up and kill the scheduler process
             self.log.exception("Failed to sync %s", self.__class__.__name__)
 
-    @staticmethod
-    def _is_failed_before_worker_start(key: CallbackKey) -> bool:
-        # ECS's last observed state can lag behind a worker that has already reported success.
-        with create_session(scoped=False) as session:
-            return (
-                session.scalar(
-                    select(ExecutorCallback.id).where(
-                        ExecutorCallback.id == UUID(key.id),
-                        ExecutorCallback.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE,
-                        ExecutorCallback.state == CallbackState.FAILED,
-                        ExecutorCallback.started_at.is_(None),
-                    )
-                )
-                is not None
-            )
+    def release_unstarted_callback(self, key: CallbackKey) -> None:
+        self._release_callback(key, failed_before_start=True)
 
     def release_callback(self, key: CallbackKey) -> None:
+        self._release_callback(key, failed_before_start=False)
+
+    def _release_callback(self, key: CallbackKey, *, failed_before_start: bool) -> None:
         """Stop submitting or tracking a callback settled by the scheduler."""
         self.pending_workloads = deque(task for task in self.pending_workloads if task.key != key)
         for future, ecs_task in list(self._run_task_futures.items()):
@@ -405,20 +391,19 @@ class AwsEcsExecutor(BaseExecutor):
             if future.cancel():
                 del self._run_task_futures[future]
             else:
-                self._released_callback_keys.add(key)
+                self._released_callback_futures[future] = failed_before_start
         self.active_workers.key_to_task_info.pop(key, None)
         self.active_workers.key_to_failure_counts.pop(key, None)
         if arn := self.active_workers.key_to_arn.pop(key, None):
             self.active_workers.arn_to_key.pop(arn, None)
             task = self.active_workers.tasks.pop(arn, None)
-            if task is not None and task.get_task_state() == State.QUEUED:
+            if failed_before_start and task is not None and task.get_task_state() == State.QUEUED:
                 try:
-                    if self._is_failed_before_worker_start(key):
-                        self.ecs.stop_task(
-                            cluster=self.cluster,
-                            task=arn,
-                            reason="Airflow settled this callback before worker startup",
-                        )
+                    self.ecs.stop_task(
+                        cluster=self.cluster,
+                        task=arn,
+                        reason="Airflow settled this callback before worker startup",
+                    )
                 except Exception:
                     self.log.exception("Failed to stop ECS task %s for released callback %s", arn, key)
         super().release_callback(key)
@@ -584,10 +569,12 @@ class AwsEcsExecutor(BaseExecutor):
 
     def _handle_run_task_future(self, ecs_task: EcsQueuedTask, future: Future) -> None:
         """Handle a finished RunTask call, unless its callback was released while the call was in flight."""
-        if ecs_task.key not in self._released_callback_keys:
+        failed_before_start = self._released_callback_futures.pop(future, None)
+        if failed_before_start is None:
             self._handle_run_task_response(ecs_task, future.result)
             return
-        self._released_callback_keys.discard(ecs_task.key)
+        if not failed_before_start:
+            return
         try:
             started = future.result()["tasks"]
         except Exception:

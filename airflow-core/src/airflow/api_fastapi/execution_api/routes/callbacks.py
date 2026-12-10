@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Annotated, cast
 from uuid import UUID
 
 from cadwyn import VersionedAPIRouter
-from fastapi import Body, Header, HTTPException, Response, Security, status
+from fastapi import Body, Depends, Header, HTTPException, Response, Security, status
 from sqlalchemy import update
 
 from airflow._shared.timezones import timezone
@@ -36,6 +36,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import PrevSucces
 from airflow.api_fastapi.execution_api.deps import DepContainer
 from airflow.api_fastapi.execution_api.security import (
     ExecutionAPIRoute,
+    get_team_name_dep,
     issue_execution_token,
     require_auth,
 )
@@ -175,7 +176,7 @@ def run_callback(
         services,
         response,
         sub=str(callback.id),
-        claims=_get_identity_claims(callback, session=session),
+        claims={"typ": "callback", **_get_identity_claims(callback, session=session)},
         min_valid_for=get_callback_report_window(timeout) if timeout else None,
     )
 
@@ -229,7 +230,9 @@ def _renew_callback_heartbeat(callback_id: UUID, timeout: timedelta, *, session:
         ]
     ),
 )
-def get_callback_context(callback_id: UUID, session: SessionDep) -> CallbackContextResponse:
+def get_callback_context(
+    callback_id: UUID, session: SessionDep, team_name: Annotated[str | None, Depends(get_team_name_dep)]
+) -> CallbackContextResponse:
     """Return the context of the Dag success, failure, task, or email callback this token runs."""
     callback = _get_callback(callback_id, session=session)
 
@@ -251,7 +254,7 @@ def get_callback_context(callback_id: UUID, session: SessionDep) -> CallbackCont
             },
         )
 
-    return CallbackContextResponse(context=request.build_callback_context())
+    return CallbackContextResponse(context=request.build_callback_context(), team_name=team_name)
 
 
 @router.get(

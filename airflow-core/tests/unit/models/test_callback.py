@@ -39,6 +39,7 @@ from airflow.models.callback import (
     CallbackFetchMethod,
     CallbackState,
     CallbackType,
+    DagAttributeExecutorCallback,
     DagProcessorCallback,
     ExecutorCallback,
     TriggererCallback,
@@ -520,8 +521,12 @@ class TestExecutorCallback:
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
 
+    def test_rejects_dag_attribute_fetch_for_an_import_path_definition(self):
+        with pytest.raises(ValueError, match="DagAttributeExecutorCallback"):
+            ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
+
     def test_queue(self, session):
-        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
         assert callback.state == CallbackState.SCHEDULED
 
         callback.queue(session=session)
@@ -632,14 +637,15 @@ class TestExecutorCallbackFromDagProcessorRequest:
 
         session.expunge_all()
         stored = session.get_one(Callback, callback.id)
-        assert isinstance(stored, ExecutorCallback)
+        assert isinstance(stored, DagAttributeExecutorCallback)
+        assert stored.type == CallbackType.EXECUTOR
         assert stored.state == CallbackState.SCHEDULED
         assert stored.fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE
         assert stored.bundle_name == "testing"
         assert stored.get_callback_request() == request
 
     def test_needs_a_definition_or_a_request(self):
-        with pytest.raises(TypeError, match="needs a callback definition or a callback request"):
+        with pytest.raises(TypeError, match="needs an import-path definition"):
             ExecutorCallback(None, CallbackFetchMethod.IMPORT_PATH)
 
 
@@ -661,7 +667,18 @@ class TestRoutedCallbackData:
     def test_claiming_a_queued_callback_replaces_the_queue_deadline(
         self, session, fetch_method, report_window
     ):
-        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=fetch_method)
+        if fetch_method == CallbackFetchMethod.DAG_ATTRIBUTE:
+            callback = DagAttributeExecutorCallback(
+                DagCallbackRequest(
+                    dag_id="test_dag",
+                    run_id="r",
+                    filepath="dag.py",
+                    bundle_name="testing",
+                    bundle_version=None,
+                )
+            )
+        else:
+            callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=fetch_method)
         started = timezone.datetime(2026, 10, 22, 12, 0, 0)
         callback.state = CallbackState.QUEUED
         callback.state_deadline = started + timedelta(hours=1)
@@ -681,7 +698,11 @@ class TestRoutedCallbackData:
         assert stored.started_by == {"hostname": "worker-1", "pid": 4242}
 
     def test_repr_of_a_routed_callback_names_its_request_and_executor(self):
-        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
+        callback = DagAttributeExecutorCallback(
+            DagCallbackRequest(
+                dag_id="test_dag", run_id="r", filepath="dag.py", bundle_name="testing", bundle_version=None
+            )
+        )
         callback.data = {
             "req_class": "TaskCallbackRequest",
             "dag_id": "test_dag",

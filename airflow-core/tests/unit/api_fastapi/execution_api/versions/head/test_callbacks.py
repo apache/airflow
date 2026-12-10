@@ -53,8 +53,10 @@ from airflow.models.callback import (
     CallbackType,
     ExecutorCallback,
 )
+from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
+from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import SyncCallback
 from airflow.utils.session import create_session
@@ -562,6 +564,7 @@ class TestRunCallbackIdentityClaims:
 
         assert response.status_code == 204
         claims = jwt.decode(response.headers["Refreshed-API-Token"], options={"verify_signature": False})
+        assert claims["typ"] == "callback"
         assert claims["dag_id"] == "test_dag"
         assert "run_id" not in claims
         assert "bundle_name" not in claims
@@ -756,6 +759,27 @@ def test_run_token_lasts_until_the_callback_must_report(
 
 
 class TestGetCallbackContext:
+    @pytest.mark.parametrize("multi_team", [True, False])
+    def test_trigger_task_context_includes_the_callback_team(self, client, session, multi_team):
+        bundle = DagBundleModel(name=f"callback-context-bundle-{multi_team}")
+        bundle.teams.append(Team(name=f"callback_context_{int(multi_team)}"))
+        session.add(bundle)
+        request = TaskCallbackRequest(
+            **{**REQUEST_FIELDS, "bundle_name": bundle.name},
+            ti=TI,
+            task_callback_type=TaskInstanceState.FAILED,
+        )
+        callback = _add_routed_callback(session, request)
+        with conf_vars({("core", "multi_team"): str(multi_team)}):
+            response = client.get(f"/execution/callbacks/{callback.id}/context")
+        assert response.status_code == 200
+        assert response.json()["context"]["ti_context"] is None
+        assert response.json()["team_name"] == (bundle.teams[0].name if multi_team else None)
+        team = bundle.teams[0]
+        session.delete(bundle)
+        session.delete(team)
+        session.commit()
+
     @pytest.mark.parametrize(
         ("request_", "expected_context"),
         [
