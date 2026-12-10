@@ -198,6 +198,7 @@ from airflow.sdk.execution_time.task_runner import (
     _register_deserialization_allowed_classes,
     _run_execute_callable,
     _serialize_outlet_events,
+    _serialize_template_field,
     _TaskRunner,
     _xcom_push,
     check_xcom_backend_supports_loops,
@@ -2491,6 +2492,18 @@ def test_startup_and_run_dag_with_templated_fields(
     time_machine.move_to(instant, tick=False)
     run(ti, context=ti.get_template_context(), log=mock.MagicMock())
     assert ti.task.bash_command == rendered_command
+
+
+def test_serialize_template_field_class_with_serialize_method():
+    """A class (not an instance) with a ``serialize`` method is rendered as a callable, not called."""
+
+    class WithSerialize:
+        def serialize(self):
+            return {"kind": "instance"}
+
+    assert _serialize_template_field(WithSerialize(), "field") == {"kind": "instance"}
+    result = _serialize_template_field({"cls": WithSerialize}, "field")
+    assert result == {"cls": f"<callable {WithSerialize.__module__}.{WithSerialize.__qualname__}>"}
 
 
 def test_get_context_in_task(create_runtime_ti, time_machine, mock_supervisor_comms):
