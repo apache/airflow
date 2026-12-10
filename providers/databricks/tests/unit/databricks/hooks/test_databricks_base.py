@@ -23,6 +23,7 @@ from unittest import mock
 
 import aiohttp
 import pytest
+import requests
 import time_machine
 from aiohttp.client_exceptions import ClientConnectorError
 from requests import Response, exceptions as requests_exceptions
@@ -219,6 +220,7 @@ class TestBaseDatabricksHook:
         mock_conn = mock.Mock()
         mock_conn.login = "client_id"
         mock_conn.password = "client_secret"
+        mock_conn.extra_dejson = {}
         hook = BaseDatabricksHook()
         hook.databricks_conn = mock_conn
         hook.user_agent_header = {"User-Agent": "test-agent"}
@@ -239,6 +241,61 @@ class TestBaseDatabricksHook:
             },
             timeout=hook.token_timeout_seconds,
         )
+
+    @pytest.mark.parametrize(
+        ("scope", "expected_data"),
+        [
+            ("jobs", "grant_type=client_credentials&scope=jobs"),
+            ("  jobs  ", "grant_type=client_credentials&scope=jobs"),
+            ("jobs clusters", "grant_type=client_credentials&scope=jobs+clusters"),
+        ],
+    )
+    @mock.patch("requests.post", autospec=True)
+    def test_get_sp_token_with_configured_scope(self, mock_post, scope, expected_data):
+        mock_post.return_value.json.return_value = {
+            "access_token": "test_token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        }
+        hook = BaseDatabricksHook()
+        hook.databricks_conn = Connection(
+            login="client_id", password="client_secret", extra={"service_principal_oauth_scope": scope}
+        )
+        hook.user_agent_header = {"User-Agent": "test-agent"}
+
+        assert hook._get_sp_token("") == "test_token"
+        assert mock_post.call_args.kwargs["data"] == expected_data
+
+    @pytest.mark.parametrize("scope", ["", "   ", ["jobs"], None])
+    @mock.patch("requests.post", autospec=True)
+    def test_get_sp_token_invalid_scope_raises(self, mock_post, scope):
+        hook = BaseDatabricksHook()
+        hook.databricks_conn = Connection(
+            login="client_id", password="client_secret", extra={"service_principal_oauth_scope": scope}
+        )
+
+        with pytest.raises(ValueError, match="'service_principal_oauth_scope' must be a non-empty string"):
+            hook._get_sp_token("")
+        mock_post.assert_not_called()
+
+    @mock.patch("requests.post", autospec=True)
+    def test_get_sp_token_rejected_scope_does_not_fall_back(self, mock_post):
+        mock_response = mock.Mock(spec=requests.Response)
+        mock_response.status_code = 403
+        mock_response.content.decode.return_value = "access_denied"
+        http_error = requests_exceptions.HTTPError()
+        http_error.response = mock_response
+        mock_post.side_effect = http_error
+        hook = BaseDatabricksHook()
+        hook.databricks_conn = Connection(
+            login="client_id", password="client_secret", extra={"service_principal_oauth_scope": "jobs"}
+        )
+        hook.user_agent_header = {"User-Agent": "test-agent"}
+
+        with pytest.raises(AirflowException, match="Response: access_denied, Status Code: 403"):
+            hook._get_sp_token("")
+        mock_post.assert_called_once()
+        assert mock_post.call_args.kwargs["data"] == "grant_type=client_credentials&scope=jobs"
 
     @mock.patch("requests.post")
     def test_get_sp_token_cached_valid(self, mock_post):
@@ -262,6 +319,7 @@ class TestBaseDatabricksHook:
         hook.databricks_conn = mock.Mock()
         hook.databricks_conn.login = "client_id"
         hook.databricks_conn.password = "client_secret"
+        hook.databricks_conn.extra_dejson = {}
         hook.user_agent_header = {"User-Agent": "test-agent"}
         resource = ""
         with pytest.raises(AirflowException, match="Response: Unauthorized, Status Code: 401"):
@@ -274,6 +332,7 @@ class TestBaseDatabricksHook:
         hook.databricks_conn = mock.Mock()
         hook.databricks_conn.login = "client_id"
         hook.databricks_conn.password = "client_secret"
+        hook.databricks_conn.extra_dejson = {}
         hook.user_agent_header = {"User-Agent": "test-agent"}
         resource = ""
 
@@ -301,6 +360,7 @@ class TestBaseDatabricksHook:
         mock_conn = mock.Mock()
         mock_conn.login = "client_id"
         mock_conn.password = "client_secret"
+        mock_conn.extra_dejson = {}
 
         hook = BaseDatabricksHook()
         hook.databricks_conn = mock_conn
@@ -336,11 +396,35 @@ class TestBaseDatabricksHook:
             )
 
     @pytest.mark.asyncio
+    @mock.patch("aiohttp.ClientSession.post", autospec=True)
+    async def test_a_get_sp_token_with_configured_scope(self, mock_post):
+        mock_response = mock.AsyncMock(spec=aiohttp.ClientResponse)
+        mock_response.__aenter__.return_value = mock_response
+        mock_response.raise_for_status.return_value = None
+        mock_response.json.return_value = {
+            "access_token": "async_test_token",
+            "expires_in": 3600,
+            "token_type": "Bearer",
+        }
+        mock_post.return_value = mock_response
+        hook = BaseDatabricksHook()
+        hook.databricks_conn = Connection(
+            login="client_id", password="client_secret", extra={"service_principal_oauth_scope": "jobs"}
+        )
+        hook.user_agent_header = {"User-Agent": "test-agent"}
+        async with aiohttp.ClientSession() as session:
+            hook._session = session
+            assert await hook._a_get_sp_token("") == "async_test_token"
+
+        assert mock_post.call_args.kwargs["data"] == "grant_type=client_credentials&scope=jobs"
+
+    @pytest.mark.asyncio
     @mock.patch("time.time", return_value=0)
     async def test_a_get_sp_token_retry_error(self, mock_time):
         mock_conn = mock.Mock()
         mock_conn.login = "client_id"
         mock_conn.password = "client_secret"
+        mock_conn.extra_dejson = {}
         hook = BaseDatabricksHook()
         hook.databricks_conn = mock_conn
         hook.user_agent_header = {"User-Agent": "test-agent"}
