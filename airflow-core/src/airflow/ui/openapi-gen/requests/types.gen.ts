@@ -2510,13 +2510,14 @@ export type TriggerDAGRunPostBody = {
 export type TriggerResponse = {
     id: number;
     classpath: string;
-    /**
-     * @deprecated
-     */
-    kwargs: string;
     created_date: string;
     queue: string | null;
     triggerer_id: number | null;
+    /**
+     * Return empty trigger kwargs, kept for backwards compatibility.
+     * @deprecated
+     */
+    readonly kwargs: string;
 };
 
 /**
