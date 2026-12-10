@@ -57,6 +57,26 @@ describe("tiContextFields", () => {
   });
 });
 
+describe("renderStructuredLog — hidden fields", () => {
+  it("does not render dag_tags", () => {
+    const result = renderStructuredLog({
+      index: 0,
+      logLink: "",
+      logMessage: {
+        dag_tags: ["team:a"],
+        event: "Task started",
+        level: "info",
+        timestamp: "2026-01-01T00:00:00Z",
+      },
+      renderingMode: "text",
+      showLogLevel: true,
+      translate: translate as never,
+    });
+
+    expect(String(result)).not.toContain("dag_tags");
+  });
+});
+
 describe("renderStructuredLog — traceback frame highlighting", () => {
   const sitepkgFile = "/usr/local/lib/python3.14/site-packages/airflow/sdk/bases/operator.py";
   const dagBundleFile = "/tmp/airflow/dag_bundles/astro/main/dags/non_alert/enrich_ticket.py";

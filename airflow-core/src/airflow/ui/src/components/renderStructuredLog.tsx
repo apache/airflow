@@ -118,6 +118,9 @@ const sourceFields = ["logger", "chan", "lineno", "filename", "loc"];
 // so we strip them from per-line rendering and show them once as a preamble instead.
 export const tiContextFields = ["ti_id", "dag_id", "task_id", "run_id", "try_number", "map_index"];
 
+// Not rendered per line; dag_tags is for external log routing and the Dag page already shows tags.
+const hiddenFields = [...tiContextFields, "dag_tags"];
+
 export const renderTIContextPreamble = (
   context: Record<string, unknown>,
   renderingMode: "jsx" | "text" = "jsx",
@@ -327,7 +330,7 @@ const renderStructuredLogImpl = ({
       if (!showSource && sourceFields.includes(key)) {
         continue; // eslint-disable-line no-continue
       }
-      if (tiContextFields.includes(key)) {
+      if (hiddenFields.includes(key)) {
         continue; // eslint-disable-line no-continue
       }
       const val = reStructured[key] as boolean | number | object | string | null;
