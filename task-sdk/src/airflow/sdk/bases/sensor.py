@@ -35,12 +35,18 @@ from airflow.sdk.exceptions import (
     AirflowSensorTimeout,
     AirflowSkipException,
     AirflowTaskTimeout,
-    TaskDeferralError,
     TaskDeferralTimeout,
 )
 
 if TYPE_CHECKING:
     from airflow.sdk.definitions.context import Context
+
+# Exceptions that ``soft_fail=True`` turns into a skip in both ``execute()`` and ``resume_execution()``.
+_SOFT_FAIL_EXCEPTIONS = (
+    AirflowSensorTimeout,
+    AirflowTaskTimeout,
+    AirflowFailException,
+)
 
 
 class PokeReturnValue:
@@ -69,8 +75,8 @@ class BaseSensorOperator(BaseOperator):
     Sensor operators keep executing at a time interval and succeed when
     a criteria is met and fail if and when they time out.
 
-    :param soft_fail: Set to true to mark the task as SKIPPED on failure.
-           Mutually exclusive with never_fail.
+    :param soft_fail: Set to true to mark the task as SKIPPED when it times out or raises
+        ``AirflowFailException``. Mutually exclusive with never_fail.
     :param poke_interval: Time that the job should wait in between each try.
         Can be ``timedelta`` or ``float`` seconds.
     :param timeout: Time elapsed before the task times out and fails.
@@ -205,11 +211,7 @@ class BaseSensorOperator(BaseOperator):
         while True:
             try:
                 poke_return = self.poke(context)
-            except (
-                AirflowSensorTimeout,
-                AirflowTaskTimeout,
-                AirflowFailException,
-            ) as e:
+            except _SOFT_FAIL_EXCEPTIONS as e:
                 if self.soft_fail:
                     raise AirflowSkipException("Skipping due to soft_fail is set to True.") from e
                 if self.never_fail:
@@ -258,9 +260,15 @@ class BaseSensorOperator(BaseOperator):
                 return super().resume_execution(next_method, next_kwargs, context)
             except TaskDeferralTimeout as e:
                 raise AirflowSensorTimeout(*e.args) from e
-        except (AirflowException, TaskDeferralError) as e:
+        except _SOFT_FAIL_EXCEPTIONS as e:
             if self.soft_fail:
                 raise AirflowSkipException("Skipping due to soft_fail is set to True.") from e
+            if self.never_fail:
+                raise AirflowSkipException("Skipping due to never_fail is set to True.") from e
+            raise
+        except AirflowSkipException:
+            raise
+        except Exception as e:
             if self.never_fail:
                 raise AirflowSkipException("Skipping due to never_fail is set to True.") from e
             raise
