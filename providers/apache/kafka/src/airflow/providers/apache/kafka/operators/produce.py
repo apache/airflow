@@ -156,6 +156,11 @@ class ProduceToTopicOperator(BaseOperator):
             producer.poll(self.poll_timeout)
             if self.synchronous:
                 producer.flush()
+                if self.raise_on_delivery_failure and delivery_errors:
+                    raise KafkaMessageDeliveryError(
+                        f"Failed to deliver {len(delivery_errors)} message(s) to topic {self.topic!r}. "
+                        f"First error: {delivery_errors[0]}"
+                    )
 
         producer.flush()
 
