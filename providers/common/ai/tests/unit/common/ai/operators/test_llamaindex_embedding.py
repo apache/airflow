@@ -546,15 +546,17 @@ class TestEmbeddingOperatorDurable:
                 lambda _: journal,
             )
 
-            result = self._operator(embedding, durable=True).execute(context={})
+            op = self._operator(embedding, durable=True)
+            result = op.execute(context={})
 
         embedding.get_text_embedding_batch.assert_called_once_with(
             ["chunk 0", "chunk 1", "chunk 2", "chunk 3", "chunk 4"], show_progress=False
         )
         assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
-        assert caplog.messages == [
+        # Only this operator's lines: the shared storage also warns that the journal is corrupt,
+        # through a task logger that pytest captures on Airflow 3.1+ but not on 2.11 or 3.0.
+        assert [record.getMessage() for record in caplog.records if record.name == op.log.name] == [
             "Split 1 documents into 5 chunks",
-            "Durable: journal is corrupt; failing this attempt so finished steps don't run again",
             "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them",
         ]
 
