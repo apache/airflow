@@ -4023,6 +4023,7 @@ export class ImportErrorService {
      * @param data.filenamePrefixPattern Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      * @param data.filename Exact filename match. Returns only the import error for this specific file path.
      * @param data.bundleName Exact bundle name match. Returns only import errors from this specific bundle.
+     * @param data.filenameFolder Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
      * @returns ImportErrorCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -4037,7 +4038,8 @@ export class ImportErrorService {
                 filename_pattern: data.filenamePattern,
                 filename_prefix_pattern: data.filenamePrefixPattern,
                 filename: data.filename,
-                bundle_name: data.bundleName
+                bundle_name: data.bundleName,
+                filename_folder: data.filenameFolder
             },
             errors: {
                 401: 'Unauthorized',

@@ -572,6 +572,128 @@ class TestGetImportErrors:
         assert response_json["total_entries"] == expected_total_entries
         assert [ie["filename"] for ie in response_json["import_errors"]] == expected_filenames
 
+    @pytest.mark.parametrize(
+        ("filename_folder", "expected_filenames"),
+        [
+            pytest.param(
+                "team_a",
+                ["team_a/dag.py", "team_a/etl/dag.py", "team_a/etl2/dag.py"],
+                id="folder-and-subfolders",
+            ),
+            pytest.param(
+                "team_a/",
+                ["team_a/dag.py", "team_a/etl/dag.py", "team_a/etl2/dag.py"],
+                id="trailing-slash",
+            ),
+            pytest.param("team_a/etl", ["team_a/etl/dag.py"], id="subfolder-only"),
+            pytest.param("team_%", [], id="like-wildcard-is-literal"),
+            pytest.param("/", [], id="root-slash-matches-nothing"),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_filter(
+        self,
+        mock_get_auth_manager,
+        test_client,
+        session,
+        filename_folder,
+        expected_filenames,
+    ):
+        """The folder filter matches the folder and its subfolders, never a folder that merely
+        shares its name as a prefix (``team_alpha`` for ``team_a``, ``team_a/etl2`` for
+        ``team_a/etl``) nor files at the bundle root.
+        """
+        clear_db_import_errors()
+        filenames = [
+            "team_a/dag.py",
+            "team_a/etl/dag.py",
+            "team_a/etl2/dag.py",
+            "team_alpha/dag.py",
+            "team_a.py",
+        ]
+        session.add_all(
+            ParseImportError(
+                bundle_name=BUNDLE_NAME, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for filename in filenames
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get("/importErrors", params={"filename_folder": filename_folder, "limit": 100})
+
+        assert response.status_code == 200
+        response_json = response.json()
+        returned = sorted(ie["filename"] for ie in response_json["import_errors"])
+        expected = sorted(expected_filenames)
+        assert returned == expected
+        assert response_json["total_entries"] == len(expected)
+
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_filenames"),
+        [
+            pytest.param(BUNDLE_NAME, ["team_a/dag.py", "team_a/etl/dag.py"], id="testing-bundle"),
+            pytest.param("other_bundle", ["team_a/etl/other.py"], id="other-bundle"),
+        ],
+    )
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_scoped_by_bundle(
+        self, mock_get_auth_manager, test_client, session, bundle_name, expected_filenames
+    ):
+        """Selecting a folder in the UI sends it with its bundle: the same folder path in another
+        bundle is a different folder and must not leak into the result.
+        """
+        clear_db_import_errors()
+        session.add_all(
+            ParseImportError(
+                bundle_name=bundle, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for bundle, filename in [
+                (BUNDLE_NAME, "team_a/dag.py"),
+                (BUNDLE_NAME, "team_a/etl/dag.py"),
+                (BUNDLE_NAME, "team_b/dag.py"),
+                ("other_bundle", "team_a/etl/other.py"),
+                ("other_bundle", "team_b/other.py"),
+            ]
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get(
+            "/importErrors",
+            params={"filename_folder": "team_a", "bundle_name": bundle_name, "limit": 100},
+        )
+
+        assert response.status_code == 200
+        response_json = response.json()
+        assert sorted(ie["filename"] for ie in response_json["import_errors"]) == expected_filenames
+        assert response_json["total_entries"] == len(expected_filenames)
+
+    # MySQL compares the ``filename`` column with the database's (usually case-insensitive)
+    # default collation, so there ``team_a`` and ``TEAM_A`` are the same folder.
+    @pytest.mark.backend("sqlite", "postgres")
+    @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager", autospec=True)
+    def test_get_import_errors_filename_folder_is_case_sensitive(
+        self, mock_get_auth_manager, test_client, session
+    ):
+        clear_db_import_errors()
+        session.add_all(
+            ParseImportError(
+                bundle_name=BUNDLE_NAME, filename=filename, stacktrace=STACKTRACE1, timestamp=TIMESTAMP1
+            )
+            for filename in ["team_a/dag.py", "TEAM_A/dag.py", "Team_A/etl/dag.py"]
+        )
+        session.commit()
+        set_mock_auth_manager__get_authorized_dag_ids(mock_get_auth_manager, set())
+        set_mock_auth_manager__authorize_view(mock_get_auth_manager, True)
+
+        response = test_client.get("/importErrors", params={"filename_folder": "team_a"})
+
+        assert response.status_code == 200
+        assert [ie["filename"] for ie in response.json()["import_errors"]] == ["team_a/dag.py"]
+
     @mock.patch("airflow.api_fastapi.core_api.routes.public.import_error.get_auth_manager")
     def test_get_import_errors_bundle_name_and_filename_filter(
         self,
