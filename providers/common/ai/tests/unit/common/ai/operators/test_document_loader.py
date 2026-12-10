@@ -444,6 +444,18 @@ class TestPdfParser:
         )
         assert caplog.messages == []
 
+    def test_pdf_page_without_text_fails_even_when_skipping_files(self, tmp_path, caplog):
+        # on_file_error="skip" leaves out files that cannot be parsed. A page without text is
+        # on_empty_page's to handle, so "fail" still fails the task instead of skipping the file.
+        with pytest.raises(AirflowFailException) as exc_info:
+            self._load_pages(tmp_path, ["Page one", "   "], on_empty_page="fail", on_file_error="skip")
+
+        assert str(exc_info.value) == (
+            f"{tmp_path / 'scanned.pdf'}: no text layer on 1 of 2 pages (page 2), for example scanned "
+            "pages. Set on_empty_page='keep' to pass them on for OCR."
+        )
+        assert caplog.messages == []
+
     def test_pdf_has_text_in_metadata_fields_does_not_override(self, tmp_path):
         _, result = self._load_pages(
             tmp_path, ["Page one", ""], on_empty_page="keep", metadata_fields={"has_text": "yes"}
