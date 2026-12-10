@@ -2437,183 +2437,11 @@ class IterationRun:
 
 class IterableOperator(BaseOperator):
     """
-    Operator used for Iterable Tasks (IT) that runs a mapped operator over an iterable input.
+    Run a mapped operator over its input inside one task instance.
 
-    The IterableOperator wraps a :class:`MappedOperator` together with an
-    :class:`ExpandInput` and is responsible for creating and running the
-    per-index runtime task instances. The IterableOperator itself participates
-    in Airflow's native retry mechanism — its ``retries`` and ``retry_delay``
-    are inherited from the wrapped operator so that when any indexed task needs
-    a retry the whole IterableOperator is retried by Airflow. Already-succeeded
-    indexed tasks are skipped on each retry attempt because their state is
-    checkpointed in the ``task_state_store``.
-
-    The IterableOperator executes the mapped operator instances using a
-    concurrent executor with a configurable number of workers. By default
-    the worker count is taken from the mapped operator's ``partial_kwargs``
-    (``iteration_concurrency``) if present, otherwise falls back to
-    ``os.cpu_count()`` and finally to ``1``. ``os.cpu_count()`` counts the CPUs of
-    the machine: a worker in a container with a CPU limit still sees every CPU of
-    its node, so set ``iteration_concurrency`` there.
-
-    **Crash recovery:** When the worker crashes mid-iteration and the task is run again (a retry,
-    or a manual clear that keeps the task state), already-succeeded indexed tasks are skipped and
-    only the pending/failed ones are executed again. Every indexed task inherits its ``try_number`` from the IterableOperator's own task
-    instance, so the attempt count reported to an indexed task matches the attempt Airflow is currently
-    running. The checkpoint is only consulted when the task ran before (a retry, or an attempt a retry
-    policy rescheduled), and solely to decide whether an index already succeeded.
-    Once every index has succeeded, a completion marker is written
-    so that a *subsequent* manual clear (which does not reset ``try_number``) re-runs every index from
-    scratch instead of replaying the previous run's stale results (see :class:`Checkpoints`). A
-    checkpoint carries the indexed task's full result (plus its extra XComs and outlet events) and lives in
-    the ``task_state_store`` table for the store's retention, unless a ``[workers]
-    state_store_backend`` is configured and only a reference is stored; a custom XCom backend alone
-    does not keep large results out of the metadata database.
-
-    :param operator: The :class:`MappedOperator` to unmap and execute for
-        each element of ``expand_input``. Each indexed task runs a new instance of it,
-        built by ``unmap()`` from that index's kwargs; the partial kwargs are shared
-        between the instances, not copied (see the warning on shared inputs below).
-
-    :param expand_input: Provider of the values to iterate
-        over. Its ``aresolve(context)`` method gives the indexed task count and the
-        per-index ``mapped_kwargs`` used to unmap the operator.
-
-    :param kwargs: Additional keyword arguments forwarded to
-        :class:`BaseOperator` when instantiating the IterableOperator
-        (e.g. ``dag``, ``start_date``).
-
-    :returns: An :class:`XComIterable` if the mapped operator pushes XComs, otherwise ``None``.
-
-    .. note::
-        ``multiple_outputs`` is ignored for iterated tasks. Each indexed task's return value is pushed
-        whole as ``return_value_<index>`` and the task's own return value is the ``XComIterable``
-        over them, so a ``Mapping`` return annotation on the wrapped ``@task`` does not fan its
-        keys out into separate XComs the way it does for ``.expand()``.
-
-    .. note::
-        Deferred operators (those that raise :class:`~airflow.sdk.exceptions.TaskDeferred`) are not
-        supported yet inside IterableOperator. A ``TaskDeferred`` exception raised by an indexed task
-        instance will propagate as an error rather than pausing and resuming the task.
-
-        Reschedule-mode sensors (those that raise :class:`~airflow.sdk.exceptions.AirflowRescheduleException`)
-        are also not supported. A reschedule raised by an indexed task instance will fail the whole
-        IterableOperator immediately with a clear error rather than being silently mishandled.
-
-        Triggering Dag runs (:class:`~airflow.sdk.exceptions.DagRunTriggerException`, raised by
-        ``TriggerDagRunOperator``) and skipping downstream tasks are not supported either: an indexed task
-        index has no Dag run or downstream tasks of its own for the trigger/skip to apply to.
-        Operators that can skip downstream tasks (``ShortCircuitOperator``, the branch operators,
-        ``@task.short_circuit``, ``@task.branch`` and any other ``SkipMixin``) are rejected by
-        ``.iterate()`` itself, since inside an iteration they would find nothing to skip and let
-        every downstream task run. A trigger, or a
-        :class:`~airflow.sdk.exceptions.DownstreamTasksSkipped` raised anyway, fails the whole
-        IterableOperator immediately with a clear error rather than silently doing nothing.
-
-        Indexed task outcomes are classified before being aggregated: if any indexed task raises
-        :class:`~airflow.sdk.exceptions.AirflowFailException`, that exception is re-raised directly so
-        the IterableOperator fails without retrying. An indexed task that raises
-        :class:`~airflow.sdk.exceptions.AirflowSkipException` is skipped, as a mapped task instance
-        would be: it pushes no XCom, does not fail the task and is not run again on a retry. It is
-        left out of the task's :class:`~airflow.sdk.bases.xcom.XComIterable`, so downstream tasks
-        only see the values that exist. An indexed task that returns ``None`` is not skipped: it succeeds,
-        pushes no XCom and keeps its position in the sequence, which reads ``None`` there, so a
-        downstream ``.expand()`` over the result runs over it; ``.expand()`` leaves a mapped task
-        instance that returned ``None`` out of the count instead. A skipped indexed task stays local to
-        the IterableOperator: once some indexed tasks succeeded, the task succeeds and every downstream
-        task is scheduled as after any successful upstream task, whatever its trigger rule, and runs
-        over the remaining values. This differs from ``.expand()``, where one skipped mapped task
-        instance skips a downstream task whose trigger rule is ``all_success``, ``none_skipped`` or
-        ``all_done_min_one_success``. If *every* indexed task is skipped, a single
-        ``AirflowSkipException`` is re-raised so the IterableOperator itself is marked ``SKIPPED``, and
-        so is it over an empty input, as a mapped task over nothing is. All other exceptions of the
-        indexed tasks are aggregated into a :class:`BaseExceptionGroup` and treated as a regular
-        retryable failure.
-
-    .. warning::
-        **Inputs are shared between iterations.**
-
-        All iterations run in one process, so a value handed to several of them is the same object
-        in each of them: every value passed through ``.partial()``, and with
-        ``.iterate(a=..., b=...)`` what the elements of ``a`` and of ``b`` hold, as the cross product
-        hands each of them to more than one iteration. A mapped task instance gets its own copy,
-        because it runs in its own process; an iteration does not. Such an element that is a list,
-        dict or set is copied for each iteration, one level: adding, removing or replacing its items
-        stays with that iteration, but the values it holds are still shared (see
-        :func:`~airflow.sdk.definitions._internal.expandinput.own_copy`). Rendering changes some
-        objects in place, so within a ``.partial()`` value in a template field each object that
-        rendering changes is copied for each iteration before it is rendered: an object with
-        ``template_fields``, or, for an operator that renders other types itself (such as a
-        Kubernetes ``V1EnvVar``), anything but plain data. Everything else in the value stays
-        shared (see :class:`PartialObjectCopies`). Treat inputs as read-only, or copy what the task
-        changes in place.
-
-        The same holds for the context: each iteration gets its own ``ti``, ``task``, ``params``,
-        ``templates_dict``, ``inlets``, ``outlets`` and ``outlet_events``, while the other entries,
-        ``dag_run`` and its ``conf`` among them, are shared by every iteration (see ``clone_context``).
-
-    .. note::
-        **Callbacks run per indexed task, and a failed one's wait for the task's fate.**
-
-        ``on_success_callback`` and ``on_skipped_callback`` run once the indexed task's outcome is
-        recorded, where it ran: in its worker thread for a sync operator, on the event loop for an
-        async one. The outcome becomes durable when its round of checkpoints is written (see
-        :class:`CheckpointBatches`), so after a hard kill before that the indexed task runs again on
-        the retry and its callback fires again, as an operator's own work killed during ``execute``
-        runs again. A failed indexed task's
-        ``on_failure_callback`` or ``on_retry_callback`` runs once every indexed task has run, on the
-        thread that ran the iteration, and says what happens to the task: retried or failed for good
-        (see :class:`IndexedTaskOutcomes`). A failure no indexed task
-        owns, such as an error resolving the input, fires no callback, and neither does an indexed
-        task pulled before a kill and never started: the iterated task has no callbacks of its own.
-        Listeners fire once, for the task instance, as for any task; an indexed task is not a task
-        instance and fires none.
-
-    .. note::
-        **Pools count the task instance, not its iterations.**
-
-        The scheduler reserves ``pool_slots`` once for the iterated task, while up to
-        ``iteration_concurrency`` iterations run inside it. A pool sized to cap the load on a shared
-        resource (database connections, the rate limit of an API) therefore sees one reservation
-        for that many concurrent uses. Choose ``iteration_concurrency`` with the pool in mind; reserving
-        slots per iteration needs support in the scheduler, which does not exist yet.
-
-    .. note::
-        **``map_index_template`` is not applied.**
-
-        Under ``.expand()`` the template names each mapped task instance after its item. An
-        iterated task is one task instance with no item of its own, so the wrapped operator's
-        template is left out: rendered against the task's context, a template that reads an item's
-        kwargs (``{{ task.op_kwargs['x'] }}``) or a value an indexed task set in its context would fail.
-
-    .. note::
-        **Async indexed tasks should prefer async SDK calls.**
-
-        IterableOperator runs multiple async indexed tasks concurrently on the same event loop, each
-        making async SDK calls of its own (checkpointing, XCom push). If an async indexed task's
-        ``aexecute()`` — or a hook/callback it calls — issues a *synchronous* SDK call instead (e.g.
-        ``Variable.get``, ``BaseHook.get_connection``/``get_hook``, ``ti.xcom_pull``, or a sync
-        ``on_success_callback``/``pre_execute``), the call works but blocks the event loop, and so
-        every indexed task on it, for its round trip to the supervisor, waiting first for a sibling's
-        call in flight. Use the async equivalents inside async operators:
-        :meth:`~airflow.sdk.bases.hook.BaseHook.aget_connection`/``aget_hook``,
-        ``ti.axcom_pull`` and ``Variable.aget``/``aset``. Sync indexed tasks are not concerned: they run
-        in worker threads, their ``execute``, hooks and callbacks included, where a synchronous SDK
-        call waits its turn without holding up the loop; so does ``on_kill`` of the indexed operators,
-        which :meth:`on_kill` runs off the loop thread.
-
-    .. warning::
-        **``execution_timeout`` caps the whole iteration, not each indexed task.**
-
-        The IterableOperator keeps the wrapped operator's ``execution_timeout`` as a wall-clock limit
-        on the entire task instance. The runner enforces it on the main thread exactly as for any
-        other task, so an iteration that overruns fails with ``AirflowTaskTimeout`` and
-        :meth:`on_kill` is propagated to every indexed task still in flight. Since ``.iterate()`` runs
-        all indexed tasks in one task instance, this is the per-instance limit of ``.expand()`` applied
-        to the whole iteration rather than to each indexed task: no limit applies per indexed task,
-        sync or async (one of the same value, started later, could never fire first). An
-        ``AirflowTaskTimeout`` a sync indexed task raises itself (a hook that gave up waiting) is that
-        indexed task's own failure, as it is the mapped task instance's under ``.expand()``.
+    A retry runs only the indexed tasks without a checkpoint. See
+    ``task-sdk/docs/mapped-tasks-vs-iterable-tasks.rst`` for how it differs from ``.expand()`` and
+    for its limits.
     """
 
     _operator: MappedOperator
@@ -2692,8 +2520,8 @@ class IterableOperator(BaseOperator):
                 "queue": operator.queue,
                 "pool": operator.pool,
                 "pool_slots": operator.pool_slots,
-                # Kept as the wall-clock cap on the whole iteration, enforced by the runner (see the
-                # class docstring); no limit applies per indexed task.
+                # Kept as the wall-clock cap on the whole iteration, enforced by the runner (see
+                # mapped-tasks-vs-iterable-tasks.rst); no limit applies per indexed task.
                 "execution_timeout": operator.execution_timeout,
                 "trigger_rule": operator.trigger_rule,
                 "resources": operator.resources,
@@ -2750,7 +2578,8 @@ class IterableOperator(BaseOperator):
                 )
             if iteration_concurrency < 1:
                 raise ValueError(f"iteration_concurrency must be at least 1, got {iteration_concurrency}")
-        # pool_slots is reserved once for the task instance, not per iteration: see the class docstring.
+        # pool_slots is reserved once for the task instance, not per iteration: see
+        # mapped-tasks-vs-iterable-tasks.rst.
         self.max_workers = (
             iteration_concurrency if iteration_concurrency is not None else (os.cpu_count() or 1)
         )

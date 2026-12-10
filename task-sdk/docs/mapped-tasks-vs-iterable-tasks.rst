@@ -37,8 +37,9 @@ In short: **mapping spreads load across workers; IT speeds up work within one wo
 
 What IT gives up for that: the scheduler, the UI and lineage see one task instance and none of the
 items. An item has no state, log, duration or retry of its own there; its failure shows as the
-failure of the whole task, and its log lines are in that task's log. An iteration cannot defer or
-reschedule, and ``ti.map_index`` is ``-1`` in every iteration (see :ref:`the identity of an indexed task <iterate-identity>`). If you
+failure of the whole task, and its log lines are in that task's log. An iteration cannot defer,
+reschedule, trigger a Dag run or skip downstream tasks (``.iterate()`` refuses the branch and
+short-circuit operators), and ``ti.map_index`` is ``-1`` in every iteration (see :ref:`the identity of an indexed task <iterate-identity>`). If you
 need any of these per item, use ``.expand()``.
 
 While both approaches allow you to apply an operation over a collection,
