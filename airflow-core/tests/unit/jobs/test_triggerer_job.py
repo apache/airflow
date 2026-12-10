@@ -2860,14 +2860,16 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         ):
             self._write(tmp_path, rel, content)
 
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=None)
+        load_handler = mocker.patch(
+            "airflow.sdk.log.load_remote_log_handler", return_value=None, autospec=True
+        )
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
         assert (tmp_path / dead_std_rel).read_text() == "dead-task-line\n"
         assert (tmp_path / sibling_worker_rel).read_text() == "worker-line\n"
 
         store = self.S3RemoteLogIO(tmp_path, delete_local_copy=delete_local_copy)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        load_handler.return_value = store
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
@@ -2923,13 +2925,15 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         jobless_supervisor.watcher_logs.logger_cache[999999] = TriggerLoggingFactory(log_path=cache_rel)
 
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=None)
+        load_handler = mocker.patch(
+            "airflow.sdk.log.load_remote_log_handler", return_value=None, autospec=True
+        )
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
         assert (tmp_path / dead_rel).read_text() == "dead-cb\n"
 
         store = self.S3RemoteLogIO(tmp_path, delete_local_copy=delete_local_copy)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        load_handler.return_value = store
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
             jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
@@ -2955,7 +2959,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
         store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
         store.quiet_failures = 1
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
 
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             # First orphan scan claims & stages callback.log atomically, then upload fails quietly.
@@ -2996,10 +3000,11 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         rel = get_callback_log_relative_path("d", "r", str(cb_id))
 
         store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
         mocker.patch(
             "airflow.utils.log.watcher_log.uuid.uuid4",
             side_effect=[uuid.UUID("f" * 32), uuid.UUID("0" * 32)],
+            autospec=True,
         )
 
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
@@ -3035,7 +3040,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         self._write(tmp_path, sibling_worker_rel, "worker-line\n")
 
         store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
 
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
             live_factory = TriggerLoggingFactory(log_path=live_rel)(
@@ -3059,8 +3064,8 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
 
     def test_trigger_logging_factory_passes_ti_to_non_file_storing_handler(self, tmp_path, mocker):
         handler = mocker.Mock(spec=["upload", "processors"], processors=())
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=handler)
-        ti = mocker.Mock()
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=handler, autospec=True)
+        ti = mocker.Mock(spec=RuntimeTaskInstanceProtocol)
         rel = "dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.5.log"
 
         with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
@@ -3077,7 +3082,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         request.addfinalizer(clear_db_callbacks)
         (_dead, alive) = self._add_rows(session, 2, 0)
         store = self.OSSRemoteLogIO(tmp_path, delete_local_copy=False)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
 
         task_rel = f"dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.{alive.id}.log"
         cb_rel = get_callback_log_relative_path("d", "r", str(uuid.uuid4()))
@@ -3119,7 +3124,7 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         request.addfinalizer(clear_db_callbacks)
         (_dead, alive) = self._add_rows(session, 2, 0)
         store = self.HdfsRemoteLogIO(tmp_path, delete_local_copy=False)
-        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
 
         task_rel = f"dag_id=d/run_id=r/task_id=t/attempt=1.log.trigger.{alive.id}.log"
         cb_rel = get_callback_log_relative_path("d", "r", str(uuid.uuid4()))
