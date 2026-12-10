@@ -25,6 +25,11 @@
 Changelog
 ---------
 
+.. note::
+    ``XComObjectStorageBackend`` now raises ``ValueError`` when a value has to be written to object storage
+    and the DAG, run, task or key ID is ``..`` (possible only with ``[core] allow_double_dot_in_ids``).
+    Values stored under such a path could not be read back. Rename the ID to keep using object storage.
+
 1.11.2
 ......
 
