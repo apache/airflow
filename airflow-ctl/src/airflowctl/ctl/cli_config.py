@@ -1378,6 +1378,24 @@ DAG_COMMANDS = (
         ),
     ),
     ActionCommand(
+        name="lock",
+        help="Lock the pause state of a Dag",
+        func=lazy_load_command("airflowctl.ctl.commands.dag_command.lock"),
+        args=(
+            ARG_DAG_ID,
+            ARG_OUTPUT,
+        ),
+    ),
+    ActionCommand(
+        name="unlock",
+        help="Unlock the pause state of a Dag",
+        func=lazy_load_command("airflowctl.ctl.commands.dag_command.unlock"),
+        args=(
+            ARG_DAG_ID,
+            ARG_OUTPUT,
+        ),
+    ),
+    ActionCommand(
         name="next-execution",
         help="Show the next scheduled execution time for a Dag",
         func=lazy_load_command("airflowctl.ctl.commands.dag_command.next_execution"),

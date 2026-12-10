@@ -4233,6 +4233,9 @@ components:
         scheduling_state:
           $ref: '#/components/schemas/DagSchedulingState'
           default: active
+        is_pause_locked:
+          type: boolean
+          title: Is Pause Locked
         is_stale:
           type: boolean
           title: Is Stale
@@ -4398,6 +4401,7 @@ components:
       - dag_id
       - dag_display_name
       - is_paused
+      - is_pause_locked
       - is_stale
       - last_parsed_time
       - last_parse_duration

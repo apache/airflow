@@ -900,6 +900,22 @@ active Dag drains it the same way, so the Dag also ends up paused. Because it ch
 state, ``drain_dag`` requires the same permission as pausing the Dag, in addition to the permission to create
 the run.
 
+Locking the pause state
+~~~~~~~~~~~~~~~~~~~~~~~
+
+To prevent the pause state of a Dag (paused, active or draining) from being changed by mistake, you can lock
+it. Use the lock button in the Dag header in the UI, set ``is_pause_locked`` to ``true`` when patching the Dag
+through the REST API, or run ``airflowctl dags lock``. Locking and unlocking are separate, explicit actions
+and do not change the pause state.
+
+While a Dag is locked, requests that change its pause state through the UI or REST API are rejected with
+``409 Conflict``, and a bulk or pattern based pause or unpause leaves locked Dags unchanged. The ``airflow dags pause``
+and ``airflow dags unpause`` commands skip locked Dags and list them. Using ``drain_dag`` to trigger a run, backfill
+or asset materialization on a locked Dag that is currently active is rejected, because it would end with the Dag
+paused. Doing so on a Dag that is already paused or draining is allowed.
+
+The lock only guards against user requests. The scheduler still pauses a draining Dag when its runs finish.
+
 Dags can be deactivated (do not confuse it with ``Active`` tag in the UI) by removing them from the
 ``DAGS_FOLDER``. When the Dag processor parses the ``DAGS_FOLDER`` and misses the Dag that it had seen
 before and stored in the database it will set it as deactivated. The metadata and history of the

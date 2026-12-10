@@ -59,6 +59,7 @@ export const PauseCell = ({ row: { original } }: CellProps) => (
     dagId={original.dag_id}
     hasUnfinishedRuns={original.has_unfinished_runs}
     isPaused={original.is_paused}
+    isPauseLocked={original.is_pause_locked}
     schedulingState={original.scheduling_state}
   />
 );
@@ -83,7 +84,7 @@ export const ScheduleCell = ({ row: { original } }: CellProps) => (
 
 export const NextRunCell = ({ row: { original } }: CellProps) =>
   original.is_paused ? undefined : original.scheduling_state === "draining" ? (
-    <DrainingBadge dagId={original.dag_id} />
+    <DrainingBadge dagId={original.dag_id} isPauseLocked={original.is_pause_locked} />
   ) : Boolean(original.next_dagrun_run_after) ? (
     <Box whiteSpace="nowrap">
       <DagRunInfo

@@ -2084,6 +2084,8 @@ export class DagService {
      * If neither `dag_id_pattern` nor `dag_id_prefix_pattern` is provided, no Dags will be
      * matched regardless of other filters. To match all Dags, pass a wildcard value such as
      * `~` or `%` for `dag_id_pattern`.
+     *
+     * Pause-locked Dags are left unchanged when the request changes the pause state.
      * @param data The data for the request.
      * @param data.requestBody
      * @param data.updateMask
@@ -2179,6 +2181,7 @@ export class DagService {
                 401: 'Unauthorized',
                 403: 'Forbidden',
                 404: 'Not Found',
+                409: 'Conflict',
                 422: 'Validation Error'
             }
         });

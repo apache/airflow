@@ -45,6 +45,11 @@
     "title": "Folders"
   },
   "ownerLink": "Owner link for {{owner}}",
+  "pauseLock": {
+    "lock": "Lock pause state",
+    "locked": "Pause state is locked",
+    "unlock": "Unlock pause state"
+  },
   "recentTaskStateCounts": {
     "description": "Status of tasks from all running Dag runs or, if none is running, from the most recent run. You can turn this off in your user settings.",
     "label": "Recent tasks",

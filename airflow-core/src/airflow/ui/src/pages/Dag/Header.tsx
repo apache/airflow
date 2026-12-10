@@ -29,6 +29,7 @@ import { BackfillInProgressBadge } from "src/components/BackfillInProgressBadge"
 import { DeleteDagButton } from "src/components/DagActions/DeleteDagButton";
 import { FavoriteDagButton } from "src/components/DagActions/FavoriteDagButton";
 import { ParseDagButton } from "src/components/DagActions/ParseDagButton";
+import { PauseLockButton } from "src/components/DagActions/PauseLockButton";
 import { DagBundleVersion } from "src/components/DagBundleVersion";
 import DagRunInfo from "src/components/DagRunInfo";
 import { DagVersion } from "src/components/DagVersion";
@@ -82,7 +83,7 @@ export const Header = ({
         {
           label: translate("dagDetails.nextRun"),
           value: dag?.is_paused ? undefined : dag?.scheduling_state === "draining" ? (
-            <DrainingBadge dagId={dag.dag_id} />
+            <DrainingBadge dagId={dag.dag_id} isPauseLocked={dag.is_pause_locked} />
           ) : Boolean(dag?.next_dagrun_run_after) ? (
             <DagRunInfo
               logicalDate={dag?.next_dagrun_logical_date}
@@ -185,6 +186,12 @@ export const Header = ({
             {/* Deliberately shown while stale: a Dag that failed to parse or vanished from
                 its file is exactly when reparsing is worth offering. */}
             <ParseDagButton bg="bg" dagId={dag.dag_id} fileToken={dag.file_token} variant="outline" />
+            <PauseLockButton
+              bg="bg"
+              dagId={dag.dag_id}
+              isPauseLocked={dag.is_pause_locked}
+              variant="outline"
+            />
             <DeleteDagButton
               bg="bg"
               dagDisplayName={dag.dag_display_name}

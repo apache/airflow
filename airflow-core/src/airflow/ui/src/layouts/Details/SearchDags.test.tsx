@@ -245,6 +245,7 @@ describe("SearchDags", () => {
           has_unfinished_runs: false,
           is_backfillable: false,
           is_favorite: false,
+          is_pause_locked: false,
           is_paused: false,
           is_stale: false,
           last_expired: null,

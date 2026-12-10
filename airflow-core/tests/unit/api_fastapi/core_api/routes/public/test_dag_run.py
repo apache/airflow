@@ -4395,6 +4395,31 @@ class TestTriggerDagRun:
         session.expire_all()
         assert session.get(DagModel, DAG1_ID).scheduling_state == expected_state
 
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @pytest.mark.parametrize(
+        ("is_paused", "expected_status"),
+        [
+            pytest.param(False, 409, id="locked-active-refused"),
+            pytest.param(True, 200, id="locked-paused-allowed"),
+        ],
+    )
+    def test_trigger_drain_dag_on_pause_locked_dag(self, test_client, session, is_paused, expected_status):
+        session.execute(
+            update(DagModel)
+            .where(DagModel.dag_id == DAG1_ID)
+            .values(is_paused=is_paused, is_pause_locked=True)
+        )
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{DAG1_ID}/dagRuns", json={"logical_date": None, "drain_dag": True}
+        )
+
+        assert response.status_code == expected_status
+        session.expire_all()
+        expected_state = DagSchedulingState.DRAINING if expected_status == 200 else DagSchedulingState.ACTIVE
+        assert session.get(DagModel, DAG1_ID).scheduling_state == expected_state
+
     def test_trigger_rejects_null_drain_dag(self, test_client):
         response = test_client.post(
             f"/dags/{DAG1_ID}/dagRuns", json={"logical_date": None, "drain_dag": None}

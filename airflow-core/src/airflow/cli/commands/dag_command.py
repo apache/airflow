@@ -282,6 +282,10 @@ def set_is_paused(is_paused: bool, args, dag: DAG | None = None, *, session: Ses
     query = query.where(or_(DagModel.is_paused != is_paused, DagModel.is_draining))
 
     matched_dags = list(session.scalars(query).all())
+    locked_dag_ids = [dag_model.dag_id for dag_model in matched_dags if dag_model.is_pause_locked]
+    if locked_dag_ids:
+        print(f"Skipping pause-locked DAGs: {','.join(locked_dag_ids)}", file=sys.stderr)
+        matched_dags = [dag_model for dag_model in matched_dags if not dag_model.is_pause_locked]
     if not matched_dags:
         if args.output in ("table", "plain"):
             print(f"No {'un' if is_paused else ''}paused DAGs were found")
@@ -397,6 +401,7 @@ def _get_dagbag_dag_details(dag: BaggedDAG) -> dict:
         "bundle_version": None,
         "is_paused": None,
         "scheduling_state": None,
+        "is_pause_locked": None,
         "is_stale": None,
         "last_parsed_time": None,
         "last_parse_duration": None,

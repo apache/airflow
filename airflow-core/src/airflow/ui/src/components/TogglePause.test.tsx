@@ -157,4 +157,16 @@ describe("TogglePause", () => {
 
     expect(screen.getByTestId("toggle-pause")).not.toBeChecked();
   });
+
+  it("disables the switch when the Dag's pause state is locked", () => {
+    render(<TogglePause dagId="example" isPaused={false} isPauseLocked schedulingState="active" />, {
+      wrapper: BaseWrapper,
+    });
+
+    const toggle = screen.getByTestId("toggle-pause");
+
+    expect(toggle).toHaveAttribute("data-disabled");
+    fireEvent.click(toggle);
+    expect(mocks.mutate).not.toHaveBeenCalled();
+  });
 });
