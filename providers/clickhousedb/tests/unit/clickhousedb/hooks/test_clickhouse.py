@@ -364,6 +364,22 @@ class TestClickHouseHookGetUri:
         assert uri == "clickhousedb://user@host:8123/db?secure=true"
 
     @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    def test_get_uri_null_verify_keeps_verification(self, mock_get_connection):
+        """A verify extra stored as null must not add verify=false to the URI."""
+        conn = Connection(
+            conn_id="ch_verify_null",
+            conn_type="clickhouse",
+            host="host",
+            port=8123,
+            login="user",
+            schema="db",
+            extra=json.dumps({"secure": True, "verify": None}),
+        )
+        mock_get_connection.return_value = conn
+        uri = ClickHouseHook(clickhouse_conn_id="ch_verify_null").get_uri()
+        assert uri == "clickhousedb://user@host:8123/db?secure=true"
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
     def test_get_uri_no_params_when_defaults(self, mock_get_connection):
         """When no extra settings are present the URI must have no query string."""
         mock_get_connection.return_value = MINIMAL_CONN
@@ -519,6 +535,20 @@ class TestClickHouseHookClientKwargs:
         assert "send_receive_timeout" not in kwargs
         assert "connect_timeout" not in kwargs
         assert "compress" not in kwargs
+
+    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    def test_null_verify_defaults_to_true(self, mock_get_connection):
+        """A verify extra stored as null must keep certificate verification on."""
+        conn = Connection(
+            conn_id="ch_verify_null",
+            conn_type="clickhouse",
+            host="host",
+            extra=json.dumps({"secure": True, "verify": None}),
+        )
+        mock_get_connection.return_value = conn
+        kwargs = ClickHouseHook(clickhouse_conn_id="ch_verify_null")._get_client_kwargs()
+
+        assert kwargs["verify"] is True
 
 
 # ---------------------------------------------------------------------------
