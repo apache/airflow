@@ -46,7 +46,12 @@ class TestScheduler:
             ),
             ("LocalExecutor", {"celery": {"persistence": {"enabled": False}}}, "Deployment"),
             (
-                "Local:KubernetesExecutor",
+                "LocalExecutor:KubernetesExecutor",
+                {"celery": {"persistence": {"enabled": True}}},
+                "Deployment",
+            ),
+            (
+                "KubernetesExecutor;team_a=LocalExecutor:CeleryExecutor",
                 {"celery": {"persistence": {"enabled": True}}},
                 "Deployment",
             ),

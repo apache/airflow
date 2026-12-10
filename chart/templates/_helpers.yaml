@@ -1148,6 +1148,21 @@ This helper function returns true if the executor can launch pods (Kubernetes-ba
 {{- end -}}
 
 {{/*
+Get the class names of all configured executors as a comma-separated list,
+with team prefixes (`team=`), aliases (`alias:`) and module paths removed.
+E.g. "my_local:LocalExecutor;team1=my.module.CustomExecutor" -> "LocalExecutor,CustomExecutor"
+*/}}
+{{- define "airflow.executorClassNames" -}}
+  {{- $names := list -}}
+  {{- range $teamExecutors := splitList ";" .Values.executor -}}
+    {{- range $executor := splitList "," (last (splitList "=" $teamExecutors)) -}}
+      {{- $names = append $names (last (splitList "." (last (splitList ":" $executor)))) -}}
+    {{- end -}}
+  {{- end -}}
+  {{- join "," $names -}}
+{{- end -}}
+
+{{/*
 Get revisionHistoryLimit with nil-aware fallback.
 Unlike `or`, this properly handles 0 as a valid value.
 Pass a list of values to check in order of priority.
