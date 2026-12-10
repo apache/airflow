@@ -102,6 +102,49 @@ Same pattern as adding, but with the inverse instruction
 (`schema(X).field(...).existed_as(...)` etc.). See the execution-API
 `versions/` folder for richer examples.
 
+### Converting a reply for one request only
+
+Cadwyn's `@convert_response_to_previous_version_for(ErrorResponse)` runs on
+every `ErrorResponse`, whatever request it answers. When an older version
+needs a different reply only for some requests (say, a missing XCom read by
+`GetXCom` but not by `GetXComSequenceItem`), give the request a reply
+envelope: a `RootModel` over every body it can be answered with, naming the
+request in a `reply_to` class variable. A plain Cadwyn converter keyed by the
+envelope then runs only for replies to that request:
+
+```python
+class GetXComReply(
+    RootModel[Annotated[XComResult | XComSequenceSliceResult | ErrorResponse, Field(discriminator="type")]]
+):
+    reply_to: ClassVar[type[BaseModel]] = GetXCom
+
+
+class ReadMissingXComAsNull(VersionChange):
+    """Read a missing XCom as null in older versions."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(GetXComReply)
+    def missing_xcom_reads_as_null(response: ResponseInfo) -> None:
+        if response.body.get("error") == "XCOM_NOT_FOUND":
+            response.body = {"type": "XComResult", "key": response.body["detail"]["key"], "value": None}
+```
+
+- There is nothing to register. The migrator finds envelopes from the
+  converters in the bundle, so an envelope no converter uses changes nothing.
+  A request can have only one envelope.
+- In each version change, the converters of the body's member (e.g. those
+  keyed by `ErrorResponse`) run first, then the envelope's.
+- An envelope converter may turn the body into another member by setting
+  `body["type"]`; older changes then run that member's converters.
+- The converter gets only the reply. Put anything it needs from the request
+  into the reply, as the `detail` of an error.
+- Error frames (`send_msg(None, error=...)`) are never migrated as an
+  envelope, only as `ErrorResponse`.
+- Prefer a converter keyed by the reply's own model when the conversion does
+  not depend on the request.
+
 ## Version cadence
 
 - **Bump per release.** The release manager freezes the in-progress
