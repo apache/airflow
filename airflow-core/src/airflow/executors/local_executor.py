@@ -113,9 +113,9 @@ def _run_worker(
                 subprocess_logs_to_stdout=True,
             )
             output.put((os.getpid(), key, workload.success_state, None))
-        except Exception as e:
+        except Exception:
             log.exception("Workload execution failed.", workload_type=type(workload).__name__)
-            output.put((os.getpid(), key, workload.failure_state, e))
+            output.put((os.getpid(), key, workload.failure_state, None))
 
 
 class LocalExecutor(BaseExecutor):
