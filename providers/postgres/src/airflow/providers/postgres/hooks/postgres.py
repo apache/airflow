@@ -81,11 +81,73 @@ def _quote_table_name(table: str) -> str:
     """
     if not _TABLE_NAME_RE.fullmatch(table):
         raise ValueError(f"Invalid table name: {table!r}")
-    parts = re.findall(_IDENTIFIER_PART, table)
-    return ".".join(
-        part if part.startswith('"') or _PLAIN_IDENTIFIER_RE.fullmatch(part) else f'"{part}"'
-        for part in parts
-    )
+    # Whitespace around a part was ignored when the name was put into the statement as it is.
+    parts = [part if part.startswith('"') else part.strip() for part in re.findall(_IDENTIFIER_PART, table)]
+    if not all(parts):
+        raise ValueError(f"Invalid table name: {table!r}")
+    return ".".join(_quote_identifier_part(part) for part in parts)
+
+
+def _quote_identifier_part(part: str) -> str:
+    """Keep ``part`` as it is when it is a plain or double-quoted identifier, else double-quote it."""
+    return part if part.startswith('"') or _PLAIN_IDENTIFIER_RE.fullmatch(part) else f'"{part}"'
+
+
+_NAME_PART = r'"(?:[^"]|"")+"|[^".()]+'
+_COLUMN = r'"(?:[^"]|"")+"|[^",()]+'
+_TABLE_WITH_COLUMNS_RE = re.compile(
+    rf"(?P<table>(?:{_NAME_PART})(?:\.(?:{_NAME_PART}))*?)\s*"
+    rf"\((?P<columns>\s*(?:{_COLUMN})\s*(?:,\s*(?:{_COLUMN})\s*)*)\)\s*"
+)
+# Characters that could end a parenthesised query early or hide text from the scan in
+# ``_is_parenthesized_query``: statement separators, comments, dollar quoting and
+# backslash escapes (``E'...'``, ``U&'...'``).
+_QUERY_FORBIDDEN = (";", "--", "/*", "$", "\\")
+
+
+def _is_parenthesized_query(value: str) -> bool:
+    """
+    Tell whether ``value`` is one parenthesised query, such as ``(SELECT a FROM t)``, and nothing else.
+
+    The outer parentheses must enclose the whole value: the scan skips single-quoted literals and
+    double-quoted identifiers, and values that use comments, separators, dollar quoting or
+    backslash escapes are refused, so nothing can follow the query in the ``COPY`` statement.
+    """
+    value = value.strip()
+    if not (value.startswith("(") and value.endswith(")")) or any(s in value for s in _QUERY_FORBIDDEN):
+        return False
+    depth = 0
+    quote: str | None = None
+    for position, char in enumerate(value):
+        if quote:
+            if char == quote:
+                quote = None
+        elif char in ("'", '"'):
+            quote = char
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0 and position != len(value) - 1:
+                return False
+    return depth == 0 and quote is None
+
+
+def _copy_target(table: str, *, allow_query: bool) -> str:
+    """
+    Return the target of a ``COPY`` statement for the ``table`` argument of the bulk methods.
+
+    ``table`` is a (possibly schema-qualified) table name, optionally followed by a column list
+    (``my_table (a, b)``); for ``COPY ... TO`` it can also be a parenthesised query. Table and
+    column names are quoted as needed, so the value cannot add clauses to the statement.
+    """
+    if allow_query and _is_parenthesized_query(table):
+        return table.strip()
+    if match := _TABLE_WITH_COLUMNS_RE.fullmatch(table):
+        columns = re.findall(_COLUMN, match.group("columns"))
+        quoted_columns = ", ".join(_quote_identifier_part(column.strip()) for column in columns)
+        return f"{_quote_table_name(match.group('table').rstrip())} ({quoted_columns})"
+    return _quote_table_name(table)
 
 
 def _require_psycopg2() -> NoReturn:
@@ -468,12 +530,25 @@ class PostgresHook(DbApiHook):
         return self.sqlalchemy_url.render_as_string(hide_password=False)
 
     def bulk_load(self, table: str, tmp_file: str) -> None:
-        """Load a tab-delimited file into a database table."""
-        self.copy_expert(f"COPY {_quote_table_name(table)} FROM STDIN", tmp_file)
+        """
+        Load a tab-delimited file into a database table.
+
+        :param table: The table name, optionally schema-qualified and followed by a column
+            list, such as ``my_table (a, b)``.
+        :param tmp_file: The file to load.
+        """
+        self.copy_expert(f"COPY {_copy_target(table, allow_query=False)} FROM STDIN", tmp_file)
 
     def bulk_dump(self, table: str, tmp_file: str) -> None:
-        """Dump a database table into a tab-delimited file."""
-        self.copy_expert(f"COPY {_quote_table_name(table)} TO STDOUT", tmp_file)
+        """
+        Dump a database table into a tab-delimited file.
+
+        :param table: The table name, optionally schema-qualified and followed by a column
+            list, such as ``my_table (a, b)``, or a parenthesised query such as
+            ``(SELECT a FROM my_table)``.
+        :param tmp_file: The file to dump into.
+        """
+        self.copy_expert(f"COPY {_copy_target(table, allow_query=True)} TO STDOUT", tmp_file)
 
     @staticmethod
     def _serialize_cell_ppg2(cell: object, conn: CompatConnection | None = None) -> Any:
