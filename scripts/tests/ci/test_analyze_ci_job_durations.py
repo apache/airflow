@@ -44,7 +44,7 @@ class TestGhApi:
     def test_forces_get_method(self, durations_module):
         """`gh api` defaults to POST when -f is passed; we must force GET to avoid 404."""
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout="{}", stderr="")
-        with patch.object(subprocess, "run", return_value=completed) as mock_run:
+        with patch.object(subprocess, "run", autospec=True, return_value=completed) as mock_run:
             durations_module.gh_api("repos/apache/airflow/actions/workflows/x/runs", branch="main")
         args = mock_run.call_args[0][0]
         assert "--method" in args
@@ -267,7 +267,7 @@ class TestGetRecentRuns:
         )
 
     def test_filters_to_successful_and_computes_duration(self, durations_module):
-        with patch.object(durations_module, "gh_api", return_value=self._runs_payload()):
+        with patch.object(durations_module, "gh_api", autospec=True, return_value=self._runs_payload()):
             runs = durations_module.get_recent_runs(
                 "apache/airflow", "ci-amd.yml", "main", max_runs=25, only_successful=True, event="schedule"
             )
@@ -277,7 +277,7 @@ class TestGetRecentRuns:
         assert runs[0]["duration"] == 45 * 60
 
     def test_includes_failures_when_not_filtering(self, durations_module):
-        with patch.object(durations_module, "gh_api", return_value=self._runs_payload()):
+        with patch.object(durations_module, "gh_api", autospec=True, return_value=self._runs_payload()):
             runs = durations_module.get_recent_runs(
                 "apache/airflow", "ci-amd.yml", "main", max_runs=25, only_successful=False, event="schedule"
             )
@@ -286,21 +286,25 @@ class TestGetRecentRuns:
         assert {r["id"] for r in runs} == {1, 2}
 
     def test_passes_event_to_api(self, durations_module):
-        with patch.object(durations_module, "gh_api", return_value=self._runs_payload()) as mock_api:
+        with patch.object(
+            durations_module, "gh_api", autospec=True, return_value=self._runs_payload()
+        ) as mock_api:
             durations_module.get_recent_runs(
                 "apache/airflow", "ci-amd.yml", "main", max_runs=25, only_successful=True, event="schedule"
             )
         assert mock_api.call_args.kwargs.get("event") == "schedule"
 
     def test_omits_event_when_empty(self, durations_module):
-        with patch.object(durations_module, "gh_api", return_value=self._runs_payload()) as mock_api:
+        with patch.object(
+            durations_module, "gh_api", autospec=True, return_value=self._runs_payload()
+        ) as mock_api:
             durations_module.get_recent_runs(
                 "apache/airflow", "ci-amd.yml", "main", max_runs=25, only_successful=True, event=""
             )
         assert "event" not in mock_api.call_args.kwargs
 
     def test_empty_on_api_failure(self, durations_module):
-        with patch.object(durations_module, "gh_api", return_value=None):
+        with patch.object(durations_module, "gh_api", autospec=True, return_value=None):
             runs = durations_module.get_recent_runs(
                 "apache/airflow", "ci-amd.yml", "main", max_runs=25, only_successful=True, event="schedule"
             )
@@ -337,7 +341,7 @@ class TestGetRunJobs:
             ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
-        with patch.object(subprocess, "run", return_value=completed):
+        with patch.object(subprocess, "run", autospec=True, return_value=completed):
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
         assert jobs == {"Tests": {"duration": 20 * 60, "image_work_duration": 5 * 60}}
 
@@ -358,7 +362,7 @@ class TestGetRunJobs:
             ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
-        with patch.object(subprocess, "run", return_value=completed):
+        with patch.object(subprocess, "run", autospec=True, return_value=completed):
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
         assert jobs == {"Tests": {"duration": 20 * 60, "image_work_duration": None}}
 
@@ -392,14 +396,14 @@ class TestGetRunJobs:
             ]
         )
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
-        with patch.object(subprocess, "run", return_value=completed):
+        with patch.object(subprocess, "run", autospec=True, return_value=completed):
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
         assert jobs == {"Tests": {"duration": 20 * 60, "image_work_duration": 5 * 60}}
 
     def test_none_when_every_attempt_fails(self, durations_module):
         completed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="HTTP 502")
         with (
-            patch.object(subprocess, "run", return_value=completed) as mock_run,
+            patch.object(subprocess, "run", autospec=True, return_value=completed) as mock_run,
             patch.object(durations_module.time, "sleep", autospec=True),
         ):
             assert durations_module.get_run_jobs("apache/airflow", 2) is None
@@ -424,7 +428,7 @@ class TestGetRunJobs:
         failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="HTTP 502")
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=payload, stderr="")
         with (
-            patch.object(subprocess, "run", side_effect=[failed, completed]),
+            patch.object(subprocess, "run", autospec=True, side_effect=[failed, completed]),
             patch.object(durations_module.time, "sleep", autospec=True) as mock_sleep,
         ):
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
@@ -447,7 +451,7 @@ class TestGetRunJobs:
             for i in range(2)
         ]
         completed = subprocess.CompletedProcess(args=[], returncode=0, stdout=json.dumps(pages), stderr="")
-        with patch.object(subprocess, "run", return_value=completed) as mock_run:
+        with patch.object(subprocess, "run", autospec=True, return_value=completed) as mock_run:
             jobs = durations_module.get_run_jobs("apache/airflow", 2)
         assert set(jobs) == {"Job 0", "Job 1"}
         args = mock_run.call_args[0][0]
