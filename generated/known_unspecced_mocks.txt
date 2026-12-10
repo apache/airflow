@@ -1346,7 +1346,7 @@ task-sdk/tests/task_sdk/execution_time/test_coordinator.py::5
 task-sdk/tests/task_sdk/execution_time/test_run_task_handler.py::2
 task-sdk/tests/task_sdk/execution_time/test_secrets.py::8
 task-sdk/tests/task_sdk/execution_time/test_sentry.py::9
-task-sdk/tests/task_sdk/execution_time/test_supervisor.py::163
+task-sdk/tests/task_sdk/execution_time/test_supervisor.py::162
 task-sdk/tests/task_sdk/execution_time/test_task_runner.py::202
 task-sdk/tests/task_sdk/execution_time/test_timeout.py::4
 task-sdk/tests/task_sdk/execution_time/test_tracing.py::1
