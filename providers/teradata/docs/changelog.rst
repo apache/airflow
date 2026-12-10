@@ -25,6 +25,11 @@
 Changelog
 ---------
 
+.. note::
+   ``TdLoadOperator`` now escapes single quotes in the values it writes to the ``tdload`` job variable
+   file (for example ``select_stmt``, ``insert_stmt``, table and file names, or connection passwords).
+   If you doubled single quotes in these values yourself, remove the extra ones.
+
 3.7.2
 .....
 
