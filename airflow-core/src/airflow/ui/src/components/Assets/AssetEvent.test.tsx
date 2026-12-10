@@ -35,6 +35,63 @@ const baseEvent = {
 } satisfies Partial<AssetEventResponse> as AssetEventResponse;
 
 describe("AssetEvent", () => {
+  it("shows the source watcher and links to its trigger", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_trigger: true, payload: "changed" },
+          source_trigger_id: 7,
+          source_watcher_name: "orders_watcher",
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByRole("link", { name: "orders_watcher (trigger_one 7)" })).toHaveAttribute(
+      "href",
+      "/triggers/7",
+    );
+  });
+
+  it("keeps the plain trigger source for events recorded before watcher attribution", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_trigger: true },
+          source_trigger_id: null,
+          source_watcher_name: null,
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText("Trigger")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+  });
+
+  it("keeps the API source and displays a trigger flag that did not determine the source", () => {
+    render(
+      <AssetEvent
+        assetId={1}
+        event={{
+          ...baseEvent,
+          extra: { from_rest_api: true, from_trigger: true },
+          source_trigger_id: 7,
+          source_watcher_name: "orders_watcher",
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByText("API")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.getByText("from_trigger:")).toBeInTheDocument();
+  });
+
   it("does not render a partition key line when partition_key is null", () => {
     render(<AssetEvent assetId={1} event={{ ...baseEvent, partition_key: null }} />, { wrapper: Wrapper });
 
@@ -61,6 +118,19 @@ describe("AssetEvent", () => {
       "href",
       "/dags/producer/runs/run_1/tasks/body.produce",
     );
+  });
+
+  it.each(["from_trigger", "from_rest_api"])("keeps the task source when its extra contains %s", (flag) => {
+    render(<AssetEvent assetId={1} event={{ ...sourceEvent, extra: { [flag]: true } }} />, {
+      wrapper: Wrapper,
+    });
+
+    expect(screen.getByRole("link", { name: "producer" })).toHaveAttribute(
+      "href",
+      "/dags/producer/runs/run_1/tasks/body.produce",
+    );
+    expect(screen.queryByText("Trigger")).not.toBeInTheDocument();
+    expect(screen.getByText(`${flag}:`)).toBeInTheDocument();
   });
 
   it("links the source to the iteration that emitted the event inside a task loop", () => {

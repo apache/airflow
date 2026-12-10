@@ -23,7 +23,7 @@ import { Link } from "react-router-dom";
 
 import type { AssetEventResponse } from "openapi/requests/types.gen";
 
-import { Tooltip } from "src/system-components";
+import { RouterLink, Tooltip } from "src/system-components";
 
 import Time from "src/components/Time";
 
@@ -43,12 +43,14 @@ export const AssetEvent = ({
   const { t: rootTranslate } = useTranslation();
   let source = "";
 
-  const { from_rest_api: fromRestAPI, from_trigger: fromTrigger, ...extra } = event.extra ?? {};
+  const extra = { ...event.extra };
 
-  if (fromRestAPI === true) {
+  if (!Boolean(event.source_dag_id) && extra.from_rest_api === true) {
     source = "API";
-  } else if (fromTrigger === true) {
+    delete extra.from_rest_api;
+  } else if (!Boolean(event.source_dag_id) && extra.from_trigger === true) {
     source = "Trigger";
+    delete extra.from_trigger;
   }
 
   return (
@@ -99,6 +101,12 @@ export const AssetEvent = ({
               {event.source_dag_id}
             </Box>
           </Link>
+        ) : source === "Trigger" &&
+          event.source_trigger_id !== null &&
+          event.source_trigger_id !== undefined ? (
+          <RouterLink to={`/triggers/${event.source_trigger_id}`}>
+            {event.source_watcher_name} ({rootTranslate("trigger_one")} {event.source_trigger_id})
+          </RouterLink>
         ) : (
           source
         )}

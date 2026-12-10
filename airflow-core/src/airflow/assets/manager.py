@@ -236,6 +236,8 @@ class AssetManager(LoggingMixin):
         asset: SerializedAsset | AssetModel | SerializedAssetUniqueKey,
         extra=None,
         source_alias_names: Collection[str] = (),
+        source_trigger_id: int | None = None,
+        source_watcher_name: str | None = None,
         session: Session,
         partition_key: str | None = None,
         partition_date: datetime | None = None,
@@ -298,6 +300,8 @@ class AssetManager(LoggingMixin):
             "asset_id": asset_model.id,
             "extra": extra or {},
             "partition_key": partition_key,
+            "source_trigger_id": source_trigger_id,
+            "source_watcher_name": source_watcher_name,
         }
         if task_instance:
             # TaskInstance imports the asset manager.

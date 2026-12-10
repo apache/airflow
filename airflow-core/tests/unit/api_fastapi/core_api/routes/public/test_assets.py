@@ -60,6 +60,7 @@ from airflow.sdk import Asset, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
+from airflow.triggers.base import TriggerEvent
 from airflow.utils.session import provide_session
 from airflow.utils.state import DagRunState, DagSchedulingState
 from airflow.utils.types import DagRunType
@@ -1186,6 +1187,28 @@ class TestGetAssetEventsPerDagScoping(TestAssets):
 
 
 class TestGetAssetEvents(TestAssets):
+    def test_reports_source_watcher_after_trigger_is_deleted(self, test_client, session):
+        (asset,) = _create_assets(session, num=1)
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        trigger_id = trigger.id
+        asset.add_trigger(trigger, "orders_watcher")
+        session.flush()
+
+        Trigger.submit_event(trigger_id, TriggerEvent("changed"), session=session)
+        session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger_id))
+        session.execute(delete(Trigger).where(Trigger.id == trigger_id))
+        session.commit()
+
+        response = test_client.get("/assets/events")
+
+        assert response.status_code == 200, response.text
+        (event,) = response.json()["asset_events"]
+        assert event["source_trigger_id"] == trigger_id
+        assert event["source_watcher_name"] == "orders_watcher"
+        assert event["extra"] == {"from_trigger": True, "payload": "changed"}
+
     @pytest.mark.parametrize("unknown", [False, True])
     def test_filters_exact_execution_before_pagination(self, test_client, session, unknown):
         assets = _create_assets(session)
@@ -1312,6 +1335,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_run_id": "source_run_id_1",
                     "source_map_index": -1,
                     "source_task_instance_id": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_region_id": None,
                     "source_region_index": None,
                     "created_dagruns": [
@@ -1343,6 +1368,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_run_id": "source_run_id_2",
                     "source_map_index": -1,
                     "source_task_instance_id": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_region_id": None,
                     "source_region_index": None,
                     "created_dagruns": [
@@ -1586,6 +1613,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_run_id": "source_run_id_1",
                     "source_map_index": -1,
                     "source_task_instance_id": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_region_id": None,
                     "source_region_index": None,
                     "created_dagruns": [
@@ -1617,6 +1646,8 @@ class TestGetAssetEvents(TestAssets):
                     "source_run_id": "source_run_id_2",
                     "source_map_index": -1,
                     "source_task_instance_id": None,
+                    "source_trigger_id": None,
+                    "source_watcher_name": None,
                     "source_region_id": None,
                     "source_region_index": None,
                     "created_dagruns": [
@@ -2784,6 +2815,8 @@ class TestPostAssetEvents(TestAssets):
             "source_run_id": None,
             "source_map_index": -1,
             "source_task_instance_id": None,
+            "source_trigger_id": None,
+            "source_watcher_name": None,
             "source_region_id": None,
             "source_region_index": None,
             "created_dagruns": [],
@@ -2886,6 +2919,8 @@ class TestPostAssetEvents(TestAssets):
             "source_run_id": None,
             "source_map_index": -1,
             "source_task_instance_id": None,
+            "source_trigger_id": None,
+            "source_watcher_name": None,
             "source_region_id": None,
             "source_region_index": None,
             "created_dagruns": [],
@@ -2941,6 +2976,8 @@ class TestPostAssetEventsTeamResolution(TestAssets):
             source_map_index=-1,
             source_task_instance_id=None,
             source_task_instance=None,
+            source_trigger_id=None,
+            source_watcher_name=None,
             timestamp=DEFAULT_DATE,
             source_task_id=None,
             source_dag_id=None,

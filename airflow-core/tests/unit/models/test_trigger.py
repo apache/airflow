@@ -481,6 +481,36 @@ def test_submit_event(mock_callback_handle_event, session, create_task_instance)
     mock_callback_handle_event.assert_called_once_with(event, session)
 
 
+@pytest.mark.parametrize("event_class", [TriggerEvent, AssetTriggerEvent])
+def test_submit_event_records_source_watcher(session, event_class):
+    triggers = [Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={}) for _ in range(2)]
+    session.add_all(triggers)
+    session.flush()
+    first_asset, second_asset = AssetModel("first"), AssetModel("second")
+    first_asset.add_trigger(triggers[0], "first_watcher")
+    second_asset.add_trigger(triggers[0], "shared_watcher")
+    first_asset.add_trigger(triggers[1], "other_watcher")
+    session.add_all([first_asset, second_asset])
+    session.flush()
+    expected = {
+        (first_asset.id, triggers[0].id, "first_watcher"),
+        (second_asset.id, triggers[0].id, "shared_watcher"),
+        (first_asset.id, triggers[1].id, "other_watcher"),
+    }
+
+    for trigger in triggers:
+        Trigger.submit_event(trigger.id, event_class("payload"), session=session)
+    session.flush()
+    session.expire_all()
+
+    asset_events = session.scalars(select(AssetEvent)).all()
+    assert len(asset_events) == 3
+    assert all(event.extra == {"from_trigger": True, "payload": "payload"} for event in asset_events)
+    assert {
+        (event.asset_id, event.source_trigger_id, event.source_watcher_name) for event in asset_events
+    } == expected
+
+
 def test_submit_asset_event_to_shared_task_and_asset_watcher(session, create_task_instance):
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
     session.add(trigger)
