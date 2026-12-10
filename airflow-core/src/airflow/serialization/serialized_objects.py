@@ -2457,7 +2457,7 @@ class LazyDeserializedDAG(pydantic.BaseModel):
         except KeyError:
             raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}") from None
 
-    @property
+    @cached_property
     def timetable(self) -> Timetable:
         return decode_timetable(self.data["dag"]["timetable"])
 

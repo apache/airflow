@@ -4436,6 +4436,14 @@ def test_dag_config_driven_fields_always_serialized(cfg_overrides, dag_kwargs, e
         assert getattr(lazy_dag, field) == value
 
 
+def test_lazy_deserialized_dag_builds_its_timetable_once():
+    """Saving a parsed Dag reads its timetable many times; rebuilding it each time dominated the save."""
+    dag = DAG(dag_id="test_lazy_timetable", schedule="@daily", start_date=datetime(2023, 1, 1))
+    lazy_dag = LazyDeserializedDAG.from_dag(dag)
+
+    assert lazy_dag.timetable is lazy_dag.timetable
+
+
 def test_email_optimization_removes_email_attrs_when_email_empty():
     """Test that email_on_failure and email_on_retry are removed when email is empty."""
     with DAG(dag_id="test_email_optimization") as dag:
