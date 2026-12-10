@@ -679,6 +679,18 @@ class TestDbApiHookCancelQuery:
         with pytest.raises(NotSupportedError, match=re.escape(VERTICA_CURSOR_CANCEL_MESSAGE)):
             hook.cancel_query()
 
+    def test_cancel_raises_connection_error_caused_by_cursor_error_when_both_fail(self):
+        cursor = MagicMock(spec=[*CURSOR_SPEC, "cancel", "connection"])
+        cursor.cancel.side_effect = NotSupportedError(VERTICA_CURSOR_CANCEL_MESSAGE)
+        cursor.connection.cancel.side_effect = ConnectionError("socket closed")
+        hook = self._hook_with_cursor(cursor)
+        hook._running_cursor = cursor
+
+        with pytest.raises(ConnectionError, match="socket closed") as exc_info:
+            hook.cancel_query()
+
+        assert isinstance(exc_info.value.__cause__, NotSupportedError)
+
     def test_cancel_not_supported_by_driver(self):
         cursor = MagicMock(spec=[*CURSOR_SPEC, "connection"])
         cursor.connection = MagicMock(spec=["commit", "close"])

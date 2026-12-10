@@ -1058,7 +1058,8 @@ class DbApiHook(BaseHook):
         cur = self._running_cursor
         if cur is None:
             return False
-        error: Exception | None = None
+        first_error: Exception | None = None
+        last_error: Exception | None = None
         for target in (cur, getattr(cur, "connection", None)):
             cancel = getattr(target, "cancel", None)
             if not callable(cancel):
@@ -1068,11 +1069,16 @@ class DbApiHook(BaseHook):
             except Exception as e:
                 # vertica-python's Cursor.cancel() always raises NotSupportedError and tells callers to use
                 # Connection.cancel() instead, so the connection is tried next.
-                error = error or e
+                if first_error is None:
+                    first_error = e
+                last_error = e
                 continue
             return True
-        if error is not None:
-            raise error
+        if last_error is not None:
+            if last_error is first_error:
+                raise last_error
+            # The connection's error says why the cancel did not reach the database; the cursor's is the cause
+            raise last_error from first_error
         return False
 
     def set_autocommit(self, conn, autocommit):
