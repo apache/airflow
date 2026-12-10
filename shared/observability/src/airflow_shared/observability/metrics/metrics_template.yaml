@@ -768,6 +768,12 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "triggerer.log_uploads.pending"
+    description: "Finished trigger logs a triggerer has queued or is still uploading to remote logging."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "ti.scheduled"
     description: "Number of scheduled tasks in a given Dag."
     type: "gauge"
