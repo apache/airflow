@@ -545,6 +545,122 @@ ARG_IMGCAT = Arg(("--imgcat",), help="Displays graph using the imgcat tool.", ac
 # trigger_dag
 ARG_RUN_ID = Arg(("-r", "--run-id"), help="Helps to identify this run")
 ARG_CONF = Arg(("-c", "--conf"), help="JSON string that gets pickled into the DagRun's conf attribute")
+
+# bootstrap
+ARG_BOOTSTRAP_PATH = Arg(
+    ("path",), nargs="?", default=".", help="Folder to create the project in; the current one by default"
+)
+
+# run
+ARG_RUN_FILE = Arg(
+    ("file",),
+    help=(
+        "Python file that defines the Dag, or a native Dag file, such as a TypeScript bundle packed by "
+        "airflow-ts-pack"
+    ),
+)
+ARG_RUN_CONNECTIONS_FILE = Arg(
+    ("--connections-file",), help="Connections file (JSON, YAML or env) available to the run"
+)
+ARG_RUN_VARIABLES_FILE = Arg(
+    ("--variables-file",), help="Variables file (JSON, YAML or env) available to the run"
+)
+ARG_RUN_DEBUG = Arg(
+    ("--debug",),
+    help=(
+        "Run every task try inside the run's process instead of a process of its own, so that a terminal "
+        "debugger such as pdb reads the terminal at breakpoint(); an IDE's debugger needs no flag"
+    ),
+    action="store_true",
+)
+ARG_RUN_TASK = Arg(
+    ("--task",),
+    dest="task_ids",
+    action="append",
+    metavar="TASK_ID",
+    help=(
+        "Rerun this task, as Clear does in the UI, in the latest run that has the outputs of its upstream "
+        "tasks; with --conf, or when no run has them, run it and the tasks it needs in a new run. "
+        "TASK_ID[i] reruns one map index. Repeatable"
+    ),
+)
+ARG_RUN_GROUP = Arg(
+    ("--group",),
+    dest="task_group_ids",
+    action="append",
+    metavar="GROUP_ID",
+    help="Rerun every task in this task group. Repeatable",
+)
+ARG_RUN_UPSTREAM = Arg(
+    ("--upstream",),
+    dest="include_upstream",
+    action="store_true",
+    help="Also rerun the upstream tasks of the selected ones",
+)
+ARG_RUN_DOWNSTREAM = Arg(
+    ("--downstream",),
+    dest="include_downstream",
+    action="store_true",
+    help="Also rerun the downstream tasks of the selected ones",
+)
+ARG_RUN_IN_RUN_ID = Arg(
+    ("--run-id",),
+    help="Rerun the selected tasks in this run instead of the latest one that has their inputs",
+)
+ARG_RUN_INPUT = Arg(
+    ("--input",),
+    dest="inputs",
+    action="append",
+    metavar="TASK_ID=JSON",
+    help=(
+        "Run the selected tasks alone in a new run, with JSON as what TASK_ID returned, a task directly "
+        "upstream of them that then does not run; for a mapped task, the list of what each map index "
+        "returned. Needed for each task whose output they read. Repeatable"
+    ),
+)
+ARG_RUN_KEEP_TASK_STATE = Arg(
+    ("--keep-task-state",),
+    action="store_true",
+    help=(
+        "Keep what the rerun tasks stored in their task state in the earlier run, so they resume from it, as "
+        "Clear's 'Keep task state and resume' does; otherwise they start with none"
+    ),
+)
+ARG_RUN_NO_HISTORY = Arg(
+    ("--no-history",),
+    dest="keep_history",
+    action="store_false",
+    help=(
+        "Run against a database of the run's own, deleted when it ends, instead of the project's history; "
+        "selected tasks run in a new run with the tasks they need"
+    ),
+)
+ARG_RUN_NO_RETRIES = Arg(
+    ("--no-retries",),
+    dest="retries",
+    action="store_false",
+    help="Give each task one attempt, whatever its retries say",
+)
+ARG_RUN_NO_DB = Arg(
+    ("--no-db",),
+    action="store_true",
+    help="Run exactly one --task once without a metadata database; supply upstream outputs with --input",
+)
+ARG_RUN_STATE_FILE = Arg(
+    ("--state-file",),
+    help="With --no-db, save task state to this JSON file; --keep-task-state explicitly reuses it",
+)
+# standalone
+ARG_STANDALONE_PROJECT = Arg(
+    ("--project",),
+    help="Serve and schedule the project in the current directory instead",
+    action="store_true",
+)
+ARG_STANDALONE_PORT = Arg(
+    ("-p", "--port"),
+    type=int,
+    help="With --project, the port to serve on, e.g. to keep a bookmark; a free one if left out",
+)
 ARG_REPLACE_MICRO = Arg(
     ("--no-replace-microseconds",),
     help="whether microseconds should be zeroed",
@@ -2464,8 +2580,62 @@ core_commands: list[CLICommand] = [
     ActionCommand(
         name="standalone",
         help="Run an all-in-one copy of Airflow",
+        description=(
+            "Run an all-in-one copy of Airflow on AIRFLOW_HOME. With --project, serve Airflow's UI instead on "
+            "the runs kept in .airflow/ next to the project's pyproject.toml, found from the current "
+            "directory, and run a scheduler, a Dag processor and a triggerer for the project, which log to "
+            ".airflow/logs/. That server listens on 127.0.0.1 only, on a free port unless --port names one, "
+            "and needs no login: it accepts changes such as unpausing, Trigger and Clear from its own pages "
+            "and from programs on this machine, and refuses them from pages of other sites. While it runs, "
+            "runs in the project print a link to their page."
+        ),
         func=lazy_load_command("airflow.cli.commands.standalone_command.standalone"),
-        args=(),
+        args=(ARG_STANDALONE_PROJECT, ARG_STANDALONE_PORT),
+    ),
+    ActionCommand(
+        name="bootstrap",
+        help="Create a project to run Dags locally",
+        description=(
+            "Write a pyproject.toml that depends on this version of Airflow, and a .python-version naming "
+            "the Python this command runs on. A new or empty folder also gets an example Dag in pipeline.py. "
+            "Run it with `uvx --from apache-airflow-core airflow bootstrap demo`, then `uv run pipeline.py` "
+            "in demo/."
+        ),
+        func=lazy_load_command("airflow.cli.commands.bootstrap_command.bootstrap"),
+        args=(ARG_BOOTSTRAP_PATH,),
+    ),
+    ActionCommand(
+        name="run",
+        help="Run a Dag from its file in the project's local Airflow environment",
+        description=(
+            "Import the file the way Airflow discovers Dags (its __main__ block does not run), or have the "
+            "runtime [tool.airflow.sdk] configures parse a native Dag file, such as a TypeScript bundle; run "
+            "the Dag once, and keep the run in .airflow/ next to the project's pyproject.toml, or, with "
+            "--no-history, nowhere. No scheduler, API server or database setup is needed. With --task or "
+            "--group, only those tasks run again, in an earlier run whose upstream outputs they read, or "
+            "with the tasks they need in a new run; with --input, alone in a new run, with the upstream "
+            "outputs given."
+        ),
+        func=lazy_load_command("airflow.cli.commands.run_command.run"),
+        args=(
+            ARG_RUN_FILE,
+            ARG_DAG_ID_OPT,
+            ARG_CONF,
+            ARG_RUN_CONNECTIONS_FILE,
+            ARG_RUN_VARIABLES_FILE,
+            ARG_RUN_TASK,
+            ARG_RUN_GROUP,
+            ARG_RUN_UPSTREAM,
+            ARG_RUN_DOWNSTREAM,
+            ARG_RUN_IN_RUN_ID,
+            ARG_RUN_INPUT,
+            ARG_RUN_KEEP_TASK_STATE,
+            ARG_RUN_DEBUG,
+            ARG_RUN_NO_HISTORY,
+            ARG_RUN_NO_RETRIES,
+            ARG_RUN_NO_DB,
+            ARG_RUN_STATE_FILE,
+        ),
     ),
     GroupCommand(
         name="db-manager",
