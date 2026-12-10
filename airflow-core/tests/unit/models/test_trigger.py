@@ -57,7 +57,7 @@ from airflow.triggers.base import (
 )
 from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import with_row_locks
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import CallbackState, State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
@@ -839,6 +839,39 @@ def test_submit_failure_records_the_failure_on_the_row(session, caller_triggerer
         "ConnectionError: still",
     )
     assert _failure_state(session, trigger.id) == (expected if recorded else (None,) * 4)
+
+
+@pytest.mark.parametrize(
+    ("caller_triggerer_id", "failed"),
+    [
+        pytest.param(None, True, id="unguarded"),
+        pytest.param(1, True, id="owning-triggerer"),
+        pytest.param(2, False, id="previous-owner"),
+    ],
+)
+def test_submit_failure_fails_the_callback(session, caller_triggerer_id, failed):
+    """A failure finishes the callback, unless the caller no longer owns its trigger."""
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    trigger.triggerer_id = 1
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.state = CallbackState.RUNNING
+    callback.trigger = trigger
+    session.add(callback)
+    session.commit()
+
+    Trigger.submit_failure(
+        trigger.id,
+        triggerer_id=caller_triggerer_id,
+        failure=RecordedFailure(1, "ValueError: refused"),
+        session=session,
+    )
+    session.commit()
+
+    session.expire_all()
+    callback = session.get(Callback, callback.id)
+    finished = (CallbackState.FAILED, "ValueError: refused", None)
+    expected = finished if failed else (CallbackState.RUNNING, None, trigger.id)
+    assert (callback.state, callback.output, callback.trigger_id) == expected
 
 
 def test_a_trigger_without_a_used_by_ref_stores_sql_null(session):

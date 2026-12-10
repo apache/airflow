@@ -50,17 +50,17 @@ from airflow.models.asset import AssetWatcherModel
 from airflow.models.base import Base, StringID
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.enums import stringify_encoding_keys
-from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent
+from airflow.triggers.base import AssetTriggerEvent, BaseTaskEndEvent, TriggerEvent
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
-from airflow.utils.state import TaskInstanceState
+from airflow.utils.state import CallbackState, TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy import Row
     from sqlalchemy.sql import ColumnElement, Select
 
     from airflow.models.dagbag import DBDagBag
-    from airflow.triggers.base import BaseTrigger, TriggerEvent
+    from airflow.triggers.base import BaseTrigger
 
 TRIGGER_FAIL_REPR = "__fail__"
 """String value to represent trigger failure.
@@ -453,7 +453,7 @@ class Trigger(Base):
         When a trigger has failed unexpectedly, mark everything that depended on it as failed.
 
         With ``triggerer_id``, only act while that triggerer still owns the trigger: a reassigned
-        trigger is being run elsewhere, so a failure from its previous owner must not fail the task.
+        trigger is being run elsewhere, so its previous owner's failure must not fail the task or callback.
 
         ``failure`` is recorded on the trigger row for every kind of trigger, so the failure shows the same
         way whether a task depended on the trigger or not (an asset watcher has no task to fail).
@@ -466,6 +466,9 @@ class Trigger(Base):
         the runtime code understands as immediate-fail, and pack the error into
         next_kwargs.
         """
+        from airflow.models.callback import Callback  # to avoid circular import: Callback -> Trigger
+        from airflow.triggers.callback import PAYLOAD_BODY_KEY, PAYLOAD_STATUS_KEY
+
         query = select(TaskInstance).where(
             TaskInstance.trigger_id == trigger_id, TaskInstance.state == TaskInstanceState.DEFERRED
         )
@@ -487,6 +490,15 @@ class Trigger(Base):
             # Finally, mark it as scheduled so it gets re-queued
             task_instance.state = TaskInstanceState.SCHEDULED
             task_instance.scheduled_dttm = timezone.utcnow()
+
+        # A callback left running has its trigger re-created and run again.
+        query = select(Callback).where(Callback.trigger_id == trigger_id)
+        if triggerer_id is not None:
+            query = query.join(cls, cls.id == Callback.trigger_id).where(cls.triggerer_id == triggerer_id)
+        error = failure.error if failure is not None else None
+        for callback in session.scalars(query):
+            failed = TriggerEvent({PAYLOAD_STATUS_KEY: CallbackState.FAILED, PAYLOAD_BODY_KEY: error})
+            callback.handle_event(failed, session)
 
         if failure is not None:
             now = timezone.utcnow()
