@@ -26,6 +26,7 @@ import {
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
+  DEFAULT_DAG_VIEW_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
   DEFAULT_TASK_GROUPS_EXPANDED_KEY,
@@ -33,6 +34,7 @@ import {
   DEFAULT_TASK_INSTANCE_TAB_KEY,
   MARK_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
 } from "src/constants/localStorage";
+import type { DagView } from "src/constants/dagView";
 import type { DefaultTaskInstanceTab } from "src/constants/tab";
 import { useConfig } from "src/queries/useConfig";
 
@@ -86,6 +88,9 @@ export const useDefaultTaskInstanceTab = () =>
 /** Page the app root ("/") lands on: the dashboard or the Dags list. */
 export const useDefaultLandingPage = () =>
   useLocalStorage<LandingPageOption>(DEFAULT_LANDING_PAGE_KEY, "dashboard");
+
+/** View shown when a Dag is opened: grid, graph or gantt. */
+export const useDefaultDagView = () => useLocalStorage<DagView>(DEFAULT_DAG_VIEW_KEY, "grid");
 
 /** Whether the Dags list shows recent tasks; off also skips fetching them. */
 export const useShowDagsListRecentTasks = () =>
