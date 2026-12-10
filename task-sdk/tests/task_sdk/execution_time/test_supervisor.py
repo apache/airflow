@@ -751,6 +751,42 @@ class TestWatchedSubprocess:
             ]
         )
 
+    def test_reopened_log_fd_is_read_to_eof(self, captured_logs, client_with_ti_start):
+        """Logs still buffered on a socket sent with ``ResendLoggingFD`` are read before the supervisor stops."""
+        num_lines = 500
+
+        def subprocess_main():
+            # This is run in the subprocess!
+            comms = CommsDecoder()
+            comms._get_response()
+
+            logs = comms.send(ResendLoggingFD())
+            assert isinstance(logs, SentFDs)
+            with os.fdopen(logs.fds[0], "w") as fd:
+                for i in range(num_lines):
+                    json.dump({"level": "info", "event": f"Log line {i} on new socket"}, fp=fd)
+                    fd.write("\n")
+
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id="4d828a62-a417-4936-a7a6-2b3fabacecab",
+                task_id="b",
+                dag_id="c",
+                run_id="d",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=client_with_ti_start,
+            target=subprocess_main,
+        )
+
+        assert proc.wait() == 0
+        events = [entry["event"] for entry in captured_logs if entry["event"].endswith("on new socket")]
+        assert events == [f"Log line {i} on new socket" for i in range(num_lines)]
+
     def test_on_kill_hook_called_when_sigkilled(
         self,
         client_with_ti_start,

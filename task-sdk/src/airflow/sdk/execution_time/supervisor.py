@@ -2524,6 +2524,8 @@ class ActivitySubprocess(WatchedSubprocess):
         if self.subprocess_logs_to_stdout:
             target_loggers += (log,)
 
+        # Track it like the original log socket, so the supervisor reads it to EOF before it stops.
+        self._open_sockets[read_logs] = "logs"
         self.selector.register(
             read_logs,
             selectors.EVENT_READ,
