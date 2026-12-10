@@ -27,12 +27,14 @@ from airflow.sdk.importers.yaml_importer.models._values import (
     CONCAT_KEY,
     EXPAND_KEY,
     EXPAND_KEYWORD,
+    IMPORT_KEY,
     KEYWORD_KEY,
     MAP_KEY,
     ZIP_KEY,
     Literal,
     Value,
     XComRef,
+    _contains_import,
     _get_marker_key,
     _get_marker_tag,
     _MarkerRef,
@@ -70,7 +72,7 @@ def _source_discriminator(v: Any) -> str | None:
         return _LIST_TAG
     if tag := _get_marker_tag(v, (XComRef, ZipRef, ConcatRef)):
         return tag
-    if _get_marker_key(v) == MAP_KEY:
+    if _get_marker_key(v) in (MAP_KEY, IMPORT_KEY):
         return _MISPLACED_TAG
     return None
 
@@ -82,7 +84,7 @@ class LiteralListSource(RootModel):
 
     @model_validator(mode="after")
     def _reject_markers(self):
-        if any(item.build_marker_flags().has_marker for item in self.root):
+        if any(item.build_marker_flags().has_marker or _contains_import(item) for item in self.root):
             raise ValueError("a literal list to expand over cannot contain a marker; expand over $x instead")
         return self
 

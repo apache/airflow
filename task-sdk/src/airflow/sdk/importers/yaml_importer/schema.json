@@ -120,6 +120,146 @@
       "title": "FileRef",
       "type": "object"
     },
+    "ImportArgumentLiteral": {
+      "description": "A literal value.",
+      "not": {
+        "not": {
+          "patternProperties": {
+            "^\\$": false
+          }
+        },
+        "type": "object"
+      },
+      "oneOf": [
+        {
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
+                "$ref": "#/$defs/ImportArgumentLiteral"
+              }
+            ]
+          },
+          "type": "object"
+        },
+        {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/FileRef"
+              },
+              {
+                "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
+                "$ref": "#/$defs/ImportArgumentLiteral"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "null"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "title": "ImportArgumentLiteral"
+    },
+    "ImportRef": {
+      "additionalProperties": false,
+      "description": "A Python object by import path, or the result of calling it.\n\nThe object is called if ``args`` or ``kwargs`` is given, even as null.",
+      "properties": {
+        "$import": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ImportRef"
+            }
+          ],
+          "title": "Import path, or a nested $import"
+        },
+        "args": {
+          "anyOf": [
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/FileRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ImportRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ImportArgumentLiteral"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Positional arguments"
+        },
+        "kwargs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/FileRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ConstRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ImportRef"
+                  },
+                  {
+                    "$ref": "#/$defs/ImportArgumentLiteral"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Keyword arguments"
+        }
+      },
+      "required": [
+        "$import"
+      ],
+      "title": "ImportRef",
+      "type": "object"
+    },
     "KwargsListSource": {
       "description": "A literal list for ``expand_kwargs()``; each item is a mapping, or ``$x`` for a whole row.",
       "items": {
@@ -135,6 +275,9 @@
           },
           {
             "$ref": "#/$defs/ConstRef"
+          },
+          {
+            "$ref": "#/$defs/ImportRef"
           },
           {
             "$ref": "#/$defs/Literal"
@@ -171,6 +314,9 @@
                 "$ref": "#/$defs/ConstRef"
               },
               {
+                "$ref": "#/$defs/ImportRef"
+              },
+              {
                 "$ref": "#/$defs/Literal"
               }
             ]
@@ -191,6 +337,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
               },
               {
                 "$ref": "#/$defs/Literal"
@@ -229,6 +378,9 @@
           },
           {
             "$ref": "#/$defs/ConstRef"
+          },
+          {
+            "$ref": "#/$defs/ImportRef"
           },
           {
             "$ref": "#/$defs/Literal"
@@ -306,6 +458,9 @@
               },
               {
                 "$ref": "#/$defs/ConstRef"
+              },
+              {
+                "$ref": "#/$defs/ImportRef"
               },
               {
                 "$ref": "#/$defs/ExpandRef"
@@ -414,6 +569,132 @@
             "object",
             "null"
           ]
+        },
+        "on_success_callback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Success Callback"
+        },
+        "on_failure_callback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Failure Callback"
+        },
+        "on_retry_callback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Retry Callback"
+        },
+        "on_execute_callback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Execute Callback"
+        },
+        "on_skipped_callback": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "On Skipped Callback"
+        },
+        "inlets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inlets"
+        },
+        "outlets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ImportRef"
+            },
+            {
+              "items": {
+                "$ref": "#/$defs/ImportRef"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outlets"
         }
       },
       "required": [
@@ -598,6 +879,42 @@
       },
       "title": "Tasks",
       "type": "array"
+    },
+    "on_success_callback": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportRef"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/ImportRef"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "On Success Callback"
+    },
+    "on_failure_callback": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImportRef"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/ImportRef"
+          },
+          "type": "array"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "On Failure Callback"
     }
   },
   "required": [

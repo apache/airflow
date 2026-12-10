@@ -21,7 +21,7 @@
 
 ## Status
 
-Proposed.
+Accepted
 
 ## Context
 
@@ -79,9 +79,10 @@ The format otherwise avoids anything specific to one language. This ADR covers r
    - Each occurrence is evaluated on its own, after `extends` is merged. A template holding a called `$import` gives every task that extends it its own object.
    - Arguments get the date, datetime, and duration coercion that operator and timetable arguments get, matched against the annotation of the parameter each one binds to.
 
-7. **`$import` is recognized under `with:` and on callback keys.**
+7. **`$import` is recognized under `with:`, on callback keys, and on a task's `inlets` and `outlets`.**
    - Under a `uses:` task's `with:`, `$import` may be an argument's value or nested in one, on any field, as `$const` may. It does not make the field render. If the field renders because of a `$t` elsewhere in it, the result is marked literal, whether the object was called or not and whatever its type, so the operator never renders into it. A `$t` inside an `$import` never makes the enclosing field render.
-   - At Dag and task level, `$import` is recognized only as the whole value of an `on_*_callback` key, or as an item of a list given there. Any other value on a callback key is an error. Other Dag- and task-level keys, and a timetable's `with:`, take their values without markers, as they do today, so an `$import` mapping in them is a literal mapping.
+   - At Dag and task level, `$import` is recognized only as the whole value of an `on_*_callback` key, or as an item of a list given there. Any other value on a callback key is an error. Null means no callback, as when the key is left out, so a task can clear a callback set by a template it extends. Other Dag- and task-level keys, and a timetable's `with:`, take their values without markers, as they do today, so an `$import` mapping in them is a literal mapping.
+   - A task's `inlets` and `outlets` take an `$import`, or a list of them, the same way, and are passed to the operator as in a Python Dag. Any other value is an error, and null means none. This leaves room for a language-neutral asset spelling beside it, such as an asset identified by its URI or name, which is left to a later decision on assets.
    - On a callback key, a called `$import` must return a callable, such as a notifier instance. Otherwise the error suggests dropping `args` and `kwargs`, so that a function written as `{$import: f, args: []}` by mistake is caught when the Dag is built rather than when the callback fires.
    - A called `$import` that returns an operator, or anything else that registers itself with the Dag being built, such as a task group, is an error. The Dag is built inside its context, so constructing one would add it to the Dag as a side effect.
    - In `run:`, `$import` is an error. A `run:` argument crosses the language boundary as JSON.
@@ -94,9 +95,10 @@ The format otherwise avoids anything specific to one language. This ADR covers r
    - `$t` is an error, except in the arguments of a call that returns a templated object, such as a notifier. [ADR-0004](./0004-templated-objects.md) specifies that case.
 
 9. **`$import` references Python objects, and leaves room for other languages.**
-   - A task-level callback given with `$import` is a Python callback, as one on the equivalent Python task. A `run:` task is built as `@task.stub`, so its callback behaves as a Python callback on `@task.stub` in a Python Dag.
+   - A task-level callback given with `$import` is a Python callback, as one on the equivalent Python task.
+   - A `run:` task may not have callbacks, `inlets` or `outlets` for now. It is built as `@task.stub`. A stub task gets no task callbacks until a task handler can declare them, as proposed in the Language SDK ADR on callbacks ([#77771](https://github.com/apache/airflow/pull/77771)), and its outlets are not reported, since the task handler reports its own, as discussed in the Language SDK ADR on assets ([#77582](https://github.com/apache/airflow/pull/77582)). Any of these on a `run:` task, including one from a template it extends, is an error; null is allowed. This may be amended when those are implemented. Even if nothing else is added, a `run:` task whose task handler is written in Python could then take these Python objects with `$import`, without new syntax.
    - `args` and `kwargs` are the only options, and options are a closed set (Decision 3), so an option that selects another language's runtime can be added later without changing any document written now.
-   - Callback keys accept nothing but `$import` and lists of it (Decision 7), so another form, such as a callback dispatched through a queue, can be added beside it later.
+   - Callback keys, `inlets` and `outlets` accept nothing but `$import` and lists of it (Decision 7), so another form, such as a callback dispatched through a queue or an asset identified by its URI, can be added beside it later.
    - [ADR-0003](./0003-references-in-other-languages.md) sketches how these are used. It is not part of this decision.
 
 ## More examples
@@ -141,11 +143,11 @@ on_failure_callback:
 
 ## Consequences
 
-- **Callbacks and Python-object operator arguments can be written in YAML**, including notifiers, through one resolution rule shared with `uses:`.
+- **Callbacks, a task's `inlets` and `outlets`, and Python-object operator arguments can be written in YAML**, including notifiers, through one resolution rule shared with `uses:`.
 - **Operators that take a callable, such as `PythonOperator`, become usable.** A `python_callable` is given with `$import`, and its `op_kwargs` take `$x` and `$t` as any templated field does. This unblocks migrating DagFactory Dags that use these operators, which `run:` cannot replace without rewriting each function as a task handler. `run:` stays the recommended way to run new Python code.
 - **DagFactory's custom objects translate directly.** A `__type__` mapping becomes `$import` with its other keys under `kwargs:`, and `__args__` becomes `args`.
 - **A DagFactory callback given as a mapping does not always translate to a call.** DagFactory constructs `{callback: path, ...}` when the object has `notify`, as a notifier does, and that becomes `$import` with `kwargs`. For any other callable it builds `functools.partial(callback, ...)` without calling it, which becomes `{$import: functools.partial, args: [{$import: path}], kwargs: {...}}`. A migration that turned these into calls would call each callback when the Dag is built.
-- **Only syntax is added.** Under `with:`, a `$` key the format did not know was already an error, and callback keys were rejected, so no existing document changes meaning and nothing is migrated.
+- **Only syntax is added.** Under `with:`, a `$` key the format did not know was already an error, and callback keys, `inlets` and `outlets` were rejected, so no existing document changes meaning and nothing is migrated.
 - **Python objects on other Dag- and task-level keys still cannot be written**, such as `executor_config` or a `Param` in `params`, and neither can timetable arguments. Those keys already accept an `$import` mapping as a literal, so recognizing it there changes what an existing document means, and needs a format version change.
 - **An `$import` mapping nested in another Dag- or task-level key is taken literally, not flagged.** Rejecting it, as `$x`, `$t`, `$f` and `$const` are rejected there, would also change an existing document's meaning, so it is left to the same later version change.
 - **The callback check catches a function called by mistake, not a factory left uncalled.** `{$import: make_handler}` and `{$import: make_handler, args: []}` both give a callable, so both pass Decision 7's check. The first registers the factory itself as the callback, and fails only when the callback fires, where the error is logged rather than raised. The examples write calls with no arguments as `args: []` so the call is visible.
