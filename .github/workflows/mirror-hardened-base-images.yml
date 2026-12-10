@@ -134,6 +134,8 @@ jobs:
     # branch must not be able to replace it. Main mirrors every Python version an active release
     # branch still builds on, so the release branches need no runs of their own.
     if: github.repository == 'apache/airflow' && github.ref == 'refs/heads/main'
+    # Holds the Docker Hub credentials for dhi.io; only main can use it.
+    environment: dockerhub-mirror
     concurrency:
       group: mirror-hardened-base-images
       cancel-in-progress: false
