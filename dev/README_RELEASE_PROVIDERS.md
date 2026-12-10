@@ -147,7 +147,7 @@ release. They only need to be done once for new release managers, but may take s
   and you should see many Airflow related projects (170+ at the time of writing).
 
 * **GitHub: the docs-publishing allowlist.** The
-  [`publish-docs-to-s3.yml`](../.github/workflows/publish-docs-to-s3.yml) workflow gates its
+  [`publish-docs-to-s3.yml`](https://github.com/apache/airflow/blob/main/.github/workflows/publish-docs-to-s3.yml) workflow gates its
   `build-info` job on `github.event.sender.login`, and every other job depends on `build-info`. If
   your GitHub handle is not in that list, dispatching the workflow (as
   [Prepare documentation in Staging](#prepare-documentation-in-staging) does) reports **no error at
