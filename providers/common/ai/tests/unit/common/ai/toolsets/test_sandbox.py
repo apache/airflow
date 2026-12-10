@@ -24,6 +24,7 @@ import re
 import threading
 import time
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -52,10 +53,13 @@ from airflow.providers.common.ai.sandbox.base import (
 )
 from airflow.providers.common.ai.tools import ToolCallError
 from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
+
+if TYPE_CHECKING:
+    from airflow.sdk import Context
 
 TOOL_NAMES = ["list_directory", "read_file", "run_command", "write_file"]
 
@@ -1195,7 +1199,9 @@ class _SecretCarrier:
 
 def _resolve(ts: SandboxToolset, **context) -> None:
     """Do what AgentOperator's templater does to a callable template field."""
-    ts._spec_factory = ts._spec_factory(context=context, jinja_env=None)
+    factory = ts._spec_factory
+    assert isinstance(factory, _SpecFactory)
+    ts._spec_factory = factory(context=cast("Context", context), jinja_env=None)
 
 
 class TestCallableSpec:
@@ -1332,8 +1338,9 @@ class TestCallableSpec:
         with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
             _resolve(ts)
 
-        assert caplog.entries
-        assert not any(_SECRET in str(entry) for entry in caplog.entries)
+        assert caplog.records
+        assert not any(_SECRET in record.getMessage() for record in caplog.records)
+        assert not any(_SECRET in message for message in caplog.messages)
         assert _SECRET not in repr(factory)
 
 
