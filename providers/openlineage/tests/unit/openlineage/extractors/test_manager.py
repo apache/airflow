@@ -411,7 +411,6 @@ def test_extract_metadata_of_an_iterated_operator_falls_back_to_its_inlets_and_o
     attributes: the wrapped operator's extractor must not be picked for it, so the declared
     inlets and outlets are emitted rather than dropped on the extractor's AttributeError.
     """
-    from airflow.models.dagrun import DagRun
     from airflow.providers.standard.operators.bash import BashOperator
     from airflow.sdk import DAG
 
@@ -426,7 +425,8 @@ def test_extract_metadata_of_an_iterated_operator_falls_back_to_its_inlets_and_o
     assert extractor_manager.get_extractor_class(task) is None
 
     metadata = extractor_manager.extract_metadata(
-        dagrun=MagicMock(spec=DagRun),
+        # spec=DagRun would evaluate DagRun.duration's SQL expression, which opens a DB session.
+        dagrun=MagicMock(spec=["run_id"]),
         task=task,
         task_instance_state=None,
         task_instance=MagicMock(spec=TaskInstance),
