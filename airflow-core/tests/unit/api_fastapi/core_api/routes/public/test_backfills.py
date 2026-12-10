@@ -177,6 +177,7 @@ class TestListBackfills(TestBackfillEndpoint):
         ("params", "expected_dag_ids"),
         [
             ({}, ["TEST_DAG_1", "TEST_DAG_2", "TEST_DAG_3"]),
+            ({"dag_id": ""}, ["TEST_DAG_1", "TEST_DAG_2", "TEST_DAG_3"]),
             ({"dag_id": "TEST_DAG_2"}, ["TEST_DAG_2"]),
         ],
     )
@@ -250,24 +251,38 @@ class TestListBackfills(TestBackfillEndpoint):
         assert [b["dag_id"] for b in body["backfills"]] == ["TEST_DAG_2"]
         assert body["total_entries"] == 3
 
-    @mock.patch(
-        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
-        autospec=True,
-        return_value={"TEST_DAG_2", "TEST_DAG_3"},
+    @pytest.mark.parametrize(
+        ("params", "expected_status_code", "expected_dag_ids"),
+        [
+            ({}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": ""}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": "TEST_DAG_2"}, 200, ["TEST_DAG_2"]),
+            ({"dag_id": "TEST_DAG_1"}, 403, None),
+        ],
     )
-    def test_list_backfill_only_readable_dags(self, mock_get_authorized_dag_ids, test_client, session):
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_dag",
+        autospec=True,
+        # As in the FAB auth manager, a user who can read some Dags passes the check made without a Dag id.
+        side_effect=lambda _self, *, method, user, access_entity=None, details=None: (
+            not details or not details.id or details.id == "TEST_DAG_2"
+        ),
+    )
+    def test_list_backfill_partially_authorized_user(
+        self, mock_is_authorized_dag, params, expected_status_code, expected_dag_ids, test_client, session
+    ):
         dags = self._create_dag_models(count=3)
         from_date = timezone.utcnow()
         session.add_all(Backfill(dag_id=dag.dag_id, from_date=from_date, to_date=from_date) for dag in dags)
         session.commit()
 
-        response = test_client.get("/backfills")
+        response = test_client.get("/backfills", params=params)
 
-        mock_get_authorized_dag_ids.assert_called_once_with(mock.ANY, user=mock.ANY, method="GET")
-        assert response.status_code == 200
-        body = response.json()
-        assert [b["dag_id"] for b in body["backfills"]] == ["TEST_DAG_2", "TEST_DAG_3"]
-        assert body["total_entries"] == 2
+        assert response.status_code == expected_status_code
+        if expected_dag_ids is not None:
+            body = response.json()
+            assert [b["dag_id"] for b in body["backfills"]] == expected_dag_ids
+            assert body["total_entries"] == len(expected_dag_ids)
 
     @pytest.mark.parametrize(
         ("client", "expected_status_code"),

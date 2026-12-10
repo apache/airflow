@@ -120,13 +120,32 @@ def list_backfills(
     created_at: Annotated[RangeFilter, Depends(datetime_range_filter_factory("created_at", Backfill))],
     completed_at: Annotated[RangeFilter, Depends(datetime_range_filter_factory("completed_at", Backfill))],
     max_active_runs: Annotated[RangeFilter, Depends(int_range_filter_factory("max_active_runs", Backfill))],
-    duration_range: Annotated[RangeFilter, Depends(float_range_filter_factory("duration", Backfill))],
+    duration_range: Annotated[
+        RangeFilter,
+        Depends(
+            float_range_filter_factory(
+                "duration",
+                Backfill,
+                description="Seconds from creation to completion. Backfills that have not completed "
+                "have no duration and never match.",
+            )
+        ),
+    ],
     reprocess_behavior: Annotated[
         FilterParam, Depends(filter_param_factory(Backfill.reprocess_behavior, ReprocessBehavior | None))
     ],
     active: Annotated[
         FilterParam[bool | None],
-        Depends(filter_param_factory(Backfill.completed_at, bool | None, FilterOptionEnum.IS_NONE, "active")),
+        Depends(
+            filter_param_factory(
+                Backfill.completed_at,
+                bool | None,
+                FilterOptionEnum.IS_NONE,
+                "active",
+                description="`true` returns backfills that have not completed yet, "
+                "`false` returns completed or cancelled ones.",
+            )
+        ),
     ],
     readable_backfills_filter: ReadableBackfillsFilterDep,
     session: SessionDep,
