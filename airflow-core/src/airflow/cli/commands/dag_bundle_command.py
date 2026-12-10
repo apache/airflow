@@ -26,6 +26,7 @@ from airflow.dag_processing.bundles.artifact_store import BundleManifestRefDurab
 from airflow.dag_processing.bundles.base import BaseDagBundle, PublishableDagBundle
 from airflow.dag_processing.bundles.manager import get_configured_bundle_config
 from airflow.dag_processing.bundles.manifest import BundleManifestError
+from airflow.dag_processing.bundles.manifest_bundle import BundlePublishCleanupError
 from airflow.exceptions import AirflowConfigException
 from airflow.utils.cli import suppress_logs_and_warning
 
@@ -66,7 +67,7 @@ def dag_bundle_publish(args) -> None:
     with _exit_on_error(args, load_error, TypeError):
         bundle = bundle_class(name=args.bundle_name, version=None, **bundle_config.kwargs)
 
-    # Nested so that a durability error, also a BundleManifestError, keeps its own message.
+    # Nested so that durability and cleanup errors, also BundleManifestErrors, keep their own messages.
     with (
         _exit_on_error(
             args,
@@ -79,6 +80,11 @@ def dag_bundle_publish(args) -> None:
             args,
             f"Cannot confirm publication of Dag bundle {args.bundle_name!r}",
             BundleManifestRefDurabilityError,
+        ),
+        _exit_on_error(
+            args,
+            f"Published Dag bundle {args.bundle_name!r}, but cleanup failed",
+            BundlePublishCleanupError,
         ),
     ):
         result = bundle.publish(args.source, expected_current_version=args.expected_current_version)
