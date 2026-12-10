@@ -299,6 +299,51 @@ class TestTrinoHookConn:
         assert "foo" not in str(err.value)
         mock_connect.assert_not_called()
 
+    @pytest.mark.parametrize(
+        "extra_credential",
+        [
+            '{"a.password": "foo"}',
+            '"foo"',
+            "1",
+            '["foo"]',
+            '[["a.password"]]',
+            '[["a.username", "bar", "baz"]]',
+            '[["a.password", 1]]',
+            [["a.password", None]],
+        ],
+    )
+    @patch(HOOK_GET_CONNECTION)
+    @patch(TRINO_DBAPI_CONNECT)
+    def test_get_conn_extra_credential_not_list_of_pairs(
+        self, mock_connect, mock_get_connection, extra_credential
+    ):
+        extras = {"extra_credential": extra_credential}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        with pytest.raises(ValueError, match="must be a JSON list"):
+            TrinoHook().get_conn()
+        mock_connect.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "extra_credential",
+        [
+            [["a.username", "bar"], ["a.password", "foo"]],
+            json.dumps([["a.username", "bar"], ["a.password", "foo"]]),
+        ],
+    )
+    @patch("airflow.providers.trino.hooks.trino.mask_secret")
+    @patch(HOOK_GET_CONNECTION)
+    @patch(TRINO_DBAPI_CONNECT)
+    def test_get_conn_extra_credential_values_are_masked(
+        self, mock_connect, mock_get_connection, mock_mask_secret, extra_credential
+    ):
+        extras = {"extra_credential": extra_credential}
+        self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
+        TrinoHook().get_conn()
+        mock_mask_secret.assert_has_calls([mock.call("bar"), mock.call("foo")])
+        masked = [call.args[0] for call in mock_mask_secret.call_args_list]
+        assert "a.username" not in masked
+        assert "a.password" not in masked
+
     @patch(HOOK_GET_CONNECTION)
     @patch(TRINO_DBAPI_CONNECT)
     def test_get_conn_roles(self, mock_connect, mock_get_connection):

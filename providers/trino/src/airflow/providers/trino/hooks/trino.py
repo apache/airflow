@@ -47,6 +47,15 @@ else:
 
 if TYPE_CHECKING:
     from airflow.models import Connection
+    from airflow.sdk.execution_time.secrets_masker import mask_secret
+else:
+    try:
+        from airflow.sdk.log import mask_secret
+    except ImportError:
+        try:
+            from airflow.sdk.execution_time.secrets_masker import mask_secret
+        except ImportError:
+            from airflow.utils.log.secrets_masker import mask_secret
 
 T = TypeVar("T")
 
@@ -91,18 +100,27 @@ def _get_extra_credential(value: Any) -> list | None:
     Return the ``extra_credential`` extra as a list of name and value pairs.
 
     The connection form stores the field as a string holding the list as JSON, while
-    connections created otherwise may hold the list itself.
+    connections created otherwise may hold the list itself. Each credential value is
+    registered with the secrets masker.
     """
     if not value:
         return None
+    error_message = "The 'extra_credential' connection extra must be a JSON list of name and value pairs."
     if isinstance(value, str):
         try:
             value = json.loads(value)
         except json.JSONDecodeError:
-            raise ValueError(
-                "The 'extra_credential' connection extra must be a JSON list of name and value pairs."
-            ) from None
-    return value or None
+            raise ValueError(error_message) from None
+    if not value:
+        return None
+    if not isinstance(value, list) or not all(
+        isinstance(item, (list, tuple)) and len(item) == 2 and all(isinstance(part, str) for part in item)
+        for item in value
+    ):
+        raise ValueError(error_message)
+    for _, credential_value in value:
+        mask_secret(credential_value)
+    return value
 
 
 class TrinoHook(DbApiHook):
