@@ -5492,6 +5492,115 @@ def test_register_asset_changes_in_db_alias_asset_created_concurrently(dag_maker
     assert [a.name for a in event.source_aliases] == ["race_alias"]
 
 
+@pytest.mark.parametrize(
+    ("extra_active", "inactive", "candidate", "expected_reason"),
+    [
+        pytest.param(
+            [],
+            [],
+            ("taken_name", "s3://bucket/other_uri"),
+            'name is used by active asset "Asset(name=taken_name, uri=s3://bucket/taken_uri)"',
+            id="name-taken",
+        ),
+        pytest.param(
+            [],
+            [],
+            ("other_name", "s3://bucket/taken_uri"),
+            'URI is used by active asset "Asset(name=taken_name, uri=s3://bucket/taken_uri)"',
+            id="uri-taken",
+        ),
+        pytest.param(
+            [("b_name", "s3://bucket/b_uri")],
+            [],
+            ("taken_name", "s3://bucket/b_uri"),
+            'name is used by active asset "Asset(name=taken_name, uri=s3://bucket/taken_uri)"; '
+            'URI is used by active asset "Asset(name=b_name, uri=s3://bucket/b_uri)"',
+            id="name-and-uri-taken",
+        ),
+        pytest.param(
+            [],
+            [("taken_name", "s3://bucket/other_uri")],
+            ("taken_name", "s3://bucket/other_uri"),
+            'name is used by active asset "Asset(name=taken_name, uri=s3://bucket/taken_uri)"',
+            id="existing-conflicting-row",
+        ),
+    ],
+)
+def test_register_asset_changes_in_db_alias_skips_asset_conflicting_with_active(
+    dag_maker, session, caplog, extra_active, inactive, candidate, expected_reason
+):
+    """An alias-emitted asset whose name or URI belongs to another active asset is skipped."""
+    alias = AssetAlias("conflict_alias")
+    with dag_maker(dag_id="alias_conflict", schedule=None, session=session):
+        EmptyOperator(task_id="hi", outlets=[alias])
+    dr = dag_maker.create_dagrun(session=session)
+    [ti] = dr.get_task_instances(session=session)
+
+    active_asset = AssetModel(name="taken_name", uri="s3://bucket/taken_uri", group="asset")
+    session.add(active_asset)
+    session.add(AssetActive.for_asset(active_asset))
+    for name, uri in extra_active:
+        asset = AssetModel(name=name, uri=uri, group="asset")
+        session.add(asset)
+        session.add(AssetActive.for_asset(asset))
+    for name, uri in inactive:
+        session.add(AssetModel(name=name, uri=uri, group="asset"))
+    session.commit()
+    expected_asset_count = 1 + len(extra_active) + len(inactive)
+
+    cand_name, cand_uri = candidate
+    TaskInstance.register_asset_changes_in_db(
+        ti=ti,
+        task_outlets=[AssetProfile(name="conflict_alias", type="AssetAlias")],
+        outlet_events=[
+            {
+                "source_alias_name": "conflict_alias",
+                "dest_asset_key": {"name": cand_name, "uri": cand_uri},
+                "dest_asset_extra": {},
+                "extra": {},
+            },
+            {
+                "source_alias_name": "conflict_alias",
+                "dest_asset_key": {"name": "taken_name", "uri": "s3://bucket/taken_uri"},
+                "dest_asset_extra": {},
+                "extra": {},
+            },
+        ],
+        session=session,
+    )
+    session.commit()
+
+    candidate_events = session.scalar(
+        select(func.count())
+        .select_from(AssetEvent)
+        .join(AssetModel, AssetModel.id == AssetEvent.asset_id)
+        .where(AssetModel.name == cand_name, AssetModel.uri == cand_uri)
+    )
+    assert candidate_events == 0
+    assert session.scalar(select(func.count()).select_from(AssetModel)) == expected_asset_count
+
+    alias_model = session.scalar(select(AssetAliasModel).where(AssetAliasModel.name == "conflict_alias"))
+    assert [(a.name, a.uri) for a in alias_model.assets] == [("taken_name", "s3://bucket/taken_uri")]
+    if inactive:
+        existing = session.scalar(
+            select(AssetModel).where(AssetModel.name == cand_name, AssetModel.uri == cand_uri)
+        )
+        assert existing.aliases == []
+
+    control_events = session.scalars(select(AssetEvent).where(AssetEvent.asset_id == active_asset.id)).all()
+    assert len(control_events) == 1
+    assert [a.name for a in control_events[0].source_aliases] == ["conflict_alias"]
+
+    warnings = [
+        e for e in caplog if e["log_level"] == "warning" and e["event"].startswith("Skipping event for asset")
+    ]
+    assert len(warnings) == 1
+    assert warnings[0]["event"] == (
+        f'Skipping event for asset "Asset(name={cand_name}, uri={cand_uri})" '
+        f"from asset aliases conflict_alias: {expected_reason}"
+    )
+
+
 def test_when_dag_run_has_partition_then_asset_does(dag_maker, session):
     asset = Asset(name="hello")
     with dag_maker(dag_id="asset_event_tester", schedule=PartitionedAtRuntime()) as dag:

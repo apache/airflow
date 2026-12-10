@@ -97,7 +97,7 @@ from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
 from airflow.executors.workloads import BaseWorkload
 from airflow.listeners.listener import get_listener_manager
-from airflow.models.asset import AssetModel
+from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
@@ -186,6 +186,7 @@ if TYPE_CHECKING:
     from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
     from airflow.models.dag import DagModel
     from airflow.models.dagrun import DagRun
+    from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
     from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.mappedoperator import Operator
     from airflow.serialization.definitions.taskgroup import SerializedLoopTaskGroup, SerializedTaskGroup
@@ -199,6 +200,38 @@ class OutletEventPayload(NamedTuple):
 
     extra: dict
     partition_key: str | None
+
+
+def _find_active_asset_conflicts(
+    keys: Collection[SerializedAssetUniqueKey], *, session: Session
+) -> dict[SerializedAssetUniqueKey, tuple[str | None, str | None]]:
+    """
+    Find assets whose name or URI belongs to a different active asset.
+
+    For each conflicting key, return the URI of the active asset holding its name and the name of the
+    active asset holding its URI (``None`` where that side does not conflict).
+    """
+    rows = session.execute(
+        select(AssetActive.name, AssetActive.uri).where(
+            or_(
+                AssetActive.name.in_({key.name for key in keys}),
+                AssetActive.uri.in_({key.uri for key in keys}),
+            )
+        )
+    ).all()
+    active_uri_by_name = {name: uri for name, uri in rows}
+    active_name_by_uri = {uri: name for name, uri in rows}
+    conflicts: dict[SerializedAssetUniqueKey, tuple[str | None, str | None]] = {}
+    for key in keys:
+        name_holder_uri = active_uri_by_name.get(key.name)
+        if name_holder_uri == key.uri:
+            name_holder_uri = None
+        uri_holder_name = active_name_by_uri.get(key.uri)
+        if uri_holder_name == key.name:
+            uri_holder_name = None
+        if name_holder_uri is not None or uri_holder_name is not None:
+            conflicts[key] = (name_holder_uri, uri_holder_name)
+    return conflicts
 
 
 @provide_session
@@ -2854,11 +2887,33 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
         outlet_alias_names = {o.name for o in task_outlets if o.type == "AssetAlias" and o.name}
         if outlet_alias_names and (event_extras_from_aliases := _asset_event_extras_from_aliases()):
+            conflicts = _find_active_asset_conflicts(
+                {key for key, _, _ in event_extras_from_aliases}, session=session
+            )
             for (
                 asset_key,
                 asset_extra_json,
                 asset_event_extras_json,
             ), event_aliase_names in event_extras_from_aliases.items():
+                if asset_key in conflicts:
+                    name_holder_uri, uri_holder_name = conflicts[asset_key]
+                    reasons = []
+                    if name_holder_uri is not None:
+                        reasons.append(
+                            f'name is used by active asset "Asset(name={asset_key.name}, uri={name_holder_uri})"'
+                        )
+                    if uri_holder_name is not None:
+                        reasons.append(
+                            f'URI is used by active asset "Asset(name={uri_holder_name}, uri={asset_key.uri})"'
+                        )
+                    ti.log.warning(
+                        'Skipping event for asset "Asset(name=%s, uri=%s)" from asset aliases %s: %s',
+                        asset_key.name,
+                        asset_key.uri,
+                        ", ".join(sorted(event_aliase_names)),
+                        "; ".join(reasons),
+                    )
+                    continue
                 asset_event_extra = json.loads(asset_event_extras_json)
                 asset = SerializedAsset(
                     name=asset_key.name,
