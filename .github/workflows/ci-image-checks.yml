@@ -104,10 +104,6 @@ on:  # yamllint disable-line rule:truthy
         description: "The default version of the postgres to use"
         required: true
         type: string
-      run-coverage:
-        description: "Whether to run coverage or not (true/false)"
-        required: true
-        type: string
       use-uv:
         description: "Whether to use uv to build the image (true/false)"
         required: true
@@ -518,7 +514,6 @@ jobs:
       BACKEND: "postgres"
       BACKEND_VERSION: "${{ inputs.default-postgres-version }}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}
