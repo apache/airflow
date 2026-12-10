@@ -130,6 +130,21 @@ _READ_TABLE_HINTS: frozenset[str] = frozenset(
     }
 )
 
+# T-SQL locking hints that SQL Server still accepts in the legacy form without ``WITH``:
+# ``FROM t HOLDLOCK`` and ``FROM t (HOLDLOCK)``. sqlglot parses the first as a table alias
+# and the second as a call of a table function, so neither reaches ``exp.WithTableHint``.
+_LEGACY_LOCKING_TABLE_HINTS: frozenset[str] = frozenset(
+    {
+        "holdlock",
+        "repeatableread",
+        "serializable",
+        "tablock",
+        "tablockx",
+        "updlock",
+        "xlock",
+    }
+)
+
 # Functions that read files or other servers, change session or server state, take
 # locks, or sleep although they are called from a SELECT. Read-only mode rejects them
 # for the dialect they are listed under only: the same name can be an ordinary builtin
@@ -909,7 +924,8 @@ def _check_for_locking_reads(statements: list[exp.Expr]) -> None:
     Covers locking clauses (``FOR UPDATE``, ``FOR NO KEY UPDATE``, ``FOR SHARE``,
     ``FOR KEY SHARE``, MySQL ``LOCK IN SHARE MODE``), which sqlglot parses to
     ``exp.Lock``, and T-SQL table hints outside ``_READ_TABLE_HINTS`` (``UPDLOCK``,
-    ``XLOCK``, ``HOLDLOCK``, ``TABLOCKX``, ...), which it parses to ``exp.WithTableHint``.
+    ``XLOCK``, ``HOLDLOCK``, ``TABLOCKX``, ...), which it parses to ``exp.WithTableHint``,
+    and locking hints in the legacy form without ``WITH`` (``FROM t HOLDLOCK``).
 
     :raises SQLSafetyError: If a statement contains a locking clause or a locking hint.
     """
@@ -929,6 +945,27 @@ def _check_for_locking_reads(statements: list[exp.Expr]) -> None:
                             f"only index, lock-granularity and isolation hints that take no "
                             f"stronger locks than a plain read are allowed."
                         )
+            if isinstance(node, exp.Table) and (hint_name := _legacy_locking_hint(node)):
+                raise SQLSafetyError(
+                    f"Table hint '{hint_name}' is not allowed in read-only mode. A table alias "
+                    f"with the name of a locking hint is refused too, as SQL Server reads it as the hint."
+                )
+
+
+def _legacy_locking_hint(table: exp.Table) -> str | None:
+    """Return the locking hint ``table`` carries in the legacy form without ``WITH``, if any."""
+    alias = table.args.get("alias")
+    if isinstance(alias, exp.TableAlias) and alias.name.casefold() in _LEGACY_LOCKING_TABLE_HINTS:
+        return alias.name
+    if isinstance(table.this, exp.Anonymous):
+        for arg in table.this.expressions:
+            if (
+                isinstance(arg, exp.Column)
+                and not arg.table
+                and arg.name.casefold() in _LEGACY_LOCKING_TABLE_HINTS
+            ):
+                return arg.name
+    return None
 
 
 def _name_parts(node: exp.Expr) -> list[str] | None:

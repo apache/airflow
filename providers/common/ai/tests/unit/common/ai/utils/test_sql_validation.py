@@ -450,6 +450,12 @@ class TestValidateSQLLockingReads:
             "SELECT * FROM t WITH (INDEX(ix), UPDLOCK)",
             "SELECT * FROM t AS a JOIN u WITH (XLOCK) ON a.id = u.id",
             "SELECT * FROM (SELECT * FROM t WITH (UPDLOCK)) AS s",
+            "SELECT * FROM t HOLDLOCK",
+            "SELECT * FROM t holdlock",
+            "SELECT * FROM t (HOLDLOCK)",
+            "SELECT * FROM t UPDLOCK",
+            "SELECT * FROM t TABLOCKX",
+            "SELECT * FROM t AS a JOIN u SERIALIZABLE ON a.id = u.id",
         ],
     )
     def test_locking_table_hint_blocked(self, sql):
