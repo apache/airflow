@@ -54,9 +54,11 @@ class FakeClock:
     def __init__(self):
         self.now = 0.0
         self.oversleep = 0.0
+        self.tick = 0.0
         self.sleeps: list[float] = []
 
     def monotonic(self) -> float:
+        self.now += self.tick
         return self.now
 
     def sleep(self, seconds: float) -> None:
@@ -315,6 +317,16 @@ def test_wait_for_device_token_does_not_poll_after_late_sleep(clock):
         wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=12)
 
     request_token.assert_not_called()
+
+
+def test_wait_for_device_token_polls_when_timeout_just_fits_one_poll(clock):
+    clock.tick = 0.001
+    request_token = _make_request_token("TOKEN")
+
+    token = wait_for_device_token(authorization=AUTHORIZATION, request_token=request_token, timeout=10)
+
+    assert token == "TOKEN"
+    request_token.assert_called_once()
 
 
 def test_wait_for_device_token_polls_once_more_before_deadline_after_backoff(clock):

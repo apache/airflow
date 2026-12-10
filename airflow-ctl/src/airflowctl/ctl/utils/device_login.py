@@ -112,7 +112,10 @@ def wait_for_device_token(
     :param timeout: seconds to wait, capped by the lifetime of the device code
     """
     wait = min(timeout, authorization.expires_in)
-    deadline = time.monotonic() + wait
+    # Times are seconds since ``start``, so a ``wait`` that just fits one poll compares exactly in the
+    # scheduling below and is not lost to float rounding or to the time spent showing the code.
+    start = time.monotonic()
+    poll_end = 0.0
     # The server's interval, raised by ``slow_down`` and rate limiting. Failed polls back off from it
     # until a poll reaches the token endpoint again.
     base_interval = interval = authorization.interval
@@ -127,19 +130,18 @@ def wait_for_device_token(
     _show_device_code(authorization)
     poll_failed = False
     last_failure: str | None = None
-    last_poll_start = deadline - _MIN_POLL_TIME
+    last_poll_start = wait - _MIN_POLL_TIME
     while True:
-        now = time.monotonic()
-        next_poll = now + interval
+        next_poll = poll_end + interval
         if next_poll > last_poll_start:
             # A backed-off interval is shortened for a last poll, but never below the server's interval.
             next_poll = last_poll_start
-            if next_poll < now + base_interval:
+            if next_poll < poll_end + base_interval:
                 raise AirflowCtlDeviceCodeLoginException(
                     _build_timeout_message(timeout, authorization.expires_in, last_failure)
                 )
-        time.sleep(next_poll - now)
-        remaining = deadline - time.monotonic()
+        time.sleep(max(0.0, next_poll - (time.monotonic() - start)))
+        remaining = wait - (time.monotonic() - start)
         if remaining <= 0:
             raise AirflowCtlDeviceCodeLoginException(
                 _build_timeout_message(timeout, authorization.expires_in, last_failure)
@@ -184,5 +186,7 @@ def wait_for_device_token(
                 raise
             poll_failed = True
             failure = e
+        finally:
+            poll_end = time.monotonic() - start
         last_failure = _report_failed_poll(failure, last_failure)
         interval = _compute_backoff_interval(interval)
