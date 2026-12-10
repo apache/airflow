@@ -39,6 +39,7 @@ from airflow.dag_processing.bundles import (
 from airflow.dag_processing.bundles._filesystem import read_json_file
 from airflow.dag_processing.bundles.artifact_store import (
     ArtifactStore,
+    BundleManifestLockReleaseError,
     BundleManifestNotFoundError,
     BundleManifestRefDurabilityError,
     PublishedSnapshot,
@@ -1007,7 +1008,9 @@ class TestFilesystemPublication:
     @mock.patch.object(store_module, "flock", autospec=True, side_effect=_fail_unlock)
     def test_publication_guard_reports_a_failed_unlock(self, mock_flock, store):
         with (
-            pytest.raises(BundleManifestError, match="Cannot release publication lock .*unlock failed"),
+            pytest.raises(
+                BundleManifestLockReleaseError, match="Cannot release publication lock .*unlock failed"
+            ),
             store.publication_guard(),
         ):
             pass

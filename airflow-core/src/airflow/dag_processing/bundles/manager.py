@@ -186,17 +186,30 @@ def get_configured_bundle_team_names() -> dict[str, str | None]:
     return {cfg.name: cfg.team_name for cfg in _read_bundle_config_list()}
 
 
+def _validate_bundle_config_for_deployment(bundle_config: _ExternalBundleConfig) -> None:
+    """Reject a bundle configuration that ``DagBundlesManager`` would refuse to load."""
+    if bundle_config.team_name and not conf.getboolean("core", "multi_team"):
+        raise AirflowConfigException(
+            "Section `dag_processor` key `dag_bundle_config_list` "
+            "cannot have a team name when multi-team mode is disabled."
+            "To enable multi-team, you need to update section `core` key `multi_team` in your config."
+        )
+
+
 def get_configured_bundle_config(name: str) -> _ExternalBundleConfig:
     """
     Get the configuration of one explicitly configured Dag bundle, without importing any bundle class.
 
     For callers that build a single bundle on a host that may not have the other configured
-    bundles' classes installed, such as a deployment pipeline publishing a release.
+    bundles' classes installed, such as a deployment pipeline publishing a release. The bundle's
+    configuration is validated as ``DagBundlesManager`` validates it.
 
     :raises ValueError: if no bundle named ``name`` is configured.
+    :raises AirflowConfigException: if the bundle's configuration is invalid for this deployment.
     """
     for cfg in _read_bundle_config_list():
         if cfg.name == name:
+            _validate_bundle_config_for_deployment(cfg)
             return cfg
     raise ValueError(f"Requested bundle '{name}' is not configured.")
 
@@ -360,13 +373,7 @@ class DagBundlesManager(LoggingMixin):
         for bundle_config in bundle_config_list:
             if self._bundle_names is not None and bundle_config.name not in self._bundle_names:
                 continue
-            if bundle_config.team_name and not conf.getboolean("core", "multi_team"):
-                raise AirflowConfigException(
-                    "Section `dag_processor` key `dag_bundle_config_list` "
-                    "cannot have a team name when multi-team mode is disabled."
-                    "To enable multi-team, you need to update section `core` key `multi_team` in your config."
-                )
-
+            _validate_bundle_config_for_deployment(bundle_config)
             class_ = import_string(bundle_config.classpath)
             self._bundle_config[bundle_config.name] = _InternalBundleConfig(
                 bundle_class=class_,

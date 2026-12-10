@@ -213,6 +213,7 @@ def test_get_configured_bundle_team_names_without_config():
                 {"name": "not-installed", "classpath": "not_installed.Bundle", "kwargs": {}},
             ]
         ),
+        ("core", "multi_team"): "True",
     }
 )
 def test_get_configured_bundle_config():
@@ -226,6 +227,20 @@ def test_get_configured_bundle_config():
     )
     with pytest.raises(ValueError, match="Requested bundle 'missing' is not configured."):
         get_configured_bundle_config("missing")
+
+
+@conf_vars(
+    {
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(TEAM_BUNDLE_CONFIG),
+        ("core", "multi_team"): "False",
+    }
+)
+def test_get_configured_bundle_config_rejects_team_without_multi_team():
+    with pytest.raises(
+        AirflowConfigException, match="cannot have a team name when multi-team mode is disabled"
+    ):
+        get_configured_bundle_config("team-bundle")
+    assert get_configured_bundle_config("unscoped-bundle").team_name is None
 
 
 def test_get_bundle():

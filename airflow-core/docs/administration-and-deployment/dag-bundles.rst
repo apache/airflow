@@ -307,28 +307,43 @@ opaque strings; the filesystem store uses paths, but other stores may use a diff
 
 .. code-block:: bash
 
-    version=$(airflow dag-bundles publish my-dags /path/to/dag-source --output json | jq -r .version)
+    #!/usr/bin/env bash
+    set -euo pipefail
 
-Do not add ``--verbose`` when parsing the output, because it lets log lines through to standard output.
+    result=$(airflow dag-bundles publish my-dags "$DAG_SOURCE" --output json)
+    version=$(jq -er .version <<<"$result")
+    echo "Published release $version of my-dags"
 
-A deployment pipeline whose runs can finish out of order can stop an older run from replacing a newer release.
-Pass the version that the run expects to replace:
+Capture the output before parsing it, as above, so that a failed publication stops the script. Piping the
+command straight into ``jq -r .version`` without ``pipefail`` hides the failure: ``jq`` exits with status 0 on
+empty input, leaving the pipeline successful and the version empty. Do not add ``--verbose`` when parsing the
+output, because it lets log lines through to standard output.
+
+Without ``--expected-current-version``, publication is unconditional: it replaces whatever release is current,
+including one another job published moments earlier. A deployment pipeline whose runs can finish out of order
+can stop an older run from replacing a newer release by passing the version that the run expects to replace,
+such as the version printed by the deployment it follows:
 
 .. code-block:: bash
 
-    airflow dag-bundles publish my-dags /path/to/dag-source \
-        --expected-current-version sha256-<current-hex>
+    airflow dag-bundles publish my-dags "$DAG_SOURCE" \
+        --expected-current-version "$EXPECTED_VERSION"
 
-The command then publishes only if that version is still the current release. Omit the option for the first
-release, when there is no current version to compare with.
+The command then publishes only if that version is still the current release. The first release has no
+current version to compare with, so it must be published without the option, and is therefore unconditional
+too: two jobs that both find the bundle unpublished can each publish, and the later one replaces the earlier
+one's release. When that ordering matters, serialize the initial publication outside Airflow, for example by
+publishing the first release from a single bootstrap job, or by letting your CI/CD system run only one
+deployment of the bundle at a time. Pass ``--expected-current-version`` on every later publication.
 
 A malformed ``--expected-current-version`` value, such as an empty string from an unset pipeline variable, is
 rejected before anything is written.
 
-When publication fails, for example because of a stale ``--expected-current-version``, a missing or empty
-source, overlapping paths, an invalid bundle configuration, or a filesystem error, the command prints the
-reason on standard error and exits with status 1. A failure before replacing the release reference leaves
-that reference unchanged. Add ``--verbose`` to see the full traceback instead.
+When publication fails, for example because of a stale ``--expected-current-version``, an empty source path
+(pass ``.`` to publish the working directory), a missing or empty source, overlapping paths, an invalid bundle
+configuration, or a filesystem error, the command prints the reason on standard error and exits with status 1.
+A failure before replacing the release reference leaves that reference unchanged. Add ``--verbose`` to see the
+full traceback instead.
 
 The final directory sync can fail **after** the release reference has been replaced. In this case, the
 command reports ``Cannot confirm publication`` and exits with status 1. The new release is already visible,
@@ -341,6 +356,11 @@ again. Reading this file identifies the currently visible release; it does not c
 Decide which release to publish, and pass the version currently recorded in the reference as
 ``--expected-current-version`` to guard against another publisher changing it in the meantime. Reusing the
 old expected version fails if the reference has already advanced.
+
+If releasing the publication lock fails after the reference has been replaced and synced, the command reports
+``Published Dag bundle '<bundle>', but cleanup failed``, names the committed release, the reference it was
+committed to and the failed step, and exits with status 1. The release is in place and durable, so do not
+publish it again; investigate the storage error before the next publication, which needs the same lock.
 
 Deployment behavior
 ~~~~~~~~~~~~~~~~~~~
@@ -361,9 +381,17 @@ automatic cleanup of local bundle caches does not reclaim these authoritative sn
 shared storage capacity. Airflow does not identify versions that are safe to delete; pruning old
 ``versions/<bundle>/sha256-*`` directories is up to you:
 
-- Keep the current release (the ``version`` in ``refs/<bundle>/latest.json``) and every version still recorded
-  on a Dag run that can be retried or rerun, or that has deferred tasks or callbacks pending. Pinned work for a
-  removed version fails until the snapshot is restored.
+- Keep every version that new Dag runs can still be pinned to. The scheduler pins a new run to the version
+  the Dag was last parsed from, not to the current release (the ``version`` in ``refs/<bundle>/latest.json``).
+  After you publish B, a Dag's latest parsed version is still A until a Dag processor parses that Dag from B,
+  and it stays A for as long as the Dag fails to import from B, so the scheduler keeps creating runs pinned
+  to A. Keep the current release as well.
+- Keep every version recorded on an existing Dag run that can be retried or rerun, or that has deferred tasks
+  or callbacks pending. Pinned work for a removed version fails until the snapshot is restored.
+- The scheduler keeps creating runs while you prune, so a version that nothing uses when you check can be
+  pinned again before you remove it, as long as some Dag's latest parsed version is still that version.
+  Remove only versions that no Dag in the bundle was last parsed from, and check again immediately before
+  removal; leave older versions in place if you cannot rule this out.
 - Prune while holding the bundle's publication lock, for example with ``flock _locks/<bundle>.lock``, so that a
   publisher cannot reuse a snapshot while it is being removed. Also ensure that no reader can fetch that
   version during removal; the publication lock does not block readers.
@@ -416,15 +444,18 @@ After a Dag processor refreshes the bundle, the version shown for it on the **Da
 ``GET /api/v2/dagBundles`` (see `Monitoring Dag bundles`_) matches the ``version`` printed by the publish
 command, and Dag versions recorded from that release carry it as their bundle version.
 
-To check that a release parses without waiting for a Dag processor, list its Dags from any host that has the
-bundle configuration, a migrated metadata database, and write access to its own
+To check that a release parses without waiting for a Dag processor, list its import errors from any host that
+has the bundle configuration, a migrated metadata database, and write access to its own
 :ref:`config:dag_processor__dag_bundle_storage_path`:
 
 .. code-block:: bash
 
-    airflow dags list --local --bundle-name my-dags
+    airflow dags list-import-errors --local --bundle-name my-dags
 
-``--local`` parses the materialized cache copy of the current release, not the source directory.
+``--local`` parses the materialized cache copy of the current release, not the source directory. The command
+exits with status 1 when any file in the release fails to import, so a deployment pipeline can stop on it.
+``airflow dags list --local --bundle-name my-dags`` shows the Dags the release contains, but it exits with
+status 0 even when a file fails to import, so do not use it as the check.
 
 
 Monitoring Dag bundles

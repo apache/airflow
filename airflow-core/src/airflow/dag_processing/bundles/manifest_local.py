@@ -92,6 +92,13 @@ def publish_manifest_local_dag_bundle(
     # Before anything is written: publication only checks it once it holds the lock.
     if expected_current_version is not None:
         validate_bundle_version(expected_current_version, source="expected current version")
+    # Path("") is the working directory, so an unset variable in a pipeline's
+    # `publish my-dags "$SOURCE"` would publish whatever the job runs in.
+    if isinstance(source_path, str) and not source_path:
+        raise BundleManifestError(
+            f"Cannot publish bundle '{bundle.name}' from an empty source path; "
+            "pass '.' to publish the working directory"
+        )
     source_path = Path(source_path)
     return publish_prepared_manifest_dag_bundle(
         bundle=bundle,

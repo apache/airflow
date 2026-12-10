@@ -43,6 +43,7 @@ from airflow.dag_processing.bundles._filesystem import (
 )
 from airflow.dag_processing.bundles.artifact_store import (
     ArtifactStoreConflictError,
+    BundleManifestLockReleaseError,
     BundleManifestNotFoundError,
 )
 from airflow.dag_processing.bundles.base import (
@@ -128,6 +129,22 @@ class BundlePublishResult:
     file_count: int
     total_size: int
     created_snapshot: bool
+
+
+class BundlePublishCleanupError(BundleManifestError):
+    """
+    Raised when a publication committed its release, but cleanup after the commit failed.
+
+    ``result`` describes the committed release, so publishing again is unnecessary. The cleanup
+    error is chained.
+    """
+
+    def __init__(self, *, result: BundlePublishResult, cleanup_error: Exception) -> None:
+        self.result = result
+        super().__init__(
+            f"Release {result.version} was committed to {result.ref_locator} and need not be "
+            f"published again. Failed cleanup step: {cleanup_error}"
+        )
 
 
 @dataclass(frozen=True)
@@ -876,42 +893,64 @@ def publish_prepared_manifest_dag_bundle(
             f"'{bundle.name}'; set allow_empty_source=True if removing every Dag is intended"
         )
     bundle._store.prepare_publish_areas()
-    with bundle.acquire_publication_lock():
-        if expected_current_version is not None:
-            expected_current_version = validate_bundle_version(
-                expected_current_version, source="expected current version"
+    committed: BundlePublishResult | None = None
+    try:
+        with bundle.acquire_publication_lock():
+            committed = _publish_locked_manifest_dag_bundle(
+                bundle=bundle,
+                prepared_source=prepared_source,
+                expected_current_version=expected_current_version,
             )
-            try:
-                current_version = bundle._read_current_manifest_ref().version
-            except BundleManifestNotFoundError as e:
-                raise BundleManifestReferenceChangedError(
-                    f"Bundle '{bundle.name}' has no published version to compare with "
-                    "expected_current_version. Omit it for the initial publication."
-                ) from e
-            if current_version != expected_current_version:
-                raise BundleManifestReferenceChangedError(
-                    f"Bundle '{bundle.name}' manifest reference changed: expected "
-                    f"{expected_current_version!r}, found {current_version!r}"
-                )
+            return committed
+    except BundleManifestLockReleaseError as e:
+        if committed is None:
+            raise
+        raise BundlePublishCleanupError(result=committed, cleanup_error=e) from e
 
-        manifest_result = build_bundle_version_manifest(
-            bundle_name=bundle.name,
-            root=source_path,
-            backend_type=bundle._store.backend_type,
-            source_snapshot=prepared_source.source_snapshot,
-            file_version_ids=prepared_source.file_version_ids,
+
+def _publish_locked_manifest_dag_bundle(
+    *,
+    bundle: ManifestDagBundleBase,
+    prepared_source: PreparedPublishSource,
+    expected_current_version: str | None,
+) -> BundlePublishResult:
+    """Check the expected current version and publish; the caller holds the publication guard."""
+    source_path = prepared_source.root
+    if expected_current_version is not None:
+        expected_current_version = validate_bundle_version(
+            expected_current_version, source="expected current version"
         )
         try:
-            return _publish_manifest_result(
-                bundle=bundle,
-                manifest_result=manifest_result,
-                prepared_source=prepared_source,
-            )
-        except ArtifactStoreConflictError as e:
+            current_version = bundle._read_current_manifest_ref().version
+        except BundleManifestNotFoundError as e:
             raise BundleManifestReferenceChangedError(
-                f"Bundle '{bundle.name}' manifest reference changed during publication: "
-                "another publisher updated the release concurrently"
+                f"Bundle '{bundle.name}' has no published version to compare with "
+                "expected_current_version. Omit it for the initial publication."
             ) from e
+        if current_version != expected_current_version:
+            raise BundleManifestReferenceChangedError(
+                f"Bundle '{bundle.name}' manifest reference changed: expected "
+                f"{expected_current_version!r}, found {current_version!r}"
+            )
+
+    manifest_result = build_bundle_version_manifest(
+        bundle_name=bundle.name,
+        root=source_path,
+        backend_type=bundle._store.backend_type,
+        source_snapshot=prepared_source.source_snapshot,
+        file_version_ids=prepared_source.file_version_ids,
+    )
+    try:
+        return _publish_manifest_result(
+            bundle=bundle,
+            manifest_result=manifest_result,
+            prepared_source=prepared_source,
+        )
+    except ArtifactStoreConflictError as e:
+        raise BundleManifestReferenceChangedError(
+            f"Bundle '{bundle.name}' manifest reference changed during publication: "
+            "another publisher updated the release concurrently"
+        ) from e
 
 
 def _publish_manifest_result(
