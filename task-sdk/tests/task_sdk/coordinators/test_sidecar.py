@@ -343,7 +343,9 @@ class TestPythonSidecarSendCall:
 
     @pytest.fixture
     def on_result(self) -> MagicMock:
-        return MagicMock()
+        def finish(outcome: object) -> None: ...
+
+        return create_autospec(finish)
 
     @pytest.fixture
     def sidecar(self):
@@ -439,12 +441,14 @@ class TestPythonSidecarSendCall:
         sidecar.send_call(LoadXCom(key="first", row={}), on_result)
         sidecar.send_call(LoadXCom(key="second", row={}), on_result)
 
-        def answer_the_running_call(**_):
+        def answer_the_running_call(*_, **__):
             sidecar._handle_call_done(SidecarCallDone(reply={"value": "first value"}), log, req_id=2)
             sidecar._open_sockets.clear()
             sidecar._exit_code = 0
 
-        with patch.object(PythonSidecar, "_service_subprocess", side_effect=answer_the_running_call):
+        with patch.object(
+            PythonSidecar, "_service_subprocess", autospec=True, side_effect=answer_the_running_call
+        ):
             sidecar.stop()
 
         sent = [
@@ -462,7 +466,7 @@ class TestPythonSidecarSendCall:
         """The selector belongs to the task, so servicing it would dispatch the task's own requests."""
         sidecar._exit_code = 0
 
-        with patch.object(PythonSidecar, "_service_subprocess") as service:
+        with patch.object(PythonSidecar, "_service_subprocess", autospec=True) as service:
             sidecar.stop()
 
         service.assert_not_called()
@@ -473,10 +477,12 @@ class TestPythonSidecarSendCall:
         sidecar._open_sockets[logs] = "logs"
         sidecar._exit_code = 0
 
-        def close_one_socket(**_):
+        def close_one_socket(*_, **__):
             sidecar._open_sockets.pop(next(iter(sidecar._open_sockets)))
 
-        with patch.object(PythonSidecar, "_service_subprocess", side_effect=close_one_socket) as service:
+        with patch.object(
+            PythonSidecar, "_service_subprocess", autospec=True, side_effect=close_one_socket
+        ) as service:
             sidecar.stop()
 
         assert service.call_count == 2

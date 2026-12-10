@@ -1329,7 +1329,6 @@ task-sdk/tests/task_sdk/coordinators/java/test_coordinator.py::22
 task-sdk/tests/task_sdk/coordinators/java/test_dag_importer.py::1
 task-sdk/tests/task_sdk/coordinators/node/test_coordinator.py::5
 task-sdk/tests/task_sdk/coordinators/test_subprocess.py::58
-task-sdk/tests/task_sdk/coordinators/test_xcom_backend.py::4
 task-sdk/tests/task_sdk/definitions/test_asset.py::2
 task-sdk/tests/task_sdk/definitions/test_asset_decorators.py::8
 task-sdk/tests/task_sdk/definitions/test_connection.py::12
