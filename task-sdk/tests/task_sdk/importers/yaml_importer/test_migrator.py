@@ -189,6 +189,22 @@ def test_2027_02_28_rejects_invalid_operand_against_its_own_version(field):
         )
 
 
+@pytest.mark.parametrize(
+    "task",
+    [
+        pytest.param({"id": "t", "uses": "X", "with": {"$expand": [{"v": 1}]}}, id="with-key"),
+        pytest.param({"id": "t", "run": {"$expand": [{"v": 1}], "v": {"$": "expand"}}}, id="run-key"),
+        pytest.param({"id": "t", "uses": "X", "with": {"v": {"$expand": [1, 2]}}}, id="value"),
+        pytest.param({"id": "t", "run": {"v": {"$": "expand"}}}, id="placeholder"),
+    ],
+)
+def test_2027_02_28_rejects_task_mapping_in_older_versions(task):
+    with pytest.raises(
+        ValidationError, match=r"tasks\.1\n.*task mapping \(\$expand\) needs \$schema version 2027-02-28"
+    ):
+        _migrate_from_2026_10_30(tasks=[{"id": "a"}, task])
+
+
 def test_2027_02_28_reports_head_failure_after_migration_as_validation_error():
     with pytest.raises(ValidationError, match=r"references unknown task\(s\): \['a'\]"):
         _migrate_from_2026_10_30(tasks=[{"id": "t", "with": {"v": {"$x": {"task": "a", "key": "k"}}}}])
