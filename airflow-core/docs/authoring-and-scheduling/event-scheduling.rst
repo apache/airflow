@@ -198,7 +198,8 @@ events it derived.
    as in the fast path. A subscriber resolves an event once it has moved
    past it (pulled the next raw event, or unsubscribed) and every
    ``TriggerEvent`` it derived from the event has been persisted to the
-   metadata database.
+   metadata database, or refused by it (see *An event the database
+   refuses* below).
 4. Once every subscriber in the fan-out set has resolved an event (by
    moving past it, unsubscribing, timing out, or overflowing its queue),
    the manager calls ``await producer.advance(batch)`` with the contiguous
@@ -437,16 +438,39 @@ events.
 
 **Durability**: the broker advance is gated on persistence. A subscriber's
 resolution completes only after every ``TriggerEvent`` it derived from the
-event has been stored in the metadata database; the confirmation reaches
-the trigger runner on the next state sync, typically within a second or
-two. If the confirmation never arrives — the triggerer crashed, or the
-event could not be persisted — the ack timeout fails the event, the
-producer does not commit, and the broker redelivers. A failure can
-therefore cause duplicate delivery but never a lost event; idempotent
-subscribers absorb the duplicates. The same trade-off applies when a
-group stops while events are still awaiting confirmation (for example,
-the last subscriber unsubscribes right after producing an event): the
-pending advances are abandoned and the broker redelivers those events.
+event has been stored in the metadata database, or refused by it (see
+below); the confirmation reaches the trigger runner on the next state
+sync, typically within a second or two. If the confirmation never arrives,
+the subscriber never counts as ``acked``. The ack timeout fails an event
+that could not be sent for storing (for example, one msgpack cannot
+encode), and a producer that redelivers failures, such as the Apache Kafka
+provider's, does not commit it. A triggerer that stopped before confirming
+(it crashed, or storing the event raised an error other than the refusal
+described below) commits nothing, so the broker redelivers the event.
+Apart from an event the database refuses, a failure can therefore cause
+duplicate delivery but never a lost event; idempotent subscribers absorb
+the duplicates. The same trade-off applies when a group stops while events
+are still awaiting confirmation (for example, the last subscriber
+unsubscribes right after producing an event): the pending advances are
+abandoned and the broker redelivers those events.
+
+**An event the database refuses**: when storing a ``TriggerEvent`` fails
+with a ``DataError`` (a value the database refuses, such as a NUL
+character where PostgreSQL stores or indexes it as ``jsonb``), every
+redelivery would be refused again. The triggerer therefore confirms the
+event as if it had been stored: the subscriber counts as ``acked``, not
+``failed``, in the raw event's
+:class:`~airflow.triggers.shared_stream.AdvanceOutcome`. The producer of
+the Apache Kafka provider's ``KafkaSharedStreamTrigger``, for example,
+then commits past the raw event without sending it to ``dlq_topic``, as
+for an event every subscriber accepted. If another subscriber failed the
+event, the producer holds the offset and the event is redelivered;
+otherwise, if another subscriber rejected it, it still goes to
+``dlq_topic``. The failure is recorded on the subscriber's trigger
+instead, as its last error with the database's reason, and the triggerer
+writes it to its own log, not to the watcher's log file. Other trigger
+events from the same raw event, from this subscriber or others, are stored
+as usual.
 
 **``shared_stream_subscriber_queue_size`` in ack mode**: the config bound
 still governs unprocessed raw events per subscriber. The manager does
