@@ -24,7 +24,7 @@ import logging
 import re
 import ssl
 from typing import TYPE_CHECKING, cast
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -108,6 +108,21 @@ def _amqp_broker_host_name_can_be_checked(*broker_urls: Any) -> bool:
             return False
         hosts.add(host)
     return len(hosts) == 1
+
+
+def _redis_url_ssl_options_skip_host_name_check(broker_url: str) -> bool:
+    """
+    Tell whether a Redis broker URL carries ``ssl_*`` query parameters but no ``ssl_check_hostname``.
+
+    Kombu builds the connection's SSL options from those query parameters and uses them in place
+    of ``broker_use_ssl``, so ``ssl_check_hostname`` set there is lost. redis-py before 6.0 then
+    does not check the host name.
+    """
+    for url in broker_url.split(";"):
+        keys = {key.casefold() for key, _ in parse_qsl(urlsplit(url.strip()).query, keep_blank_values=True)}
+        if any(key.startswith("ssl_") for key in keys) and "ssl_check_hostname" not in keys:
+            return True
+    return False
 
 
 def _broker_supports_visibility_timeout(url):
@@ -333,6 +348,13 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                 broker_use_ssl["ssl_cert_reqs"] = ssl.CERT_REQUIRED
                 # Set explicitly: redis-py checks the host name by default only from version 6.0 on.
                 broker_use_ssl["ssl_check_hostname"] = ssl_check_hostname
+                if ssl_check_hostname and _redis_url_ssl_options_skip_host_name_check(broker_url):
+                    log.warning(
+                        "The broker URL sets ssl_* query parameters, so the broker connection uses "
+                        "those instead of the [celery] SSL options, and the broker certificate is not "
+                        "checked against the broker host name. Add ssl_check_hostname=true to the "
+                        "broker URL to check it."
+                    )
                 if ssl_cacert:
                     broker_use_ssl["ssl_ca_certs"] = ssl_cacert
                 if ssl_mutual_tls:

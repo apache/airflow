@@ -1896,6 +1896,34 @@ class TestAmqpsSslConfig:
 
         assert redis_connection.check_hostname is expected
 
+    @pytest.mark.parametrize(
+        ("broker_url", "warns"),
+        [
+            pytest.param("rediss://redis:6380/0", False, id="no_query"),
+            pytest.param("rediss://redis:6380/0?ssl_cert_reqs=required", True, id="ssl_query"),
+            pytest.param(
+                "rediss://redis:6380/0?ssl_cert_reqs=required&ssl_check_hostname=true",
+                False,
+                id="ssl_query_with_check_hostname",
+            ),
+            pytest.param("rediss://a:6380/0;rediss://b:6380/0?ssl_ca_certs=/ca.pem", True, id="failover"),
+        ],
+    )
+    def test_redis_url_ssl_query_warns(self, broker_url, warns, caplog):
+        """Test the warning when ssl_* query parameters in the URL replace the SSL options."""
+        with conf_vars(
+            {
+                ("celery", "BROKER_URL"): broker_url,
+                ("celery", "SSL_ACTIVE"): "True",
+                ("celery", "SSL_MUTUAL_TLS"): "False",
+                ("celery", "SSL_CACERT"): "/path/to/ca.pem",
+            }
+        ):
+            with caplog.at_level(logging.WARNING, logger=default_celery.log.name):
+                default_celery.get_default_celery_config(conf)
+
+        assert ("Add ssl_check_hostname=true to the broker URL" in caplog.text) is warns
+
 
 @pytest.mark.parametrize(
     "get_team_conf",
