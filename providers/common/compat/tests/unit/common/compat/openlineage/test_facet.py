@@ -41,15 +41,37 @@ def test_tags_survive_run_facet_merge():
     ]
 
 
-def test_tags_are_detached_from_adapter_inputs():
-    serde = pytest.importorskip("openlineage.client.serde")
+def test_tags_are_detached_from_adapter_inputs(tmp_path, monkeypatch):
+    client_module = pytest.importorskip("openlineage.client")
+    event = pytest.importorskip("openlineage.client.event_v2")
+    transport = pytest.importorskip("openlineage.client.transport.file")
     adapter = pytest.importorskip("airflow.providers.openlineage.plugins.adapter")
-    tags = TagsRunFacet(tags=[TagsRunFacetFields(key="team", value="analytics", source="custom")])
-
-    run = adapter.OpenLineageAdapter._build_run(
-        run_id="00000000-0000-4000-8000-000000000000", run_facets={"tags": tags}
+    config_path = tmp_path / "openlineage.json"
+    config_path.write_text("{}")
+    monkeypatch.setenv("OPENLINEAGE_CONFIG", str(config_path))
+    events_path = tmp_path / "events.jsonl"
+    client = client_module.OpenLineageClient(
+        transport=transport.FileTransport(transport.FileConfig(log_file_path=str(events_path), append=True)),
+        config={"tags": {"run": {"configured": "present"}}},
     )
-    run.facets["tags"].tags[0].value = "redacted"
+    tags = TagsRunFacet(tags=[TagsRunFacetFields(key="team", value="analytics", source="custom")])
+    facets = {"tags": tags}
+    run_event = event.RunEvent(
+        eventType=event.RunState.COMPLETE,
+        eventTime="2024-01-01T00:00:00+00:00",
+        run=event.Run(runId="00000000-0000-4000-8000-000000000000", facets=facets),
+        job=event.Job(namespace="ns", name="job"),
+    )
+    try:
+        adapter.OpenLineageAdapter(client).emit(run_event)
+    finally:
+        client.close()
 
-    assert json.loads(serde.Serde.to_json(run))["facets"]["tags"]["tags"][0]["value"] == "redacted"
-    assert tags.tags[0].value == "analytics"
+    payload = json.loads(events_path.read_text())
+    assert payload["eventType"] == "COMPLETE"
+    emitted_tags = payload["run"]["facets"]["tags"]["tags"]
+    assert {"key": "team", "value": "analytics", "source": "custom"} in emitted_tags
+    assert {"key": "configured", "value": "present", "source": "USER"} in emitted_tags
+    assert any(tag["key"] == "openlineage_client_version" for tag in emitted_tags)
+    assert facets["tags"] is tags
+    assert [(tag.key, tag.value, tag.source) for tag in tags.tags] == [("team", "analytics", "custom")]

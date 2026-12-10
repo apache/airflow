@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import traceback
-from copy import deepcopy
+from copy import copy, deepcopy
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import yaml
@@ -172,6 +172,11 @@ class OpenLineageAdapter(LoggingMixin):
         """
         if not self._client:
             self._client = self.get_or_create_openlineage_client()
+        if (facets := event.run.facets) and isinstance(tags := facets.get("tags"), tags_run.TagsRunFacet):
+            # Redaction mutates tag fields; client enrichment appends to the tag list.
+            event = copy(event)
+            event.run = copy(event.run)
+            event.run.facets = {**facets, "tags": deepcopy(tags)}
         redacted_event: RunEvent = self._redacter.redact(event, max_depth=20)  # type: ignore[assignment]
         event_type = event.eventType.value.lower() if event.eventType else ""
         transport_type = f"{self._client.transport.kind}".lower()
@@ -588,9 +593,6 @@ class OpenLineageAdapter(LoggingMixin):
         facets: dict[str, RunFacet] = {}
         if run_facets:
             facets.update(run_facets)
-        if isinstance(tags := facets.get("tags"), tags_run.TagsRunFacet):
-            # Redaction and client-configured tags mutate the event's facet and tag fields.
-            facets["tags"] = deepcopy(tags)
         if nominal_start_time:
             facets.update(
                 {
