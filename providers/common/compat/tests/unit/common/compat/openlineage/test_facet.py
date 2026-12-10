@@ -18,52 +18,50 @@ from __future__ import annotations
 
 import json
 
-import pytest
+from openlineage.client import OpenLineageClient
+from openlineage.client.event_v2 import Job, Run, RunEvent, RunState
+from openlineage.client.serde import Serde
+from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow.providers.common.compat.openlineage.facet import TagsRunFacet, TagsRunFacetFields
+from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter
+from airflow.providers.openlineage.utils.utils import merge_run_facets
 
 
 def test_tags_survive_run_facet_merge():
-    event = pytest.importorskip("openlineage.client.event_v2")
-    serde = pytest.importorskip("openlineage.client.serde")
-    utils = pytest.importorskip("airflow.providers.openlineage.utils.utils")
     workload = TagsRunFacet(
         tags=[TagsRunFacetFields(key="airflow.workload.pod.name", value="actual-pod", source="KPO")]
     )
     custom = TagsRunFacet(tags=[TagsRunFacetFields(key="team", value="analytics", source="custom")])
 
-    merged = utils.merge_run_facets({"tags": workload}, {"tags": custom})
-    run = event.Run(runId="00000000-0000-4000-8000-000000000000", facets=merged)
+    merged = merge_run_facets({"tags": workload}, {"tags": custom})
+    run = Run(runId="00000000-0000-4000-8000-000000000000", facets=merged)
 
-    assert json.loads(serde.Serde.to_json(run))["facets"]["tags"]["tags"] == [
+    assert json.loads(Serde.to_json(run))["facets"]["tags"]["tags"] == [
         {"key": "airflow.workload.pod.name", "value": "actual-pod", "source": "KPO"},
         {"key": "team", "value": "analytics", "source": "custom"},
     ]
 
 
 def test_tags_are_detached_from_adapter_inputs(tmp_path, monkeypatch):
-    client_module = pytest.importorskip("openlineage.client")
-    event = pytest.importorskip("openlineage.client.event_v2")
-    transport = pytest.importorskip("openlineage.client.transport.file")
-    adapter = pytest.importorskip("airflow.providers.openlineage.plugins.adapter")
     config_path = tmp_path / "openlineage.json"
     config_path.write_text("{}")
     monkeypatch.setenv("OPENLINEAGE_CONFIG", str(config_path))
     events_path = tmp_path / "events.jsonl"
-    client = client_module.OpenLineageClient(
-        transport=transport.FileTransport(transport.FileConfig(log_file_path=str(events_path), append=True)),
+    client = OpenLineageClient(
+        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
         config={"tags": {"run": {"configured": "present"}}},
     )
     tags = TagsRunFacet(tags=[TagsRunFacetFields(key="team", value="analytics", source="custom")])
     facets = {"tags": tags}
-    run_event = event.RunEvent(
-        eventType=event.RunState.COMPLETE,
+    run_event = RunEvent(
+        eventType=RunState.COMPLETE,
         eventTime="2024-01-01T00:00:00+00:00",
-        run=event.Run(runId="00000000-0000-4000-8000-000000000000", facets=facets),
-        job=event.Job(namespace="ns", name="job"),
+        run=Run(runId="00000000-0000-4000-8000-000000000000", facets=facets),
+        job=Job(namespace="ns", name="job"),
     )
     try:
-        adapter.OpenLineageAdapter(client).emit(run_event)
+        OpenLineageAdapter(client).emit(run_event)
     finally:
         client.close()
 
