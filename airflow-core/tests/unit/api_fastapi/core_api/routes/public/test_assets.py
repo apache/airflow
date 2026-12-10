@@ -2936,6 +2936,28 @@ class TestPostAssetEvents(TestAssets):
         response = unauthorized_test_client.post("/assets/events", json={"asset_id": asset.id})
         assert response.status_code == 403
 
+    @pytest.mark.parametrize(
+        ("name", "uri", "create_active_twin"),
+        [
+            pytest.param("inactive", "s3://bucket/inactive", False, id="orphan"),
+            pytest.param("simple1", "s3://bucket/key/conflict", True, id="conflicts_with_active_asset"),
+        ],
+    )
+    def test_should_respond_409_for_inactive_asset(self, test_client, session, name, uri, create_active_twin):
+        if create_active_twin:
+            self.create_assets(num=1, session=session)
+        inactive = AssetModel(name=name, uri=uri, group="asset")
+        session.add(inactive)
+        session.commit()
+
+        response = test_client.post("/assets/events", json={"asset_id": inactive.id})
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == (
+            f"Asset with ID: `{inactive.id}` is not active, so an asset event cannot be created for it"
+        )
+        assert session.scalar(select(func.count()).select_from(AssetEvent)) == 0
+
     def test_invalid_attr_not_allowed(self, test_client, session):
         self.create_assets(session=session)
         event_invalid_payload = {"asset_uri": "s3://bucket/key/1", "extra": {"foo": "bar"}, "fake": {}}
