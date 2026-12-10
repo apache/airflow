@@ -25,6 +25,7 @@ from datetime import datetime
 
 from airflow import DAG
 from airflow.providers.http.operators.http import HttpOperator
+from airflow.providers.http.pagination import offset_pagination
 from airflow.providers.http.sensors.http import HttpSensor
 
 ENV_ID = os.environ.get("SYSTEM_TESTS_ENV_ID")
@@ -148,6 +149,20 @@ task_get_paginated = HttpOperator(
     dag=dag,
 )
 # [END howto_operator_http_pagination_function]
+# [START howto_operator_http_pagination_helpers]
+task_get_paginated_offset = HttpOperator(
+    task_id="get_paginated_offset",
+    method="GET",
+    endpoint="get",
+    data={"limit": 100, "status": "open"},
+    pagination_function=offset_pagination(page_size=100, records_key="orders", has_more_key="has_more"),
+    max_pages=50,
+    response_filter=lambda responses: [
+        order for response in responses for order in response.json().get("orders", [])
+    ],
+    dag=dag,
+)
+# [END howto_operator_http_pagination_helpers]
 (
     task_http_sensor_check
     >> task_http_sensor_check_async
@@ -156,7 +171,7 @@ task_get_paginated = HttpOperator(
     >> task_get_op_response_filter
 )
 task_get_op_response_filter >> task_put_op >> task_del_op >> task_post_op_formenc
-task_post_op_formenc >> task_get_paginated
+task_post_op_formenc >> task_get_paginated >> task_get_paginated_offset
 
 from tests_common.test_utils.system_tests import get_test_run  # noqa: E402
 
