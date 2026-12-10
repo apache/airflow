@@ -24,6 +24,7 @@ from unittest.mock import patch
 import pytest
 import structlog
 from sqlalchemy import select
+from uuid6 import uuid7
 
 from airflow._shared.module_loading import accepts_context
 from airflow.callbacks.callback_requests import DagCallbackRequest
@@ -36,7 +37,6 @@ from airflow.models import Trigger
 from airflow.models.callback import (
     Callback,
     CallbackFetchMethod,
-    CallbackKey,
     CallbackState,
     CallbackType,
     DagProcessorCallback,
@@ -520,10 +520,11 @@ class TestExecutorCallback:
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
 
-    def test_key_is_the_callback_id(self):
+    def test_key_matches_the_key_of_its_workload(self):
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.id = uuid7()
 
-        assert callback.key == CallbackKey(id=str(callback.id))
+        assert callback.key == CallbackDTO.model_validate(callback, from_attributes=True).key
 
     def test_queue(self, session):
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
