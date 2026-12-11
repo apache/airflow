@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import warnings
 from abc import ABC
 from dataclasses import dataclass
@@ -132,26 +133,49 @@ class FixedDatetimeDeadline(BaseDeadlineReference):
         return cls(_datetime=timezone.from_timestamp(reference_data["datetime"]))
 
 
+# Keep in sync with SerializedReferenceModels.AverageRuntimeDeadline.__post_init__ in
+# airflow-core/src/airflow/serialization/definitions/deadline.py.
+def _validate_average_runtime_multiplier(multiplier: Any) -> float:
+    """Check the ``multiplier`` of an average runtime deadline and return it as a float."""
+    # bool is a subclass of int, but ``multiplier=True`` is almost certainly a mistake.
+    if isinstance(multiplier, bool) or not isinstance(multiplier, (int, float)):
+        raise TypeError(f"multiplier must be a number, not {type(multiplier).__name__}")
+    if not math.isfinite(multiplier) or multiplier <= 0:
+        raise ValueError(f"multiplier must be a finite number greater than 0, got {multiplier!r}")
+    return float(multiplier)
+
+
 @dataclass
 class AverageRuntimeDeadline(BaseDeadlineReference):
-    """A deadline that calculates the average runtime from past DAG runs."""
+    """
+    A deadline that calculates the average runtime from past DAG runs.
+
+    The average is scaled by ``multiplier`` before it is used, so ``multiplier=1.5`` sets the
+    deadline at one and a half times the average runtime.
+    """
 
     DEFAULT_LIMIT = 10
     max_runs: int
     min_runs: int | None = None
+    multiplier: float = 1.0
 
     def __post_init__(self):
         if self.min_runs is None:
             self.min_runs = self.max_runs
         if self.min_runs < 1:
             raise ValueError("min_runs must be at least 1")
+        self.multiplier = _validate_average_runtime_multiplier(self.multiplier)
 
     def serialize_reference(self) -> dict[str, Any]:
-        return {
+        data: dict[str, Any] = {
             REFERENCE_TYPE_FIELD: self.reference_name,
             "max_runs": self.max_runs,
             "min_runs": self.min_runs,
         }
+        # Only stored when set, so the serialized form of existing Dags does not change.
+        if self.multiplier != 1.0:
+            data["multiplier"] = self.multiplier
+        return data
 
     @classmethod
     def deserialize_reference(cls, reference_data: dict[str, Any]) -> AverageRuntimeDeadline:
@@ -159,7 +183,7 @@ class AverageRuntimeDeadline(BaseDeadlineReference):
         min_runs = reference_data.get("min_runs", max_runs)
         if min_runs < 1:
             raise ValueError("min_runs must be at least 1")
-        return cls(max_runs=max_runs, min_runs=min_runs)
+        return cls(max_runs=max_runs, min_runs=min_runs, multiplier=reference_data.get("multiplier", 1.0))
 
 
 DeadlineReferenceType: TypeAlias = BaseDeadlineReference
@@ -335,12 +359,14 @@ class DeadlineReference:
     _contested_reference_names: dict[str, list[str]] = {}
 
     @classmethod
-    def AVERAGE_RUNTIME(cls, max_runs: int = 0, min_runs: int | None = None) -> DeadlineReferenceType:
+    def AVERAGE_RUNTIME(
+        cls, max_runs: int = 0, min_runs: int | None = None, multiplier: float = 1.0
+    ) -> DeadlineReferenceType:
         if max_runs == 0:
             max_runs = AverageRuntimeDeadline.DEFAULT_LIMIT
         if min_runs is None:
             min_runs = max_runs
-        return AverageRuntimeDeadline(max_runs, min_runs)
+        return AverageRuntimeDeadline(max_runs, min_runs, multiplier)
 
     @classmethod
     def FIXED_DATETIME(cls, dt: datetime) -> DeadlineReferenceType:
