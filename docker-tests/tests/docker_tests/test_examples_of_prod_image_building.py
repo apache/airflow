@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 import requests
-from python_on_whales import docker
+from python_on_whales import DockerException, docker
 
 from docker_tests.command_utils import run_command
 from docker_tests.constants import AIRFLOW_ROOT_PATH
@@ -113,6 +113,8 @@ USER_DOCKERFILE_BUILDS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
         {"BASE_IMAGE": get_floating_base_image((AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text())},
         {},
     ),
+    # INSTALL_DISTRIBUTIONS_FROM_CONTEXT without --build-context: must fail rather than install from PyPI.
+    "missing-docker-context-files": ({"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "true"}, {}),
     # The alternative to the hardened base: the Docker Official Image "python" (build-advanced.rst),
     # whose OS steps differ from the hardened ones - so the default build does not cover it.
     "official-base-image": (
@@ -121,6 +123,11 @@ USER_DOCKERFILE_BUILDS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
     ),
 }
 
+
+# Builds that must fail, with a part of the error they must report.
+USER_DOCKERFILE_BUILD_FAILURES: dict[str, str] = {
+    "missing-docker-context-files": "--build-context docker-context-files=<folder>",
+}
 
 # What each build must have put into the image, checked with the image's Python.
 USER_DOCKERFILE_BUILD_CHECKS: dict[str, str] = {
@@ -139,7 +146,7 @@ USER_DOCKERFILE_BUILD_CHECKS: dict[str, str] = {
     reason="Skipping the user Dockerfile builds on CI outside of canary runs! They take very long time to build.",
 )
 @pytest.mark.parametrize("build_id", list(USER_DOCKERFILE_BUILDS))
-def test_user_dockerfile_builds_in_an_empty_directory(build_id, tmp_path):
+def test_user_dockerfile_builds_in_an_empty_directory(build_id, tmp_path, capfd):
     # The user Dockerfile must be standalone - see ADR 0023 - so it is built with nothing else in its context.
     build_args, context_files = USER_DOCKERFILE_BUILDS[build_id]
     context_dir = tmp_path / "context"
@@ -153,6 +160,18 @@ def test_user_dockerfile_builds_in_an_empty_directory(build_id, tmp_path):
             (docker_context_files_dir / name).write_text(content)
         build_contexts["docker-context-files"] = docker_context_files_dir
     image_name = f"airflow-user-dockerfile-{build_id}"
+    if expected_error := USER_DOCKERFILE_BUILD_FAILURES.get(build_id):
+        with pytest.raises(DockerException):
+            docker.build(
+                context_path=context_dir,
+                tags=image_name,
+                build_args=build_args,
+                build_contexts=build_contexts,
+                load=True,
+            )
+        # python_on_whales streams the build output instead of keeping it on the exception.
+        assert expected_error in capfd.readouterr().err
+        return
     try:
         assert docker.build(
             context_path=context_dir,

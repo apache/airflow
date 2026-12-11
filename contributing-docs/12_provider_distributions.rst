@@ -133,7 +133,7 @@ distinct shapes of this problem, and they need different solutions:
 2. **In the root ``pyproject.toml``** — add a dedicated entry under ``[dependency-groups]``,
    then include it from the ``ci-image`` aggregate group. The ``ci-image`` group is the single
    source of truth referenced by ``Dockerfile``, ``Dockerfile.ci``,
-   ``scripts/docker/install_airflow_when_building_images.sh``, and the breeze constraints
+   ``scripts/docker/install_airflow.py``, and the breeze constraints
    checker — adding your group there is the only change required for the CI image to pick it up:
 
    .. code:: toml

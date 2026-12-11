@@ -283,6 +283,13 @@ class TestCheckMultiStage:
             check_multi_stage(VALID_DOCKERFILE + copy)
 
 
+def test_check_shell_scripts_finds_invalid_python():
+    dockerfile = 'FROM scratch as scripts\nCOPY <<"EOF" /broken.py\ndef broken(:\nEOF\n'
+
+    with pytest.raises(InvariantError, match="not valid Python"):
+        check_shell_scripts(dockerfile)
+
+
 def test_check_shell_scripts_finds_invalid_bash():
     dockerfile = 'FROM scratch as scripts\nCOPY <<"EOF" /broken.sh\nif true; then\nEOF\n'
 

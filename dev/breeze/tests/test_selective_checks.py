@@ -2359,9 +2359,7 @@ def test_disable_image_cache_label_also_stops_using_the_pinned_os_deps_images(
         pytest.param("scripts/docker/install_mssql.sh", "false", id="mssql-client"),
         pytest.param("scripts/docker/install_postgres.sh", "false", id="postgres-client"),
         pytest.param("scripts/docker/keys/postgres.asc", "false", id="keys"),
-        pytest.param(
-            "scripts/docker/install_airflow_when_building_images.sh", "true", id="not-a-marker-input"
-        ),
+        pytest.param("scripts/docker/install_airflow.py", "true", id="not-a-marker-input"),
     ],
 )
 def test_changing_os_dependencies_inputs_stops_using_the_pinned_os_deps_images(
