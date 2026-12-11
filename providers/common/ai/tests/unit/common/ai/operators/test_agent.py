@@ -101,6 +101,7 @@ from airflow.providers.common.ai.sandbox.base import (
     SandboxExecResult,
 )
 from airflow.providers.common.ai.toolsets.hook import HookToolset
+from airflow.providers.common.ai.toolsets.http import HttpToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
@@ -498,6 +499,25 @@ class TestAgentOperatorToolsetTemplating:
         assert first.agent_params["toolsets"][0].id == "sql-tenant_acme"
         assert second.agent_params["toolsets"][0].id == "sql-tenant_globex"
         assert shared._db_conn_id == "tenant_{{ params.customer }}"
+
+    def test_http_toolset_connection_id_renders_on_a_copy_per_task(self):
+        shared = HttpToolset(
+            http_conn_id="tenant_{{ params.customer }}",
+            endpoint="api/v1/status",
+            name="get_status",
+            description="Get a status.",
+        )
+        first = AgentOperator(task_id="a", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]})
+        second = AgentOperator(
+            task_id="b", prompt="p", llm_conn_id="llm", agent_params={"toolsets": [shared]}
+        )
+
+        first.render_template_fields({"params": {"customer": "acme"}})
+        second.render_template_fields({"params": {"customer": "globex"}})
+
+        assert first.agent_params["toolsets"][0].id == "http-tenant_acme-get_status"
+        assert second.agent_params["toolsets"][0].id == "http-tenant_globex-get_status"
+        assert shared._http_conn_id == "tenant_{{ params.customer }}"
 
     def test_wrapped_toolset_inside_a_capability_is_rendered(self):
         capability = Toolset(SQLToolset(db_conn_id="tenant_{{ params.customer }}").prefixed("crm"))
