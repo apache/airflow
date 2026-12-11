@@ -2992,7 +2992,9 @@ class TestBulkClearDagRuns:
         second_run_state = session.scalar(
             select(DagRun.state).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
         )
-        with mock.patch("airflow.api_fastapi.core_api.routes.public.dag_run.log", spec=["exception"]) as mock_log:
+        with mock.patch(
+            "airflow.api_fastapi.core_api.routes.public.dag_run.log", spec=["exception"]
+        ) as mock_log:
             with pytest.raises(RuntimeError, match="lock timeout"):
                 self._clear_two_runs_failing_on_the_second(session, RuntimeError("lock timeout"))
         mock_log.exception.assert_called_once_with(
