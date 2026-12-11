@@ -1295,7 +1295,6 @@ providers/zendesk/tests/unit/zendesk/hooks/test_zendesk.py::5
 scripts/tests/ci/prek/test_check_go_example_mod_tidy.py::1
 scripts/tests/ci/prek/test_newsfragments.py::2
 scripts/tests/ci/prek/test_upgrade_important_versions.py::8
-scripts/tests/ci/test_analyze_ci_job_durations.py::10
 scripts/tests/ci/test_analyze_e2e_flaky_tests.py::1
 scripts/tests/ci/test_notify_uv_lock_conflicts.py::9
 scripts/tests/ci/test_slack_notification_state.py::1

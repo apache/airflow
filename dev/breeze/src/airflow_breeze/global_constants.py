@@ -963,7 +963,7 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
     },
     {
         "python-version": "3.11",
-        "airflow-version": "3.4.0",
+        "airflow-version": "3.4.1",
         "remove-providers": "",
         "run-unit-tests": "true",
     },
