@@ -312,6 +312,23 @@ class DagRunType(str, Enum):
     ASSET_MATERIALIZATION = "asset_materialization"
 
 
+class DagSkippedIntervalsCallbackRequest(BaseModel):
+    """
+    Store skipped intervals callback data for execution by the Dag processor.
+    """
+
+    filepath: Annotated[str, Field(title="Filepath")]
+    bundle_name: Annotated[str, Field(title="Bundle Name")]
+    bundle_version: Annotated[str | None, Field(title="Bundle Version")]
+    version_data: Annotated[dict[str, Any] | None, Field(title="Version Data")] = None
+    msg: Annotated[str | None, Field(title="Msg")] = None
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    skipped_range: Annotated[tuple[AwareDatetime, AwareDatetime], Field(title="Skipped Range")]
+    type: Annotated[Literal["DagSkippedIntervalsCallbackRequest"] | None, Field(title="Type")] = (
+        "DagSkippedIntervalsCallbackRequest"
+    )
+
+
 class DagWarningType(str, Enum):
     """
     Enum for DAG warning types.
@@ -1335,5 +1352,6 @@ class ProcessorWorkItem(BaseModel):
     bundle_name: Annotated[str, Field(title="Bundle Name")]
     relative_fileloc: Annotated[str, Field(title="Relative Fileloc")]
     callback: Annotated[
-        DagCallbackRequest | TaskCallbackRequest | EmailRequest | None, Field(title="Callback")
+        DagCallbackRequest | DagSkippedIntervalsCallbackRequest | TaskCallbackRequest | EmailRequest | None,
+        Field(title="Callback"),
     ] = None

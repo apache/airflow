@@ -1929,7 +1929,12 @@ def test_callback_claim_openapi_exposes_nested_request_models(client):
     callback_schema = next(variant for variant in variants if "discriminator" in variant)
     assert callback_schema["discriminator"]["propertyName"] == "type"
     mapping = callback_schema["discriminator"]["mapping"]
-    assert set(mapping) == {"DagCallbackRequest", "TaskCallbackRequest", "EmailRequest"}
+    assert set(mapping) == {
+        "DagCallbackRequest",
+        "DagSkippedIntervalsCallbackRequest",
+        "TaskCallbackRequest",
+        "EmailRequest",
+    }
     assert {variant["$ref"] for variant in callback_schema["oneOf"]} == set(mapping.values())
     task_callback = schemas[mapping["TaskCallbackRequest"].rsplit("/", 1)[1]]
     task_instance = schemas[task_callback["properties"]["ti"]["$ref"].rsplit("/", 1)[1]]
@@ -1937,6 +1942,9 @@ def test_callback_claim_openapi_exposes_nested_request_models(client):
     email_callback = schemas[mapping["EmailRequest"].rsplit("/", 1)[1]]
     context = schemas[email_callback["properties"]["context_from_server"]["$ref"].rsplit("/", 1)[1]]
     assert "dag_run" in context["properties"]
+    skipped_callback = schemas[mapping["DagSkippedIntervalsCallbackRequest"].rsplit("/", 1)[1]]
+    assert "skipped_range" in skipped_callback["properties"]
+    assert "dag_id" in skipped_callback["properties"]
 
 
 def test_retired_callback_claim_in_inactive_bundle_remains_eligible_for_cleanup(

@@ -112,6 +112,10 @@ def test_summarize_skipped_intervals_between_returns_gap_for_skipped_trigger_run
         pytest.param("@daily", id="daily"),
         pytest.param(CronDataIntervalTimetable("@daily", timezone="UTC"), id="cron-data-interval"),
         pytest.param(CronTriggerTimetable("@daily", timezone="UTC"), id="cron-trigger"),
+        pytest.param(
+            CronTriggerTimetable("@daily", timezone="UTC", interval=timedelta(days=1)),
+            id="cron-trigger-interval-1d",
+        ),
     ],
 )
 def test_iter_dagrun_infos_between_skipped_range_yields_exactly_skipped_runs(schedule):
@@ -137,3 +141,34 @@ def test_iter_dagrun_infos_between_skipped_range_yields_exactly_skipped_runs(sch
 
     assert [info.logical_date for info in expanded] == [info.logical_date for info in skipped]
     assert [info.data_interval for info in expanded] == [info.data_interval for info in skipped]
+
+
+def test_summarize_skipped_intervals_between_reports_gap_for_overlapping_trigger_intervals():
+    """A trigger timetable whose interval exceeds its cadence still reports skipped runs.
+
+    With ``@daily`` and ``interval=timedelta(days=2)``, consecutive scheduled runs have
+    overlapping data intervals (``prev.end == new.start``). The early end/start guard
+    must not hide a real logical-date gap.
+    """
+    dag = DAG(
+        dag_id="test_summarize_overlapping_trigger",
+        schedule=CronTriggerTimetable("@daily", timezone="UTC", interval=timedelta(days=2)),
+        start_date=DEFAULT_DATE,
+        catchup=False,
+    )
+    EmptyOperator(task_id="dummy", dag=dag)
+    scheduler_dag = create_scheduler_dag(dag)
+
+    runs = list(scheduler_dag.iter_dagrun_infos_between(DEFAULT_DATE, DEFAULT_DATE + timedelta(days=6)))
+    prev_info, skipped, new_info = runs[0], runs[1:2], runs[2]
+    assert prev_info.data_interval is not None
+    assert new_info.data_interval is not None
+    assert prev_info.data_interval.end == new_info.data_interval.start
+
+    summary = scheduler_dag.summarize_skipped_intervals_between(prev_info, new_info)
+    assert summary is not None
+
+    expanded = list(
+        scheduler_dag.iter_dagrun_infos_between(summary.skipped_range.start, summary.skipped_range.end)
+    )
+    assert [info.logical_date for info in expanded] == [info.logical_date for info in skipped]

@@ -182,7 +182,7 @@ class DagSkippedIntervalsCallbackRequest(BaseCallbackRequest):
 
     dag_id: str
     skipped_range: tuple[datetime, datetime]
-    """Envelope from the previous automated run's data_interval_end to the new run's start."""
+    """Inclusive bounds from the first skipped run's logical date through just before the new run's logical date."""
     type: Literal["DagSkippedIntervalsCallbackRequest"] = "DagSkippedIntervalsCallbackRequest"
 
     @classmethod

@@ -1404,7 +1404,7 @@ class TestExecuteCallbacks:
             _execute_callbacks(dagbag, callbacks, log)
 
         mock_lock.assert_called_once_with(bundle_name="testing", bundle_version="some_commit_hash")
-        mock_execute.assert_called_once_with(dagbag, callbacks[0], log)
+        mock_execute.assert_called_once_with(dagbag, callbacks[0], log, team_name=None, before_execute=None)
 
 
 class TestExecuteDagCallbacks:

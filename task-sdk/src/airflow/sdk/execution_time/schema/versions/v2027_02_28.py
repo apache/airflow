@@ -26,6 +26,8 @@ New bodies in this version:
   the manager for permission and waits for the answer, so requests that never started can be retried safely.
 - ``DagCallbacksNotFound``: a parse process reports that its import found nothing to run
   for one callback request of its batch.
+- ``DagSkippedIntervalsCallbackRequest``: Dag-processor work item for ``on_skipped_intervals_callback``
+  when ``catchup=False`` advances past missed scheduled runs.
 """
 
 from __future__ import annotations

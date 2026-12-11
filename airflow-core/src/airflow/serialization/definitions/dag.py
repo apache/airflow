@@ -556,7 +556,11 @@ class SerializedDAG:
             )
             return
 
-        restriction = TimeRestriction(earliest, latest, catchup=True)
+        # Pass latest=None so timetables that apply TimeRestriction to run_after
+        # (e.g. _TriggerTimetable with a non-zero interval) do not stop early.
+        # The logical_date filter below enforces the documented [earliest, latest]
+        # contract for every non-partitioned timetable.
+        restriction = TimeRestriction(earliest, latest=None, catchup=True)
 
         info = None
         try:
@@ -565,10 +569,15 @@ class SerializedDAG:
                     last_dagrun_info=info,
                     restriction=restriction,
                 )
-                if info:
-                    yield info
-                else:
+                if info is None:
                     break
+                logical_date = info.logical_date
+                if logical_date is not None:
+                    if logical_date < earliest:
+                        continue
+                    if logical_date > latest:
+                        break
+                yield info
         except Exception:
             log.exception(
                 "Failed to fetch run info",
@@ -591,7 +600,10 @@ class SerializedDAG:
 
         Returns ``None`` when there is no schedulable gap (including consecutive
         zero-width trigger-timetable runs, where wall-clock endpoints differ
-        but the expected next logical date matches the new run).
+        but the expected next logical date matches the new run). Overlapping
+        data intervals (for example a trigger timetable whose interval is
+        longer than its cadence) are not treated as a reason to skip detection;
+        only the logical-date comparison decides.
 
         The returned ``skipped_range`` starts at the first skipped run's logical
         date and ends just before *new_info*'s logical date, so passing its
@@ -601,11 +613,6 @@ class SerializedDAG:
         if prev_info.data_interval is None or new_info.data_interval is None:
             return None
         if new_info.logical_date is None:
-            return None
-
-        prev_interval_end = prev_info.data_interval.end
-        new_interval_start = new_info.data_interval.start
-        if prev_interval_end >= new_interval_start:
             return None
 
         expected = self.next_dagrun_info(last_automated_run_info=prev_info, restricted=False)
