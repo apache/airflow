@@ -192,7 +192,7 @@ Start with what you have
    * - Reasoning that should happen on the vendor's own infrastructure
      - ``ManagedAgentToolset`` over a vendor hook that implements the managed-agent contract
 
-The hook, SQL, object storage, DataFusion, MCP, Agent Skills and managed-agent guides each have a
+The hook, SQL, object storage, HTTP, DataFusion, MCP, Agent Skills and managed-agent guides each have a
 *When to choose it* section giving the case for choosing it, what it cannot do, an
 example that exists in this repository, and where its credentials and its work come
 from. :doc:`../sandbox/index` carries the same section for ``SandboxToolset``.
@@ -268,10 +268,10 @@ before it finish first, and tools emitted after it start only once it returns.
 A slow call on any of those four therefore holds up the rest of that step, not
 just its own toolset. Expect this from all four; it is not a reason to prefer
 one of them. ``ManagedAgentToolset`` sets ``sequential=False``
-deliberately, because the wait it introduces is remote. ``ObjectStorageToolset``
-leaves it unset, so its calls are not barriers, but each of them still waits for a
-hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion and object storage
-toolsets run their blocking work in worker threads under one lock per task process.
+deliberately, because the wait it introduces is remote. ``ObjectStorageToolset`` and
+``HttpToolset`` leave it unset, so their calls are not barriers, but each of them still waits
+for a hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion, HTTP and object
+storage toolsets run their blocking work in worker threads under one lock per task process.
 ``MCPToolset`` and ``AgentSkillsToolset`` define no tools of their own: they pass
 through whatever the upstream toolset declares, so the setting is not theirs to
 make.

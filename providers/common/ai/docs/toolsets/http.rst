@@ -129,6 +129,28 @@ Under :doc:`durable execution <../durable_execution>`, a call that completed is 
 again when the task retries; its recorded response is replayed, so a status endpoint
 returns the old value.
 
+When to choose it
+-----------------
+
+**Choose it when** the agent needs one read-only HTTP endpoint, such as a status page, an
+internal metadata service or a REST resource, on a host that already has an Airflow HTTP
+connection. Use it instead of ``HookToolset(HttpHook, allowed_methods=["run"])``:
+``HttpHook.run`` takes ``extra_options`` (a proxy, ``verify``), headers and the method, and
+returns a ``requests.Response`` the model can only see as ``<Response [200]>``, so it cannot be
+narrowed to one safe call; see :ref:`hook-toolset-restricted` for what a hook must look like to
+be safe behind ``HookToolset``.
+
+**What it cannot do**
+
+- It makes one ``GET`` request to one path. Other methods, several endpoints and path
+  parameters need another toolset, or one toolset per endpoint.
+- The host and credentials come from the connection, so what that connection can reach is the
+  real limit. It does not check that the response is trustworthy: text from a server you do
+  not control goes to the model.
+- Each call runs in a worker thread, one blocking call at a time in the task process, so a
+  slow server holds up the other blocking tool calls of that step. That is why it has a
+  default ``timeout``; see :ref:`toolset-call-barriers`.
+
 Parameters
 ----------
 

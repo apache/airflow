@@ -264,7 +264,8 @@ database user with the minimum privileges required.
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - List only the methods the agent needs. Never expose ``run()`` or
-  ``get_connection()``: these give broad access.
+  ``get_connection()``: these give broad access. To let an agent call an HTTP endpoint, use
+  :doc:`toolsets/http` instead of exposing ``HttpHook.run()``.
 - Prefer read-only methods (``list_*``, ``get_*``, ``describe_*``).
 - The agent controls arguments. If a method accepts a ``path`` parameter,
   the agent can pass any path the hook has access to, unless the Dag author pins it with
