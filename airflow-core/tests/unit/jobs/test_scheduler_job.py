@@ -9628,7 +9628,12 @@ class TestSchedulerJob:
                 raise DeserializationError("bad_dag") from RuntimeError("Variable not found")
             return get_dag_for_run(dag_run=dag_run, session=session)
 
-        with patch.object(self.job_runner.scheduler_dag_bag, "get_dag_for_run", side_effect=fail_for_bad_dag):
+        with patch.object(
+            self.job_runner.scheduler_dag_bag,
+            "get_dag_for_run",
+            autospec=True,
+            side_effect=fail_for_bad_dag,
+        ):
             for _ in range(passes):
                 self.job_runner._start_queued_dagruns(session)
                 session.flush()
