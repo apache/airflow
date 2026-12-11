@@ -37,8 +37,8 @@ LangChain, or any other AI framework.
 Basic usage
 -----------
 
-``.txt``, ``.md``, ``.csv``, ``.json``, and ``.jsonl`` are handled with zero
-extra dependencies:
+``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.html`` and ``.htm`` are handled
+with zero extra dependencies (HTML is described under `HTML parsing`_ below):
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_document_loader.py
     :language: python
@@ -150,7 +150,14 @@ shows, in document order:
 - Content a browser would not show is left out: ``<head>``, ``<script>``,
   ``<style>``, ``<template>`` and ``<noscript>``, elements with the ``hidden``
   attribute or ``display: none`` in their ``style``, and the hidden header of an
-  inline XBRL filing (``ix:header``), such as a 10-K on SEC EDGAR.
+  inline XBRL filing (``ix:header``), such as a 10-K on SEC EDGAR. Content
+  hidden any other way, such as by a style sheet rule, ``visibility: hidden``
+  or a closed ``<details>``, comes through.
+- Missing end tags are closed where HTML implies them, as a browser does: a
+  new ``<p>``, ``<li>``, ``<tr>`` or ``<td>`` closes the open one, without
+  reaching into an enclosing list or table, and a page without a ``<body>``
+  tag shows what follows its head. So a hidden ``<p>`` without ``</p>`` hides
+  only its own text.
 
 .. code-block:: text
 
@@ -161,8 +168,11 @@ shows, in document order:
     | Net sales | $ | 391,035 |
 
 The file is decoded with ``encoding`` (UTF-8 by default); a ``<meta charset>``
-declaration is not read. For HTML in a file with another extension, such as
-``.xhtml``, set ``parser="html"``.
+declaration is not read, and a leading byte-order mark is dropped. For HTML in
+a file with another extension, such as ``.xhtml``, set ``parser="html"``. When
+``source_path`` is a directory, also set ``file_extensions=[".xhtml"]``:
+directory mode leaves out extensions without a built-in parser unless
+``file_extensions`` names them.
 
 Directory mode and filtering
 ----------------------------
@@ -409,7 +419,7 @@ Parameters
        not override auto-extracted keys.
    * - ``encoding``
      - Text encoding for the bytes path and ``.txt`` / ``.md`` / ``.csv`` /
-       ``.json`` / ``.jsonl`` files. Defaults to ``"utf-8"``.
+       ``.json`` / ``.jsonl`` / ``.html`` / ``.htm`` files. Defaults to ``"utf-8"``.
    * - ``encoding_errors``
      - How decode errors are handled (``"strict"`` / ``"replace"`` /
        ``"ignore"``). Defaults to ``"strict"``.

@@ -82,10 +82,62 @@ class TestHtmlToText:
                 "Shown",
                 id="head-without-end-tag",
             ),
+            pytest.param(
+                "<head><title>Title</title><div>Shown</div>",
+                "Shown",
+                id="no-body-tag-body-starts-at-an-element",
+            ),
+            pytest.param("<head><title>Title</title>Shown", "Shown", id="no-body-tag-body-starts-at-text"),
         ],
     )
     def test_content_that_is_not_shown_is_left_out(self, markup, expected):
         assert html_to_text(markup) == expected
+
+    @pytest.mark.parametrize(
+        ("markup", "expected"),
+        [
+            pytest.param("<p hidden>a<p>b<p>c", "b\n\nc", id="paragraphs"),
+            pytest.param('<ul><li style="display:none">a<li>b<li>c</ul>', "b\n\nc", id="list-items"),
+            pytest.param("<dl><dt hidden>a<dd>b<dt>c</dl>", "b\n\nc", id="definition-terms"),
+            pytest.param("<p hidden>a<div>b</div>", "b", id="paragraph-closed-by-a-block"),
+            pytest.param("<table><tr><td hidden>a<td>b<td>c</tr></table>", "| b | c |", id="cell"),
+            pytest.param("<table><tr hidden><td>a<tr><td>b</table>", "| b |", id="row"),
+            pytest.param("<table><tbody hidden><tr><td>a<tbody><tr><td>b</table>", "| b |", id="table-body"),
+            pytest.param(
+                "<table><tr hidden><td>a<table><tr><td>inner</table><tr><td>b</table>",
+                "| b |",
+                id="nested-tables-row-closes-only-its-own-table",
+            ),
+            pytest.param(
+                "<ul><li hidden>a<ul><li>inner<li>inner</ul></ul><p>b",
+                "b",
+                id="nested-lists-item-closes-only-its-own-list",
+            ),
+        ],
+    )
+    def test_a_hidden_element_without_its_end_tag_hides_only_itself(self, markup, expected):
+        # A browser closes the element where HTML implies its end tag, so only its own content is hidden.
+        assert html_to_text(markup) == expected
+
+    @pytest.mark.parametrize(
+        ("markup", "expected"),
+        [
+            pytest.param(
+                "<table><tr><td>a<table><tr><td>x<tr><td>y</table><td>b</table>",
+                "| a x; y | b |",
+                id="nested-table",
+            ),
+            pytest.param(
+                "<ul><li>a<ul><li>b<li>c</ul>d<li>e</ul>", "a\n\nb\n\nc\n\nd\n\ne", id="nested-list"
+            ),
+        ],
+    )
+    def test_implied_end_tags_stay_inside_nested_tables_and_lists(self, markup, expected):
+        assert html_to_text(markup) == expected
+
+    def test_a_leading_byte_order_mark_is_dropped(self):
+        # A file saved with a BOM and read as utf-8 starts with U+FEFF, which a browser doesn't show.
+        assert html_to_text("\ufeff<p>Shown</p>") == "Shown"
 
     @pytest.mark.parametrize(
         ("markup", "expected"),

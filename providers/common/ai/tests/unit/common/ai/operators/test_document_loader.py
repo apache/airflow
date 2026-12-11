@@ -323,12 +323,14 @@ class TestHtmlParser:
 
         assert op.execute(context={})[0]["text"] == "Fa\u00e7ade \u2013 na\u00efve"
 
-    def test_html_that_does_not_decode_fails_without_retry(self, tmp_path):
+    def test_html_file_with_a_byte_order_mark(self, tmp_path):
         f = tmp_path / "page.html"
-        f.write_bytes(b"<p>na\xefve</p>")
+        f.write_bytes(b"\xef\xbb\xbf<p>Shown</p>")
 
-        with pytest.raises(AirflowFailException, match=re.escape(f"Failed to decode {f} as 'utf-8'")):
-            DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})
+        assert (
+            DocumentLoaderOperator(task_id="test", source_path=str(f)).execute(context={})[0]["text"]
+            == "Shown"
+        )
 
     def test_directory_recognizes_html_extensions(self, tmp_path):
         (tmp_path / "a.html").write_text("<p>From html</p>")
@@ -337,6 +339,20 @@ class TestHtmlParser:
         result = DocumentLoaderOperator(task_id="test", source_path=str(tmp_path)).execute(context={})
 
         assert sorted(doc["text"] for doc in result) == ["From htm", "From html"]
+
+    def test_directory_of_xhtml_files_needs_file_extensions(self, tmp_path):
+        # Directory mode leaves out extensions without a built-in parser, whatever ``parser`` says.
+        (tmp_path / "page.xhtml").write_text("<p>From xhtml</p>")
+        with pytest.raises(FileNotFoundError):
+            DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), parser="html").execute(
+                context={}
+            )
+
+        result = DocumentLoaderOperator(
+            task_id="test", source_path=str(tmp_path), parser="html", file_extensions=[".xhtml"]
+        ).execute(context={})
+
+        assert [doc["text"] for doc in result] == ["From xhtml"]
 
 
 class _PypdfDependencyError(Exception):
