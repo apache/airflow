@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-11T11:01:34.063876
+# This constraints file was automatically generated on 2026-12-11T11:33:35.554143
 # via `uv pip install --resolution highest` for the "v3-4-test" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -218,7 +218,7 @@ asyncssh==2.24.2
 atlasclient==1.0.0
 atlassian-python-api==5.0.6
 attrs==26.1.0
-azure-ai-projects==2.4.0
+azure-ai-projects==2.11.0
 azure-batch==16.0.0
 azure-common==1.1.28
 azure-core==1.41.0
@@ -342,7 +342,7 @@ google-api-python-client==2.203.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
 google-auth==2.63.3
-google-cloud-aiplatform==1.164.0
+google-cloud-aiplatform==2.11.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
 google-cloud-audit-log==0.6.3
@@ -513,7 +513,7 @@ nest-asyncio2==1.7.4
 numpy==2.5.5
 oauthlib==4.0.1
 objsize==0.7.1
-openai==2.54.0
+openai==3.65.0
 opencensus-context==0.1.3
 opencensus==0.11.4
 openlineage-integration-common==1.55.0
