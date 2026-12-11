@@ -406,6 +406,17 @@ class TestInMemoryBatchRoundTrip:
         assert second_info.model_settings["max_tokens"] == 9
         assert second_info.model_settings["top_p"] == 0.5
 
+    def test_empty_request_system_prompt_clears_the_batch_system_prompt(self):
+        recorder = _Recorder()
+        _submit(
+            _adapter(recorder.model),
+            [{"prompt": "a", "system_prompt": ""}],
+            system_prompt="batch-wide",
+        )
+
+        messages, _ = recorder.calls[0]
+        assert not any(isinstance(part, SystemPromptPart) for part in messages[0].parts)
+
     def test_structured_output_is_requested_natively_when_the_model_supports_json_schema(self):
         recorder = _Recorder()
         recorder.model._profile = ModelProfile(supports_json_schema_output=True)

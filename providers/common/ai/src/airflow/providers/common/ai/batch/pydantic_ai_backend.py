@@ -659,8 +659,11 @@ class PydanticAIBatchAdapter(BatchAdapter):
                 )
                 dropped |= dropped_here
             parts: list[ModelRequestPart] = []
-            if system := request.get("system_prompt") or system_prompt:
-                parts.append(SystemPromptPart(content=system))
+            request_system_prompt = request.get("system_prompt")
+            if request_system_prompt is None:
+                request_system_prompt = system_prompt
+            if request_system_prompt:
+                parts.append(SystemPromptPart(content=request_system_prompt))
             parts.append(UserPromptPart(content=request["prompt"]))
             try:
                 encoded = await current.batch_encode(
