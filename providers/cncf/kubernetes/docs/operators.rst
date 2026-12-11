@@ -529,8 +529,10 @@ With ``do_xcom_push=True``, the operator adds an ``xcom`` ``emptyDir`` volume, a
 ``/airflow/xcom`` and an ``airflow-xcom-sidecar`` driver sidecar to the SparkApplication, using the same
 image, resources and security context settings as ``KubernetesPodOperator``. The driver must write the XCom
 value as JSON to ``/airflow/xcom/return.json``. The Spark operator applies sidecars and volumes through its
-mutating admission webhook, so the webhook must be enabled. If the driver in your template already defines
-an ``airflow-xcom-sidecar`` sidecar, the operator does not add the volume, mount or sidecar.
+mutating admission webhook, so the webhook must be enabled. If your template already defines an ``xcom``
+volume, a driver mount at ``/airflow/xcom`` or an ``airflow-xcom-sidecar`` driver sidecar, the operator keeps
+it and adds only what is missing. The sidecar keeps the driver pod running after the driver container exits,
+until Airflow has read the XCom value.
 
 
 Usage examples

@@ -194,24 +194,27 @@ class TestSparkResources:
 
 
 class TestCustomObjectLauncher:
-    def get_pod_status(self, reason: str, message: str | None = None):
-        return V1PodStatus(
-            container_statuses=[
-                V1ContainerStatus(
-                    image="test",
-                    image_id="test",
-                    name="test",
-                    ready=False,
-                    restart_count=0,
-                    state=V1ContainerState(
-                        waiting=V1ContainerStateWaiting(
-                            reason=reason,
-                            message=message,
-                        ),
+    def get_pod_status(self, reason: str, message: str | None = None, sidecar_reason: str | None = None):
+        def get_container_status(name: str, reason: str, message: str | None = None):
+            return V1ContainerStatus(
+                image="test",
+                image_id="test",
+                name=name,
+                ready=False,
+                restart_count=0,
+                state=V1ContainerState(
+                    waiting=V1ContainerStateWaiting(
+                        reason=reason,
+                        message=message,
                     ),
                 ),
-            ]
-        )
+            )
+
+        container_statuses = [get_container_status("spark-kubernetes-driver", reason, message)]
+        if sidecar_reason:
+            # The kubelet reports container statuses sorted by name.
+            container_statuses.insert(0, get_container_status("airflow-xcom-sidecar", sidecar_reason))
+        return V1PodStatus(container_statuses=container_statuses)
 
     def test_get_body_initializes_metadata_when_missing(self, mock_launcher):
         mock_launcher.template_body["spark"].pop("metadata", None)
@@ -258,10 +261,14 @@ class TestCustomObjectLauncher:
         mock_pod_manager.return_value.read_pod.return_value.status = self.get_pod_status("PodInitializing")
         mock_launcher.check_pod_start_failure()
 
+    @pytest.mark.parametrize(
+        "sidecar_reason",
+        [pytest.param(None, id="driver-only"), pytest.param("ContainerCreating", id="with-xcom-sidecar")],
+    )
     @patch("airflow.providers.cncf.kubernetes.operators.custom_object_launcher.PodManager")
-    def test_check_pod_start_failure_with_error(self, mock_pod_manager, mock_launcher):
+    def test_check_pod_start_failure_with_error(self, mock_pod_manager, mock_launcher, sidecar_reason):
         mock_pod_manager.return_value.read_pod.return_value.status = self.get_pod_status(
-            "CrashLoopBackOff", "Error message"
+            "CrashLoopBackOff", "Error message", sidecar_reason=sidecar_reason
         )
-        with pytest.raises(AirflowException):
+        with pytest.raises(AirflowException, match="CrashLoopBackOff"):
             mock_launcher.check_pod_start_failure()

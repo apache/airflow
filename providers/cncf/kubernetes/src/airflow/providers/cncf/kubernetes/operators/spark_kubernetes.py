@@ -59,7 +59,7 @@ class SparkKubernetesOperator(KubernetesPodOperator):
     :param template_spec: kubernetes sparkApplication specification
     :param get_logs: get the stdout of the container as logs of the tasks.
     :param do_xcom_push: If True, the content of the file
-        /airflow/xcom/return.json in the container will also be pushed to an
+        /airflow/xcom/return.json in the driver container will also be pushed to an
         XCom when the container completes.
     :param success_run_history_limit: Number of past successful runs of the application to keep.
     :param startup_timeout_seconds: timeout in seconds to startup the pod.
@@ -427,15 +427,28 @@ class SparkKubernetesOperator(KubernetesPodOperator):
         Add the xcom volume, driver volume mount and sidecar to the SparkApplication spec.
 
         The Spark operator creates the driver pod, so the sidecar that ``KubernetesPodOperator``
-        adds to its own pod has to be requested in the SparkApplication instead.
+        adds to its own pod has to be requested in the SparkApplication instead. Parts the
+        template already defines are kept as they are.
         """
-        driver = spec.setdefault("driver", {})
-        sidecars = driver.get("sidecars") or []
-        if any(
-            (s.get("name") if isinstance(s, dict) else getattr(s, "name", None))
-            == PodDefaults.SIDECAR_CONTAINER_NAME
-            for s in sidecars
+        driver = spec["driver"]
+        api_client = ApiClient()
+        # The ``kubernetes`` section adds k8s model objects, the SparkApplication spec adds dicts.
+        volumes = spec.get("volumes") or []
+        if not any(
+            api_client.sanitize_for_serialization(v).get("name") == PodDefaults.VOLUME.name for v in volumes
         ):
+            spec["volumes"] = [api_client.sanitize_for_serialization(PodDefaults.VOLUME), *volumes]
+        volume_mounts = driver.get("volumeMounts") or []
+        if not any(
+            api_client.sanitize_for_serialization(m).get("mountPath") == PodDefaults.XCOM_MOUNT_PATH
+            for m in volume_mounts
+        ):
+            driver["volumeMounts"] = [
+                api_client.sanitize_for_serialization(PodDefaults.VOLUME_MOUNT),
+                *volume_mounts,
+            ]
+        sidecars = driver.get("sidecars") or []
+        if any(s.get("name") == PodDefaults.SIDECAR_CONTAINER_NAME for s in sidecars):
             self.log.info(
                 "Driver already defines the %s sidecar, not adding another one.",
                 PodDefaults.SIDECAR_CONTAINER_NAME,
@@ -450,15 +463,6 @@ class SparkKubernetesOperator(KubernetesPodOperator):
                 else self.hook.get_xcom_sidecar_container_security_context()
             ),
         )
-        api_client = ApiClient()
-        spec["volumes"] = [
-            api_client.sanitize_for_serialization(PodDefaults.VOLUME),
-            *(spec.get("volumes") or []),
-        ]
-        driver["volumeMounts"] = [
-            api_client.sanitize_for_serialization(PodDefaults.VOLUME_MOUNT),
-            *(driver.get("volumeMounts") or []),
-        ]
         driver["sidecars"] = [*sidecars, api_client.sanitize_for_serialization(sidecar)]
 
     def find_pod(self, namespace: str, context: Context, *, exclude_checked: bool = True):

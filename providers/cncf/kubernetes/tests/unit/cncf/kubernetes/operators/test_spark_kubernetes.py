@@ -781,7 +781,7 @@ class TestSparkKubernetesOperator:
         assert sidecar["resources"] == {"requests": {"cpu": "5m", "memory": "20Mi"}}
         assert sidecar["securityContext"] == expected_security_context
 
-    def test_do_xcom_push_keeps_xcom_sidecar_defined_in_template(
+    def test_do_xcom_push_keeps_volumes_from_kubernetes_section(
         self,
         mock_is_in_cluster,
         mock_parent_execute,
@@ -795,25 +795,76 @@ class TestSparkKubernetesOperator:
         mock_fetch_requested_container_logs,
         data_file,
     ):
-        """Templates that already add the sidecar themselves, as a workaround, must not get a second one."""
-        job_spec = yaml.safe_load(data_file("spark/application_test.yaml").read_text())
-        xcom_mount = {"name": "xcom", "mountPath": "/airflow/xcom"}
-        user_sidecar = {
-            "name": "airflow-xcom-sidecar",
-            "image": "alpine",
-            "command": ["sh", "-c", PodDefaults.XCOM_CMD],
-            "volumeMounts": [xcom_mount],
-        }
-        job_spec["spec"]["volumes"].append({"name": "xcom", "emptyDir": {}})
-        job_spec["spec"]["driver"]["volumeMounts"] = [xcom_mount]
-        job_spec["spec"]["driver"]["sidecars"] = [user_sidecar]
+        """The ``kubernetes`` section adds k8s model objects and shares its mount list with the executor."""
+        job_spec = yaml.safe_load(data_file("spark/application_template.yaml").read_text())
+        volume = k8s.V1Volume(
+            name="test-pvc",
+            persistent_volume_claim=k8s.V1PersistentVolumeClaimVolumeSource(claim_name="test-pvc"),
+        )
+        volume_mount = k8s.V1VolumeMount(mount_path="/pvc-path", name="test-pvc")
+        job_spec["kubernetes"]["volumes"] = [volume]
+        job_spec["kubernetes"]["volume_mounts"] = [volume_mount]
 
         self.execute_operator("default_xcom", mock_create_job_name, job_spec=job_spec, do_xcom_push=True)
 
         spec = mock_create_namespaced_crd.call_args.kwargs["body"]["spec"]
-        assert [v["name"] for v in spec["volumes"]] == ["test-volume", "xcom"]
+        assert spec["volumes"] == [{"name": "xcom", "emptyDir": {}}, volume]
+        assert spec["driver"]["volumeMounts"] == [
+            {"name": "xcom", "mountPath": "/airflow/xcom"},
+            volume_mount,
+        ]
+        assert spec["executor"]["volumeMounts"] == [volume_mount]
+
+    @pytest.mark.parametrize(
+        ("template_has_xcom_volume", "template_has_sidecar", "expected_volumes", "expected_sidecar_images"),
+        [
+            pytest.param(True, False, ["test-volume", "xcom"], [XCOM_SIDECAR_IMAGE], id="volume-only"),
+            pytest.param(False, True, ["xcom", "test-volume"], ["alpine"], id="sidecar-only"),
+            pytest.param(True, True, ["test-volume", "xcom"], ["alpine"], id="volume-and-sidecar"),
+        ],
+    )
+    def test_do_xcom_push_reuses_xcom_setup_defined_in_template(
+        self,
+        mock_is_in_cluster,
+        mock_parent_execute,
+        mock_create_namespaced_crd,
+        mock_get_namespaced_custom_object_status,
+        mock_cleanup,
+        mock_create_job_name,
+        mock_get_kube_client,
+        mock_create_pod,
+        mock_await_pod_completion,
+        mock_fetch_requested_container_logs,
+        data_file,
+        template_has_xcom_volume,
+        template_has_sidecar,
+        expected_volumes,
+        expected_sidecar_images,
+    ):
+        """Templates that already add the xcom volume, mount or sidecar themselves must not get them twice."""
+        job_spec = yaml.safe_load(data_file("spark/application_test.yaml").read_text())
+        xcom_mount = {"name": "xcom", "mountPath": "/airflow/xcom"}
+        if template_has_xcom_volume:
+            job_spec["spec"]["volumes"].append({"name": "xcom", "emptyDir": {}})
+            job_spec["spec"]["driver"]["volumeMounts"] = [xcom_mount]
+        else:
+            job_spec["spec"]["driver"]["volumeMounts"] = []
+        if template_has_sidecar:
+            job_spec["spec"]["driver"]["sidecars"] = [
+                {
+                    "name": "airflow-xcom-sidecar",
+                    "image": "alpine",
+                    "command": ["sh", "-c", PodDefaults.XCOM_CMD],
+                    "volumeMounts": [xcom_mount],
+                }
+            ]
+
+        self.execute_operator("default_xcom", mock_create_job_name, job_spec=job_spec, do_xcom_push=True)
+
+        spec = mock_create_namespaced_crd.call_args.kwargs["body"]["spec"]
+        assert [v["name"] for v in spec["volumes"]] == expected_volumes
         assert spec["driver"]["volumeMounts"] == [xcom_mount]
-        assert spec["driver"]["sidecars"] == [user_sidecar]
+        assert [s["image"] for s in spec["driver"]["sidecars"]] == expected_sidecar_images
 
     @pytest.mark.asyncio
     def test_pull_secret(
