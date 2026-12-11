@@ -317,3 +317,17 @@ def test_state_validates_token_scope_and_sub(
 
     resp = client.patch(f"/execution/callbacks/{running_callback.id}/state", json={"state": "success"})
     assert resp.status_code == expected_status, resp.json()
+
+
+def test_callbacks_routes_run_no_sync_sql_on_event_loop(client, queued_callback, event_loop_queries):
+    """Both /run and /state must use async DB I/O and execute zero sync SQL on the event loop."""
+    run_resp = client.patch(f"/execution/callbacks/{queued_callback.id}/run")
+    assert run_resp.status_code == 204
+    assert [query.site for query in event_loop_queries] == []
+
+    state_resp = client.patch(
+        f"/execution/callbacks/{queued_callback.id}/state",
+        json={"state": "success"},
+    )
+    assert state_resp.status_code == 204
+    assert [query.site for query in event_loop_queries] == []
