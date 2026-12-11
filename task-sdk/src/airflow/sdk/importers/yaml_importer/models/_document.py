@@ -29,6 +29,7 @@ from pydantic import (
     ConfigDict,
     Discriminator,
     Field,
+    StrictStr,
     Tag,
     ValidationInfo,
     model_validator,
@@ -395,6 +396,20 @@ class TimetableSchedule(BaseModel):
 Schedule = str | None | TimetableSchedule
 
 
+def _dag_doc_md_discriminator(v: Any) -> str:
+    """Route the Dag's ``doc_md``: a ``$f`` reads it from a file, anything else must be a string."""
+    if (key := _get_marker_key(v)) is not None and key not in FileRef._marker_keys:
+        raise ValueError(f"the Dag's doc_md is a string or a $f, not {key}")
+    return _get_marker_tag(v, (FileRef,)) or _LITERAL_TAG
+
+
+DagDocMd = Annotated[
+    Annotated[StrictStr, Tag(_LITERAL_TAG)] | Annotated[FileRef, Tag(FileRef._marker_keys[0])],
+    Discriminator(_dag_doc_md_discriminator),
+]
+"""The Dag's ``doc_md``: the Markdown as written, or a ``$f`` that reads it from a file."""
+
+
 def _merge_task(base: dict, over: dict) -> dict:
     """
     Shallow merge *over* onto *base*.
@@ -458,6 +473,7 @@ class DagDocument(BaseModel):
     tasks: list[Task] = Field(default_factory=list)
     on_success_callback: PythonObjects = None
     on_failure_callback: PythonObjects = None
+    doc_md: DagDocMd | None = Field(default=None, title="Dag documentation")
 
     model_config = ConfigDict(extra="allow")
 
