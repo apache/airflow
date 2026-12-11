@@ -126,6 +126,7 @@ from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import AssetEvent, association_table as dagrun_asset_event_table
 from airflow.models.dag_version import DagVersion
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -644,7 +645,11 @@ def get_dag_runs(
                 "partition_date_gte and partition_date_lte require a specific dag_id.",
             )
     else:
-        dag = get_latest_version_of_dag(dag_bag, dag_id, session)  # Check if the Dag exists.
+        if has_partition_date_filter:
+            dag = get_latest_version_of_dag(dag_bag, dag_id, session)
+        elif not SerializedDagModel.has_dag(dag_id, session=session):
+            # Only the existence check is needed here, so avoid loading and deserializing the Dag.
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"The Dag with ID: `{dag_id}` was not found")
         query = query.filter(DagRun.dag_id == dag_id).options()
         if has_partition_date_filter:
             # Runs of a non-partitioned Dag never carry a partition_date (this includes
