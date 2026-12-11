@@ -63,17 +63,19 @@ value you always want sent in the query string of ``endpoint``.
 
 The model cannot change the method (always ``GET``), the endpoint, the request headers
 or any request option. ``headers`` are set in the Dag and are not part of the tool schema.
-Settings on the connection, such as its authentication, ``timeout`` and ``proxies``, apply
-as they do for any ``HttpHook``.
+Settings on the connection, such as its authentication and ``proxies``, apply as they do for
+any ``HttpHook``. Two settings are taken over by the toolset: redirects and ``timeout``, below.
 
 Redirects are never followed. This overrides ``allow_redirects`` on the connection. A custom
 header such as an API key would otherwise follow a redirect to another origin, because
-``requests`` removes only the ``Authorization`` header there. A ``3xx`` response is handled
-like any other response that is not ``2xx``.
+``requests`` keeps it when the redirect leaves the origin and removes only ``Authorization``.
+A ``3xx`` response is handled like any other response that is not ``2xx``.
 
-Set the ``timeout`` extra on the connection. There is no default timeout, so a server that
-never answers blocks the call, and with it the other blocking tool calls in the same worker
-process.
+The toolset waits at most 30 seconds for the server by default. Its ``timeout`` parameter wins
+over the ``timeout`` extra on the connection, so a connection that sets ``timeout`` to 120 is
+still cut off at 30 seconds unless you pass ``timeout=120`` here. Pass ``timeout=None`` to use the
+connection's ``timeout`` instead. If neither sets one, a server that never answers blocks the
+call, and with it the other blocking tool calls in the same worker process.
 
 .. _howto/toolset:http:headers:
 
@@ -111,8 +113,11 @@ What comes back
 - The whole body is downloaded before it is cut, so ``max_response_bytes`` limits what the
   model receives, not the download.
 - Text is cut at ``max_response_bytes`` (64 KiB by default) on a UTF-8 character boundary,
-  ending with ``[... cut at 64.0KB]``. A JSON body larger than the limit is returned as
-  its serialized text, cut the same way, so it may no longer be valid JSON.
+  ending with ``[... cut at 64.0KB]``. That note is added on top, so what the model gets is a
+  few bytes longer than the limit.
+- A JSON body is judged by its size after it is serialized again, which can differ from the size
+  on the wire. One larger than the limit is returned as its serialized text, cut the same way,
+  so it may no longer be valid JSON.
 - A response that is neither text nor JSON, such as an image, is refused with a message
   the model can read.
 - A response that is not ``2xx``, including a ``3xx``, goes
@@ -145,7 +150,11 @@ Parameters
     Request headers set by the Dag author. They are not part of the tool schema. See
     :ref:`howto/toolset:http:headers` for what is masked if the server echoes them back.
 ``max_response_bytes``
-    The most bytes of a response body handed to the model. Default 64 KiB.
+    About the most bytes of a response body handed to the model; the note added when it is cut
+    comes on top. Default 64 KiB.
+``timeout``
+    Seconds to wait for the server. Default 30. It wins over the ``timeout`` extra on the
+    connection; ``None`` uses the connection's value. Must be positive.
 ``tool_prefix``
     A prefix for the tool name, needed when the agent has another toolset with the same
     tool name.
