@@ -24,13 +24,14 @@ so the long-lived supervisor process keeps none of the backend's state.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, ClassVar, Literal, get_args
+from typing import TYPE_CHECKING, ClassVar, Literal
 from uuid import UUID
 
 import attrs
 from pydantic import BaseModel, Field, JsonValue
 
 from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
+from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import XComResult
@@ -38,7 +39,7 @@ from airflow.sdk.execution_time.comms import XComResult
 if TYPE_CHECKING:
     from typing import Self
 
-    from airflow.sdk.coordinators._sidecar.context import SidecarCallHandler, SidecarContext
+    from airflow.sdk.coordinators._sidecar.context import SidecarContext
 
 
 class _Coordinate(BaseModel):
@@ -114,54 +115,44 @@ class PurgeXCom(_XComCall, SidecarCall[XComValue]):
     type: Literal["PurgeXCom"] = "PurgeXCom"
 
 
-XComBackendCall = StoreXCom | LoadXCom | LoadManyXCom | PurgeXCom
-
-CALL_TYPES: tuple[type[SidecarCall[Any]], ...] = get_args(XComBackendCall)
-
-
 def runs_in_sidecar(xcom: type[BaseXCom]) -> bool:
     """Whether task XComs go through the Python sidecar, which runs every backend but the default one."""
     return xcom is not BaseXCom
 
 
-@attrs.frozen
-class XComBackend:
-    """Runs the hooks of the XCom backend ``xcom`` in the Python sidecar, one method per call."""
-
-    xcom: type[BaseXCom]
-
-    def store(self, call: StoreXCom) -> XComValue:
-        from airflow.sdk.serde import deserialize
-
-        # No fallback to the XCom row, which would put the payload in the database.
-        value = deserialize(call.value)  # type: ignore[type-var]
-        coordinate = XComCoordinate(**call.coordinate.model_dump())
-        return XComValue(value=self.xcom._store(coordinate, call.map_index, call.key, value))
-
-    def load(self, call: LoadXCom) -> XComValue:
-        return XComValue(value=self._load_row(call.key, call.row))
-
-    def load_many(self, call: LoadManyXCom) -> XComValues:
-        return XComValues(values=[self._load_row(call.key, row) for row in call.rows])
-
-    def purge(self, call: PurgeXCom) -> XComValue:
-        self.xcom.purge(XComResult(key=call.key, value=call.row))
-        return XComValue()
-
-    def _load_row(self, key: str, row: JsonValue) -> JsonValue:
-        """Return what the runtime receives for ``row``: what the default backend would keep in the row."""
-        from airflow.sdk.serde import serialize
-
-        # No fallback to the raw row, which would hide that the backend is unusable.
-        return serialize(self.xcom._load(XComResult(key=key, value=row)))  # type: ignore[return-value]
+router = SidecarRouter()
+"""Runs the hooks of the task's XCom backend, one handler per call."""
 
 
-def build_handlers(ctx: SidecarContext) -> dict[type[SidecarCall[Any]], SidecarCallHandler]:
-    """Map each XCom call to the function that runs it, with the XCom backend of ``ctx``."""
-    backend = XComBackend(ctx.xcom)
-    return {
-        StoreXCom: backend.store,
-        LoadXCom: backend.load,
-        LoadManyXCom: backend.load_many,
-        PurgeXCom: backend.purge,
-    }
+@router.handles(StoreXCom)
+def store(call: StoreXCom, ctx: SidecarContext) -> XComValue:
+    from airflow.sdk.serde import deserialize
+
+    # No fallback to the XCom row, which would put the payload in the database.
+    value = deserialize(call.value)  # type: ignore[type-var]
+    coordinate = XComCoordinate(**call.coordinate.model_dump())
+    return XComValue(value=ctx.xcom._store(coordinate, call.map_index, call.key, value))
+
+
+@router.handles(LoadXCom)
+def load(call: LoadXCom, ctx: SidecarContext) -> XComValue:
+    return XComValue(value=_load_row(ctx.xcom, call.key, call.row))
+
+
+@router.handles(LoadManyXCom)
+def load_many(call: LoadManyXCom, ctx: SidecarContext) -> XComValues:
+    return XComValues(values=[_load_row(ctx.xcom, call.key, row) for row in call.rows])
+
+
+@router.handles(PurgeXCom)
+def purge(call: PurgeXCom, ctx: SidecarContext) -> XComValue:
+    ctx.xcom.purge(XComResult(key=call.key, value=call.row))
+    return XComValue()
+
+
+def _load_row(xcom: type[BaseXCom], key: str, row: JsonValue) -> JsonValue:
+    """Return what the runtime receives for ``row``: what the default backend would keep in the row."""
+    from airflow.sdk.serde import serialize
+
+    # No fallback to the raw row, which would hide that the backend is unusable.
+    return serialize(xcom._load(XComResult(key=key, value=row)))  # type: ignore[return-value]

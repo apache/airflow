@@ -15,21 +15,16 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""What the Python sidecar process gives its jobs, and the shape of what they give back."""
+"""What the Python sidecar process gives the handlers of its jobs."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import attrs
-from pydantic import BaseModel
 
 if TYPE_CHECKING:
     from airflow.sdk.bases.xcom import BaseXCom
-
-SidecarCallHandler = Callable[[Any], BaseModel]
-"""The function that runs one call, and returns its reply."""
 
 
 @attrs.define

@@ -26,17 +26,19 @@ from airflow.sdk.bases.xcom import BaseXCom, XComCoordinate
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
-    CALL_TYPES,
     LoadManyXCom,
     LoadXCom,
     PurgeXCom,
     StoreXCom,
-    XComBackend,
     XComBackendError,
     XComValue,
     XComValues,
-    build_handlers,
+    load,
+    load_many,
+    purge,
+    router,
     runs_in_sidecar,
+    store,
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call
 from airflow.sdk.exceptions import ErrorType
@@ -110,7 +112,7 @@ def test_store_call_passes_the_coordinate_to_the_backend():
     ti_id = uuid7()
     call = StoreXCom.build(XComCoordinate("dag", "run", "task", ti_id), -1, "return_value", {"orders": 12})
 
-    assert XComBackend(_StoreXCom).store(call) == XComValue(
+    assert store(call, SidecarContext(xcom=_StoreXCom)) == XComValue(
         value={"ti_id": str(ti_id), "value": {"orders": 12}}
     )
 
@@ -139,17 +141,25 @@ def test_load_call_fails_when_the_value_cannot_be_sent(xcom, loaded, row, expect
     """A row the backend cannot turn into a value fails the read, rather than reaching the runtime raw."""
     _LoadXCom.loaded = loaded
 
-    outcome = answer_call(XComBackend(xcom).load, LoadXCom(key="return_value", row=row))
+    outcome = answer_call(load, LoadXCom(key="return_value", row=row), SidecarContext(xcom=xcom))
 
     assert isinstance(outcome, SidecarCallFailed)
     assert outcome.error.startswith(expected)
 
 
+_CALL_TYPES = (StoreXCom, LoadXCom, LoadManyXCom, PurgeXCom)
+
+
 def test_the_job_has_a_handler_for_each_of_its_calls():
-    assert set(build_handlers(SidecarContext(xcom=BaseXCom))) == set(CALL_TYPES)
+    assert dict(router.handlers) == {
+        StoreXCom: store,
+        LoadXCom: load,
+        LoadManyXCom: load_many,
+        PurgeXCom: purge,
+    }
 
 
-@pytest.mark.parametrize("call_type", CALL_TYPES)
+@pytest.mark.parametrize("call_type", _CALL_TYPES)
 def test_an_xcom_call_fails_with_an_xcom_backend_error(call_type):
     assert call_type.error_type is XComBackendError
     assert call_type.error_code is ErrorType.XCOM_BACKEND_ERROR
@@ -166,8 +176,8 @@ _XCOM_CALLS = [
 @pytest.mark.parametrize("call", _XCOM_CALLS, ids=lambda call: type(call).__name__)
 def test_an_xcom_call_has_no_timeout_and_no_fallback(call):
     """An XCom upload can take as long as the task may, so it has no limit of its own."""
-    assert call.timeout is None
-    assert call.fallback is None
+    assert call.get_timeout() is None
+    assert call.get_fallback("boom") is None
 
 
 @pytest.mark.parametrize("call", _XCOM_CALLS, ids=lambda call: type(call).__name__)
@@ -186,13 +196,13 @@ def test_store_call_fails_when_the_value_cannot_be_decoded():
         {"__classname__": "builtins.tuple", "__version__": 99, "__data__": [1]},
     )
 
-    outcome = answer_call(XComBackend(_StoreXCom).store, call)
+    outcome = answer_call(store, call, SidecarContext(xcom=_StoreXCom))
 
     assert isinstance(outcome, SidecarCallFailed)
 
 
 def test_load_many_call_loads_each_row():
-    result = XComBackend(_RowLoadXCom).load_many(LoadManyXCom(key="return_value", rows=["a", "b"]))
+    result = load_many(LoadManyXCom(key="return_value", rows=["a", "b"]), SidecarContext(xcom=_RowLoadXCom))
 
     assert result == XComValues(values=["loaded a", "loaded b"])
 
@@ -201,5 +211,5 @@ def test_load_many_call_loads_each_row():
 def test_purge_call_purges_the_row(mock_purge):
     call = PurgeXCom(key="return_value", row="s3://bucket/xcom.json")
 
-    assert XComBackend(_PurgeOnlyXCom).purge(call) == XComValue()
+    assert purge(call, SidecarContext(xcom=_PurgeOnlyXCom)) == XComValue()
     mock_purge.assert_called_once_with(XComResult(key="return_value", value="s3://bucket/xcom.json"))

@@ -22,9 +22,11 @@ Some jobs of a language SDK task need Python code that the runtime cannot run, s
 backend. The supervisor runs them in a sidecar process of the task, so the long-lived supervisor process
 keeps none of their state.
 
-- ``client``: the supervisor side, which starts, watches and stops the process.
-- ``process``: the sidecar process, which runs the calls of its jobs.
+- ``client``: the supervisor side, which queues the calls, and starts, watches and replaces the process.
+- ``process``: the sidecar process, which runs the calls of its jobs, and the supervisor's handle on it.
 - ``comms``: the messages between the two.
-- ``context``: what the sidecar hands each job to build the functions that run its calls.
-- ``jobs``: one module per job, each a set of calls and the functions that run them.
+- ``app``: the router of each job, and the app that a sidecar builds from them.
+- ``context``: what the sidecar hands each handler.
+- ``jobs``: one module per job, each a set of calls and the handlers that run them.
+- ``task``: the sidecar of a task, with the jobs it runs.
 """

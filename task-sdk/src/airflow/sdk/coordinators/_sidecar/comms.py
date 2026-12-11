@@ -35,6 +35,9 @@ from airflow.sdk.exceptions import ErrorType
 ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 
+_POLICY_METHODS = frozenset({"get_timeout", "get_fallback"})
+
+
 @cache
 def _get_reply_adapter(reply_type: Any) -> TypeAdapter[Any]:
     return TypeAdapter(reply_type)
@@ -59,27 +62,26 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     expects belongs in the reply type, since ``SidecarCallFailed`` means the call did not complete.
     Payload fields set ``Field(repr=False)``, so that logging the call leaves them out.
 
-    A call class sets its policy by overriding these:
+    A call class overrides only the policy it needs:
 
     - ``error_type`` is what the supervisor raises when the call fails.
     - ``error_code`` is what the runtime is told when that failure fails its request.
-    - ``timeout`` is how many seconds the sidecar lets the call run, which must be positive. It has no
-      limit by default.
-    - ``fallback`` is the reply that the supervisor uses when the call fails, instead of failing it.
+    - ``get_timeout()`` returns how many seconds the sidecar lets the call run, which must be a positive
+      number. A call has no limit by default.
+    - ``get_fallback(error)`` returns the reply that the supervisor uses when the call fails with
+      ``error``, instead of failing it. A call has no fallback by default.
     """
 
     reply_type: ClassVar[Any]
     error_type: ClassVar[type[SidecarCallError]] = SidecarCallError
     error_code: ClassVar[ErrorType] = ErrorType.GENERIC_ERROR
 
-    @property
-    def timeout(self) -> float | None:
-        """Seconds the sidecar lets the call run before it fails the call, or None for no limit."""
+    def get_timeout(self) -> float | None:
+        """Return the seconds the sidecar lets the call run before it fails the call, or None for no limit."""
         return None
 
-    @property
-    def fallback(self) -> ReplyT | None:
-        """The reply to use when the call fails, or None to fail the call with ``error_type``."""
+    def get_fallback(self, error: str) -> ReplyT | None:
+        """Return the reply to use when the call fails with ``error``, or None to fail the call."""
         return None
 
     @classmethod
@@ -90,6 +92,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
         super().__pydantic_init_subclass__(**kwargs)
+        if shadowing := sorted(set(cls.model_fields) & _POLICY_METHODS):
+            raise TypeError(f"{cls.__name__} has fields named after its policy methods: {shadowing}")
         for base in cls.__mro__:
             metadata = getattr(base, "__pydantic_generic_metadata__", None)
             if metadata and metadata["origin"] is SidecarCall:

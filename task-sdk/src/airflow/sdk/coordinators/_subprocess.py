@@ -70,6 +70,7 @@ from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     runs_in_sidecar,
 )
 from airflow.sdk.coordinators._sidecar.process import send_unless_exited
+from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
@@ -483,6 +484,17 @@ class _ResourceTracker:
         return objects
 
 
+def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
+    return SidecarClient(
+        id=proc.id,
+        api_client=proc.client,
+        logger=proc.process_log,
+        selector=proc.selector,
+        app=build_task_sidecar_app(),
+        target=run_task_sidecar,
+    )
+
+
 @attrs.define(kw_only=True)
 class _PopenActivitySubprocess(ActivitySubprocess):
     """
@@ -614,15 +626,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # If the runtime sends it, the clock restarts from that message.
         self._arm_execution_timeout()
 
-    _sidecar_client: SidecarClient = attrs.field(init=False, repr=False)
+    _sidecar_client: SidecarClient = attrs.field(
+        default=attrs.Factory(_create_sidecar_client, takes_self=True), init=False, repr=False
+    )
     _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
-    _sidecar_selector: selectors.BaseSelector | None = attrs.field(default=None, init=False, repr=False)
-
-    @_sidecar_client.default
-    def _create_sidecar_client(self) -> SidecarClient:
-        return SidecarClient(
-            id=self.id, api_client=self.client, logger=self.process_log, selector=self.selector
-        )
+    _task_over: bool = attrs.field(default=False, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -695,15 +703,17 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self.kill(signal.SIGKILL)
 
     def wait(self) -> int:
-        try:
-            code = super().wait()
-        finally:
-            # Calls made while reporting the task's state have run by now.
-            self._sidecar_client.close()
-            if self._sidecar_selector is not None:
-                self._sidecar_selector.close()
+        code = super().wait()
         self._close_unused_sockets(self._comm_server, self._logs_server)
         return code
+
+    def _upload_logs(self):
+        # Calls made while reporting the task's state have run by now, and the sidecar's last logs belong in
+        # the uploaded log.
+        try:
+            self._sidecar_client.close()
+        finally:
+            super()._upload_logs()
 
     def _handle_set_task_state_store(
         self, msg: SetTaskStateStore, log: FilteringBoundLogger, req_id: int
@@ -722,19 +732,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _monitor_subprocess(self):
         try:
             super()._monitor_subprocess()
+        except BaseException:
+            # ``wait()`` then skips the report and the upload, and closes the selector.
+            self._sidecar_client.close()
+            raise
         finally:
-            self._move_sidecar_off_the_task_selector()
-
-    def _cleanup_open_sockets(self):
-        # This closes the task's selector.
-        self._move_sidecar_off_the_task_selector()
-        super()._cleanup_open_sockets()
-
-    def _move_sidecar_off_the_task_selector(self) -> None:
-        """Give the Python sidecar its own selector, so that calls made after the task, as ``wait()`` reports it, still run."""
-        if self._sidecar_selector is None:
-            self._sidecar_selector = selectors.DefaultSelector()
-            self._sidecar_client.move_to(self._sidecar_selector)
+            self._task_over = True
 
     def kill(
         self,
@@ -751,7 +754,10 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
         # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
         if exit_code is None and not self._task_stopping:
-            self._sidecar_client.check_deadlines()
+            try:
+                self._sidecar_client.check_deadlines()
+            except Exception:
+                self.process_log.exception("Failed to check the Python sidecar's deadlines")
         return exit_code
 
     def _call_sidecar(
@@ -805,10 +811,10 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
-        task_over = self._sidecar_selector is not None
+        task_over = self._task_over
         answer: list[ReplyT | SidecarCallFailed] = []
         self._sidecar_client.call(call, answer.append)
-        deadline = time.monotonic() + (call.timeout or 0.0) + _SIDECAR_CALL_TIMEOUT
+        deadline = time.monotonic() + (call.get_timeout() or 0.0) + _SIDECAR_CALL_TIMEOUT
         while not answer and (task_over or not self._is_stopped()) and (now := time.monotonic()) < deadline:
             max_wait_time = min(deadline - now, MIN_HEARTBEAT_INTERVAL)
             if task_over:
@@ -817,11 +823,17 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 # The task has not started, so it has no requests to read. This also checks the call's deadline.
                 self._service_subprocess(max_wait_time=max_wait_time)
             self._send_heartbeat_if_needed()
+        task_stopped = not task_over and self._is_stopped()
         if not answer:
-            # The process is still running the call. This answers it, or its fallback.
-            self._sidecar_client.stop("The Python sidecar did not answer in time")
-        outcome = answer[0]
-        if not task_over and self._is_stopped():
+            # This fails the call, or answers it with its fallback.
+            reason = (
+                "The task was stopped before the Python sidecar answered"
+                if task_stopped
+                else "The Python sidecar did not answer in time"
+            )
+            self._sidecar_client.cancel(call, reason)
+        outcome = answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer")
+        if task_stopped:
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
         if isinstance(outcome, SidecarCallFailed):

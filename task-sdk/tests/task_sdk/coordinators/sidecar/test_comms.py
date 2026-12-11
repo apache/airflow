@@ -49,13 +49,11 @@ class _PolicyCall(SidecarCall[_Reply]):
     error_code: ClassVar[ErrorType] = ErrorType.API_SERVER_ERROR
     type: Literal["PolicyCall"] = "PolicyCall"
 
-    @property
-    def timeout(self) -> float | None:
+    def get_timeout(self) -> float | None:
         return 3.0
 
-    @property
-    def fallback(self) -> _Reply | None:
-        return _Reply(value=-1)
+    def get_fallback(self, error: str) -> _Reply | None:
+        return _Reply(value=len(error))
 
 
 class _UnionCall(SidecarCall[_Reply | _OtherReply]):
@@ -77,8 +75,8 @@ def test_a_call_must_name_its_reply_type():
 def test_a_call_has_no_policy_by_default():
     call = _PlainCall()
 
-    assert call.timeout is None
-    assert call.fallback is None
+    assert call.get_timeout() is None
+    assert call.get_fallback("boom") is None
     assert call.error_code is ErrorType.GENERIC_ERROR
     assert call.error_type is SidecarCallError
 
@@ -86,9 +84,19 @@ def test_a_call_has_no_policy_by_default():
 def test_a_call_sets_its_policy():
     call = _PolicyCall()
 
-    assert call.timeout == 3.0
-    assert call.fallback == _Reply(value=-1)
+    assert call.get_timeout() == 3.0
+    assert call.get_fallback("boom") == _Reply(value=4)
     assert call.error_code is ErrorType.API_SERVER_ERROR
+
+
+@pytest.mark.parametrize("name", ["get_timeout", "get_fallback"])
+def test_a_field_named_after_a_policy_method_is_refused(name):
+    """The field would hide the method, so the call would silently lose its policy."""
+    with (
+        pytest.warns(UserWarning, match="shadows an attribute"),
+        pytest.raises(TypeError, match=f"fields named after its policy methods: \\['{name}'\\]"),
+    ):
+        type("_ShadowingCall", (SidecarCall[_Reply],), {"__annotations__": {name: "float"}, name: 1.0})
 
 
 @pytest.mark.parametrize("call_type", [_PlainCall, _PolicyCall, _UnionCall])
