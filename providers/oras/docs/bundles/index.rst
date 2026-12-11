@@ -57,9 +57,9 @@ is already present locally.
 Versioned materialization
 -------------------------
 
-The Dag processor reads a stable Tracking Materialization at ``tracking/content/``. A successful
-refresh stages the new artifact and atomically replaces that directory, so parsing never observes
-a partially pulled artifact. A failed refresh leaves the previous usable content in place.
+The Dag processor reads a stable Tracking Materialization at ``tracking.current/content/``.
+A refresh stages the new artifact and switches the tracking link in one atomic rename.
+A failed refresh leaves the previous usable content in place.
 
 Workers use the manifest digest recorded for the Dag run. Each Pinned Reference is materialized at
 ``versions/<digest>/content/`` and is never refreshed in place, allowing Dag runs assigned to

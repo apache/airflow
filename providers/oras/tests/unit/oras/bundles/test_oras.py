@@ -571,7 +571,7 @@ def test_lock_failure_is_translated_at_bundle_boundary(
     lock.assert_called_once_with(bundle)
 
 
-def test_initialize_recovers_interrupted_tracking_replace(
+def test_initialize_recovers_legacy_tracking_before_resolving_tag(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -579,9 +579,19 @@ def test_initialize_recovers_interrupted_tracking_replace(
     bundle = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, hook)
     bundle.initialize()
-    bundle.tracking_path.rename(bundle._previous_tracking_path)
+    revision = bundle.tracking_path.resolve()
+    bundle.tracking_path.unlink()
+    revision.rename(bundle._previous_tracking_path)
 
     restarted = build_configured_bundle(bundle_storage)
+    hook.resolve_error = RuntimeError("registry unavailable")
+    with pytest.raises(OrasDagBundleError, match="registry unavailable"):
+        restarted.initialize()
+
+    assert not restarted._previous_tracking_path.exists()
+    assert (restarted.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+    hook.resolve_error = None
     restarted.initialize()
 
     assert not restarted._previous_tracking_path.exists()
@@ -598,6 +608,9 @@ def test_initialize_removes_stale_previous_tracking_copy(
     bundle = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, hook)
     bundle.initialize()
+    revision = bundle.tracking_path.resolve()
+    bundle.tracking_path.unlink()
+    revision.rename(bundle._legacy_tracking_path)
     bundle._previous_tracking_path.mkdir()
 
     restarted = build_configured_bundle(bundle_storage)
@@ -689,9 +702,11 @@ def test_uninitialized_bundle_refresh_timeout_does_not_report_previous_source(
         bundle.refresh()
 
 
-def test_failed_atomic_replace_restores_previous_bundle(
+@pytest.mark.parametrize("fail_promotion", [False, True])
+def test_tracking_pointer_keeps_previous_content_visible_until_promotion(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fail_promotion: bool,
 ) -> None:
     hook = FakeOrasHook(
         DIGEST_A,
@@ -704,19 +719,47 @@ def test_failed_atomic_replace_restores_previous_bundle(
     real_replace = os.replace
 
     def replace(source: Path, destination: Path) -> None:
-        if Path(source).name == DIGEST_B and Path(destination) == bundle.tracking_path:
-            raise OSError("simulated atomic replacement failure")
+        if destination == bundle.tracking_path:
+            assert get_current_version(bundle) == DIGEST_A
+            assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+            if fail_promotion:
+                raise OSError("simulated atomic replacement failure")
         real_replace(source, destination)
 
     monkeypatch.setattr(bundle_module.os, "replace", replace)
 
-    with pytest.raises(OrasDagBundleError, match="simulated atomic replacement failure"):
+    if fail_promotion:
+        with pytest.raises(OrasDagBundleError, match="simulated atomic replacement failure"):
+            bundle.refresh()
+        assert get_current_version(bundle) == DIGEST_A
+        assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+    else:
         bundle.refresh()
-
-    assert get_current_version(bundle) == DIGEST_A
-    assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
-    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+        assert get_current_version(bundle) == DIGEST_B
+        assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
     assert not bundle._previous_tracking_path.exists()
+
+
+def test_refresh_prunes_revisions_older_than_the_previous_one(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")})
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    first = bundle.tracking_path.resolve()
+    hook.current = DIGEST_B
+    bundle.refresh()
+    previous = bundle.tracking_path.resolve()
+    assert first.is_dir()
+
+    hook.current = DIGEST_A
+    bundle.refresh()
+
+    assert not first.exists()
+    assert previous.is_dir()
+    assert get_current_version(bundle) == DIGEST_A
 
 
 def test_specific_version_cannot_be_refreshed(bundle_storage: Path) -> None:
@@ -806,7 +849,7 @@ def test_tracking_path_file_is_rejected(
     bundle.base_dir.mkdir(parents=True)
     bundle.tracking_path.write_text("not a directory")
 
-    with pytest.raises(OrasDagBundleError, match="not a directory"):
+    with pytest.raises(OrasDagBundleError, match="must be a symbolic link"):
         bundle.initialize()
 
 
@@ -867,7 +910,7 @@ def test_unreadable_tracking_digest_marker_is_repaired(
     first = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, first_hook)
     first.initialize()
-    marker = get_tracking_digest_path(first)
+    marker = get_tracking_digest_path(first).resolve()
     real_read_text = Path.read_text
 
     def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
@@ -888,19 +931,20 @@ def test_unreadable_tracking_digest_marker_is_repaired(
 
 def test_non_file_tracking_digest_marker_is_rejected(bundle_storage: Path) -> None:
     bundle = build_configured_bundle(bundle_storage)
-    get_tracking_digest_path(bundle).mkdir(parents=True)
+    marker = bundle.base_dir / "manifest-digest"
+    marker.mkdir(parents=True)
 
     with pytest.raises(ValueError, match="not a regular file"):
-        bundle._read_tracking_digest()
+        bundle._read_materialization_digest(bundle.base_dir)
 
 
 def test_non_ascii_tracking_digest_marker_is_rejected(bundle_storage: Path) -> None:
     bundle = build_configured_bundle(bundle_storage)
-    get_tracking_digest_path(bundle).parent.mkdir(parents=True)
-    get_tracking_digest_path(bundle).write_bytes(b"\xff")
+    bundle.base_dir.mkdir(parents=True)
+    (bundle.base_dir / "manifest-digest").write_bytes(b"\xff")
 
     with pytest.raises(ValueError, match="not ASCII"):
-        bundle._read_tracking_digest()
+        bundle._read_materialization_digest(bundle.base_dir)
 
 
 def test_invalid_tracking_digest_cannot_be_written(bundle_storage: Path) -> None:
@@ -1020,7 +1064,7 @@ def test_previous_tracking_cleanup_failure_does_not_fail_bundle(
 
     monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
 
-    bundle._remove_previous_tracking_materialization()
+    bundle._remove_tracking_revision(bundle._previous_tracking_path)
 
 
 def test_tracking_bundle_is_outside_stale_version_cleanup(
