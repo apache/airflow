@@ -2079,7 +2079,7 @@ def test_run_system_exit_zero_is_success(exit_code, time_machine, create_runtime
     instant = timezone.datetime(2024, 12, 3, 10, 0)
     time_machine.move_to(instant, tick=False)
 
-    run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+    run(ti, context=ti.get_template_context(), log=mock.MagicMock(spec=structlog.typing.FilteringBoundLogger))
 
     assert ti.state == TaskInstanceState.SUCCESS
 
