@@ -282,8 +282,10 @@ table when the connection's SQL dialect cannot be resolved, ``DESCRIBE`` of a re
 table, ``PRAGMA`` and ``SHOW`` whatever they name, an ``INSERT``, ``UPDATE``, ``DELETE``,
 ``MERGE`` or ``CREATE TABLE ... AS`` that reaches a restricted table, a restricted table
 with syntax attached to it (``TABLESAMPLE``, ``PIVOT``, ``ONLY``, a table hint, time
-travel) or outside a plain ``FROM`` or ``JOIN`` item, and a ``WITH RECURSIVE`` CTE named
-like a restricted table that uses that name in its own definition, and ``IN <name>`` with a
+travel) or outside a plain ``FROM`` or ``JOIN`` item, a ``WITH RECURSIVE`` CTE named like a
+restricted table that uses that name in its own definition, a reference to a CTE that sits
+inside the definition of another CTE whose name differs from it only in case
+(``WITH customers AS (...), Customers AS (SELECT * FROM customers)``), and ``IN <name>`` with a
 bare name, on every dialect, whichever table it names.
 
 Like ``allowed_tables``, this is an application-level guardrail and not a boundary: it

@@ -634,6 +634,71 @@ class TestCollectTableReferences:
         )
         assert scan.tables == []
 
+    @pytest.mark.parametrize(
+        ("sql", "dialect", "expected"),
+        [
+            pytest.param(
+                "WITH Recent AS (SELECT 1 AS x) SELECT * FROM recent",
+                dialect,
+                {"recent": ("Recent",)},
+                id=f"{dialect}-cte-in-another-case",
+            )
+            for dialect in ("postgres", "sqlite", "duckdb", "mysql")
+        ]
+        + [
+            pytest.param(
+                "WITH RECENT AS (SELECT 1 AS x) "
+                "SELECT * FROM (WITH Recent AS (SELECT 1 AS x) SELECT * FROM recent) t",
+                None,
+                {"recent": ("RECENT", "Recent")},
+                id="two-spellings-in-scope",
+            ),
+            pytest.param(
+                "WITH RECURSIVE Recent AS (SELECT 1 AS n UNION ALL SELECT n FROM recent) SELECT n FROM Recent",
+                "postgres",
+                {"recent": ("Recent",)},
+                id="recursive-member",
+            ),
+            pytest.param(
+                "WITH a AS (SELECT * FROM recent), Recent AS (SELECT 1 AS x) SELECT * FROM a",
+                None,
+                {},
+                id="later-sibling-is-not-in-scope",
+            ),
+            pytest.param(
+                "SELECT * FROM recent WHERE id IN (WITH Recent AS (SELECT 1 AS id) SELECT id FROM Recent)",
+                None,
+                {},
+                id="inner-subquery-cte-is-not-in-scope",
+            ),
+            pytest.param(
+                "WITH Recent AS (SELECT * FROM recent) SELECT * FROM Recent",
+                None,
+                {},
+                id="non-recursive-cte-is-not-in-scope-in-its-own-body",
+            ),
+            pytest.param(
+                "WITH Recent AS (SELECT 1) SELECT * FROM Recent", "mysql", {}, id="cte-in-the-same-case"
+            ),
+            pytest.param("SELECT * FROM recent", None, {}, id="no-cte"),
+            pytest.param(
+                "WITH Recent AS (SELECT 1) SELECT * FROM main.recent", None, {}, id="schema-qualified"
+            ),
+            pytest.param(
+                'WITH "Recent" AS (SELECT 1) SELECT * FROM recent', "postgres", {}, id="quoted-cte-alias"
+            ),
+            pytest.param(
+                "WITH Recent AS (SELECT 1 AS id) INSERT INTO recent SELECT id FROM Recent",
+                "postgres",
+                {},
+                id="dml-write-target",
+            ),
+        ],
+    )
+    def test_a_cte_spelled_in_another_case_is_reported_as_a_near_miss(self, sql, dialect, expected):
+        scan = collect_table_references(parse_sql(sql, dialect=dialect))
+        assert scan.near_miss_ctes == expected
+
     @pytest.mark.parametrize("sql", _RECURSIVE_SELF_REFERENCES)
     def test_a_reference_in_the_recursive_member_of_a_cte_is_the_cte(self, sql):
         scan = collect_table_references(parse_sql(sql, dialect="duckdb"))
@@ -1553,6 +1618,23 @@ class TestNarrowRestrictedTables:
                 "duckdb",
                 _SAME_NAMED_CTE_REFUSAL,
                 id="recursive-cte-inside-a-cte",
+            ),
+            pytest.param(
+                "WITH customers AS (SELECT 1 AS id), Customers AS (SELECT * FROM customers) "
+                "SELECT id FROM Customers",
+                "mysql",
+                "Query uses a CTE named customers inside the definition of a CTE named Customers, "
+                "whose name differs from it only in case. That is not supported on a table with "
+                "allowed_columns. Rename one of the CTEs.",
+                id="cte-reading-an-earlier-cte-that-differs-only-in-case",
+            ),
+            pytest.param(
+                "WITH RECURSIVE customers AS (SELECT 1 AS id UNION ALL SELECT id FROM "
+                "(WITH Customers AS (SELECT * FROM customers) SELECT 1 AS id) t) "
+                "SELECT * FROM customers",
+                "postgres",
+                _SAME_NAMED_CTE_REFUSAL,
+                id="cte-inside-an-exact-and-a-differing-case-cte",
             ),
             pytest.param(
                 "PRAGMA table_info(customers)",

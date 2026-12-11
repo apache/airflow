@@ -1574,6 +1574,13 @@ def _run_check(ts: SQLToolset, sql: str):
     )
 
 
+_CTE_IN_ANOTHER_CASE_SQL = "WITH Recent AS (SELECT 1 AS x) SELECT * FROM recent"
+_CTE_IN_ANOTHER_CASE_HINT = (
+    "Note: recent was read as a table, not as the CTE Recent that is in scope, "
+    "because a CTE is matched by its exact spelling. To read the CTE, write Recent."
+)
+
+
 class TestSQLToolsetAllowedTablesQueryEnforcement:
     """``allowed_tables`` is enforced on the query/check_query tools, not just on discovery."""
 
@@ -1597,6 +1604,79 @@ class TestSQLToolsetAllowedTablesQueryEnforcement:
         assert "not in the allowed tables list" in exc_info.value.message
         assert "secret_salaries" in exc_info.value.message
         ts._hook.run.assert_not_called()
+
+    @pytest.mark.parametrize("dialect_name", ["postgresql", "sqlite", "duckdb", "mysql"])
+    def test_query_refusal_names_a_cte_spelled_in_another_case(self, dialect_name):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = dialect_name
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, _CTE_IN_ANOTHER_CASE_SQL)
+
+        assert "not in the allowed tables list" in exc_info.value.message
+        assert _CTE_IN_ANOTHER_CASE_HINT in exc_info.value.message
+        ts._hook.run.assert_not_called()
+
+    def test_check_query_reports_the_cte_spelling_hint(self):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        result = _run_check(ts, _CTE_IN_ANOTHER_CASE_SQL)
+
+        assert result["valid"] is False
+        assert _CTE_IN_ANOTHER_CASE_HINT in result["error"]
+
+    @pytest.mark.parametrize(
+        ("sql", "hint"),
+        [
+            pytest.param(
+                "WITH RECENT AS (SELECT 1 AS x) "
+                "SELECT * FROM (WITH Recent AS (SELECT 1 AS x) SELECT * FROM recent) t",
+                "Note: recent was read as a table, not as the CTE RECENT or Recent that is in scope, "
+                "because a CTE is matched by its exact spelling. To read the CTE, write RECENT or Recent.",
+                id="two_spellings",
+            ),
+            pytest.param(
+                "WITH Recent AS (SELECT 1 AS id), Users AS (SELECT 1 AS id) "
+                "SELECT * FROM recent JOIN users ON recent.id = users.id",
+                "Note: recent was read as a table, not as the CTE Recent that is in scope, "
+                "because a CTE is matched by its exact spelling. To read the CTE, write Recent. "
+                "Note: users was read as a table, not as the CTE Users that is in scope, "
+                "because a CTE is matched by its exact spelling. To read the CTE, write Users.",
+                id="two_refused_names",
+            ),
+        ],
+    )
+    def test_query_refusal_hint_lists_every_spelling_and_every_refused_name(self, sql, hint):
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+        ts._hook.dialect_name = "postgresql"
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, sql)
+
+        assert hint in exc_info.value.message
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT * FROM secret_salaries",
+            "WITH a AS (SELECT * FROM recent), Recent AS (SELECT 1 AS x) SELECT * FROM a",
+            "SELECT * FROM recent WHERE id IN (WITH Recent AS (SELECT 1 AS id) SELECT id FROM Recent)",
+        ],
+        ids=["no_cte", "later_sibling_cte", "inner_subquery_cte"],
+    )
+    def test_query_refusal_has_no_cte_hint_when_no_cte_in_scope_matches(self, sql):
+        """Behaviour lock: the hint appears only for a CTE in scope that differs from the reference in case."""
+        ts = SQLToolset("pg_default", allowed_tables=["orders"])
+        ts._hook = _make_mock_db_hook()
+
+        with pytest.raises(ModelRetry) as exc_info:
+            _run_query(ts, sql)
+
+        assert "CTE" not in exc_info.value.message
 
     @pytest.mark.parametrize(
         "sql",

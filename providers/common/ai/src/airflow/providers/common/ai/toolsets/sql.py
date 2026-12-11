@@ -64,7 +64,7 @@ from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, valid
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Collection, Mapping, Sequence
 
     from pydantic_ai._run_context import RunContext
     from sqlalchemy.engine.reflection import Inspector
@@ -145,6 +145,24 @@ class _NarrowedQueryError(Exception):
 
 def _build_connection_error(conn_id: str, error: Exception) -> SQLToolsetConnectionError:
     return SQLToolsetConnectionError(f"Could not reach the database of connection {conn_id!r}: {error}")
+
+
+def _build_cte_case_hint(near_miss_ctes: Mapping[str, tuple[str, ...]], disallowed: Collection[str]) -> str:
+    """
+    Return a note for each refused table name that matches, up to case, a CTE in scope.
+
+    Names are written without quotes: both are unquoted, and a quoted name is refused while
+    ``allowed_tables`` is set. Empty when no refused table has such a CTE.
+    """
+    notes = []
+    for name in sorted(set(disallowed)):
+        if name in near_miss_ctes:
+            spellings = " or ".join(near_miss_ctes[name])
+            notes.append(
+                f"Note: {name} was read as a table, not as the CTE {spellings} that is in scope, "
+                f"because a CTE is matched by its exact spelling. To read the CTE, write {spellings}."
+            )
+    return " ".join(notes)
 
 
 def _raise_connection_failures(get_conn: Callable[[], Any], conn_id: str) -> Callable[[], Any]:
@@ -983,7 +1001,8 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         ``query_to_xml``, ``dblink``, or any UDF not in ``allowed_functions``) -- is
         refused. Raises :class:`SQLSafetyError` -- ``call_tool`` turns it into a
         ``ModelRetry`` so the agent can re-target an allowed table, while
-        ``check_query`` reports it invalid.
+        ``check_query`` reports it invalid. The message names an in-scope CTE spelled in
+        another case, if any, so the agent can fix the spelling.
         """
         if self._allowed_canonical is None:
             return
@@ -1000,10 +1019,12 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
             if not self._is_ref_allowed(catalog, schema or self._schema, table)
         ]
         if disallowed:
-            raise SQLSafetyError(
+            message = (
                 f"Query references tables that are not in the allowed tables list: "
                 f"{', '.join(sorted(set(disallowed)))}. Use {self._build_tool_name('list_tables')} to see the allowed tables."
             )
+            hint = _build_cte_case_hint(scan.near_miss_ctes, disallowed)
+            raise SQLSafetyError(f"{message} {hint}" if hint else message)
 
     def _narrow_allowed_columns(self, statements: list[Any], *, dialect: str | None, sql: str) -> str:
         """

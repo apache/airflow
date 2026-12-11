@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import string
 from collections import Counter
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import NamedTuple
 
 import sqlglot
@@ -174,6 +174,10 @@ class TableScan(NamedTuple):
     #: channel through which ``pg_read_file`` / ``query_to_xml`` / scalar ``dblink`` reach
     #: data with no table node. Empty when every construct is verifiable.
     unverifiable_sources: list[str]
+    #: Maps a name in ``tables`` (no catalog or schema, unquoted) to the unquoted CTEs in scope
+    #: whose name differs from it only in case, sorted. Only for error messages: it must not
+    #: affect what is allowed.
+    near_miss_ctes: Mapping[str, tuple[str, ...]]
 
 
 _DML_TYPES: tuple[type[exp.Expr], ...] = (exp.Insert, exp.Update, exp.Delete, exp.Merge)
@@ -232,26 +236,10 @@ def _is_in_recursive_member(table: exp.Table, cte: exp.CTE) -> bool:
     return any(node is member for node in _list_ancestors(table))
 
 
-def _is_in_scope_cte(table: exp.Table, *, any_self_reference: bool = False) -> bool:
-    """
-    Report whether ``table`` is a bare reference resolved by a CTE visible at its scope.
-
-    Walks the ancestor chain (lexical scope) collecting CTE names from each enclosing
-    ``WITH``. A CTE defined in a *sibling* or *inner* subquery is not an ancestor, so a
-    real top-level table is never excluded by an unrelated same-named CTE
-    (``SELECT * FROM secret WHERE id IN (WITH secret AS (...) SELECT ...)``). A
-    non-recursive CTE is not visible inside its own definition, so
-    ``WITH secret AS (SELECT * FROM secret) ...`` still reports the real ``secret``.
-    CTE order matters too: inside one CTE's body only *earlier* siblings are in scope
-    (forward references need ``RECURSIVE``), so ``WITH a AS (SELECT * FROM secret),
-    secret AS (...) SELECT * FROM a`` still reports the real ``secret`` read by ``a``.
-    With ``RECURSIVE``, a CTE is in scope inside its own body only in its recursive member
-    (see :func:`_is_in_recursive_member`); ``any_self_reference`` takes it to be in scope
-    anywhere in its own body.
-    """
-    ref = table.this
-    if not isinstance(ref, exp.Identifier):
-        return False
+def _iter_scope_cte_names(table: exp.Table, *, any_self_reference: bool = False) -> Iterator[exp.Identifier]:
+    """Yield the alias of every CTE visible at the scope of ``table``; the rules are in :func:`_is_in_scope_cte`."""
+    if not isinstance(table.this, exp.Identifier):
+        return
     node: exp.Expr | None = table.parent
     while node is not None:
         # A WITH attaches to its owning query (Select/Union/DML) as a sibling of the
@@ -280,10 +268,35 @@ def _is_in_scope_cte(table: exp.Table, *, any_self_reference: bool = False) -> b
                         continue
                 alias = cte.args.get("alias")
                 cte_ident = alias.this if isinstance(alias, exp.TableAlias) else None
-                if isinstance(cte_ident, exp.Identifier) and _same_identifier(cte_ident, ref):
-                    return True
+                if isinstance(cte_ident, exp.Identifier):
+                    yield cte_ident
         node = node.parent
-    return False
+
+
+def _is_in_scope_cte(table: exp.Table, *, any_self_reference: bool = False) -> bool:
+    """
+    Report whether ``table`` is a bare reference resolved by a CTE visible at its scope.
+
+    Walks the ancestor chain (lexical scope) collecting CTE names from each enclosing
+    ``WITH``. A CTE defined in a *sibling* or *inner* subquery is not an ancestor, so a
+    real top-level table is never excluded by an unrelated same-named CTE
+    (``SELECT * FROM secret WHERE id IN (WITH secret AS (...) SELECT ...)``). A
+    non-recursive CTE is not visible inside its own definition, so
+    ``WITH secret AS (SELECT * FROM secret) ...`` still reports the real ``secret``.
+    CTE order matters too: inside one CTE's body only *earlier* siblings are in scope
+    (forward references need ``RECURSIVE``), so ``WITH a AS (SELECT * FROM secret),
+    secret AS (...) SELECT * FROM a`` still reports the real ``secret`` read by ``a``.
+    With ``RECURSIVE``, a CTE is in scope inside its own body only in its recursive member
+    (see :func:`_is_in_recursive_member`); ``any_self_reference`` takes it to be in scope
+    anywhere in its own body.
+    """
+    ref = table.this
+    if not isinstance(ref, exp.Identifier):
+        return False
+    return any(
+        _same_identifier(name, ref)
+        for name in _iter_scope_cte_names(table, any_self_reference=any_self_reference)
+    )
 
 
 def _find_write_target_ids(statement: exp.Expr) -> set[int]:
@@ -314,6 +327,27 @@ def _is_cte_reference(
         and not table.db
         and not table.catalog
         and _is_in_scope_cte(table, any_self_reference=any_self_reference)
+    )
+
+
+def _find_cte_spellings_in_other_case(table: exp.Table) -> list[str]:
+    """
+    Return the unquoted CTEs in scope whose name differs from ``table`` only in case, sorted.
+
+    Only for error messages: it never affects what is allowed.
+    """
+    ref = table.this
+    if not isinstance(ref, exp.Identifier) or ref.args.get("quoted"):
+        return []
+    folded = fold_ascii_case(str(ref.this))
+    return sorted(
+        {
+            str(cte.this)
+            for cte in _iter_scope_cte_names(table)
+            if not cte.args.get("quoted")
+            and str(cte.this) != str(ref.this)
+            and fold_ascii_case(str(cte.this)) == folded
+        }
     )
 
 
@@ -362,15 +396,20 @@ def collect_table_references(
       ``exp.Anonymous``; pass their names in ``allowed_functions`` to permit them. This is
       consistent with the module's allowlist philosophy -- an incomplete allow-list refuses
       a query (recoverable), it never leaks.
+    - **An unquoted reference that is a table only because a CTE in scope is spelled in another
+      case** is reported in ``near_miss_ctes``, for the error message only; it never changes what
+      is allowed.
 
     :param statements: Parsed sqlglot statements (from :func:`parse_sql`).
     :param allowed_functions: ASCII-case-folded names of otherwise-unrecognized functions to
         allow (e.g. ``{"json_build_object"}``). Empty by default, so every function
         sqlglot cannot type is rejected while an allow-list is active.
+
     :return: A :class:`TableScan` of real table references and unverifiable constructs.
     """
     tables: list[tuple[str, str, str]] = []
     unverifiable: list[str] = []
+    near_miss_ctes: dict[str, set[str]] = {}
     for stmt in statements:
         # SHOW enumerates objects / leaks a table's columns outside any single table.
         if isinstance(stmt, exp.Show):
@@ -475,7 +514,15 @@ def collect_table_references(
                 unverifiable.append("a quoted identifier")
                 continue
             tables.append((table.catalog, table.db, name))
-    return TableScan(tables=tables, unverifiable_sources=unverifiable)
+            if not table.db and not table.catalog and id(table) not in target_ids:
+                near_miss = _find_cte_spellings_in_other_case(table)
+                if near_miss:
+                    near_miss_ctes.setdefault(name, set()).update(near_miss)
+    return TableScan(
+        tables=tables,
+        unverifiable_sources=unverifiable,
+        near_miss_ctes={name: tuple(sorted(spellings)) for name, spellings in near_miss_ctes.items()},
+    )
 
 
 #: ``(catalog, schema, table)``, each part ASCII-case-folded, ``None`` when absent.
@@ -587,11 +634,26 @@ def _get_display_name(table: exp.Table) -> str:
     return ".".join(part for part in (table.catalog, table.db, table.name) if part)
 
 
-def _is_in_same_named_cte(table: exp.Table) -> bool:
-    """Report whether ``table`` sits inside the definition of a CTE with the same name."""
+def _find_same_named_cte(table: exp.Table) -> exp.CTE | None:
+    """
+    Return the CTE whose definition contains ``table`` and that has the same name, else ``None``.
+
+    A CTE spelled exactly like ``table`` is preferred over the nearest one that differs in case, so the
+    refusal names the cause the agent has to fix first.
+
+    Folds ASCII case on purpose, unlike :func:`_same_identifier`: PostgreSQL, SQLite and DuckDB treat a
+    CTE name and a reference that differ only in case as one name, so this refuses whenever any of
+    them could. Comparing exactly would let a restricted table read inside such a CTE be taken for
+    another CTE and skip narrowing. The cost is also refusing on case-sensitive engines such as MySQL.
+    """
     name = fold_ascii_case(table.name)
-    return any(
-        isinstance(node, exp.CTE) and fold_ascii_case(node.alias) == name for node in _list_ancestors(table)
+    same_named = [
+        node
+        for node in _list_ancestors(table)
+        if isinstance(node, exp.CTE) and fold_ascii_case(node.alias) == name
+    ]
+    return next(
+        (node for node in same_named if node.alias == table.name), same_named[0] if same_named else None
     )
 
 
@@ -610,10 +672,17 @@ def _find_restricted_references(
     for table in statement.find_all(exp.Table):
         key = _get_table_key(table, default_schema)
         if _is_cte_reference(table, target_ids, any_self_reference=True):
-            if key in column_policy and _is_in_same_named_cte(table):
+            same_named = _find_same_named_cte(table)
+            if key in column_policy and same_named is not None:
+                if same_named.alias == table.name:
+                    raise SQLSafetyError(
+                        f"Query uses a CTE named {_get_display_name(table)} inside its own definition, "
+                        "which is not supported on a table with allowed_columns. Rename the CTE."
+                    )
                 raise SQLSafetyError(
-                    f"Query uses a CTE named {_get_display_name(table)} inside its own definition, "
-                    "which is not supported on a table with allowed_columns. Rename the CTE."
+                    f"Query uses a CTE named {_get_display_name(table)} inside the definition of a CTE named "
+                    f"{same_named.alias}, whose name differs from it only in case. "
+                    "That is not supported on a table with allowed_columns. Rename one of the CTEs."
                 )
             continue
         if key in column_policy:

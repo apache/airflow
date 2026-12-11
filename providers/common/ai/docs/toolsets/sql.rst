@@ -205,7 +205,9 @@ in ``allowed_columns`` follow the same rule (see :ref:`sql-toolset-allowed-colum
 CTE names are compared exactly. A reference names a CTE only when it is spelled in the same
 case as the CTE, because MySQL with ``lower_case_table_names=0`` compares CTE names
 case-sensitively. A reference in another case is treated as a real table: it must be in
-``allowed_tables`` and it is narrowed by ``allowed_columns``.
+``allowed_tables`` and it is narrowed by ``allowed_columns``. When such a reference is refused
+because it is not in ``allowed_tables``, the error names the CTE in scope that is spelled in
+another case, so the model can write it as defined.
 
 A reference to a CTE's own name inside its definition is taken for the CTE only when the
 ``WITH`` has ``RECURSIVE`` and the reference is in the last branch of a ``UNION`` or
