@@ -75,11 +75,11 @@ A ``3xx`` response is handled like any other response that is not ``2xx``.
 
 The toolset waits up to 30 seconds for the connection and up to 30 seconds for each read of the
 response by default; this is not a limit on the whole request, so a server that keeps sending
-slowly can take longer. Its ``timeout`` parameter wins
-over the ``timeout`` extra on the connection, so a connection that sets ``timeout`` to 120 is
-still limited to 30 seconds unless you pass ``timeout=120`` here. Pass ``timeout=None`` to use the
-connection's ``timeout`` instead. If neither sets one, a server that never answers blocks the
-call, and with it the other blocking tool calls in the same worker process.
+slowly can take longer. Its ``timeout`` parameter wins over the ``timeout`` extra on the
+connection, so a connection that sets ``timeout`` to 120 is still limited to 30 seconds unless
+you pass ``timeout=120`` here. Pass ``timeout=None`` to use the connection's ``timeout``
+instead. If neither sets one, a server that never answers blocks the call, and with it the
+other blocking tool calls in the same worker process.
 
 .. _howto/toolset:http:headers:
 
@@ -94,12 +94,11 @@ What goes through Airflow's secret masker before the model sees it:
 
 - A value whose header name Airflow's secrets masker treats as sensitive, which is the rule it
   applies to the extras of a connection. The value is replaced by ``***`` in the response body
-  and in the text of a failed-request retry. In the Airflow 2.11.0 and 3.2.2 sources the masker
-  converts the name to lower case and checks whether it contains one of its sensitive words,
-  such as ``authorization``, ``token``, ``password``, ``secret`` or ``api_key``. It does not
-  normalize ``-``, so ``Authorization`` and ``X-Auth-Token`` match and ``X-API-Key`` does not. A later
-  release may match more names. The tests for this behavior run on Airflow 3.1 and later;
-  on older versions the masking is not guaranteed.
+  and in the text of a failed-request retry. Whether a hyphenated name such as ``X-API-Key``
+  counts depends on the Airflow version: Airflow 3.3 and later treat ``-`` as ``_`` and match
+  it, while earlier versions, including 2.11, compare the lowercased name as written and do
+  not. ``Authorization`` and ``X-Auth-Token`` match on every version. The tests for this run on
+  Airflow 3.1 and later.
 - Everything the connection registers, such as its password and its sensitive extras.
 
 What is not masked:
@@ -112,8 +111,9 @@ What is not masked:
   base64 text, which the masker does not know.
 
 Put a credential in the connection (its password, or an extra with a sensitive name) rather than
-in ``headers``. Masking of ``headers`` depends on the header name and on the Airflow version, and
-a connection's password is masked on every version.
+in ``headers``. Masking of ``headers`` depends on the header name and on the Airflow version. A
+connection's password is registered with the masker when the connection is loaded, so it is
+masked on every version, subject on Airflow 3 to the minimum length rule above.
 
 What comes back
 ---------------
