@@ -29,7 +29,7 @@ export const FitViewOnLayout = ({ layoutData }: { readonly layoutData: object | 
 
   useEffect(() => {
     if (layoutData !== undefined) {
-      void fitView({ padding: 0.1 });
+      void fitView({ padding: "4.5%" });
     }
   }, [fitView, layoutData]);
 

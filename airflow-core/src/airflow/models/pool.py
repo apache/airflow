@@ -34,7 +34,8 @@ from airflow.utils.state import TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm.session import Session
-    from sqlalchemy.sql import Select
+
+    from airflow.utils.sqlalchemy import Select
 
 logger = logging.getLogger(__name__)
 
@@ -186,6 +187,7 @@ class Pool(Base):
         *,
         lock_rows: bool = False,
         pool_names: Sequence[str] | None = None,
+        include_scheduled: bool = True,
         session: Session = NEW_SESSION,
     ) -> dict[str, PoolStats]:
         """
@@ -197,6 +199,9 @@ class Pool(Base):
 
         :param lock_rows: Should we attempt to obtain a row-level lock on all the Pool rows returns
         :param pool_names: Pool names to include. If ``None``, include all pools.
+        :param include_scheduled: Whether to count the SCHEDULED task instances. They take no slot, so a
+            caller that only needs the open slots can skip reading the SCHEDULED backlog; ``scheduled``
+            is then 0.
         :param session: SQLAlchemy ORM Session
         """
         from airflow.models.taskinstance import TaskInstance  # Avoid circular import
@@ -221,10 +226,9 @@ class Pool(Base):
             )
             pool_includes_deferred[pool_name] = include_deferred
 
-        allowed_execution_states = EXECUTION_STATES | {
-            TaskInstanceState.DEFERRED,
-            TaskInstanceState.SCHEDULED,
-        }
+        allowed_execution_states = EXECUTION_STATES | {TaskInstanceState.DEFERRED}
+        if include_scheduled:
+            allowed_execution_states |= {TaskInstanceState.SCHEDULED}
         # MySQL plans the pool-first join more efficiently for unfiltered statistics. On other
         # databases it adds work to the scheduler critical section without reducing query count.
         if pool_names is None and get_dialect_name(session) != "mysql":
@@ -235,7 +239,7 @@ class Pool(Base):
             )
         else:
             state_count_query = cast(
-                "Select[tuple[str, str | None, int]]",
+                "Select[str, str | None, int]",
                 select(Pool.pool, TaskInstance.state, func.sum(TaskInstance.pool_slots))
                 .join(TaskInstance, TaskInstance.pool == Pool.pool)
                 .filter(TaskInstance.state.in_(allowed_execution_states))

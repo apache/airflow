@@ -35,7 +35,8 @@ import { useDocumentTitle, useStickyError } from "src/utils";
 import { getGroupTask } from "src/utils/groupTask";
 
 import { GroupTaskHeader } from "./GroupTaskHeader";
-import { Header, HeaderError, TASK_STAT_SKELETON } from "./Header";
+import { Header, HeaderError } from "./Header";
+import { TASK_STAT_SKELETON } from "./headerSkeleton";
 
 export const Task = () => {
   const { t: translate } = useTranslation(["dag", "hitl"]);

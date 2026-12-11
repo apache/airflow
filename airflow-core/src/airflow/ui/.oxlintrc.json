@@ -210,7 +210,7 @@
     "react/no-array-index-key": "error",
     "react/no-danger": "error",
     "react/no-multi-comp": [
-      "warn",
+      "error",
       {
         "ignoreStateless": true
       }
@@ -264,7 +264,12 @@
     ],
     "unicorn/catch-error-name": "error",
     "unicorn/consistent-empty-array-spread": "error",
-    "unicorn/consistent-function-scoping": "off",
+    "unicorn/consistent-function-scoping": [
+      "error",
+      {
+        "checkArrowFunctions": true
+      }
+    ],
     "unicorn/error-message": "error",
     "unicorn/escape-case": "error",
     "unicorn/no-abusive-eslint-disable": "error",
@@ -285,7 +290,7 @@
     "unicorn/no-useless-fallback-in-spread": "error",
     "unicorn/no-useless-length-check": "error",
     "unicorn/no-useless-spread": "error",
-    "unicorn/no-useless-switch-case": "off",
+    "unicorn/no-useless-switch-case": "error",
     "unicorn/numeric-separators-style": "error",
     "unicorn/prefer-add-event-listener": "error",
     "unicorn/prefer-array-find": "error",
@@ -296,7 +301,7 @@
     "unicorn/prefer-date-now": "error",
     "unicorn/prefer-default-parameters": "error",
     "unicorn/prefer-dom-node-append": "error",
-    "unicorn/prefer-dom-node-dataset": "off",
+    "unicorn/prefer-dom-node-dataset": "error",
     "unicorn/prefer-dom-node-remove": "error",
     "unicorn/prefer-dom-node-text-content": "error",
     "unicorn/prefer-event-target": "error",
@@ -324,18 +329,12 @@
     "react/rules-of-hooks": "error",
     "react/todo": "error",
     "react/only-export-components": [
-      "warn",
+      "error",
       {
         "allowConstantExport": true
       }
     ],
     "react-js/destructuring-assignment": ["error", "always"],
-    "react-js/jsx-max-depth": [
-      "error",
-      {
-        "max": 7
-      }
-    ],
     "react-js/jsx-no-leaked-render": "error",
     "react-js/no-deprecated": "error",
     "typescript-js/no-invalid-this": [
@@ -345,14 +344,7 @@
       }
     ],
     "unicorn-js/consistent-destructuring": "error",
-    "unicorn-js/consistent-function-scoping": [
-      "error",
-      {
-        "checkArrowFunctions": true
-      }
-    ],
-    "unicorn-js/no-unnecessary-polyfills": "error",
-    "unicorn-js/no-useless-switch-case": "error"
+    "unicorn-js/no-unnecessary-polyfills": "error"
   },
   "overrides": [
     {
@@ -402,10 +394,10 @@
         ],
         "no-alert": "error",
         "no-await-in-loop": "error",
-        "no-bitwise": "warn",
+        "no-bitwise": "error",
         "no-caller": "error",
         "no-compare-neg-zero": "error",
-        "no-console": "warn",
+        "no-console": "error",
         "no-constructor-return": "error",
         "no-continue": "error",
         "no-control-regex": "error",
@@ -475,10 +467,10 @@
         "operator-assignment": "error",
         "prefer-arrow-callback": "error",
         "prefer-const": "error",
-        "prefer-exponentiation-operator": "warn",
-        "prefer-named-capture-group": "warn",
+        "prefer-exponentiation-operator": "error",
+        "prefer-named-capture-group": "error",
         "prefer-object-has-own": "error",
-        "prefer-object-spread": "warn",
+        "prefer-object-spread": "error",
         "prefer-regex-literals": "error",
         "prefer-rest-params": "error",
         "prefer-spread": "error",
@@ -623,7 +615,7 @@
         "typescript/no-mixed-enums": "error",
         "typescript/no-namespace": "error",
         "typescript/no-non-null-asserted-nullish-coalescing": "error",
-        "typescript/no-non-null-assertion": "warn",
+        "typescript/no-non-null-assertion": "error",
         "typescript/no-redundant-type-constituents": "error",
         "typescript/no-require-imports": "error",
         "typescript/no-restricted-types": [

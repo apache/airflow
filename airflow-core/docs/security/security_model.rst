@@ -544,10 +544,11 @@ potentially still executes with direct database access in the Dag File Processor
 
 **No cross-workload isolation in the Execution API**
    All worker workloads authenticate to the same Execution API with tokens signed by the same key and
-   sharing the same audience. While the ``ti:self`` scope enforcement prevents a worker from accessing
-   another task's specific endpoints (heartbeat, state transitions), shared resources such as connections,
-   variables, and XComs are accessible to all tasks. There is no isolation between tasks belonging to
-   different teams or Dag authors at the Execution API level.
+   sharing the same audience. The ``ti:self`` scope enforcement prevents a worker from accessing
+   another task's specific endpoints (heartbeat, state transitions) with its own token, but it is not a
+   boundary between tasks: task code that obtains another task's token can act as that task. Shared
+   resources such as connections, variables, and XComs are accessible to all tasks. There is no
+   isolation between tasks belonging to different teams or Dag authors at the Execution API level.
 
    What the Execution API **does** enforce, beyond ``ti:self``:
 
@@ -1041,9 +1042,10 @@ Workers accessing shared Execution API resources
 .................................................
 
 Worker tasks can access connections, variables, and XComs via the Execution API using their JWT token.
-While the ``ti:self`` scope prevents cross-task state manipulation, shared resources are accessible to
-all tasks. This is the current design — not a vulnerability. Reports that "a task can read another
-team's connection" are describing a known limitation of the current isolation model, documented in
+While the ``ti:self`` scope prevents a task from manipulating another task's state with its own token,
+shared resources are accessible to all tasks. This is the current design — not a vulnerability.
+Reports that "a task can read another team's connection" are describing a known limitation of the
+current isolation model, documented in
 :ref:`jwt-authentication-and-workload-isolation`.
 
 Execution API tokens not being revocable
@@ -1102,6 +1104,12 @@ The boundary of this grant is **worker-context execution and the connection valu
 write**. A connection configuration user causing code to run on a worker, or influencing a client
 library's behaviour through connection parameters, is exercising a documented capability and is not a
 vulnerability — even where the mechanism looks like injection.
+
+For this purpose the Triggerer is a worker-context component: it runs Dag author code (triggers) by
+design, so a connection configuration user causing code to run, or local files to be read, in the
+Triggerer is exercising the same capability as on a worker. Secrets the Triggerer holds beyond what a
+worker holds, such as direct metadata-database credentials, fall under the Triggerer limitation
+described in :ref:`jwt-authentication-and-workload-isolation`, not under this boundary.
 
 What this grant does **not** include is obtaining credential material the role is not entitled to
 read, or reaching a component the role has no execution rights over. The role has write-only access to
