@@ -34,10 +34,14 @@ Status
     source it watches is healthy, only that the trigger is not raising; ``last_event_at`` says when it last fired.
 
 ``failing``
-    On a live triggerer, and it raised or ended without yielding an event since it last recovered.
-    ``consecutive_failures``, ``first_failed_at`` and ``last_error`` say how often, since when and why. A trigger
-    that is still wanted, such as an asset watcher, is re-created within seconds and stays ``failing`` until it
-    recovers: it yields an event, or stays up for two minutes.
+    On a live triggerer, and since it last recovered it raised, ended without yielding an event, or yielded an
+    event that could not be stored. ``consecutive_failures``, ``first_failed_at`` and ``last_error`` say how
+    often, since when and why. A trigger that is still wanted, such as an asset watcher, is re-created within
+    seconds and stays ``failing`` until it recovers: it yields an event, or stays up for two minutes. An asset
+    watcher keeps running after the database refuses one of its events, so it counts the two minutes from that
+    refusal, and the refusal restarts ``consecutive_failures`` at 1 because the event first counts as a
+    recovery when it arrives. A watcher whose event could not be sent for storing, such as one msgpack cannot
+    encode, stays ``failing`` until it yields another event or is re-created.
 
 ``orphaned``
     Its triggerer stopped sending heartbeats. Another triggerer takes it over within
