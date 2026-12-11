@@ -205,7 +205,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         self._endpoint = endpoint
         self._name = name
         self._description = description
-        self._headers = dict(headers) if headers else None
+        self._headers: dict[str, Any] | None = dict(headers) if headers else None
         self._max_response_bytes = max_response_bytes
         self._timeout = timeout
         # Whatever query_schema says, nothing beyond its properties is accepted.
@@ -366,9 +366,9 @@ def _validate_query_property(name: str, prop: Any) -> None:
         else:
             problem = f"has 'type' {kind!r}, which is not supported"
             hint = (
-                "declare a single 'type', and 'enum' for a fixed set of values."
-                if isinstance(kind, list)
-                else _UNSUPPORTED_TYPE_HINTS.get(kind, "")
+                _UNSUPPORTED_TYPE_HINTS.get(kind, "")
+                if isinstance(kind, str)
+                else "declare a single 'type', and 'enum' for a fixed set of values."
             )
         raise ValueError(
             f"query_schema property {name!r} {problem}; use one of {list(_SCALAR_TYPES)}. "
