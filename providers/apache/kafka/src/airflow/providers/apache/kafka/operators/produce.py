@@ -115,6 +115,13 @@ class ProduceToTopicOperator(BaseOperator):
         self.poll_timeout = poll_timeout
         self.raise_on_delivery_failure = raise_on_delivery_failure
 
+    def _check_delivery_errors(self, delivery_errors: list[Any]) -> None:
+        if self.raise_on_delivery_failure and delivery_errors:
+            raise KafkaMessageDeliveryError(
+                f"Failed to deliver {len(delivery_errors)} message(s) to topic {self.topic!r}. "
+                f"First error: {delivery_errors[0]}"
+            )
+
     def execute(self, context) -> None:
         if not (self.topic and self.producer_function):
             raise AirflowException(
@@ -156,16 +163,7 @@ class ProduceToTopicOperator(BaseOperator):
             producer.poll(self.poll_timeout)
             if self.synchronous:
                 producer.flush()
-                if self.raise_on_delivery_failure and delivery_errors:
-                    raise KafkaMessageDeliveryError(
-                        f"Failed to deliver {len(delivery_errors)} message(s) to topic {self.topic!r}. "
-                        f"First error: {delivery_errors[0]}"
-                    )
+                self._check_delivery_errors(delivery_errors)
 
         producer.flush()
-
-        if self.raise_on_delivery_failure and delivery_errors:
-            raise KafkaMessageDeliveryError(
-                f"Failed to deliver {len(delivery_errors)} message(s) to topic {self.topic!r}. "
-                f"First error: {delivery_errors[0]}"
-            )
+        self._check_delivery_errors(delivery_errors)
