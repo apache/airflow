@@ -574,11 +574,15 @@ def test_cli_error_detail_is_bounded_and_operation_is_not_retried(run: mock.Mock
 
 
 @pytest.mark.usefixtures("mock_oras_executable")
+@pytest.mark.parametrize(
+    ("connection_secret", "registered_secret"),
+    [("connection-secret", "registered-secret"), ("connection  secret", "registered\tsecret")],
+)
 def test_cli_error_redacts_credentials_and_registered_secrets(
     monkeypatch: pytest.MonkeyPatch,
+    connection_secret: str,
+    registered_secret: str,
 ) -> None:
-    connection_secret = "connection-secret"
-    registered_secret = "registered-secret"
     use_connection(monkeypatch, build_connection(password=connection_secret))
     captured: dict[str, Path] = {}
 
@@ -596,7 +600,7 @@ def test_cli_error_redacts_credentials_and_registered_secrets(
             command,
             1,
             stdout="",
-            stderr=f"registry rejected {connection_secret} and {registered_secret}",
+            stderr=f"registry rejected\n{connection_secret} and\t{registered_secret}",
         )
 
     monkeypatch.setattr(subprocess, "run", fail)

@@ -284,7 +284,6 @@ class OrasHook(BaseHook):
         return args
 
     def _sanitize_cli_error(self, stderr: str) -> str:
-        detail = " ".join(stderr.split())
         if self.password:
-            detail = detail.replace(self.password, "***")
-        return str(redact(detail))[:1000]
+            stderr = stderr.replace(self.password, "***")
+        return " ".join(str(redact(stderr)).split())[:1000]
