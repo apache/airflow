@@ -15,14 +15,17 @@
   "requiredActionState": "필수 작업 상태",
   "response": {
     "created": "응답 생성 시간: ",
+    "defaultOnTimeout": "이 요청의 제한 시간이 지나면 {{options}}이(가) 적용됩니다.",
     "error": "응답 실패",
     "optionsDescription": "이 태스크 인스턴스에 대한 옵션을 선택하세요",
     "optionsLabel": "옵션",
+    "outcome": "선택됨: {{options}}",
     "received": "응답 수신 시간: ",
     "respond": "응답하기",
     "responded_by_user_name": "(사용자 이름)에 의해 응답됨",
     "selectAtLeastOne": "옵션을 하나 이상 선택하세요",
     "success": "{{taskId}} 응답 성공",
+    "timedOut": "제한 시간 내에 응답이 없었습니다. 적용됨: {{options}}",
     "title": "휴먼 태스크 인스턴스 - {{taskId}}"
   },
   "review": {
