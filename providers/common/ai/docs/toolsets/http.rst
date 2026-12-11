@@ -71,9 +71,11 @@ header such as an API key would otherwise follow a redirect to another origin, b
 ``requests`` keeps it when the redirect leaves the origin and removes only ``Authorization``.
 A ``3xx`` response is handled like any other response that is not ``2xx``.
 
-The toolset waits at most 30 seconds for the server by default. Its ``timeout`` parameter wins
+The toolset waits up to 30 seconds for the connection and up to 30 seconds for each read of the
+response by default; this is not a limit on the whole request, so a server that keeps sending
+slowly can take longer. Its ``timeout`` parameter wins
 over the ``timeout`` extra on the connection, so a connection that sets ``timeout`` to 120 is
-still cut off at 30 seconds unless you pass ``timeout=120`` here. Pass ``timeout=None`` to use the
+still limited to 30 seconds unless you pass ``timeout=120`` here. Pass ``timeout=None`` to use the
 connection's ``timeout`` instead. If neither sets one, a server that never answers blocks the
 call, and with it the other blocking tool calls in the same worker process.
 
@@ -175,7 +177,7 @@ Parameters
     About the most bytes of a response body handed to the model; the note added when it is cut
     comes on top. Default 64 KiB.
 ``timeout``
-    Seconds to wait for the server. Default 30. It wins over the ``timeout`` extra on the
+    Seconds to wait for the connection, and for each read of the response. Default 30. It wins over the ``timeout`` extra on the
     connection; ``None`` uses the connection's value. Must be positive.
 ``tool_prefix``
     A prefix for the tool name, needed when the agent has another toolset with the same

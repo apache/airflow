@@ -156,8 +156,8 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         header with an ordinary name.
     :param max_response_bytes: About the most bytes of a response body handed to the model; the
         note added when it is cut comes on top. Default 64 KiB.
-    :param timeout: Seconds to wait for the server, for the connect and for each read. Default
-        30. It wins over the connection's ``timeout`` extra. ``None`` uses the connection's
+    :param timeout: Seconds to wait for the connection, and for each read of the response; not a
+        limit on the whole request. Default 30. It wins over the connection's ``timeout`` extra. ``None`` uses the connection's
         value, and waits without limit if the connection sets none.
     :param tool_prefix: Prefix for the tool name, e.g. ``"weather"`` gives ``weather_<name>``.
         Set it when two toolsets would otherwise expose the same tool name.
