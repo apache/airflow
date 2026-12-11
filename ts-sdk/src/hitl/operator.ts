@@ -48,11 +48,7 @@ export function createHITLTask<TArgs extends object | void>(
     operatorName: isApproval ? "ApprovalOperator" : "HITLOperator",
     // An approval skips what follows it on "Reject".
     canSkipDownstream: isApproval,
-    requiresTaskId: true,
     label: "human-in-the-loop",
-    taskIdExample: isApproval
-      ? 'dag.task("sign_off", approval({ subject: "..." }))'
-      : 'dag.task("choose", hitl({ subject: "...", options: ["..."] }))',
     executionTimeoutAlternative: "responseTimeout",
     execute: (op) => executeHITL(task, op),
     executeComplete: (op, event) => resumeHITL(task, op, event),

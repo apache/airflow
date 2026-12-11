@@ -39,10 +39,17 @@ export type JsonCompatible<T> = T extends JsonValue
     : T extends readonly (infer TElement)[]
       ? readonly JsonCompatible<TElement>[]
       : T extends object
-        ? T extends { [K in keyof T]: JsonCompatible<T[K]> }
+        ? // Not `T extends { [K in keyof T]: JsonCompatible<T[K]> }`: comparing against
+          // the mapped type is exponential while `dag.task` still infers TArgs.
+          [NonJsonKey<T>] extends [never]
           ? { [K in keyof T]: JsonCompatible<T[K]> }
           : never
         : never;
+
+/** The keys of `T` whose values JSON cannot carry. */
+type NonJsonKey<T> = {
+  [K in keyof T]-?: [JsonCompatible<T[K]>] extends [never] ? K : never;
+}[keyof T];
 
 /**
  * Options for pulling an XCom value.

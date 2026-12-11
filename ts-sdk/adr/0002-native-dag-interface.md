@@ -21,26 +21,26 @@
 
 ## Status
 
-Accepted. Revised after the review on #72047, and again as it was implemented.
+Accepted. Revised after the review on #72047, again as it was implemented, and again after the
+feedback on #76370: `dag.task` now declares and places a task in one call, and every task id is
+written out.
 
 ## Decision
 
-1. **`dag.task(handler)` returns a factory, and the task id is optional.** With no id the task takes
-   the handler's function name (`dag.task(extract)` → task `"extract"`); `dag.task(taskId, handler)`
-   sets it explicitly, which an anonymous handler must do. A handler takes one object of named
-   arguments, and calling the factory both places the task in the Dag and names each of its inputs
-   (`load({ total: transform({ rows: extract(), region: "us" }) })`) — the shape Python TaskFlow uses
-   for `load(transformed=transform(...))`.
+1. **`dag.task(taskId, handler, inputs)` declares a task, places it and returns its reference.** The
+   id always comes first. A handler takes one object of named arguments, and the inputs name each
+   one (`dag.task("load", load, { total })`) — the shape Python TaskFlow uses for
+   `load(total=total)`, with the task id written where Python's decorator would take it.
 2. **The call graph is the task graph.** `tsc` checks every named input against the handler's own
    argument type, and a `TaskRef` exists only once its producing call has returned, so a cycle
    through arguments is unrepresentable rather than rejected by a validator.
-3. **Every task is called exactly once.** An uncalled task fails when the Dag is read, so none can be
-   silently left out of the graph.
+3. **A task holds one place in the Dag.** Declaring it is what places it, so no task can be declared
+   and left out of the graph.
 4. **`before` and `after` draw order-only edges** — the TypeScript pair for `>>` and `<<`, both
    variadic so one call fans out.
 5. **The Dag file owns Dag-level and task-level configuration.** `new Dag(dagId, spec)` carries the
-   schedule and the rest of `DagSpec`; `dag.task(handler, spec)` — or `dag.task(taskId, handler, spec)` —
-   carries per-task options such as retries. Python owns both in the mixed-language case
+   schedule and the rest of `DagSpec`; `dag.task(taskId, handler, inputs, spec)` carries per-task
+   options such as retries, with `undefined` for the inputs of a handler that takes none. Python owns both in the mixed-language case
    ([ADR-0001](0001-mixed-lang-dag-interface.md)), which is the difference between the two modes.
 6. **A handler is a plain function of its own data**; `getContext()` and `getClient()` supply the rest.
 7. **One registration verb**: `bundle.register(dag)`, the same call that takes task handlers, with
@@ -63,21 +63,15 @@ import { Bundle, Dag, getClient } from "@apache-airflow/ts-sdk";
 
 const dag = new Dag("ts_etl", { schedule: "@daily", catchup: false, tags: ["etl"] });
 
-const extract = dag.task("extract", async (): Promise<number> => 42);
+const extract = async (): Promise<number> => 42;
+const transform = async ({ extracted }: { extracted: number }) => extracted * 2;
+const load = async ({ transformed }: { transformed: number }) => {
+  await getClient().setXCom({ key: "loaded", value: transformed });
+};
 
-const transform = dag.task("transform", async ({ extracted }: { extracted: number }) => extracted * 2);
-
-const load = dag.task(
-  "load",
-  async ({ transformed }: { transformed: number }) => {
-    await getClient().setXCom({ key: "loaded", value: transformed });
-  },
-  { retries: 2 },
-);
-
-const extracted = extract();
-const transformed = transform({ extracted });
-const loaded = load({ transformed });
+const extracted = dag.task("extract", extract);
+const transformed = dag.task("transform", transform, { extracted });
+const loaded = dag.task("load", load, { transformed }, { retries: 2 });
 
 const bundle = new Bundle();
 bundle.register(dag);
@@ -88,34 +82,11 @@ The schedule on the `Dag` and the retries on `load` are the point of a native Da
 this file declares them. A mixed-language handler cannot carry either, because the Python Dag it
 belongs to already does.
 
-One statement per task, with each ref named, is the form to write. Nesting the calls
-(`load({ transformed: transform({ extracted: extract() }) })`) is legal and equivalent, but it is
-shorthand for a two-task chain, not the general shape: a Dag of twenty tasks reads as twenty flat
-statements, never as a twenty-deep expression.
-
-### Omitting the task id
-
-A native task defaults its id to the handler's function name, so a named handler needs none:
-
-```ts
-const extract = dag.task(async function extract(): Promise<number> {
-  return 42;
-});
-// task id "extract"
-```
-
-The id is the handler's `name`, which `airflow-ts-pack` keeps through minification (see
-Implementation Notes). A handler with no name, such as a bare anonymous arrow passed inline,
-`dag.task(async () => 42)`, has nothing to take an id from and fails when the Dag is declared until
-given an explicit id. This default is for native Dags, where both ends of every name are
-TypeScript; a mixed-language handler names the Python-owned task explicitly and does not default
-from the handler's function name ([ADR-0001](0001-mixed-lang-dag-interface.md), decision 3).
-
-The `TaskSpec` also carries the task id, so it can be set alongside the other task options:
-
-```ts
-const extract = dag.task(async () => 42, { taskId: "extract", retries: 2 });
-```
+The task bodies are plain functions, declared apart from the Dag and testable on their own; the
+`dag.task` calls lay the Dag out. One statement per task, with each ref named, is the form to write.
+Nesting the calls (`dag.task("load", load, { transformed: dag.task("transform", transform, ...) })`)
+is legal and equivalent, but it is shorthand for a two-task chain, not the general shape: a Dag of
+twenty tasks reads as twenty flat statements, never as a twenty-deep expression.
 
 ### Order-only edges: `>>` and `<<`
 
@@ -123,21 +94,21 @@ An edge that carries no data has no key to put in the wiring object, so it is dr
 refs:
 
 ```ts
-const cleaned = cleanup();
+const cleaned = dag.task("cleanup", cleanup);
 
 cleaned.after(loaded, transformed); // [loaded, transformed] >> cleaned
 loaded.before(cleaned); // loaded >> cleaned
 ```
 
 Both return their own receiver, since a fan-out has no single "next" ref to hand back. Fan-*in* with
-data is the wiring object itself — `summarize({ north: extractNorth(), south: extractSouth() })` — so
+data is the inputs object itself — `dag.task("summarize", summarize, { north, south })` — so
 `[a, b] >> c` has an answer in each direction: named keys when values flow, `after` when only order
 does. This matches `Before`/`After` in the Go SDK's native Dag interface, spelled to TypeScript
 convention.
 
 ### Conditional branching: `if` and `else`
 
-`dag.if(handler)` is TypeScript's spelling of the construct
+`dag.if(taskId, handler)` is TypeScript's spelling of the construct
 [`airflow-core/adr/lang-sdk/0008`](../../airflow-core/adr/lang-sdk/0008-control-flow-constructs.md)
 names after the host language's control flow:
 
@@ -146,15 +117,14 @@ async function hasRows({ rows }: { rows: number }): Promise<boolean> {
   return rows > 0;
 }
 
-const gate = dag.if(hasRows, { rows: validated });
+const gate = dag.if("has_rows", hasRows, { rows: validated });
 gate.then(loadIfReady).else(loadFallback);
 ```
 
 **The condition is a handler, declared and wired in one call.** That ADR writes
 `dag.If(hasRows, airflow.Inputs(validated), airflow.TaskSpec{...})` in Go, and
-`dag.if(hasRows, { rows: validated }, { ... })` reads the same way: inputs, then an optional
-`TaskSpec`. The deciding task takes its id from the function's name unless the spec's `taskId` sets
-it, and the spec carries its other options, such as `queue` and `retries`. The compiler checks that
+`dag.if("has_rows", hasRows, { rows: validated }, { ... })` reads the same way as `dag.task`: the id,
+the handler, its inputs, then an optional `TaskSpec` carrying options such as `queue` and `retries`. The compiler checks that
 the handler returns a `boolean`, and that the inputs match its argument.
 
 **A condition is a node.** What `dag.if` returns carries `before` and `after`, and stands at the
@@ -180,7 +150,7 @@ A guarded task takes no argument for the control edge: a condition's boolean is 
 
 ### Multi-way branching: `switch` and `case`
 
-`dag.switch(pickPath)` follows
+`dag.switch("pick_path", pickPath)` follows
 [`airflow-core/adr/lang-sdk/0008`](../../airflow-core/adr/lang-sdk/0008-control-flow-constructs.md)
 decision 2 without divergence: a case **is** the reference the SDK handed back, not a label kept in
 step with one. The decider is a handler, declared and wired in one call as `dag.if` declares a condition, as
@@ -191,7 +161,7 @@ async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
   return rows > 1000 ? handleLong : handleShort;
 }
 
-dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
 ```
 
 A case is a task, never a condition or a branch: the decider returns the case from an async handler,
@@ -212,17 +182,17 @@ Dag is read.
 
 ## Consequences
 
-- One authoring surface (`dag.task()` plus its factory) covers the graph and each task's arguments,
-  and `before`/`after` cover edges that carry nothing.
+- One authoring call (`dag.task()`) covers the graph and each task's arguments, and
+  `before`/`after` cover edges that carry nothing.
 - Handlers are unit-testable as plain functions of their data, with no SDK fixture to construct.
 - `DagSpec` and `TaskSpec` carry the fields of Airflow's own serialized-Dag JSON schema, generated
   from it the way `src/generated/supervisor.ts` is, so every field is optional and a misspelled one is
   a compile error. This ADR does not choose those fields; it fixes where an author writes them. `queue`
   is the one hand-written Dag field: the schema has no Dag-level queue, but every task of a native Dag
   runs on the same coordinator, so the queue that routes them there belongs on the Dag.
-- `TaskOptions` carries the task's spec and nothing else: the names on the wire are the keys of the
-  call itself. With wiring moved to the factory call, `inputs` is no longer an option, so the trailing
-  argument is the spec's own fields.
+- `TaskOptions` carries the task's spec and nothing else: the inputs have their own argument, so
+  the options are the spec's own fields, and the task id is positional rather than a `taskId`
+  option.
 - A native Dag's tasks serialize as stub tasks (`is_stub`, with `_arg_bindings`), which is how the API
   server resolves each argument per task instance and hands it to a foreign runtime. So the wiring an
   author writes is the same mechanism a `@task.stub` call already uses, rather than a second one.
@@ -239,6 +209,16 @@ Dag is read.
   anyway.
 - **Injected `ctx`/`client` arguments**, mimicking the Python signature. Rejected, per the above and
   because feeling native to TypeScript matters more than matching Python's parameter list.
+- **A factory, called once to place the task** (`const load = dag.task("load", fn); load({ total })`),
+  the earlier shape of decision 1, mirroring how a TaskFlow function is called. Dropped after the
+  feedback on #76370: every task was named three times (handler, factory, reference), the trailing
+  `()` that placed a task with no inputs read as running it, and a factory declared but never called
+  needed a check of its own when the Dag was read.
+- **A task id defaulted from the handler's function name** (`dag.task(extract)`). Dropped with the
+  factory: the id is a string the author writes, so renaming a handler cannot rename a task, an
+  anonymous handler needs no special case, and `dag.if` and `dag.switch` take their id the same way.
+  A loop's gate is the one name still read off a handler, as Python names it
+  ([ADR-0003](0003-task-loop-authoring-interface.md)).
 
 ## Appendix: Implementation Notes
 
@@ -252,17 +232,15 @@ Dag is read.
   the same object, which forced every typed handler to declare `TArgs & TaskHandlerArgs` and left the
   top-level argument namespace open to collisions with an author's own parameter names. Getters close
   both.
-- **The spec argument already has its slot.** `dag.task(taskId, handler, options)` reads `{ spec = {} }`
-  and runs `validateEmptySpec` on it (`ts-sdk/src/sdk/dag.ts`), so task fields land on a path that
-  exists rather than a new one.
+- **The spec argument already has its slot.** `dag.task(taskId, handler, inputs, options)` reads the
+  options and checks each key against the generated `TaskSpec` fields (`ts-sdk/src/sdk/dag.ts`), so
+  task fields land on a path that exists rather than a new one.
 - **A `TaskRef` is inert** — a handle for wiring, not a promise. Nothing in a Dag file executes a task
   body.
-- **A defaulted task id is read off the handler itself.** The pack step (`ts-sdk/src/cli/pack.ts`)
-  minifies and passes esbuild's `keepNames`, so `handler.name` is the author's in a packed bundle as
-  much as in one run from source. Rewriting the call at pack time was tried first and dropped: it
-  needed a TypeScript parser in the packer to tell a real `.task(` from one inside a string or a
-  comment, and it could not see a handler declared in another module. A handler with no name leaves
-  nothing to read, which is why an anonymous handler must state its id.
+- **`JsonCompatible` finds non-JSON members by key.** Inputs are now checked while `tsc` still
+  infers the handler's argument type, and comparing an object literal against a mapped type of
+  itself there is exponential, so an object that holds a `Date` or a method is reduced to `never`
+  by looking for a member that maps to `never` instead.
 - **`withArgNames` and the name folding behind it** ([ADR-0001](0001-mixed-lang-dag-interface.md))
   exist for the mixed-language case and are never needed here: both ends of every name are
   TypeScript, so `tsc` checks the wiring end to end and there is no foreign name to reconcile.

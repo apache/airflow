@@ -41,11 +41,15 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
 
 ## Decision
 
-1. **`expand`, `partial` and `expandKwargs` are methods of the task factory.**
-   `transform.expand({...})`, `transform.partial({...}).expand({...})`,
-   `transform.expandKwargs(source)` and `transform.partial({...}).expandKwargs(source)` each count as
-   the task's one call (ADR-0002, decision 3). A `partial` that is never expanded leaves the task
-   uncalled, so it fails when the Dag is read. A task with no arguments has none of the three.
+1. **`expand`, `partial` and `expandKwargs` are methods of a task declared without its inputs.**
+   `dag.task(taskId, handler, inputs)` places an unmapped task ([ADR-0002](0002-native-dag-interface.md),
+   decision 1). Leaving the inputs out of a handler that takes arguments returns a `MappableTask`
+   instead, which carries only the three, so it reads as Python's
+   `transform.partial(...).expand(...)`: `dag.task("transform", transform).expand({...})`,
+   `.partial({...}).expand({...})`, `.expandKwargs(source)` and `.partial({...}).expandKwargs(source)`.
+   A `MappableTask` is not a `TaskRef`, so one that is never expanded cannot be used downstream; a
+   `partial` that is never expanded fails when the Dag is read. A task with no arguments has none of
+   the three: `dag.task` places it, and returns its `TaskRef`.
 2. **The keys are the handler's own, and mapping does not change the handler.** `transform` takes
    `{ row: string }` whether it is mapped or not. With `expand`, every required key is supplied by
    `partial` or by `expand`, an optional one may be left to the handler's default, no key is
@@ -129,8 +133,8 @@ it returns: `undefined` pushes nothing, and `null` is a value it pushes, as `set
     - **Task groups.** `dag.taskGroup(id)` takes no inputs, so there is nothing to expand. A later ADR
       designs groups that take inputs, together with ADR-0016's rules for them: no `expand` inside a
       mapped group, no loop inside one, and the deeper-nesting rule.
-    - **Operator tasks.** `triggerDagRun` is an `Operator<void, void>`, whose factory takes no
-      arguments to expand.
+    - **Operator tasks.** `triggerDagRun` is an `Operator<void, void>`, which takes no inputs to
+      expand.
     - **Deciders.** `if` and `switch`, on a Dag or a task group, take no `expand`.
 
 ## Example
@@ -151,85 +155,74 @@ const summarizeSizes = async ({ sizes }: { sizes: XComSequence<number> }) => {
   console.log(await sizes.length());
 };
 
-const listFiles = dag.task("list_files", async (): Promise<string[]> => ["a.csv", "b.csv"]);
-const listOtherFiles = dag.task("list_other_files", async (): Promise<string[]> => ["c.csv"]);
-const files = listFiles(); // TaskRef<string[]>
-const otherFiles = listOtherFiles();
+const listFiles = async (): Promise<string[]> => ["a.csv", "b.csv"];
+const listOtherFiles = async (): Promise<string[]> => ["c.csv"];
+const files = dag.task("list_files", listFiles); // TaskRef<string[]>
+const otherFiles = dag.task("list_other_files", listOtherFiles);
 
 // Expand over an upstream's list, a literal, or a mapped upstream.
-const measureFile = dag.task("measure_file", measure);
 // MappedTaskRef<number>
-const sizes = measureFile.partial({ bucket: "raw" }).expand({ path: files });
+const sizes = dag.task("measure_file", measure).partial({ bucket: "raw" }).expand({ path: files });
 
 // A cross product: four instances.
-const measureGrid = dag.task("measure_grid", measure);
-measureGrid.expand({ path: ["a.csv", "b.csv"], bucket: ["raw", "eu"] });
+dag.task("measure_grid", measure).expand({ path: ["a.csv", "b.csv"], bucket: ["raw", "eu"] });
 
 // One audit per measure_file instance.
-const audit = dag.task("audit", async ({ size }: { size: number }) => {
+const audit = async ({ size }: { size: number }) => {
   console.log(size);
-});
-audit.expand({ size: sizes });
+};
+dag.task("audit", audit).expand({ size: sizes });
 
 // One [key, value] pair per instance.
-const tag = dag.task("tag", async ({ entry }: { entry: [string, string] }) => {
+const tag = async ({ entry }: { entry: [string, string] }) => {
   console.log(entry[0], entry[1]);
-});
-tag.expand({ entry: { env: "prod", team: "data" } });
+};
+dag.task("tag", tag).expand({ entry: { env: "prod", team: "data" } });
 
 // A reduce: a mapped task where the argument is a sequence.
-const summarize = dag.task("summarize", summarizeSizes);
-summarize({ sizes });
+dag.task("summarize", summarizeSizes, { sizes });
 
-const report = dag.task(
-  "report",
-  async ({ sizes, format }: { sizes: XComSequence<number>; format: string }) => {
-    console.log(format, await sizes.length());
-  },
-);
-report.partial({ sizes }).expand({ format: ["csv", "pdf"] });
+const report = async ({ sizes, format }: { sizes: XComSequence<number>; format: string }) => {
+  console.log(format, await sizes.length());
+};
+dag.task("report", report).partial({ sizes }).expand({ format: ["csv", "pdf"] });
 
 // expandKwargs: one argument object per instance, spread into the handler's arguments.
-const measureKwargs = dag.task("measure_kwargs", measure);
 const fileArgs = files.map((path) => ({ path, bucket: "raw" }));
-measureKwargs.expandKwargs(fileArgs);
+dag.task("measure_kwargs", measure).expandKwargs(fileArgs);
 
-const measureSome = dag.task("measure_some", measure);
-measureSome.partial({ bucket: "raw" }).expandKwargs([{ path: "a.csv" }, { path: "b.csv" }]);
+dag
+  .task("measure_some", measure)
+  .partial({ bucket: "raw" })
+  .expandKwargs([{ path: "a.csv" }, { path: "b.csv" }]);
 
 // The first instance leaves `min` to the handler's default.
-const sizeSome = dag.task("size_some", sizeIfLarge);
-sizeSome.expandKwargs([{ path: "a.csv" }, { path: "b.csv", min: 10 }]);
+dag.task("size_some", sizeIfLarge).expandKwargs([{ path: "a.csv" }, { path: "b.csv", min: 10 }]);
 
 // An instance that returns nothing is not in the reduce.
-const sizeLarge = dag.task("size_large", sizeIfLarge);
-const large = sizeLarge.expand({ path: files }); // MappedTaskRef<number>
-const summarizeLarge = dag.task("summarize_large", summarizeSizes);
-summarizeLarge({ sizes: large });
+const large = dag.task("size_large", sizeIfLarge).expand({ path: files }); // MappedTaskRef<number>
+dag.task("summarize_large", summarizeSizes, { sizes: large });
 
 // Sources built with map, zip and concat.
-const measureTrimmed = dag.task("measure_trimmed", measure);
 const trimmed = files.map((path) => path.trim());
-measureTrimmed.partial({ bucket: "raw" }).expand({ path: trimmed });
+dag.task("measure_trimmed", measure).partial({ bucket: "raw" }).expand({ path: trimmed });
 
 // Either side may be padded, so both slots can be null.
-const pair = dag.task("pair", async ({ p }: { p: [string | null, number | null] }) => {
+const pair = async ({ p }: { p: [string | null, number | null] }) => {
   console.log(p[0], p[1]);
-});
+};
 const padded = files.zip(sizes, { padding: null });
-pair.expand({ p: padded });
+dag.task("pair", pair).expand({ p: padded });
 
-const measureBoth = dag.task("measure_both", measure);
 const allFiles = files.concat(otherFiles);
-measureBoth.partial({ bucket: "raw" }).expand({ path: allFiles });
+dag.task("measure_both", measure).partial({ bucket: "raw" }).expand({ path: allFiles });
 
 // A mapped task as a branch target, and as an ordering node.
 const hasFiles = async ({ files: paths }: { files: string[] }) => paths.length > 0;
-const gate = dag.if(hasFiles, { files }, { taskId: "has_files" });
+const gate = dag.if("has_files", hasFiles, { files });
 gate.then(sizes);
 
-const cleanup = dag.task("cleanup", async () => {});
-const cleaned = cleanup();
+const cleaned = dag.task("cleanup", async () => {});
 sizes.before(cleaned);
 ```
 
@@ -354,13 +347,24 @@ type TaskInputs<TArgs> = {
 /** `never` for an argument type with no known keys, which turns every method below off. */
 type Keyed<TArgs> = string extends keyof TArgs ? never : TArgs;
 
-/** A task with no arguments keeps its plain call; there is nothing to expand. */
-type TaskFactory<TArgs extends object | void = void, TReturn = unknown> = [TArgs] extends [void]
-  ? () => TaskRef<TReturn>
-  : MappableTaskFactory<TArgs & object, TReturn>;
+/**
+ * `dag.task` with its inputs places an unmapped task, as ADR-0002 has it. Without them, a handler
+ * that takes arguments gives a `MappableTask`; one that takes none has nothing to expand.
+ */
+interface Dag {
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  task<TArgs extends object, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  ): MappableTask<TArgs, TReturn>;
+}
 
-interface MappableTaskFactory<TArgs extends object, TReturn> {
-  (inputs: TaskInputs<TArgs>): TaskRef<TReturn>;
+/** What `dag.task(taskId, handler)` returns for a handler that takes arguments. Not a `TaskRef`. */
+interface MappableTask<TArgs extends object, TReturn> {
   expand(inputs: ExpandInputs<Keyed<TArgs>>): MappedTaskRef<NonNullable<TReturn>>;
   expandKwargs(source: KwargsSource<Keyed<TArgs>>): MappedTaskRef<NonNullable<TReturn>>;
   partial<const P extends Partial<TaskInputs<Keyed<TArgs>>>>(
@@ -368,7 +372,7 @@ interface MappableTaskFactory<TArgs extends object, TReturn> {
   ): PartialTask<Omit<TArgs, keyof P>, TReturn>;
 }
 
-/** What `partial` returns. Only expanding it calls the task. */
+/** What `partial` returns. Only expanding it places the task. */
 interface PartialTask<TRest, TReturn> {
   /** `never` once `partial` has taken every argument, so `expand({})` does not compile. */
   expand(
@@ -444,6 +448,9 @@ before `"2"`. The payload is written in that order, and that is the expansion or
   - `triggerRule: "always"` with an upstream to expand over;
   - an `expand` over a loop body task from outside its loop;
   - a `LoopMappedTaskRef` passed as a reduce from outside its loop.
+
+  One is left to the task's run: a `MappableTask` that is neither expanded nor used downstream is a
+  task placed without the inputs its handler needs, since the SDK cannot read a handler's arguments.
 - **`expandKwargs` over an upstream's objects is checked at run time only for a key `partial` also
   sets.** A key the handler requires but the object leaves out reaches it as `undefined`, and an
   extra one is passed on. Python raises for both. This is what lets the handler's own defaults apply.
@@ -462,9 +469,14 @@ before `"2"`. The payload is written in that order, and that is the expansion or
 ## Alternatives
 
 - **A per-argument marker, as a positional SDK uses**,
-  `measureFile.expand({ path: expand(files), bucket: "raw" })`.
-  Rejected: TypeScript can split the arguments by key, which is Python's own spelling, so
-  ADR-0016 has it keep that spelling. The marker is the substitute for an SDK that cannot.
+  `dag.task("measure_file", measure, { path: expand(files), bucket: "raw" })`, with every unmarked
+  input standing for `partial`. Rejected: it needs no `MappableTask`, but TypeScript can split the
+  arguments by key, which is Python's own `partial(...).expand(...)` spelling, so ADR-0016 has it
+  keep that spelling. The marker is the substitute for an SDK that cannot.
+- **A sibling method that declares and expands in one call**,
+  `dag.expand("measure_file", measure, { path: files }, { partial: { bucket: "raw" } })`. Rejected:
+  `partial` becomes an option of the call rather than a step before `expand`, which reads
+  backwards against Python.
 - **`MappedTaskRef<T>` as a `TaskRef<T>`, with `all()` for the reduce**, as a loop body's ref is.
   Rejected: a loop body's ref has a one-iteration reading inside the loop, which is why the outside
   reading has to be written. A mapped task has no one-instance reading anywhere but `expand`. As a
