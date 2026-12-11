@@ -436,7 +436,16 @@ async function handleTask(
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
   const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(details, task.fn, scope, client, logs, timeout, doXcomPush, allIterationsArgs);
+    return runHandler(
+      details,
+      task.fn,
+      scope,
+      client,
+      logs,
+      timeout,
+      doXcomPush,
+      allIterationsArgs,
+    );
   }
 
   try {
