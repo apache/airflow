@@ -15,8 +15,8 @@
             "commit_sha": {"type": ["string", "null"]},
             "commit_url": {"type": ["string", "null"]},
             "fingerprint": {"type": ["string", "null"]},
-            "config_name": {"type": ["string", "null"]},
-            "split": {"type": ["string", "null"]}
+            "source_config_name": {"type": ["string", "null"]},
+            "source_split": {"type": ["string", "null"]}
           }
         }
       ],

@@ -32,11 +32,14 @@ from airflow.providers.huggingface.operators.datasets import (
     MapDatasetOperator,
     PushToHubOperator,
     StreamDatasetOperator,
+    _get_dataset_source_inlets,
     _is_hub_repo,
     _load_artifact,
     _publication_marker,
     _save,
 )
+
+from tests_common.test_utils.markers import skip_if_not_installed
 
 
 def add_one(example):
@@ -141,7 +144,8 @@ def test_stream_operator_lazily_transforms_filters_and_publishes_with_asset_even
             split="train",
             revision="main",
             repo_id="org/streamed",
-            config="clean",
+            name="en",
+            config="english_v2",
             private=True,
             transform=transformed,
             transform_kwargs={"increment": 1},
@@ -159,20 +163,23 @@ def test_stream_operator_lazily_transforms_filters_and_publishes_with_asset_even
 
     hook.get_dataset_info.assert_called_once_with("org/source", "main")
     hook.load_dataset.assert_called_once_with(
-        "org/source", streaming=True, split="train", revision="pinned-stream-sha"
+        "org/source", streaming=True, name="en", split="train", revision="pinned-stream-sha"
     )
     hook.push_to_hub.assert_called_once()
     stream.map.assert_called_once_with(transformed, fn_kwargs={"increment": 1})
     stream.filter.assert_called_once_with(predicate)
     assert hook.push_to_hub.call_args.args == (stream, "org/streamed")
     push_kwargs = hook.push_to_hub.call_args.kwargs
-    assert push_kwargs["config_name"] == "clean"
+    assert push_kwargs["config_name"] == "english_v2"
     assert push_kwargs["private"] is True
     assert "huggingface-stream-publish:" in push_kwargs["commit_message"]
     assert result["source_revision"] == "pinned-stream-sha"
+    assert result["source_config_name"] == "en"
+    assert result["source_split"] == "train"
     assert result["commit_sha"] == commit.oid
     assert result["streaming"] is True
     assert event.extra["commit_sha"] == commit.oid
+    assert event.extra["source_config_name"] == "en"
 
 
 def test_stream_operator_recovers_prior_commit_without_reloading_stream():
@@ -345,12 +352,19 @@ def test_fingerprint_and_split_checksum_mismatches_are_rejected(tmp_path):
 def test_push_returns_commit_info_and_emits_matching_asset_event(tmp_path, hub_dependencies):
     hf_api, push_to_hub = hub_dependencies
     reference = _save(Dataset.from_dict({"value": [1]}), (tmp_path / "input.json").as_uri())
+    reference.update(
+        repository_id="org/source",
+        revision="source-sha",
+        source_config_name="en",
+        source_split="train",
+    )
     commit = commit_info()
     push_to_hub.return_value = commit
     operator = PushToHubOperator(
         task_id="publish",
         input_uri=reference,
         repo_id="org/data",
+        config="english_v2",
         commit_message="publish source",
         huggingface_conn_id="huggingface_test",
     )
@@ -369,8 +383,11 @@ def test_push_returns_commit_info_and_emits_matching_asset_event(tmp_path, hub_d
     hf_api.return_value.list_repo_commits.assert_not_called()
     assert result["commit_sha"] == commit.oid
     assert result["commit_url"] == commit.commit_url
+    assert result["source_config_name"] == "en"
+    assert result["source_split"] == "train"
     assert event.extra["commit_sha"] == result["commit_sha"]
     assert event.extra["commit_url"] == result["commit_url"]
+    assert event.extra["source_config_name"] == "en"
 
 
 def test_push_kwargs_can_enable_embedding_external_files(tmp_path, hub_dependencies):
@@ -795,6 +812,110 @@ def test_existing_local_path_is_not_treated_as_hub_repo(tmp_path):
     hook.load_dataset.assert_called_once_with(str(local_path), download_mode="reuse_dataset_if_exists")
     assert result["revision"] is None
     assert result["repository_id"] is None
+
+
+@pytest.mark.parametrize("builder", ["xml", "pandas", "hdf5"])
+def test_installed_single_segment_builder_is_not_treated_as_hub_repo(builder):
+    with patch(
+        "airflow.providers.huggingface.operators.datasets.find_spec", return_value=object()
+    ) as find_spec:
+        assert _is_hub_repo(builder) is False
+    find_spec.assert_called_once_with(f"datasets.packaged_modules.{builder}")
+
+
+def test_single_segment_source_does_not_create_parse_time_inlet():
+    assert _get_dataset_source_inlets("xml", None) == []
+
+
+@skip_if_not_installed("openlineage.client")
+def test_load_lineage_methods_use_real_facets():
+    from airflow.providers.huggingface.assets.huggingface import convert_asset_to_openlineage
+
+    operator = LoadDatasetOperator(
+        task_id="load",
+        path="org/source",
+        output_uri="file:///tmp/load.json",
+        name="en",
+        split="train",
+    )
+    start = operator.get_openlineage_facets_on_start()
+    expected_input = convert_asset_to_openlineage(
+        Asset(
+            uri="hf://datasets/org/source",
+            extra={"source_config_name": "en", "source_split": "train"},
+        ),
+        None,
+    )
+    assert start.inputs == [expected_input]
+
+    operator._load_result = {
+        "repository_id": "org/source",
+        "revision": "rev123",
+        "source_config_name": "en",
+        "source_split": "train",
+        "splits": {},
+    }
+    complete = operator.get_openlineage_facets_on_complete(None)
+    source = complete.inputs[0]
+    assert source.facets["version"].datasetVersion == "rev123"
+    assert source.facets["huggingface"].source_config_name == "en"
+    assert source.facets["huggingface"].source_split == "train"
+
+
+@skip_if_not_installed("openlineage.client")
+def test_stream_lineage_preserves_source_config_when_publishing_another_config():
+    operator = StreamDatasetOperator(
+        task_id="stream",
+        path="org/source",
+        repo_id="org/target",
+        name="en",
+        config="english_v2",
+    )
+    operator._publication_result = {
+        "repository_id": "org/target",
+        "commit_sha": "target-sha",
+        "commit_url": "https://huggingface.co/datasets/org/target/commit/target-sha",
+        "source_repository_id": "org/source",
+        "source_revision": "source-sha",
+        "source_config_name": "en",
+        "source_split": "train",
+    }
+    lineage = operator.get_openlineage_facets_on_complete(None)
+
+    assert lineage.inputs[0].facets["huggingface"].source_config_name == "en"
+    assert lineage.inputs[0].facets["huggingface"].source_split == "train"
+    assert lineage.outputs[0].facets["version"].datasetVersion == "target-sha"
+    assert lineage.outputs[0].facets["huggingface"].source_config_name == "en"
+
+
+@skip_if_not_installed("openlineage.client")
+def test_push_lineage_strips_conn_id_from_storage_uri():
+    operator = PushToHubOperator(
+        task_id="publish",
+        input_uri={"uri": "s3://storage_conn@bucket/path", "fingerprint": "f" * 64},
+        repo_id="org/target",
+        config="english_v2",
+    )
+    operator._publication_result = {
+        "repository_id": "org/target",
+        "commit_sha": "target-sha",
+        "commit_url": "https://huggingface.co/datasets/org/target/commit/target-sha",
+        "source_repository_id": "org/source",
+        "source_revision": "source-sha",
+        "source_config_name": "en",
+        "source_split": "train",
+    }
+    object_dataset = object()
+    with patch(
+        "airflow.providers.openlineage.extractors.ExtractorManager.convert_to_ol_dataset_from_object_storage_uri",
+        return_value=object_dataset,
+    ) as convert_storage_uri:
+        lineage = operator.get_openlineage_facets_on_complete(None)
+
+    convert_storage_uri.assert_called_once_with("s3://bucket/path")
+    assert lineage.inputs == [object_dataset]
+    assert lineage.outputs[0].facets["version"].datasetVersion == "target-sha"
+    assert lineage.outputs[0].facets["huggingface"].source_config_name == "en"
 
 
 @pytest.fixture

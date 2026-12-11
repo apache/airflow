@@ -21,12 +21,16 @@ from urllib.parse import urlsplit, urlunsplit
 
 import pytest
 
+from airflow.providers.huggingface import __version__ as provider_version
 from airflow.providers.huggingface.assets.huggingface import (
+    _provenance_facet_cls,
     _sanitize_uri_string,
     convert_asset_to_openlineage,
     create_asset,
     sanitize_uri,
 )
+
+from tests_common.test_utils.markers import skip_if_not_installed
 
 
 def test_sanitize_dataset_asset_uri_string_and_airflow_split_result():
@@ -61,23 +65,35 @@ def test_airflow_asset_factory_and_openlineage_converter_signatures():
     assert converted is openlineage_dataset.return_value
 
 
-def test_openlineage_converter_includes_published_commit_version():
-    asset = create_asset(repo_id="org/example", extra={"commit_sha": "abc123"})
-    lineage_context = object()
-    with (
-        patch("airflow.providers.common.compat.openlineage.facet.Dataset") as openlineage_dataset,
-        patch(
-            "airflow.providers.common.compat.openlineage.facet.DatasetVersionDatasetFacet"
-        ) as version_facet,
-    ):
-        convert_asset_to_openlineage(asset, lineage_context)
-
-    version_facet.assert_called_once_with(datasetVersion="abc123")
-    openlineage_dataset.assert_called_once_with(
-        namespace="https://huggingface.co",
-        name="datasets/org/example",
-        facets={"version": version_facet.return_value},
+@skip_if_not_installed("openlineage.client")
+def test_huggingface_facet_schema_url_matches_repository_path():
+    assert _provenance_facet_cls()._get_schema() == (
+        "https://raw.githubusercontent.com/apache/airflow/"
+        f"providers-huggingface/{provider_version}/"
+        "providers/huggingface/src/airflow/providers/huggingface/assets/"
+        "HuggingFaceDatasetFacet.json"
     )
+
+
+@skip_if_not_installed("openlineage.client")
+def test_openlineage_converter_includes_published_commit_version():
+    asset = create_asset(
+        repo_id="org/example",
+        extra={
+            "commit_sha": "abc123",
+            "source_repository_id": "org/source",
+            "source_revision": "rev456",
+            "source_config_name": "en",
+            "source_split": "train",
+        },
+    )
+    converted = convert_asset_to_openlineage(asset, object())
+
+    assert converted.facets["version"].datasetVersion == "abc123"
+    assert converted.facets["huggingface"].source_repository_id == "org/source"
+    assert converted.facets["huggingface"].source_revision == "rev456"
+    assert converted.facets["huggingface"].source_config_name == "en"
+    assert converted.facets["huggingface"].source_split == "train"
 
 
 def test_rejects_malformed_dataset_asset_uri():

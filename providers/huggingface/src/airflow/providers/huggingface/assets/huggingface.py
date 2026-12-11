@@ -63,15 +63,16 @@ def _provenance_facet_cls():
         commit_sha: str | None = None
         commit_url: str | None = None
         fingerprint: str | None = None
-        config_name: str | None = None
-        split: str | None = None
+        source_config_name: str | None = None
+        source_split: str | None = None
 
         @staticmethod
         def _get_schema() -> str:
             return (
                 "https://raw.githubusercontent.com/apache/airflow/"
                 f"providers-huggingface/{provider_version}/"
-                "airflow/providers/huggingface/assets/HuggingFaceDatasetFacet.json"
+                "providers/huggingface/src/airflow/providers/huggingface/assets/"
+                "HuggingFaceDatasetFacet.json"
             )
 
     return HuggingFaceDatasetFacet
@@ -100,8 +101,8 @@ def convert_asset_to_openlineage(asset, lineage_context):
         "commit_sha": extra.get("commit_sha"),
         "commit_url": extra.get("commit_url"),
         "fingerprint": extra.get("fingerprint"),
-        "config_name": extra.get("config_name") or extra.get("configuration"),
-        "split": extra.get("split"),
+        "source_config_name": extra.get("source_config_name") or extra.get("configuration"),
+        "source_split": extra.get("source_split") or extra.get("split"),
     }
     if any(provenance.values()):
         facets["huggingface"] = _provenance_facet_cls()(**provenance)

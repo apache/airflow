@@ -25,6 +25,7 @@ import re
 import tempfile
 from collections.abc import Callable
 from contextlib import suppress
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -295,15 +296,18 @@ def _commit_details(commit: Any, repo_id: str, hook: HuggingFaceHook) -> tuple[s
 
 
 def _is_hub_repo(path: str) -> bool:
-    """Treat non-local paths as Hub IDs unless they name a packaged builder."""
+    """Treat non-local paths as Hub IDs unless they name an installed builder."""
     if not isinstance(path, str) or "{{" in path:
         return False
     if Path(path).exists():
         return False
     if "/" in path:
         return True
-    packaged_builders = {"arrow", "audiofolder", "csv", "imagefolder", "json", "parquet", "text", "webdataset"}
-    return path not in packaged_builders
+    try:
+        is_builder = find_spec(f"datasets.packaged_modules.{path}") is not None
+    except ModuleNotFoundError:
+        is_builder = False
+    return not is_builder
 
 
 def _publication_outlets(
@@ -330,7 +334,7 @@ def _get_dataset_source_inlets(
     inlets: Any,
 ) -> list[Any]:
     declared_inlets = list(inlets) if isinstance(inlets, (list, tuple)) else ([inlets] if inlets else [])
-    if not isinstance(path, str) or "{{" in path or not _is_hub_repo(path):
+    if not isinstance(path, str) or "/" not in path or "{{" in path or not _is_hub_repo(path):
         return declared_inlets
 
     asset_uri = f"hf://datasets/{path}"
@@ -383,8 +387,8 @@ def _get_stream_publication_lineage(operator: Any, task_instance: Any):
             extra={
                 "source_repository_id": source_repository_id,
                 "source_revision": publication.get("source_revision"),
-                "config_name": publication.get("configuration"),
-                "split": publication.get("split"),
+                "source_config_name": publication.get("source_config_name", publication.get("configuration")),
+                "source_split": publication.get("source_split", publication.get("split")),
             },
         )
         inputs.append(convert_asset_to_openlineage(source_asset, None))
@@ -440,8 +444,8 @@ def _get_load_lineage(operator: Any, task_instance: Any):
             extra={
                 "source_repository_id": result.get("repository_id"),
                 "source_revision": result.get("revision"),
-                "config_name": result.get("configuration"),
-                "split": result.get("split"),
+                "source_config_name": result.get("source_config_name", result.get("configuration")),
+                "source_split": result.get("source_split", result.get("split")),
             },
         )
         inputs.append(convert_asset_to_openlineage(asset, None))
@@ -530,11 +534,14 @@ class LoadDatasetOperator(BaseOperator):
     def get_openlineage_facets_on_start(self):
         from airflow.providers.openlineage.extractors import OperatorLineage
 
-        inputs = [
-            convert_asset_to_openlineage(inlet, None)
-            for inlet in self.inlets
-            if getattr(inlet, "uri", "").startswith("hf://datasets/")
-        ]
+        inputs = []
+        for inlet in self.inlets:
+            if not getattr(inlet, "uri", "").startswith("hf://datasets/"):
+                continue
+            extra = dict(inlet.extra or {})
+            if inlet.uri == f"hf://datasets/{self.path}" and _is_hub_repo(self.path):
+                extra.update(source_config_name=self.name, source_split=self.split)
+            inputs.append(convert_asset_to_openlineage(Asset(uri=inlet.uri, extra=extra), None))
         return OperatorLineage(inputs=inputs)
 
     def execute(self, context: Context) -> dict[str, Any]:
@@ -570,8 +577,8 @@ class LoadDatasetOperator(BaseOperator):
         metadata = {
             "repository_id": self.path if is_hub_repo else None,
             "revision": revision,
-            "configuration": self.name,
-            "split": self.split,
+            "source_config_name": self.name,
+            "source_split": self.split,
         }
         result = _save(dataset, self.output_uri, metadata, storage_conn_id=self.storage_conn_id)
         self._load_result = result
@@ -758,8 +765,8 @@ class StreamDatasetOperator(BaseOperator):
             "url": f"https://huggingface.co/datasets/{self.repo_id}",
             "source_repository_id": self.path if is_hub_repo else None,
             "source_revision": revision,
-            "configuration": self.name,
-            "split": self.split,
+            "source_config_name": self.name,
+            "source_split": self.split,
             "streaming": True,
         }
         self._publication_result = result
@@ -780,8 +787,8 @@ class StreamDatasetOperator(BaseOperator):
             for key, value in {
                 "source_repository_id": publication.get("source_repository_id"),
                 "source_revision": publication.get("source_revision"),
-                "config_name": publication.get("configuration"),
-                "split": publication.get("split"),
+                "source_config_name": publication.get("source_config_name", publication.get("configuration")),
+                "source_split": publication.get("source_split", publication.get("split")),
             }.items():
                 if value is not None:
                     extra[key] = value
@@ -832,9 +839,14 @@ class MapDatasetOperator(BaseOperator):
             mapped = dataset.map(self.transform, fn_kwargs=transform_kwargs, **self.map_kwargs)
             source = self.input_uri if isinstance(self.input_uri, dict) else {}
             provenance: dict[str, Any] = {
-                key: source[key]
-                for key in ("repository_id", "revision", "configuration", "split")
-                if key in source
+                key: value
+                for key, value in {
+                    "repository_id": source.get("repository_id"),
+                    "revision": source.get("revision"),
+                    "source_config_name": source.get("source_config_name", source.get("configuration")),
+                    "source_split": source.get("source_split", source.get("split")),
+                }.items()
+                if value is not None
             }
             result = _save(mapped, self.output_uri, provenance, storage_conn_id=self.storage_conn_id)
             self._map_result = result
@@ -974,8 +986,8 @@ class PushToHubOperator(BaseOperator):
             "fingerprint": fingerprint,
             "source_repository_id": source.get("repository_id"),
             "source_revision": source.get("revision"),
-            "configuration": source.get("configuration"),
-            "split": source.get("split"),
+            "source_config_name": source.get("source_config_name", source.get("configuration")),
+            "source_split": source.get("source_split", source.get("split")),
         }
         self._publication_result = result
         if state is not None:
@@ -996,8 +1008,8 @@ class PushToHubOperator(BaseOperator):
                 "fingerprint": publication.get("fingerprint"),
                 "source_repository_id": publication.get("source_repository_id"),
                 "source_revision": publication.get("source_revision"),
-                "config_name": publication.get("configuration"),
-                "split": publication.get("split"),
+                "source_config_name": publication.get("source_config_name", publication.get("configuration")),
+                "source_split": publication.get("source_split", publication.get("split")),
             }.items():
                 if value is not None:
                     extra[key] = value
