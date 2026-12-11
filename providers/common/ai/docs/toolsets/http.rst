@@ -47,7 +47,7 @@ no request is made. ``HttpToolset`` supports this subset of JSON Schema:
 - On a string: ``pattern``, ``minLength`` and ``maxLength``. A ``pattern`` matches anywhere in
   the value, as in JSON Schema, so anchor it with ``^`` and ``$`` to match the whole value. It
   uses the syntax of the Rust ``regex`` crate, which runs in linear time on input the model
-  controls but has no look-around and no backreferences.
+  controls but has no look-around assertions and no references back to an earlier group.
 - On an integer or a number: ``minimum``, ``maximum``, ``exclusiveMinimum`` and
   ``exclusiveMaximum``.
 - ``description``, ``title`` and ``examples`` on a property, shown to the model.

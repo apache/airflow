@@ -141,8 +141,9 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         enforced before the request is sent. Each property needs a ``type`` of ``string``,
         ``integer`` or ``number``, and may add ``enum`` or ``const``; a string may add ``pattern``
         (matched anywhere in the value, with the syntax of the Rust ``regex`` crate: no look-around
-        and no backreferences), ``minLength`` and ``maxLength``; a number may add ``minimum``,
-        ``maximum``, ``exclusiveMinimum`` and ``exclusiveMaximum``. Any other keyword, such as
+        assertions and no references back to an earlier group), ``minLength`` and
+        ``maxLength``; a number may add ``minimum``, ``maximum``, ``exclusiveMinimum`` and
+        ``exclusiveMaximum``. Any other keyword, such as
         ``format``, ``default``, ``$ref``, ``anyOf`` or a ``boolean`` or ``array`` type, raises
         ``ValueError`` when the toolset is created.
     :param headers: Extra request headers, set by the Dag author. They are not part of the tool
@@ -339,8 +340,8 @@ def _validate_query_schema(query_schema: dict[str, Any]) -> None:
         except SchemaError as e:
             raise ValueError(
                 f"query_schema property {name!r} has a 'pattern' that cannot be compiled. HttpToolset "
-                f"matches patterns with the Rust regex syntax, which has no look-around or "
-                f"backreferences: {e}"
+                f"matches patterns with the Rust regex syntax, which has no look-around assertions and "
+                f"no references to an earlier group: {e}"
             ) from e
 
 
