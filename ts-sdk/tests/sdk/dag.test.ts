@@ -35,6 +35,7 @@ import {
   type TaskRef,
   type TaskSpec,
   type TriggerRule,
+  type WeightRule,
 } from "../../src/sdk/dag.js";
 import { Bundle, finalizeBundleDags } from "../../src/sdk/bundle.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
@@ -440,6 +441,7 @@ describe("Dag", () => {
     "rejects the unknown weight rule %j",
     (weightRule) => {
       const dag = new Dag("example_dag");
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
       expect(() => dag.task("transform", async () => undefined, { weightRule })).toThrowError(
         `weightRule in the spec for Dag "example_dag" task "transform" is ${JSON.stringify(weightRule)}; ` +
           "use one of downstream, upstream, absolute",
@@ -455,7 +457,7 @@ describe("Dag", () => {
         triggerRule: triggerRule as TriggerRule,
       });
     for (const weightRule of WEIGHT_RULES)
-      dag.task(`w_${weightRule}`, async () => undefined, { weightRule });
+      dag.task(`w_${weightRule}`, async () => undefined, { weightRule: weightRule as WeightRule });
     expect(dag.taskIds).toHaveLength(TRIGGER_RULES.size + WEIGHT_RULES.size);
   });
 

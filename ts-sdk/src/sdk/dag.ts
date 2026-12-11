@@ -128,9 +128,11 @@ export interface DagSpec extends GeneratedDagFields {
  * The task id is here too, for a handler whose id is not given positionally.
  * Optional and record-only on the same terms as {@link DagSpec}.
  */
-export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule"> {
+export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "weightRule"> {
   /** Maps to the schema key `trigger_rule` (schema default `"all_success"`). */
   readonly triggerRule?: TriggerRule;
+  /** Maps to the schema key `weight_rule` (schema default `"downstream"`). */
+  readonly weightRule?: WeightRule;
   /**
    * Airflow task ID, when it should not be the handler's function name.
    *
@@ -2099,7 +2101,10 @@ const TRIGGER_RULE_VALUES = [
 /** A rule the scheduler uses to decide when a task runs, as its upstream tasks finish. */
 export type TriggerRule = (typeof TRIGGER_RULE_VALUES)[number];
 export const TRIGGER_RULES: ReadonlySet<string> = new Set(TRIGGER_RULE_VALUES);
-export const WEIGHT_RULES: ReadonlySet<string> = new Set(["downstream", "upstream", "absolute"]);
+const WEIGHT_RULE_VALUES = ["downstream", "upstream", "absolute"] as const;
+/** How the scheduler computes a task's effective priority weight. */
+export type WeightRule = (typeof WEIGHT_RULE_VALUES)[number];
+export const WEIGHT_RULES: ReadonlySet<string> = new Set(WEIGHT_RULE_VALUES);
 
 // Airflow accepts an unknown rule when the Dag is saved: a trigger rule then leaves the task
 // never running and a weight rule fails every run of the Dag. A value that is not a string is

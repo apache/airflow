@@ -48,6 +48,7 @@ export type {
   TaskRef,
   TaskSpec,
   TriggerRule,
+  WeightRule,
 } from "./sdk/dag.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {
