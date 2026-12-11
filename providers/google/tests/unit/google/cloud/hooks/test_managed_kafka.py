@@ -21,6 +21,7 @@ import datetime
 from unittest import mock
 
 from google.api_core.gapic_v1.method import DEFAULT
+from google.oauth2 import service_account
 
 from airflow.providers.google.cloud.hooks.managed_kafka import ManagedKafkaHook
 
@@ -396,9 +397,9 @@ class TestManagedKafkaWithDefaultProjectIdHook:
             TEST_PROJECT_ID, TEST_LOCATION, TEST_CLUSTER_ID
         )
 
-    @mock.patch(MANAGED_KAFKA_STRING.format("ManagedKafkaHook.get_credentials"))
+    @mock.patch(MANAGED_KAFKA_STRING.format("ManagedKafkaHook.get_credentials"), autospec=True)
     def test_get_confluent_token_with_valid_credentials(self, mock_get_credentials) -> None:
-        mock_credentials = mock.MagicMock()
+        mock_credentials = mock.MagicMock(spec=service_account.Credentials)
         mock_credentials.valid = True
         mock_credentials.token = "test-token"
         mock_credentials.service_account_email = "test@example.com"
