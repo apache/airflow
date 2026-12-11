@@ -17,14 +17,20 @@
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 import structlog
 
 from airflow.sdk.exceptions import AirflowTaskTimeout
 
+if TYPE_CHECKING:
+    from typing import ClassVar
+
 
 class TimeoutPosix:
     """POSIX Timeout version: To be used in a ``with`` block and timeout its content."""
+
+    _active: ClassVar[TimeoutPosix | None] = None
 
     def __init__(self, seconds=1, error_message="Timeout"):
         super().__init__()
@@ -33,6 +39,17 @@ class TimeoutPosix:
         self.log = structlog.get_logger(logger_name="task")
         self._timeout_supported = False
         self._timed_out = False
+        self._previous: TimeoutPosix | None = None
+
+    @classmethod
+    def has_timed_out(cls) -> bool:
+        """Return whether an active ``TimeoutPosix`` block has fired its timeout handler."""
+        active = cls._active
+        while active is not None:
+            if active._timed_out:
+                return True
+            active = active._previous
+        return False
 
     def handle_timeout(self, signum, frame):
         """
@@ -48,10 +65,14 @@ class TimeoutPosix:
         import signal
 
         self._timed_out = False
+        self._timeout_supported = False
+        self._previous = None
         try:
             signal.signal(signal.SIGALRM, self.handle_timeout)
             signal.setitimer(signal.ITIMER_REAL, self.seconds)
             self._timeout_supported = True
+            self._previous = TimeoutPosix._active if TimeoutPosix._active is not self else None
+            TimeoutPosix._active = self
         except (AttributeError, ValueError):
             self.log.warning(
                 "TimeoutPosix requires signal.SIGALRM and the main thread. Proceeding without a timeout."
@@ -66,6 +87,8 @@ class TimeoutPosix:
         try:
             signal.setitimer(signal.ITIMER_REAL, 0)
         finally:
+            TimeoutPosix._active = self._previous
+            self._previous = None
             # The alarm can still land on the line above, after the block ended.
             if self._timed_out:
                 self.log.error("Process timed out", pid=os.getpid())

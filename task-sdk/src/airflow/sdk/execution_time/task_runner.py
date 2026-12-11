@@ -179,6 +179,7 @@ from airflow.sdk.execution_time.email_backend import (
 from airflow.sdk.execution_time.lazy_sequence import LazyXComSequence
 from airflow.sdk.execution_time.loop import LoopContextAccessor
 from airflow.sdk.execution_time.sentry import Sentry
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.tracing import detail_span
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.listener import get_listener_manager
@@ -1570,7 +1571,7 @@ class IndexedTaskRunner(LoggingMixin):
         #: :meth:`report_failure` once the whole task's fate is known.
         self.failure: BaseException | None = None
         #: Whether the ``AirflowTaskTimeout`` this indexed task ended with was raised by its operator
-        #: off the main thread, where the parent's limit never strikes; see :meth:`in_flight`.
+        #: itself rather than the parent's timeout handler; see :meth:`in_flight`.
         self.timed_out_on_its_own = False
         self._cancelled = False
 
@@ -1655,11 +1656,11 @@ class IndexedTaskRunner(LoggingMixin):
         ``on_kill`` must not run there, where a synchronous SDK call would hold up the loop, and every
         indexed task on it, for its round trip, so ``IterationRun.run`` kills it off the loop
         thread with the others once the timeout has unwound. ``TimeoutPosix`` raises on the main
-        thread only, so an ``AirflowTaskTimeout`` on a worker thread was raised by the operator
-        itself (a hook that gave up waiting): that is this indexed task's own failure, noted as
-        :attr:`timed_out_on_its_own`, and the operator is unregistered like any other. An async
-        operator runs on the main thread, so one that raises ``AirflowTaskTimeout`` itself cannot be
-        told apart from the parent's timeout and is taken for it, a limitation the docs name.
+        thread only when its timeout handler fires, so an ``AirflowTaskTimeout`` on a worker thread,
+        or on the main thread when no active ``TimeoutPosix`` has timed out, was raised by the
+        operator itself (such as a hook that gave up waiting): that is this indexed task's own
+        failure, noted as :attr:`timed_out_on_its_own`, and the operator is unregistered like any
+        other.
         """
         if self._register is not None:
             self._register.register(self.operator)
@@ -1667,8 +1668,10 @@ class IndexedTaskRunner(LoggingMixin):
         try:
             yield
         except AirflowTaskTimeout:
-            self.timed_out_on_its_own = threading.current_thread() is not threading.main_thread()
-            struck_by_the_parent = not self.timed_out_on_its_own
+            struck_by_the_parent = (
+                threading.current_thread() is threading.main_thread() and TimeoutPosix.has_timed_out()
+            )
+            self.timed_out_on_its_own = not struck_by_the_parent
             raise
         finally:
             if self._register is not None and not struck_by_the_parent:
