@@ -1490,6 +1490,18 @@ class WatchedSubprocess:
         else:
             self._process_exit_monotonic = time.monotonic()
 
+            if self._exit_code is None:
+                # psutil returns None for a process that has exited when its exit status was already
+                # collected elsewhere, e.g. because SIGCHLD is ignored in this process and the kernel reaped
+                # it. Every later wait returns None too, so record the exit now instead of treating the
+                # process as alive forever.
+                self._exit_code = -1
+                self.process_log.warning(
+                    "Process exited, but its exit status was collected elsewhere (is SIGCHLD ignored?)",
+                    pid=self.pid,
+                )
+                return self._exit_code
+
             if expect_signal is not None and self._exit_code == -expect_signal:
                 # Bypass logging, the caller expected us to exit with this
                 return self._exit_code
