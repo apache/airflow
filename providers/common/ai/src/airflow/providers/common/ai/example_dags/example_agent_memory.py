@@ -32,7 +32,6 @@ from pydantic_ai import Agent
 
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.operators.agent import AgentOperator
-from airflow.providers.common.ai.workspaces import ObjectStorageWorkspace
 from airflow.providers.common.compat.sdk import BaseHook, dag, task
 
 try:
@@ -40,6 +39,11 @@ try:
     from pydantic_ai_harness.memory import FileStore, PostgresMemoryStore, SqliteMemoryStore
 except ImportError:
     Memory = None  # type: ignore[assignment,misc]
+
+try:
+    from airflow.providers.common.ai.workspaces import ObjectStorageWorkspace
+except ImportError:
+    ObjectStorageWorkspace = None  # type: ignore[assignment,misc]
 
 try:
     import asyncpg
@@ -139,7 +143,7 @@ if Memory is not None and asyncpg is not None:
 
 
 # [START howto_agent_memory_object_storage]
-if Memory is not None:
+if Memory is not None and ObjectStorageWorkspace is not None:
 
     @dag(schedule="@daily", catchup=False, tags=["example"])
     def example_agent_memory_object_storage():

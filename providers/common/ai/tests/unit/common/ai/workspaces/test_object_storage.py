@@ -22,7 +22,6 @@ import uuid
 from unittest import mock
 
 import pytest
-from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 from pydantic_ai import Agent
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
@@ -98,19 +97,18 @@ class _BrokenProbeStore(_UntranslatedErrorStore):
         raise RuntimeError("the existence check failed")
 
 
-class _PermissionDeniedStore(_FlatObjectStore):
-    def pipe_file(self, path, value, **kwargs):
-        raise PermissionError(path)
-
-
-class _AdlfsPermissionDeniedStore(_PermissionDeniedStore):
+class _AdlfsPermissionDeniedStore(_FlatObjectStore):
     """Claims adlfs's protocols and has no bucket, so only the ``OSError`` rule keeps the error's type."""
 
     protocol = ("abfs", "az", "abfss")
 
+    def pipe_file(self, path, value, **kwargs):
+        raise PermissionError(path)
+
 
 @pytest.fixture
 def anyio_backend():
+    # Without this, older anyio versions also parametrize every test with trio, which the test env lacks.
     return "asyncio"
 
 
@@ -147,8 +145,10 @@ def broken_probe_fs(monkeypatch):
 
 
 @pytest.fixture
-def permission_denied_fs(monkeypatch):
-    return _register(monkeypatch, _PermissionDeniedStore(global_store=False, skip_instance_cache=True))
+def existing_container_fs(monkeypatch):
+    fs = _register(monkeypatch, _UntranslatedErrorStore(global_store=False, skip_instance_cache=True))
+    MemoryFileSystem.pipe_file(fs, f"/bucket-{fs.conn_id}/other", b"x")
+    return fs
 
 
 @pytest.fixture
@@ -158,11 +158,18 @@ def bucketless_fs(monkeypatch):
 
 @pytest.fixture
 def flat_backend(flat_fs):
-    return _new_flat_backend(flat_fs)
+    return _build_flat_backend(flat_fs)
 
 
-def _new_flat_backend(fs, prefix: str = "memory") -> ObjectStorageWorkspace:
+def _build_flat_backend(fs, prefix: str = "memory") -> ObjectStorageWorkspace:
     return ObjectStorageWorkspace(f"memory://bucket-{fs.conn_id}/{prefix}", conn_id=fs.conn_id)
+
+
+async def _run_operation(backend, operation, path):
+    """Call one backend operation on ``path``; ``write_bytes`` also needs data."""
+    if operation == "write_bytes":
+        return await backend.write_bytes(path, b"x")
+    return await getattr(backend, operation)(path)
 
 
 @pytest.fixture
@@ -291,23 +298,24 @@ class TestPathRules:
             pytest.param("/workspace/data[1]/x", id="bracket"),
         ],
     )
-    @pytest.mark.parametrize("operation", ["read_bytes", "stat", "list_dir", "make_dir", "remove", "exists"])
+    @pytest.mark.parametrize(
+        "operation", ["read_bytes", "write_bytes", "stat", "list_dir", "make_dir", "remove", "exists"]
+    )
     async def test_refuses_paths_outside_the_root(self, local_backend, operation, path):
         with pytest.raises(ValueError, match=_REFUSED):
-            await getattr(local_backend, operation)(path)
+            await _run_operation(local_backend, operation, path)
 
-    @pytest.mark.parametrize(
-        "path",
-        [
-            pytest.param("/workspace2/file", id="sibling-prefix"),
-            pytest.param("/workspace/a/.airflow-workspace-dir", id="marker"),
-            pytest.param("/workspace/.airflow-workspace-dir/x", id="marker-as-directory"),
-            pytest.param("/workspace/data[1]/x", id="bracket"),
-        ],
-    )
-    async def test_write_refuses_paths_outside_the_root(self, local_backend, path):
-        with pytest.raises(ValueError, match=_REFUSED):
-            await local_backend.write_bytes(path, b"x")
+
+@pytest.mark.anyio
+class TestWorkingDirectoryRoot:
+    async def test_unwritten_root_is_an_empty_directory(self, flat_backend):
+        assert await flat_backend.list_dir("/workspace") == []
+
+    async def test_stat_of_the_root_is_a_directory(self, flat_backend):
+        entry = await flat_backend.stat("/workspace")
+
+        assert entry.is_dir
+        assert entry.path == "/workspace"
 
 
 @pytest.mark.anyio
@@ -338,7 +346,7 @@ class TestMarker:
 def make_backend(request, flat_fs, tmp_path):
     """Build a backend at a named prefix of a flat store or of a local directory."""
     if request.param == "flat":
-        return lambda prefix="memory": _new_flat_backend(flat_fs, prefix)
+        return lambda prefix="memory": _build_flat_backend(flat_fs, prefix)
     return lambda prefix="memory": ObjectStorageWorkspace(f"file://{tmp_path}/{prefix}")
 
 
@@ -394,84 +402,44 @@ class TestRemoveStaysInsideTheRoot:
 @pytest.mark.anyio
 class TestNoBucketCreation:
     async def test_write_does_not_create_the_bucket(self, bucketless_fs):
-        backend = _new_flat_backend(bucketless_fs)
+        backend = _build_flat_backend(bucketless_fs)
 
         with pytest.raises(FileNotFoundError):
             await backend.write_bytes("/workspace/a/b", b"x")
 
     async def test_make_dir_does_not_create_the_bucket(self, bucketless_fs):
-        backend = _new_flat_backend(bucketless_fs)
+        backend = _build_flat_backend(bucketless_fs)
 
         with pytest.raises(FileNotFoundError):
             await backend.make_dir("/workspace/a")
 
 
 @pytest.mark.anyio
-class TestUntranslatedUploadErrors:
+class TestUploadErrors:
     @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_missing_bucket_is_file_not_found(self, untranslated_fs, operation):
-        backend = _new_flat_backend(untranslated_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+    async def test_missing_container_is_file_not_found(self, untranslated_fs, operation):
+        backend = _build_flat_backend(untranslated_fs)
 
-        with pytest.raises(FileNotFoundError):
-            await getattr(backend, operation)(*args)
+        with pytest.raises(FileNotFoundError, match=f"bucket-{untranslated_fs.conn_id}") as raised:
+            await _run_operation(backend, operation, "/workspace/a/b")
 
-    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_other_errors_pass_through_when_the_bucket_exists(self, untranslated_fs, operation):
-        MemoryFileSystem.pipe_file(untranslated_fs, f"/bucket-{untranslated_fs.conn_id}/other", b"x")
-        backend = _new_flat_backend(untranslated_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
-
-        with pytest.raises(_VendorError):
-            await getattr(backend, operation)(*args)
-
-
-@pytest.mark.anyio
-class TestUploadErrorsKeepTheirType:
-    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_other_filesystems_keep_their_exception_even_if_the_bucket_is_missing(
-        self, plain_vendor_error_fs, operation
-    ):
-        backend = _new_flat_backend(plain_vendor_error_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
-
-        with pytest.raises(_VendorError):
-            await getattr(backend, operation)(*args)
-
-    async def test_permission_error_on_a_local_root_passes_through(self, tmp_path):
-        backend = ObjectStorageWorkspace(f"file://{tmp_path}/memory")
-
-        with mock.patch.object(LocalFileSystem, "pipe_file", autospec=True, side_effect=PermissionError):
-            with pytest.raises(PermissionError):
-                await backend.write_bytes("/workspace/a/b", b"x")
+        assert isinstance(raised.value.__cause__, _VendorError)
 
     @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_permission_error_passes_through_even_if_the_bucket_is_missing(
-        self, permission_denied_fs, operation
-    ):
-        backend = _new_flat_backend(permission_denied_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
+    @pytest.mark.parametrize(
+        ("fixture_name", "expected"),
+        [
+            pytest.param("existing_container_fs", _VendorError, id="container-exists"),
+            pytest.param("plain_vendor_error_fs", _VendorError, id="not-adlfs"),
+            pytest.param("adlfs_permission_denied_fs", PermissionError, id="os-error-on-adlfs"),
+            pytest.param("broken_probe_fs", _VendorError, id="container-check-fails"),
+        ],
+    )
+    async def test_error_keeps_its_type(self, request, fixture_name, expected, operation):
+        backend = _build_flat_backend(request.getfixturevalue(fixture_name))
 
-        with pytest.raises(PermissionError):
-            await getattr(backend, operation)(*args)
-
-    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_os_error_passes_through_on_adlfs_even_if_the_container_is_missing(
-        self, adlfs_permission_denied_fs, operation
-    ):
-        backend = _new_flat_backend(adlfs_permission_denied_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
-
-        with pytest.raises(PermissionError):
-            await getattr(backend, operation)(*args)
-
-    @pytest.mark.parametrize("operation", ["write_bytes", "make_dir"])
-    async def test_original_error_wins_when_the_bucket_check_fails(self, broken_probe_fs, operation):
-        backend = _new_flat_backend(broken_probe_fs)
-        args = ("/workspace/a/b", b"x") if operation == "write_bytes" else ("/workspace/a",)
-
-        with pytest.raises(_VendorError):
-            await getattr(backend, operation)(*args)
+        with pytest.raises(expected):
+            await _run_operation(backend, operation, "/workspace/a/b")
 
 
 @requires_harness

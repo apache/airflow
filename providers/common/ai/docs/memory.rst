@@ -128,9 +128,9 @@ nothing is read from storage, and no connection is looked up, until the task run
     :start-after: [START howto_agent_memory_object_storage]
     :end-before: [END howto_agent_memory_object_storage]
 
-In storage the notebook is Markdown files under the path you gave, plus a
-``.memory-operations.json`` file that ``FileStore`` keeps its write records in. A directory
-the backend had to create empty also holds a hidden ``.airflow-workspace-dir`` file, since
+In storage the notebook is Markdown files under the path you gave, plus a write-receipt
+file that ``FileStore`` keeps its write records in. On object stores, a directory the
+backend had to create empty also holds a hidden ``.airflow-workspace-dir`` file, since
 object stores have no empty directories. The agent never sees it: it is not listed, and
 the backend refuses any path with a part of that name.
 
@@ -189,11 +189,13 @@ What to watch for
   the database: anyone with the connection's credentials can read every namespace.
 - Write each ``FileStore`` directory from one place at a time. ``FileStore`` serializes its
   own operations, so two stores, or two processes, writing one directory can drop updates.
-  Mapped tasks that write one directory lose updates even with different namespaces,
-  because the write records for the whole directory are one ``.memory-operations.json``
-  file. For concurrent writers use ``PostgresMemoryStore``.
-- Object stores such as S3 and GCS cannot rename a file, so ``FileStore`` rewrites each file
-  in place, as one upload of the whole file.
+  Mapped tasks that write one directory can lose write receipts even with different
+  namespaces, because the receipts for the whole directory are kept in one write-receipt
+  file; a tool call that is sent again can then be applied twice. A note itself is lost only
+  if two writers write the same file. For concurrent writers use ``PostgresMemoryStore``.
+- ``ObjectStorageWorkspace`` has no shell, so ``FileStore`` cannot stage a file and rename
+  it. It overwrites each file in place, as one upload of the whole file. On ``file://``, an
+  interrupted write can leave a half-written file.
 - The stores have no expiry. What is injected is bounded: the guidance, ``MEMORY.md``
   and the list of other files share ``max_tokens`` (about 2,000 tokens by default), and
   ``MEMORY.md`` is cut at ``max_lines`` (200). The model reaches the rest with

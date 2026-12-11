@@ -38,7 +38,7 @@ _DIR_MARKER = ".airflow-workspace-dir"
 _REF_PROVIDER = "airflow-object-storage"
 # fsspec expands these in a path it is asked to delete, which could reach keys outside the root.
 _GLOB_CHARS = frozenset("*?[")
-# Protocols of adlfs, the one filesystem that lets its own exception through for a missing container.
+# Protocols of adlfs, which, unlike s3fs and gcsfs, lets its own exception through for a missing container.
 _ADLFS_PROTOCOLS = frozenset({"abfs", "abfss", "az"})
 
 
@@ -62,7 +62,8 @@ class ObjectStorageWorkspace:
     are refused with ``ValueError``. Object stores have no empty directories, so ``make_dir`` on
     one stores a hidden ``.airflow-workspace-dir`` file in the new directory; the backend lists it
     in no directory and refuses any path with a part of that name. A path part containing ``*``,
-    ``?`` or ``[`` is refused too.
+    ``?`` or ``[`` is refused too. The backend does not resolve symlinks, so a symlink under a
+    ``file://`` root can point outside it.
 
     Nothing is looked up when the object is built, so it can be created in a Dag file. The
     connection is used on the first operation, in the task. ``path`` and ``conn_id`` are not
@@ -124,10 +125,6 @@ class ObjectStorageWorkspace:
     async def exists(self, path: str) -> bool:
         return await AirflowToolset.run_blocking(self._exists_sync, path)
 
-    # ------------------------------------------------------------------
-    # Operations. Each runs in a worker thread.
-    # ------------------------------------------------------------------
-
     def _open(self) -> tuple[AbstractFileSystem, str]:
         # Built on use, not in __init__: ObjectStoragePath looks the connection up when given a conn_id.
         root = ObjectStoragePath(self._path, conn_id=self._conn_id)
@@ -140,9 +137,6 @@ class ObjectStorageWorkspace:
         if not posixpath.isabs(path):
             raise ValueError(f"{path!r} is not an absolute path.")
         normal = posixpath.normpath(path)
-        if normal.startswith("//"):
-            # POSIX keeps a leading double slash; it is not under the working directory.
-            raise ValueError(f"{path!r} is outside {_WORKING_DIR}.")
         if normal == _WORKING_DIR:
             return base
         if not normal.startswith(f"{_WORKING_DIR}/"):
@@ -155,7 +149,7 @@ class ObjectStorageWorkspace:
         return f"{base}/{relative}"
 
     @staticmethod
-    def _kind(fs: AbstractFileSystem, fs_path: str, base: str) -> Literal["file", "directory"] | None:
+    def _get_kind(fs: AbstractFileSystem, fs_path: str, base: str) -> Literal["file", "directory"] | None:
         if fs_path == base:
             return "directory"
         try:
@@ -170,7 +164,7 @@ class ObjectStorageWorkspace:
         current = base
         for part in parents:
             current = f"{current}/{part}"
-            kind = self._kind(fs, current, base)
+            kind = self._get_kind(fs, current, base)
             if kind is None:
                 return
             if kind == "file":
@@ -181,7 +175,7 @@ class ObjectStorageWorkspace:
         relative = posixpath.relpath(fs._strip_protocol(name).rstrip("/"), base)
         return _WORKING_DIR if relative == "." else f"{_WORKING_DIR}/{relative}"
 
-    def _entry(self, fs: AbstractFileSystem, info: dict, base: str) -> FileEntry:
+    def _build_file_entry(self, fs: AbstractFileSystem, info: dict, base: str) -> FileEntry:
         workspace_path = self._to_workspace_path(fs, info["name"], base)
         is_dir = info["type"] == "directory"
         return FileEntry(
@@ -193,7 +187,12 @@ class ObjectStorageWorkspace:
 
     @staticmethod
     def _pipe_file(fs: AbstractFileSystem, fs_path: str, data: bytes, base: str, path: str) -> None:
-        """Upload ``data``, reporting a missing bucket as ``FileNotFoundError`` whatever the filesystem raises."""
+        """
+        Upload ``data``.
+
+        On adlfs (abfs, abfss, az), an error that is not an ``OSError`` becomes ``FileNotFoundError`` when
+        the container is confirmed missing. Every other error keeps its type.
+        """
         try:
             fs.pipe_file(fs_path, data)
         except OSError:
@@ -206,20 +205,20 @@ class ObjectStorageWorkspace:
             # error stays as it was.
             protocols = {fs.protocol} if isinstance(fs.protocol, str) else set(fs.protocol)
             bucket = base.strip("/").split("/", 1)[0]
-            if not protocols & _ADLFS_PROTOCOLS or not bucket:
+            if not protocols & _ADLFS_PROTOCOLS:
                 raise
             try:
                 missing = not fs.exists(bucket)
             except Exception:
                 missing = False
             if missing:
-                raise FileNotFoundError(path) from e
+                raise FileNotFoundError(f"{path}: the container {bucket!r} does not exist.") from e
             raise
 
     def _read_bytes_sync(self, path: str) -> bytes:
         fs, base = self._open()
         fs_path = self._to_fs_path(path, base)
-        kind = self._kind(fs, fs_path, base)
+        kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
         if kind == "directory":
@@ -229,7 +228,7 @@ class ObjectStorageWorkspace:
     def _write_bytes_sync(self, path: str, data: bytes) -> None:
         fs, base = self._open()
         fs_path = self._to_fs_path(path, base)
-        if self._kind(fs, fs_path, base) == "directory":
+        if self._get_kind(fs, fs_path, base) == "directory":
             raise IsADirectoryError(path)
         self._check_ancestors(fs, fs_path, base)
         if isinstance(fs, LocalFileSystem):
@@ -246,12 +245,12 @@ class ObjectStorageWorkspace:
             info = fs.info(fs_path)
         except FileNotFoundError:
             raise FileNotFoundError(path) from None
-        return self._entry(fs, info, base)
+        return self._build_file_entry(fs, info, base)
 
     def _list_dir_sync(self, path: str) -> list[FileEntry]:
         fs, base = self._open()
         fs_path = self._to_fs_path(path, base)
-        kind = self._kind(fs, fs_path, base)
+        kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
         if kind == "file":
@@ -264,7 +263,7 @@ class ObjectStorageWorkspace:
             return []
         # Some stores list a directory's own placeholder object; skip it, and the hidden marker.
         entries = [
-            self._entry(fs, info, base)
+            self._build_file_entry(fs, info, base)
             for info in infos
             if fs._strip_protocol(info["name"]).rstrip("/") != fs_path
             and posixpath.basename(info["name"].rstrip("/")) != _DIR_MARKER
@@ -274,7 +273,7 @@ class ObjectStorageWorkspace:
     def _make_dir_sync(self, path: str) -> None:
         fs, base = self._open()
         fs_path = self._to_fs_path(path, base)
-        if self._kind(fs, fs_path, base) == "file":
+        if self._get_kind(fs, fs_path, base) == "file":
             raise FileExistsError(path)
         self._check_ancestors(fs, fs_path, base)
         if isinstance(fs, LocalFileSystem):
@@ -288,7 +287,7 @@ class ObjectStorageWorkspace:
         fs_path = self._to_fs_path(path, base)
         if fs_path == base:
             raise ValueError(f"{path!r} is the working directory and cannot be removed.")
-        kind = self._kind(fs, fs_path, base)
+        kind = self._get_kind(fs, fs_path, base)
         if kind is None:
             raise FileNotFoundError(path)
         if kind == "directory" and isinstance(fs, LocalFileSystem):
@@ -304,4 +303,4 @@ class ObjectStorageWorkspace:
 
     def _exists_sync(self, path: str) -> bool:
         fs, base = self._open()
-        return self._kind(fs, self._to_fs_path(path, base), base) is not None
+        return self._get_kind(fs, self._to_fs_path(path, base), base) is not None
