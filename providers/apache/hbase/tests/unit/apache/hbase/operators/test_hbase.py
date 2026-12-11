@@ -243,25 +243,38 @@ class TestHBaseBatchGetOperator:
     def test_execute(self, mock_hook_class):
         """Test execute method."""
         mock_hook = MagicMock()
-        mock_hook.batch_get_rows.return_value = [{"cf1:col1": "value1"}, {"cf1:col1": "value2"}]
+        mock_hook.batch_get_rows.return_value = [
+            ("row2", {"cf1:col1": b"value2"}),
+            ("missing", None),
+            ("row2", {"cf1:col1": b"value2"}),
+        ]
         mock_hook_class.return_value = mock_hook
 
         operator = HBaseBatchGetOperator(
-            task_id="test_batch_get", table_name="test_table", row_keys=["row1", "row2"], columns=["cf1:col1"]
+            task_id="test_batch_get",
+            table_name="test_table",
+            row_keys=["row2", "missing", "row2"],
+            columns=["cf1:col1"],
         )
 
         result = operator.execute()
 
-        assert len(result) == 2
-        mock_hook.batch_get_rows.assert_called_once_with("test_table", ["row1", "row2"], ["cf1:col1"])
+        assert result == [
+            {"row_key": "row2", "data": {"cf1:col1": "value2"}},
+            {"row_key": "missing", "data": None},
+            {"row_key": "row2", "data": {"cf1:col1": "value2"}},
+        ]
+        mock_hook.batch_get_rows.assert_called_once_with(
+            "test_table", ["row2", "missing", "row2"], ["cf1:col1"]
+        )
 
     @patch("airflow.providers.apache.hbase.operators.hbase.HBaseThriftHook")
     def test_execute_with_custom_encoding(self, mock_hook_class):
         """Test execute method with custom encoding."""
         mock_hook = MagicMock()
         mock_hook.batch_get_rows.return_value = [
-            {b"cf1:col1": "résumé".encode("latin-1")},
-            {b"cf1:col1": "façade".encode("latin-1")},
+            ("row1", {b"cf1:col1": "résumé".encode("latin-1")}),
+            ("row2", {b"cf1:col1": "façade".encode("latin-1")}),
         ]
         mock_hook_class.return_value = mock_hook
 
@@ -272,8 +285,8 @@ class TestHBaseBatchGetOperator:
         result = operator.execute()
 
         assert len(result) == 2
-        assert result[0]["cf1:col1"] == "résumé"
-        assert result[1]["cf1:col1"] == "façade"
+        assert result[0] == {"row_key": "row1", "data": {"cf1:col1": "résumé"}}
+        assert result[1] == {"row_key": "row2", "data": {"cf1:col1": "façade"}}
 
 
 class TestHBaseBackupSetOperatorLogging:

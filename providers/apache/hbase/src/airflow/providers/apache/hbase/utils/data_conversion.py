@@ -62,26 +62,27 @@ def convert_scan_results_to_serializable(
 
 
 def convert_batch_results_to_serializable(
-    results: list[dict[str, Any]], encoding: str = "utf-8"
+    results: list[tuple[str, dict[str, Any] | None]], encoding: str = "utf-8"
 ) -> list[dict[str, Any]]:
     """
     Convert batch get results to JSON-serializable format.
 
     Args:
-        results: List of data dictionaries from batch get
+        results: List of (row key, column data or None) tuples from batch get
         encoding: Encoding to use for bytes conversion
 
     Returns:
-        List of dictionaries with string keys and values
+        List of dictionaries with row_key and data fields
     """
     serializable_results = []
-    for data in results:
-        row_dict = {}
-        for col, val in data.items():
-            col_str = convert_bytes_to_str(col, encoding)
-            val_str = convert_bytes_to_str(val, encoding)
-            row_dict[col_str] = val_str
-        serializable_results.append(row_dict)
+    for row_key, data in results:
+        converted_data = None
+        if data is not None:
+            converted_data = {
+                convert_bytes_to_str(col, encoding): convert_bytes_to_str(val, encoding)
+                for col, val in data.items()
+            }
+        serializable_results.append({"row_key": convert_bytes_to_str(row_key, encoding), "data": converted_data})
     return serializable_results
 
 

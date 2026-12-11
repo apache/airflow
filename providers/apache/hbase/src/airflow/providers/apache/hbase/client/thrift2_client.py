@@ -402,7 +402,7 @@ class HBaseThrift2Client:
 
     def get_multiple(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> list[tuple[str, dict[str, Any] | None]]:
         """
         Get multiple rows in batch.
 
@@ -412,7 +412,8 @@ class HBaseThrift2Client:
             columns: List of columns to retrieve
 
         Returns:
-            List of row data dictionaries
+            One (row key, parsed result) tuple per request, in request order.
+            Results without visible columns are represented by None.
         """
         if not self._client:
             raise RuntimeError("Client not connected")
@@ -430,7 +431,20 @@ class HBaseThrift2Client:
             tgets.append(tget)
 
         results = self._client.getMultiple(self._resolve_table_name(table_name), tgets)
-        return [self._parse_result(r) for r in results]
+        if len(results) != len(row_keys):
+            raise RuntimeError("HBase getMultiple returned a different number of results than requested")
+        parsed_results = []
+        for row_key, result in zip(row_keys, results):
+            if result is None:
+                logger.warning(
+                    "HBase getMultiple returned null for row %r; the row may be missing or an error occurred",
+                    row_key,
+                )
+            parsed = self._parse_result(result)
+            if parsed and parsed["row"] is not None and parsed["row"] != row_key:
+                raise RuntimeError("HBase getMultiple returned a row key that does not match the request")
+            parsed_results.append((row_key, parsed or None))
+        return parsed_results
 
     def delete(self, table_name: str, row_key: str, columns: list[str] | None = None) -> None:
         """

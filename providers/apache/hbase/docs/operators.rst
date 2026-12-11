@@ -204,6 +204,20 @@ Insert multiple rows in batch.
 
 Get multiple rows in batch.
 
+The result contains one entry per requested key, in request order, including
+repeated keys. Each entry has ``row_key`` and ``data`` fields. ``data`` maps
+column names to decoded values, or is ``None`` if no columns are visible
+
+For example:
+
+.. code-block:: python
+
+    [
+        {"row_key": "row_1", "data": {"cf1:name": "Alice"}},
+        {"row_key": "missing", "data": None},
+        {"row_key": "row_1", "data": {"cf1:name": "Alice"}},
+    ]
+
 .. code-block:: python
 
     from airflow.providers.apache.hbase.operators.hbase import HBaseBatchGetOperator

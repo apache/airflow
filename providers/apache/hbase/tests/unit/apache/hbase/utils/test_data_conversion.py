@@ -50,13 +50,15 @@ class TestDataConversion:
 
     def test_convert_batch_results_to_serializable(self):
         """Test batch results conversion."""
-        results = [{b"cf1:col1": b"value1"}, {"cf1:col2": "value2"}]
+        results = [("row1", {b"cf1:col1": b"value1"}), ("missing", None), ("row1", {"cf1:col2": "value2"})]
 
         converted = convert_batch_results_to_serializable(results)
 
-        assert len(converted) == 2
-        assert converted[0]["cf1:col1"] == "value1"
-        assert converted[1]["cf1:col2"] == "value2"
+        assert converted == [
+            {"row_key": "row1", "data": {"cf1:col1": "value1"}},
+            {"row_key": "missing", "data": None},
+            {"row_key": "row1", "data": {"cf1:col2": "value2"}},
+        ]
 
     def test_extract_backup_id(self):
         """Test backup ID extraction."""

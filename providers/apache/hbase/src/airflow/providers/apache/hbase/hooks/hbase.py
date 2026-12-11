@@ -216,8 +216,12 @@ class HBaseThriftHook(BaseHook):
 
     def batch_get_rows(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[dict[str, Any]]:
-        """Get multiple rows in batch."""
+    ) -> list[tuple[str, dict[str, Any] | None]]:
+        """
+        Get one (row key, column data) tuple per requested key, in request order.
+
+        Column data is None if the row has no visible columns.
+        """
         return self._get_strategy().batch_get_rows(table_name, row_keys, columns)
 
     def delete_row(self, table_name: str, row_key: str, columns: list[str] | None = None) -> None:

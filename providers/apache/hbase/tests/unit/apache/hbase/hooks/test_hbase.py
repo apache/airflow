@@ -306,10 +306,12 @@ class TestHBaseThriftHookMethods:
 
         # Test batch_get_rows
         with patch.object(
-            hook._get_strategy(), "batch_get_rows", return_value=[{"cf1:col1": "value1"}]
+            hook._get_strategy(),
+            "batch_get_rows",
+            return_value=[("row1", {"cf1:col1": b"value1"}), ("row2", None)],
         ) as mock_batch_get:
             result = hook.batch_get_rows("test_table", ["row1", "row2"])
-            assert result == [{"cf1:col1": "value1"}]
+            assert result == [("row1", {"cf1:col1": b"value1"}), ("row2", None)]
             mock_batch_get.assert_called_once_with("test_table", ["row1", "row2"], None)
 
         # Test batch_delete_rows
