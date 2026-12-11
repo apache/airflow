@@ -1395,8 +1395,11 @@ class TestExecuteCallbacks:
         dagbag = MagicMock(spec=DagBag)
 
         with (
-            patch("airflow.dag_processing.processor.BundleVersionLock") as mock_lock,
-            patch("airflow.dag_processing.processor._execute_dag_skipped_intervals_callback") as mock_execute,
+            patch("airflow.dag_processing.processor.BundleVersionLock", autospec=True) as mock_lock,
+            patch(
+                "airflow.dag_processing.processor._execute_dag_skipped_intervals_callback",
+                autospec=True,
+            ) as mock_execute,
         ):
             _execute_callbacks(dagbag, callbacks, log)
 

@@ -15229,6 +15229,7 @@ class TestSchedulerJob:
         with mock.patch.object(
             self.job_runner,
             "_notify_skipped_intervals_listeners",
+            autospec=True,
             wraps=self.job_runner._notify_skipped_intervals_listeners,
         ) as mock_notify:
             notifications = self.job_runner._create_dag_runs([dag_model], session)
@@ -15272,7 +15273,7 @@ class TestSchedulerJob:
         mock_exec = MockExecutor(do_update=False)
         self.job_runner = SchedulerJobRunner(job=scheduler_job, executors=[mock_exec])
 
-        with mock.patch.object(mock_exec, "send_callback") as mock_send_callback:
+        with mock.patch.object(mock_exec, "send_callback", autospec=True) as mock_send_callback:
             self.job_runner._do_scheduling(session)
 
         mock_send_callback.assert_called_once()
