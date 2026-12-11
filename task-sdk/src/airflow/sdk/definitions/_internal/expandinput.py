@@ -24,7 +24,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence, Sized
 from functools import partial
-from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, Union
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, Union
 
 import attrs
 
@@ -61,6 +61,50 @@ def own_copy(value: Any) -> Any:
     the element is large: they must not be changed in place. Any other value is handed as it is.
     """
     return copy.copy(value) if isinstance(value, COPIED_TYPES) else value
+
+
+T = TypeVar("T")
+
+
+class SharedReads(Generic[T]):
+    """
+    The recent reads of a lazy value, each started once for the readers that ask for it at the same time.
+
+    The indexed tasks of an iterated task read their input at the same time and in position order,
+    so several of them ask for the same read, one after the other or at once: the element of an
+    outer source of a cross product, the chunk of values their positions are in.
+
+    A read is started once and shared, with ``asyncio.shield`` so that a reader being cancelled
+    does not cancel a read others wait for; a read that fails is forgotten, so the next reader
+    starts it again. It runs in the context of the first reader that asks for it. The last
+    ``max_reads`` reads are kept, in flight or done, and the oldest is let go when another starts:
+    values can be arbitrarily large, so what is kept is what the readers running now already use.
+    Every reader gets the same object: handing each its own copy is left to the caller.
+    """
+
+    def __init__(self, read: Callable[[int], Awaitable[T]], max_reads: int) -> None:
+        self._read = read
+        self._max_reads = max_reads
+        self._reads: OrderedDict[int, asyncio.Future[T]] = OrderedDict()
+
+    def __len__(self) -> int:
+        return len(self._reads)
+
+    async def read(self, key: int) -> T:
+        """Return what ``read(key)`` gives, starting it unless it is one of the reads kept."""
+        read = self._reads.get(key)
+        if read is None:
+            read = self._reads[key] = asyncio.ensure_future(self._read(key))
+            read.add_done_callback(partial(self._forget_failed_read, key))
+            while len(self._reads) > self._max_reads:
+                self._reads.popitem(last=False)
+        else:
+            self._reads.move_to_end(key)
+        return await asyncio.shield(read)
+
+    def _forget_failed_read(self, key: int, read: asyncio.Future[T]) -> None:
+        if (read.cancelled() or read.exception() is not None) and self._reads.get(key) is read:
+            del self._reads[key]
 
 
 class Resolved(NamedTuple):
@@ -195,11 +239,10 @@ class SharedReadsSource(Source):
     arbitrarily large: this one holds no more than one value per source, the one the indexed
     tasks running now already use, and lets it go when the source moves on.
 
-    A read is started once and shared, with ``asyncio.shield`` so that an indexed task being
-    cancelled does not cancel a read others wait for; a read that fails is forgotten, so the next
-    indexed task reads it again. A ``.map()`` callable then runs once per shared read, in the
-    context of the first indexed task that asks for it. Each indexed task gets its own copy of a
-    list, dict or set read (see :func:`own_copy`), and the read stays as it was, for the next one.
+    The read is shared as :class:`SharedReads` describes. A ``.map()`` callable then runs once per
+    shared read, in the context of the first indexed task that asks for it. Each indexed task gets
+    its own copy of a list, dict or set read (see :func:`own_copy`), and the read stays as it was,
+    for the next one.
     """
 
     #: How many reads a source keeps: the element its indexed tasks use now.
@@ -207,22 +250,10 @@ class SharedReadsSource(Source):
 
     def __init__(self, value: Sequence[Any]) -> None:
         super().__init__(value)
-        self._reads: OrderedDict[int, asyncio.Future[Any]] = OrderedDict()
+        self._reads: SharedReads[Any] = SharedReads(super().aget, self.MAX_READS)
 
     async def aget(self, index: int) -> Any:
-        read = self._reads.get(index)
-        if read is None:
-            read = self._reads[index] = asyncio.ensure_future(super().aget(index))
-            read.add_done_callback(partial(self._forget_failed_read, index))
-            if len(self._reads) > self.MAX_READS:
-                self._reads.popitem(last=False)
-        else:
-            self._reads.move_to_end(index)
-        return own_copy(await asyncio.shield(read))
-
-    def _forget_failed_read(self, index: int, read: asyncio.Future[Any]) -> None:
-        if (read.cancelled() or read.exception() is not None) and self._reads.get(index) is read:
-            del self._reads[index]
+        return own_copy(await self._reads.read(index))
 
 
 def compute_index_for_each_field(map_index: int, lengths: Mapping[str, int]) -> dict[str, int]:

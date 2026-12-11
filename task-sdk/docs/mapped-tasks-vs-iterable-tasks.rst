@@ -316,6 +316,11 @@ concurrent approach is dramatically faster — see the
     whole. An unmapped upstream that returns a list is pulled whole in one read and kept in memory
     for the run, so the order of the arguments changes nothing for it.
 
+    The elements of an iterated upstream are fetched ``[core] xcom_sequence_chunk_size`` at a time
+    (32 by default): the iterations that read the same chunk share one request, and the last two
+    chunks are kept, so reading such an upstream costs one round trip per chunk and holds two
+    chunks at most.
+
 .. note::
 
     Pools count the task instance, not its iterations. The scheduler reserves ``pool_slots`` once,
