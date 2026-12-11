@@ -591,3 +591,81 @@ def test_legacy_python_version_fails_on_a_server_error_instead_of_picking_an_old
     with mock.patch.object(uiv.requests, "head", autospec=True, return_value=response):
         with pytest.raises(uiv.requests.HTTPError):
             uiv.get_latest_released_python_version("3.13", FTP_LISTING)
+
+
+REGCTL_SHA_NEW = "b" * 64
+
+
+def _regctl_release(tag: str, days_ago: float, digest: str | None, prerelease: bool = False) -> dict:
+    from datetime import datetime, timedelta
+
+    published_at = (datetime.now(UTC) - timedelta(days=days_ago)).isoformat().replace("+00:00", "Z")
+    return {
+        "tag_name": tag,
+        "draft": False,
+        "prerelease": prerelease,
+        "published_at": published_at,
+        "assets": [
+            {"name": "regctl-linux-amd64.sig", "digest": f"sha256:{'c' * 64}"},
+            {"name": "regctl-linux-amd64", "digest": digest},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("releases", "expected"),
+    [
+        pytest.param(
+            [
+                _regctl_release("v0.14.0", 1, f"sha256:{'d' * 64}"),
+                _regctl_release("v0.13.0rc1", 10, f"sha256:{'e' * 64}", prerelease=True),
+                _regctl_release("v0.13.0", 10, None),
+                _regctl_release("v0.12.1", 20, f"sha256:{REGCTL_SHA_NEW}"),
+            ],
+            ("v0.12.1", REGCTL_SHA_NEW),
+            id="skips-cooldown-prerelease-and-missing-digest",
+        ),
+        pytest.param([_regctl_release("v0.14.0", 1, f"sha256:{'d' * 64}")], ("", ""), id="none-qualifies"),
+    ],
+)
+def test_latest_regctl_release_comes_with_its_checksum(monkeypatch, releases, expected):
+    from ci.prek import upgrade_important_versions as uiv
+
+    monkeypatch.setattr(uiv, "UPGRADE_REGCTL", True)
+    response = mock.MagicMock(spec=uiv.requests.Response)
+    response.json.return_value = releases
+    monkeypatch.setattr(uiv.requests, "get", mock.create_autospec(uiv.requests.get, return_value=response))
+
+    assert uiv.get_latest_regctl_release() == expected
+
+
+@pytest.mark.parametrize(
+    ("version", "sha256", "expect_change"),
+    [
+        pytest.param("v0.12.1", REGCTL_SHA_NEW, True, id="both"),
+        pytest.param("v0.12.1", "", False, id="no-checksum"),
+        pytest.param("", REGCTL_SHA_NEW, False, id="no-version"),
+    ],
+)
+def test_regctl_version_and_checksum_move_together(monkeypatch, version, sha256, expect_change):
+    """The release workflow's regctl pin is rewritten only when both the tag and its checksum are known."""
+    from ci.prek import upgrade_important_versions as uiv
+
+    monkeypatch.setattr(uiv, "UPGRADE_PYTHON", False)
+    workflow = uiv.AIRFLOW_ROOT_PATH / ".github" / "workflows" / "release_single_dockerhub_image.yml"
+    files_to_update = dict(uiv.FILES_TO_UPDATE)
+    assert workflow in files_to_update
+    original = workflow.read_text()
+
+    new_content = uiv.update_file_with_versions(
+        original,
+        files_to_update[workflow],
+        {"regctl": version, "regctl_sha256": sha256},
+        latest_python_versions={},
+    )
+
+    if expect_change:
+        assert f'REGCTL_VERSION: "{version}"' in new_content
+        assert f'REGCTL_SHA256: "{sha256}"' in new_content
+    else:
+        assert new_content == original

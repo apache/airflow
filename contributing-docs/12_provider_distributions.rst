@@ -49,7 +49,7 @@ for the amazon provider:
 This will synchronize all extras that you need for development and testing of Airflow and the Amazon provider
 dependencies including runtime dependencies and all providers it depends on and its dependencies.
 
-See `local virtualenv <../07_local_virtualenv.rst>`_ or the uv project for more information.
+See `local virtualenv <07_local_virtualenv.rst>`_ or the uv project for more information.
 
 Each provider is a separate python project, with its own ``pyproject.toml`` file and similar structure:
 

@@ -93,6 +93,7 @@ github:
       bypass_users:
         - aaron-y-chen
         - Andrushika
+        - combax
         - Dev-iL
         - justinpakzad
         - meel-ayush
@@ -234,6 +235,43 @@ github:
         protected_branches: false
         policies:
           - name: main
+            type: branch
+    # Holds the Docker Hub credentials that push the released images
+    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main or the
+    # vX-Y-stable branches. vX-Y-test is left out on purpose: a committer can merge their own PR there,
+    # while main and vX-Y-stable need a second committer.
+    dockerhub-release:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-stable"
+            type: branch
+    # Holds the Docker Hub credentials the scheduled mirror of the hardened base images logs in to
+    # dhi.io with (.github/workflows/mirror-hardened-base-images.yml). That job runs only on main; no
+    # reviewers, as a scheduled run has nobody to approve it.
+    dockerhub-mirror:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Holds the Slack token the CI notifications post with. Scheduled runs and the constraints updates
+    # of main and the release branches post unattended, so there are no reviewers; the branch policy
+    # keeps the token away from any other branch.
+    slack-notify:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-test"
+            type: branch
+          - name: "v*-stable"
             type: branch
     # Gates the npm publish of the TypeScript SDK (.github/workflows/ts-sdk-release.yml): npm's
     # trusted-publisher configuration for @apache-airflow/ts-sdk accepts only this environment, and
