@@ -1335,7 +1335,7 @@ task-sdk/tests/task_sdk/definitions/test_connection.py::12
 task-sdk/tests/task_sdk/definitions/test_deadline.py::4
 task-sdk/tests/task_sdk/definitions/test_retry_policy.py::2
 task-sdk/tests/task_sdk/definitions/test_variables.py::5
-task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::5
+task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::4
 task-sdk/tests/task_sdk/execution_time/schema/test_integration.py::3
 task-sdk/tests/task_sdk/execution_time/test_bundles.py::6
 task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::61
@@ -1347,7 +1347,7 @@ task-sdk/tests/task_sdk/execution_time/test_run_task_handler.py::2
 task-sdk/tests/task_sdk/execution_time/test_secrets.py::8
 task-sdk/tests/task_sdk/execution_time/test_sentry.py::9
 task-sdk/tests/task_sdk/execution_time/test_supervisor.py::162
-task-sdk/tests/task_sdk/execution_time/test_task_runner.py::202
+task-sdk/tests/task_sdk/execution_time/test_task_runner.py::200
 task-sdk/tests/task_sdk/execution_time/test_timeout.py::4
 task-sdk/tests/task_sdk/execution_time/test_tracing.py::1
 task-sdk/tests/task_sdk/importers/test_python_importer.py::6
