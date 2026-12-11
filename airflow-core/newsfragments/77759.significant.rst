@@ -1,0 +1,23 @@
+Raise on outlet events that Airflow used to drop silently
+
+A task's ``outlet_events`` now raises instead of dropping events Airflow would never record:
+
+- Looking up an asset or asset alias that is not in the task's ``outlets`` raises ``airflow.sdk.exceptions.InvalidOutletError``, a ``KeyError`` subclass. This covers ``outlet_events[...]``, ``for_asset_alias()``, ``for_asset()`` with both ``name`` and ``uri``, and yielded ``Metadata`` without ``alias``.
+- For such a key, ``outlet_events.get()`` returns ``None`` and ``in`` returns ``False``.
+- An asset ref in ``outlets``, such as ``Asset.ref(name="x")``, only matches the asset Airflow finds for it. An ``Asset`` with the same name but another URI raises ``InvalidOutletError``.
+- Airflow looks up an asset ref (``Asset.ref()``, or ``for_asset()`` with only ``name`` or ``uri``) by name or URI first, so a ref to an asset it does not know raises ``AirflowRuntimeError``. If that lookup fails for another reason, such as an API server error, ``outlet_events`` raises the same ``AirflowRuntimeError`` instead of treating the key as not an outlet.
+- The task can append to ``outlets`` while it runs, but an asset that Airflow does not already know still gets no event.
+- ``add()`` only works on an asset alias accessor, so calling it on an asset accessor raises ``TypeError``.
+
+``yield Metadata(asset, extra, alias=alias)`` still works for an asset that is not in ``outlets``, as long as the alias is. If that asset has the same name or URI as an outlet but is a different asset, the task logs a warning, because Airflow records it as a separate asset.
+
+* Types of change
+
+  * [x] Dag changes
+  * [ ] Config changes
+  * [ ] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes

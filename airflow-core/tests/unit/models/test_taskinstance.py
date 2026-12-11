@@ -2438,7 +2438,7 @@ class TestTaskInstance:
         assert events["write2"].asset.uri == "test_outlet_asset_extra_2"
         assert events["write2"].extra == {"x": 1}
 
-    def test_outlet_asset_extra_ignore_different(self, dag_maker, session):
+    def test_outlet_asset_extra_undeclared_fails(self, dag_maker, session):
         from airflow.sdk.definitions.asset import Asset
 
         with dag_maker(schedule=None, serialized=True, session=session):
@@ -2446,17 +2446,14 @@ class TestTaskInstance:
             @task(outlets=Asset("test_outlet_asset_extra"))
             def write(*, outlet_events):
                 outlet_events[Asset("test_outlet_asset_extra")].extra = {"one": 1}
-                outlet_events[Asset("different_uri")].extra = {"foo": "bar"}  # Will be silently dropped.
+                outlet_events[Asset("different_uri")].extra = {"foo": "bar"}
 
             write()
 
-        ti = dag_maker.run_ti("write")
+        with pytest.raises(KeyError, match="is not an outlet of this task"):
+            dag_maker.run_ti("write")
 
-        event = session.scalars(select(AssetEvent)).one()
-        assert event.source_dag_id == ti.dag_id
-        assert event.source_run_id == ti.run_id
-        assert event.source_task_id == "write"
-        assert event.extra == {"one": 1}
+        assert session.scalars(select(AssetEvent)).all() == []
 
     def test_outlet_asset_alias(self, dag_maker, session):
         from airflow.sdk.definitions.asset import Asset
