@@ -40,7 +40,7 @@ if AIRFLOW_V_3_3_PLUS:
 
 log = structlog.get_logger(__name__)
 
-_TRACKING_DIGEST_FILENAME = "manifest-digest"
+_DIGEST_FILENAME = "manifest-digest"
 
 
 class OrasDagBundle(BaseDagBundle):
@@ -223,12 +223,13 @@ class OrasDagBundle(BaseDagBundle):
                 raise NotADirectoryError("bundle version path is not a directory")
             try:
                 self._validate_materialization(destination)
+                if self._read_materialization_digest(destination) != digest:
+                    raise ValueError("bundle digest marker does not match the requested version")
             except (FileNotFoundError, NotADirectoryError, ValueError) as error:
                 self._log.warning(
                     "existing immutable materialization cannot be reused; replacing it",
                     exc=error,
                 )
-                shutil.rmtree(destination)
             else:
                 return
 
@@ -243,6 +244,9 @@ class OrasDagBundle(BaseDagBundle):
             content_path.mkdir(mode=0o755)
             hook.pull(digest, content_path)
             self._validate_materialization(materialized_path)
+            self._write_materialization_digest(materialized_path, digest)
+            if destination.exists():
+                shutil.rmtree(destination)
             os.replace(materialized_path, destination)
         finally:
             shutil.rmtree(work_path, ignore_errors=True)
@@ -262,7 +266,6 @@ class OrasDagBundle(BaseDagBundle):
         try:
             self._materialize(digest, storage_dir=staging_root, hook=hook)
             staged = staging_root / digest
-            self._write_tracking_digest(staged, digest)
             had_tracking = self.tracking_path.exists()
             if had_tracking:
                 os.replace(self.tracking_path, self._previous_tracking_path)
@@ -292,28 +295,32 @@ class OrasDagBundle(BaseDagBundle):
         return current_digest == digest
 
     def _read_tracking_digest(self) -> str:
-        marker = self.tracking_path / _TRACKING_DIGEST_FILENAME
+        return self._read_materialization_digest(self.tracking_path)
+
+    @staticmethod
+    def _read_materialization_digest(root: Path) -> str:
+        marker = root / _DIGEST_FILENAME
         if marker.is_symlink():
-            raise ValueError("bundle tracking digest marker must not be a symbolic link")
+            raise ValueError("bundle digest marker must not be a symbolic link")
         if not marker.exists():
-            raise FileNotFoundError("bundle tracking digest marker is missing")
+            raise FileNotFoundError("bundle digest marker is missing")
         if not marker.is_file():
-            raise ValueError("bundle tracking digest marker is not a regular file")
+            raise ValueError("bundle digest marker is not a regular file")
         try:
             digest = marker.read_text(encoding="ascii")
         except UnicodeError as error:
-            raise ValueError("bundle tracking digest marker is not ASCII") from error
+            raise ValueError("bundle digest marker is not ASCII") from error
         except OSError as error:
-            raise OSError("could not read bundle tracking digest marker") from error
+            raise OSError("could not read bundle digest marker") from error
         if not is_digest(digest):
-            raise ValueError("bundle tracking digest marker is not a valid OCI digest")
+            raise ValueError("bundle digest marker is not a valid OCI digest")
         return digest
 
     @staticmethod
-    def _write_tracking_digest(root: Path, digest: str) -> None:
+    def _write_materialization_digest(root: Path, digest: str) -> None:
         if not is_digest(digest):
-            raise ValueError("bundle tracking digest marker is not a valid OCI digest")
-        marker = root / _TRACKING_DIGEST_FILENAME
+            raise ValueError("bundle digest marker is not a valid OCI digest")
+        marker = root / _DIGEST_FILENAME
         descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(descriptor, "w", encoding="ascii") as marker_file:
             marker_file.write(digest)

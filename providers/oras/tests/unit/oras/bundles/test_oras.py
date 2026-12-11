@@ -261,7 +261,7 @@ def test_fixed_version_materializes_without_resolving(
     assert hook.resolve_calls == 0
     assert hook.pull_calls == [DIGEST_A]
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-    assert not (bundle.path.parent / "manifest-digest").exists()
+    assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
 
 
 def test_tracking_bundle_persists_sha512_digest(
@@ -305,18 +305,41 @@ def test_valid_cached_fixed_version_does_not_construct_hook(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-    (bundle.versions_dir / DIGEST_A / "content").mkdir(parents=True)
-    (bundle.path / "dag.py").write_text("DAG = object()\n")
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("cached")})
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
     monkeypatch.setattr(
         bundle_module,
         "OrasHook",
         lambda **_: pytest.fail("hook should not be constructed"),
     )
 
+    restarted = build_configured_bundle(bundle_storage, version=DIGEST_A)
+    restarted.initialize()
+
+    assert restarted.is_initialized
+    assert (restarted.path / "project" / "dag.py").read_text() == "VERSION = 'cached'\n"
+
+
+@pytest.mark.parametrize("marker", [None, "invalid", DIGEST_B])
+def test_worker_cache_with_missing_or_invalid_digest_marker_is_rebuilt(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    marker: str | None,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("repaired")})
+    attach_hook(monkeypatch, hook)
+    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
+    bundle.path.mkdir(parents=True)
+    if marker is not None:
+        (bundle.path.parent / "manifest-digest").write_text(marker)
+
     bundle.initialize()
 
-    assert bundle.is_initialized
-    assert get_current_version(bundle) == DIGEST_A
+    assert hook.pull_calls == [DIGEST_A]
+    assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
 
 
 def test_invalid_cached_fixed_version_is_repaired(
@@ -884,7 +907,7 @@ def test_invalid_tracking_digest_cannot_be_written(bundle_storage: Path) -> None
     bundle = build_configured_bundle(bundle_storage)
 
     with pytest.raises(ValueError, match="not a valid OCI digest"):
-        bundle._write_tracking_digest(bundle.base_dir, "latest")
+        bundle._write_materialization_digest(bundle.base_dir, "latest")
 
 
 def test_tracking_digest_marker_symlink_is_repaired_without_changing_target(
