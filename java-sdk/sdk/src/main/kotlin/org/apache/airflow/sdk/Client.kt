@@ -192,6 +192,12 @@ class Client internal constructor(
    *    XCom. The SDK rejects byte arrays, so encode binary data as a string
    *    first, for example with Base64. Objects are encoded with Jackson and the
    *    Jackson modules in the bundle, so Scala values need `jackson-module-scala`.
+   *    A Java bean, record or Kotlin data class is stored as an object of its
+   *    properties. Without `jackson-module-scala`, a Scala collection or `Option`
+   *    is stored as its bean properties, and a case class, which has none, is
+   *    rejected. A Jackson module that fails to load or register, such as one
+   *    built for another Jackson version, is skipped with a warning in the task
+   *    log.
    * @throws ApiError if the API call fails.
    * @throws IllegalArgumentException if [value] is or contains a type that the
    *    SDK cannot send, such as a byte array or an object with no properties to

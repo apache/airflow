@@ -844,11 +844,21 @@ class CommsTest {
   }
 
   @Test
-  @DisplayName("setXCom sends JSON scalars, maps and lists unchanged")
+  @DisplayName("setXCom sends JSON scalars, maps and lists unchanged, including null elements")
   @Timeout(value = 30, unit = TimeUnit.SECONDS)
   fun setXComSendsJsonValues() {
     val details = setXComDetails()
-    for (value in listOf<Any>(42L, "ok", true, listOf(1L, 2L), mapOf("region" to "eu", "threshold" to 0.5))) {
+    val values =
+      listOf<Any>(
+        42L,
+        "ok",
+        true,
+        listOf(1L, 2L),
+        mapOf("region" to "eu", "threshold" to 0.5),
+        mapOf("region" to null),
+        listOf(1L, null),
+      )
+    for (value in values) {
       val (body, failure) = roundTrip(::emptyResponseFrame, details) { it.setXCom(value = value) }
       Assertions.assertNull(failure, "setXCom($value) should return normally, got $failure")
       Assertions.assertEquals("SetXCom", body["type"])
