@@ -223,6 +223,7 @@ from airflow.sdk.execution_time.task_runner import (
     run,
     startup,
 )
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.importers import DagSourceCode
 from airflow.sdk.serde import deserialize
@@ -3739,12 +3740,32 @@ class TestIndexedTaskRunner:
         state = IterationState(mock.Mock(spec=structlog.typing.FilteringBoundLogger))
         runner = IndexedTaskRunner(task_instance=ti, register=state)
 
-        with pytest.raises(AirflowTaskTimeout):
-            with runner.in_flight():
-                raise AirflowTaskTimeout("the task ran out of time")
+        with mock.patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True):
+            with pytest.raises(AirflowTaskTimeout):
+                with runner.in_flight():
+                    raise AirflowTaskTimeout("the task ran out of time")
 
+        assert runner.timed_out_on_its_own is False
         ti.task.on_kill.assert_not_called()
         assert ti.task in state
+
+    def test_in_flight_unregisters_operators_own_timeout_on_main_thread(self, make_indexed_ti):
+        """
+        When ``TimeoutPosix`` has not fired, an ``AirflowTaskTimeout`` on the main thread (as an
+        async operator raises itself) is treated as the operator's own failure and unregistered.
+        """
+        ti = make_indexed_ti()
+        state = IterationState(mock.Mock(spec=structlog.typing.FilteringBoundLogger))
+        runner = IndexedTaskRunner(task_instance=ti, register=state)
+
+        with mock.patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=False):
+            with pytest.raises(AirflowTaskTimeout):
+                with runner.in_flight():
+                    raise AirflowTaskTimeout("the operator gave up waiting")
+
+        assert runner.timed_out_on_its_own is True
+        ti.task.on_kill.assert_not_called()
+        assert ti.task not in state
 
     def test_in_flight_keeps_operators_that_compare_equal_apart(self, make_indexed_ti):
         """Indexed operators of one iterated task compare equal; each is registered on its own."""
