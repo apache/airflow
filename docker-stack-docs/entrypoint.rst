@@ -248,7 +248,9 @@ execution (A bit useless example but should give the reader an example of how yo
     exec /entrypoint "${@}"
 
 Make sure Airflow's entrypoint is run with ``exec /entrypoint "${@}"`` as the last command in your
-custom entrypoint. This way signals will be properly propagated and arguments will be passed
+custom entrypoint. Since Airflow 3.5.0 ``/entrypoint`` is a Python script (run by the image's Python in
+isolated mode) rather than a bash one; calling it this way from a bash entrypoint works the same as
+before, as does every variable described on this page. This way signals will be properly propagated and arguments will be passed
 to the entrypoint as usual (you can use ``shift`` as above if you need to pass some extra
 arguments. Note that passing secret values this way or storing secrets inside the image is a bad
 idea from security point of view - as both image and parameters to run the image with are accessible
