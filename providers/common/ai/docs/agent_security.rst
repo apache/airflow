@@ -109,17 +109,18 @@ No single layer is sufficient on its own. They work together.
    * - **HttpToolset: one fixed GET endpoint**
      - The agent can call one ``GET`` endpoint on the host of the connection and fill in only
        the query parameters ``query_schema`` declares. Every limit in it (``enum``,
-       ``pattern``, ranges) is enforced before the request is sent, and a keyword the toolset
-       cannot enforce is refused when the Dag is parsed. The method, path, headers and request
+       ``pattern``, ranges) is enforced when the agent calls the tool, before the request is sent,
+       and a keyword the toolset cannot enforce is refused when the Dag is parsed. The method, path, headers and request
        options are not the model's to set. Redirects are never followed, and the wait for the
        connection and for each read of the response is limited to 30 seconds unless you change
        ``timeout``.
      - The host and credentials come from the connection, so what that connection can reach is
        the real limit: scope its credentials. The response body goes to the model, and text
        from a server you do not control can try to instruct it. ``timeout`` is not a limit on
-       the whole request: a server that keeps sending slowly can take longer. A header value the server
-       echoes back is masked only when Airflow treats the header name as sensitive; see
-       :ref:`howto/toolset:http:headers`.
+       the whole request: a server that keeps sending slowly can take longer. A header value the
+       server echoes back is masked only when Airflow's secrets masker treats the header name
+       as sensitive, which depends on the Airflow version; keep credentials in the connection.
+       See :ref:`howto/toolset:http:headers`.
    * - **HookToolset: explicit allow-list**
      - Only methods listed in ``allowed_methods`` are exposed as tools.
        Auto-discovery is not supported. Methods are validated at Dag parse
