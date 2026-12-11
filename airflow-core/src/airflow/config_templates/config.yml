@@ -500,9 +500,11 @@ core:
     xcom_sequence_chunk_size:
       description: |
         Number of values fetched per request when an iterated task's results are iterated or sliced, for
-        example by a ``for`` loop over them in a downstream task. Larger values mean fewer round trips to
-        the API server; a fetched chunk is held in memory until the reader moves past it. The API server
-        answers at most 1024 keys per request, so a larger value is read as 1024.
+        example by a ``for`` loop over them in a downstream task, or read by the iterations of a
+        downstream iterated task. Larger values mean fewer round trips to the API server; a fetched
+        chunk is held in memory until the reader moves past it (the iterations of an iterated task
+        keep the last two). The API server answers at most 1024 keys per request, so a larger value is
+        read as 1024.
       version_added: 3.5.0
       type: integer
       example: ~
