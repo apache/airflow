@@ -78,6 +78,11 @@ Airflow UI:
 * **Repair a single task** (on a notebook/task operator) re-runs that one Databricks task.
 * **Repair All Failed Tasks** (on the ``launch`` task) re-runs every failed task of the run.
 
+To repair a failed run automatically, place a
+:class:`~airflow.providers.databricks.operators.databricks_workflow.DatabricksRepairFailedOperator`
+after the task group. It waits for the run to finish and, if it failed, repairs it with
+``rerun_all_failed_tasks`` up to ``max_repair_attempts`` times.
+
 Clicking a repair link calls the Databricks `repair_run <https://docs.databricks.com/api/workspace/jobs/repairrun>`_
 API on the existing run (continuing the repair chain via ``latest_repair_id``) and reruns the dependent
 tasks, then clears the corresponding Airflow task instances and their downstream tasks so the run resumes
