@@ -3945,7 +3945,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     (dm.dag_id, dm.next_dagrun) for dm in dag_models
                 )
             )
-            .options(load_only(DagRun.dag_id, DagRun.logical_date))
+            .options(load_only(DagRun.dag_id, DagRun.logical_date, DagRun.run_id, DagRun.run_type))
         ).all()
         existing_dagruns = {(x.dag_id, x.logical_date): x for x in existing_dagrun_objects}
 
@@ -4006,8 +4006,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     "run already exists; skipping dagrun creation",
                     dag_id=dag_model.dag_id,
                     logical_date=dag_model.next_dagrun,
+                    run_id=dr.run_id,
+                    run_type=dr.run_type,
                 )
-                dag_model.calculate_dagrun_date_fields(dag=serdag, reference_run=dr)
+                # Compute the next slot from the slot just skipped, not from the existing run. The
+                # run can be a manual one whose data interval ends at this logical date; computing
+                # from it would return this same slot again and stall the Dag.
+                dag_model.calculate_dagrun_date_fields(
+                    dag=serdag,
+                    reference_run=None,
+                    reference_run_info=serdag.timetable.next_run_info_from_dag_model(dag_model=dag_model),
+                )
                 continue
 
             if (
