@@ -173,12 +173,23 @@ _DESCRIPTIONS = {
 def _refuse_owner(spec: SandboxSpec) -> None:
     """Refuse a spec carrying an owner: a sandbox this toolset provisions is destroyed at run end."""
     if spec.owner is not None:
-        # An owner exists so that a later task can attach; a sandbox this toolset
-        # provisions is destroyed when the run ends, so nothing ever could.
         raise ValueError(
             "SandboxSpec.owner is for a sandbox another task attaches to. The toolset destroys the "
             "sandbox it provisions itself when the run ends, so an owner on it would mean nothing; "
             "provision the sandbox in a task and pass its handle as attach_to instead."
+        )
+
+
+def _check_env_values(env: Mapping[Any, Any] | None) -> None:
+    """Refuse an ``env`` that does not map strings to strings, naming the keys and never the values."""
+    bad = [
+        key for key, value in (env or {}).items() if not isinstance(key, str) or not isinstance(value, str)
+    ]
+    if bad:
+        raise SandboxTerminalError(
+            f"SandboxSpec.env must map strings to strings; these entries do not: {bad!r}. Convert the "
+            "value with str(), or fix the template or function that produced it (a connection without "
+            "a password gives None)."
         )
 
 
@@ -390,7 +401,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             _refuse_owner(spec)
         elif spec is not None and (isinstance(spec, type) or not callable(spec)):
             raise TypeError(
-                f"spec must be a SandboxSpec instance or a callable returning one, not {spec!r}. "
+                f"spec must be a SandboxSpec instance or a callable returning one, not {type(spec).__name__}. "
                 "Pass SandboxSpec(...) with the fields set, not the class itself."
             )
         for path, destination in (exports or {}).items():
@@ -419,9 +430,7 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         self._spec_mode_callable = spec is not None and not isinstance(spec, SandboxSpec)
         # AgentOperator's templater calls this with the task context and replaces it with
         # the SandboxSpec the callable returns. None unless ``spec`` is a callable.
-        self._spec_factory: _SpecFactory | SandboxSpec | None = (
-            _SpecFactory(spec) if self._spec_mode_callable and callable(spec) else None
-        )
+        self._spec_factory: _SpecFactory | SandboxSpec | None = _SpecFactory(spec) if callable(spec) else None
         self._spec = spec if isinstance(spec, SandboxSpec) else SandboxSpec()
         # The environment values lifted out of the spec so AgentOperator can render them
         # on its copy (a real ``dict``, which is what the templater recurses into). Keys
@@ -507,7 +516,9 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                     "capability), or, in a @task, call the function yourself: "
                     "SandboxToolset(backend, spec=build_spec(context))."
                 )
+            _check_env_values(self._spec_factory.env)
             return self._spec_factory
+        _check_env_values(self._spec_env)
         if self._spec_env == dict(self._spec.env or {}):
             return self._spec
         return dataclasses.replace(self._spec, env=self._spec_env)

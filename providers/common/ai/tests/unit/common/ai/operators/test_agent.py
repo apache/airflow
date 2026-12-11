@@ -105,7 +105,7 @@ from airflow.providers.common.ai.sandbox.base import (
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
-from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
+from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
 from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
@@ -141,6 +141,7 @@ from unit.common.ai.durable.capabilities import (
     ToolsetRebuiltForRun,
 )
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.tool_parts import is_tool_retry
 
@@ -515,7 +516,7 @@ class TestAgentOperatorToolsetTemplating:
         assert calls[0] is context
         assert rendered._effective_spec.block_network is False
         assert rendered._effective_spec.env == {"K": "{{ not_rendered }}"}
-        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+        assert isinstance(toolset._spec_factory, _SpecFactory)
 
     @pytest.mark.parametrize(
         "wrap",
@@ -541,7 +542,7 @@ class TestAgentOperatorToolsetTemplating:
         )
         assert found is not None
         assert found._effective_spec.block_network is False
-        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+        assert isinstance(toolset._spec_factory, _SpecFactory)
 
     @pytest.mark.skipif(
         not AIRFLOW_V_3_0_PLUS,
@@ -568,7 +569,7 @@ class TestAgentOperatorToolsetTemplating:
             policies.append(context["task"].toolsets[0]._effective_spec.block_network)
 
         assert policies == [True, False]
-        assert type(shared._spec_factory).__name__ == "_SpecFactory"
+        assert isinstance(shared._spec_factory, _SpecFactory)
 
     def test_sandbox_callable_spec_in_a_callable_capability_is_left_unresolved(self):
         toolset = SandboxToolset(_NoopBackend(), spec=lambda ctx: SandboxSpec(block_network=False))
@@ -578,7 +579,7 @@ class TestAgentOperatorToolsetTemplating:
         op.render_template_fields(self.CONTEXT)
 
         assert op.capabilities[0] is capability
-        assert type(toolset._spec_factory).__name__ == "_SpecFactory"
+        assert isinstance(toolset._spec_factory, _SpecFactory)
         with pytest.raises(SandboxTerminalError, match="AgentOperator"):
             toolset._effective_spec
 
@@ -1974,9 +1975,12 @@ class TestAgentOperatorCapabilities:
 
         before = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
         op.render_template_fields({})
+        (rendered,) = op.agent_params["toolsets"]
         after = json.dumps(_serialize_template_field(op.agent_params, "agent_params"))
 
-        for shown in (before, after):
+        # The secrets now sit on the rendered copy; the view must still not show them.
+        assert rendered._effective_spec.env == {"TOKEN": "sekrit-value"}
+        for shown in (before, after, repr(rendered), repr(toolset)):
             assert "build_secret_named_spec" not in shown
             assert "sekrit-value" not in shown
             assert "203.0.113.7" not in shown
@@ -3008,6 +3012,15 @@ class _AttachedRunBackend(TaggedBackend):
         return SandboxExecResult(exit_code=0, stdout="ok\n", stderr="")
 
 
+def _run_ls_then_answer_done(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """Call ``run_command`` once, then answer once the tool has returned."""
+    if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
+        return ModelResponse(parts=[TextPart(content="done")])
+    return ModelResponse(
+        parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
+    )
+
+
 class _TaskInstanceWithHandle:
     """A plain object rather than a mock: Jinja's sandbox refuses to call a Mock."""
 
@@ -3201,13 +3214,6 @@ class TestAgentOperatorSandboxHandleTemplating:
         attach on enter, the command on the given handle, release on exit.
         """
 
-        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
-                return ModelResponse(parts=[TextPart(content="done")])
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
-            )
-
         backend = _AttachedRunBackend(tags={"sb-42": {OWNER_TAG: "me"}})
         op = AgentOperator(
             task_id="t",
@@ -3216,7 +3222,7 @@ class TestAgentOperatorSandboxHandleTemplating:
             toolsets=[SandboxToolset(backend, attach_to=TEMPLATE, owner="me")],
         )
         hook = MagicMock(spec=["create_agent"])
-        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
         op.llm_hook = hook
         op.render_template_fields({"ti": _TaskInstanceWithHandle("sb-42")})
 
@@ -3246,13 +3252,6 @@ class _EnvRecordingBackend(_AttachedRunBackend):
 
 class TestSandboxSpecEnvRenderToExecute:
     def test_execute_provisions_with_the_rendered_env(self):
-        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
-                return ModelResponse(parts=[TextPart(content="done")])
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
-            )
-
         backend = _EnvRecordingBackend()
         toolset = SandboxToolset(
             backend,
@@ -3260,7 +3259,7 @@ class TestSandboxSpecEnvRenderToExecute:
         )
         op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
         hook = MagicMock(spec=["create_agent"])
-        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
         op.llm_hook = hook
         op.render_template_fields({"params": {"customer": "acme"}})
 
@@ -3277,34 +3276,26 @@ class _RefusingEnvRecordingBackend(_EnvRecordingBackend):
     name = "refusing-env-recording"
 
     def create(self, *, spec=None):
-        if spec is not None and not spec.block_network:
-            raise SandboxTerminalError("this backend cannot allow unrestricted network access")
+        refuse_open_network(spec)
         return super().create(spec=spec)
 
 
 class TestSandboxCallableSpecRenderToExecute:
     @staticmethod
-    def _op(backend):
-        def model_fn(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-            if any(part.part_kind == "tool-return" for message in messages for part in message.parts):
-                return ModelResponse(parts=[TextPart(content="done")])
-            return ModelResponse(
-                parts=[ToolCallPart(tool_name="run_command", args={"command": "ls"}, tool_call_id="c1")]
-            )
-
+    def _build_op(backend):
         toolset = SandboxToolset(
             backend,
             spec=lambda ctx: SandboxSpec(block_network=ctx["params"]["offline"], env={"A": "1"}),
         )
         op = AgentOperator(task_id="t", prompt="p", llm_conn_id="c", toolsets=[toolset])
         hook = MagicMock(spec=["create_agent"])
-        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+        hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(_run_ls_then_answer_done), **kw)
         op.llm_hook = hook
         return op
 
     def test_execute_provisions_with_the_spec_the_callable_returned(self):
         backend = _EnvRecordingBackend()
-        op = self._op(backend)
+        op = self._build_op(backend)
         op.render_template_fields({"params": {"offline": False}})
 
         assert op.execute(context=_make_context()) == "done"
@@ -3315,7 +3306,7 @@ class TestSandboxCallableSpecRenderToExecute:
 
     def test_a_backend_refusal_fails_the_task_and_provisions_nothing(self):
         backend = _RefusingEnvRecordingBackend()
-        op = self._op(backend)
+        op = self._build_op(backend)
         op.render_template_fields({"params": {"offline": False}})
 
         with pytest.raises(SandboxTerminalError, match="unrestricted network"):

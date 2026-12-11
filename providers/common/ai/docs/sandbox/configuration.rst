@@ -271,6 +271,26 @@ rendered values are not stored with the task's rendered fields. Where you can, u
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
 
+Without an agent, there is no need for a toolset. In a ``@task``, create the sandbox
+with the spec yourself. In outline:
+
+.. code-block:: python
+
+    @task
+    def run_with_credential():
+        from airflow.providers.common.ai.sandbox import ModalSandboxBackend, SandboxSpec
+        from airflow.providers.common.compat.sdk import BaseHook
+
+        token = BaseHook.get_connection("my_api").password
+        backend = ModalSandboxBackend()
+        sandbox = backend.create(
+            spec=SandboxSpec(env={"API_TOKEN": token}, allow_egress_to_cidrs=["203.0.113.10/32"])
+        )
+        try:
+            ...  # write_file, run_command, read_file
+        finally:
+            backend.destroy(sandbox)
+
 .. _sandbox-callable-spec:
 
 Choose the spec at run time
@@ -293,7 +313,8 @@ On ``sbx`` the allowlist narrows a host policy that is already ``deny-all``, so 
 Without it, a function returning a spec with ``allow_egress_to`` or
 ``block_network=True`` fails the task before anything is created. ``sbx`` has no
 per-sandbox ``block_network``, so returning ``block_network=False`` on a ``deny-all``
-host does not open the network.
+host does not open the network: the sandbox stays offline, while the model is still told
+it has outbound network access and may spend turns on commands that fail.
 
 The function can read anything the context holds, including a connection. Here, on
 OpenSandbox, it hands the sandbox a credential and lets it reach only the API's
@@ -306,12 +327,17 @@ hostname:
 
 How it behaves:
 
-- The function is called once each time the task is rendered, never when the Dag file
-  is parsed. Mapped task instances each call it with their own context.
+- The function is called when the task is first rendered on the worker, never when the
+  Dag file is parsed. Rendering the same operator object again keeps the first result and
+  does not call the function again. Mapped task instances each call it with their own
+  context.
 - The ``env`` it returns is used as is. It is not rendered as a Jinja template, so a
   value that contains ``{{`` reaches the sandbox unchanged.
-- It must return a ``SandboxSpec`` without an ``owner``. Anything else fails the task
-  with an error naming the function and the type it returned.
+- The ``env`` keys and values must be strings, as for a ``SandboxSpec`` given directly
+  (see below).
+- It must return a ``SandboxSpec`` without an ``owner``. A result that is not a
+  ``SandboxSpec`` fails the task with an error naming the function and the type it
+  returned; a spec with an ``owner`` is refused.
 - A backend that cannot enforce a field of the returned spec still refuses it when the
   toolset provisions the sandbox, before anything is created.
 - The task log records the network policy the function chose (``block_network``,
@@ -320,28 +346,12 @@ How it behaves:
   toolset inside a capability that is itself built by a function. Only ``AgentOperator``
   calls it: used anywhere else, the run fails with an error saying so.
 
-Without an agent, there is no need for a toolset. In a ``@task``, create the sandbox
-with the spec yourself. In outline:
-
-.. code-block:: python
-
-    @task
-    def run_with_credential():
-        from airflow.providers.common.ai.sandbox import ModalSandboxBackend, SandboxSpec
-        from airflow.providers.common.compat.sdk import BaseHook
-
-        token = BaseHook.get_connection("my_api").password
-        backend = ModalSandboxBackend()
-        sandbox = backend.create(
-            spec=SandboxSpec(env={"API_TOKEN": token}, allow_egress_to_cidrs=["203.0.113.10/32"])
-        )
-        try:
-            ...  # write_file, run_command, read_file
-        finally:
-            backend.destroy(sandbox)
-
-Whichever way you pass the spec, ``env`` values must be strings; convert them with
-``str()`` yourself. Modal refuses anything else before creating the sandbox:
+Whichever way you pass the spec, ``env`` keys and values must be strings; convert them
+with ``str()`` yourself. A value a template or a function leaves as ``None``, such as the
+password of a connection that has none, counts too. ``SandboxToolset`` refuses anything
+else before creating the sandbox, with an error naming the keys and never the values.
+An empty string is passed through as it is. In a task that creates the sandbox itself,
+Modal makes the same refusal:
 
 .. code-block:: text
 
