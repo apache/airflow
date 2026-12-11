@@ -29,7 +29,7 @@ import pytest
 import airflow.providers.oras.bundles.oras as bundle_module
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.oras.bundles.oras import OrasDagBundle
-from airflow.providers.oras.exceptions import OrasDagBundleError
+from airflow.providers.oras.exceptions import OrasDagBundleError, OrasTimeoutError
 
 if TYPE_CHECKING:
     from airflow.providers.oras.hooks.oras import OrasHook
@@ -54,6 +54,7 @@ class FakeOrasHook:
         self.resolve_error: Exception | None = None
         self.pull_calls: list[str] = []
         self.fail_pull_for: str | None = None
+        self.pull_error: Exception = RuntimeError("simulated pull failure")
 
     def resolve(self, reference: str) -> str:
         assert reference == self.expected_reference
@@ -67,7 +68,7 @@ class FakeOrasHook:
         assert destination.is_dir()
         if self.fail_pull_for == reference:
             (destination / "partial").write_text("partial")
-            raise RuntimeError("simulated pull failure")
+            raise self.pull_error
         for relative_path, content in self.artifacts[reference].items():
             target = destination / relative_path
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -604,6 +605,65 @@ def test_failed_refresh_preserves_previous_bundle(
     assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
     assert not bundle._previous_tracking_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("operation", "supports_refresh_error"), [("resolve", True), ("pull", True), ("pull", False)]
+)
+def test_refresh_timeout_preserves_previous_bundle_and_allows_retry(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    supports_refresh_error: bool,
+) -> None:
+    refresh_error = getattr(bundle_module.bundle_base, "DagBundleRefreshError", None)
+    if supports_refresh_error and refresh_error is None:
+        pytest.skip("Airflow does not support preserving a bundle parse source after a refresh error")
+    if not supports_refresh_error:
+        monkeypatch.delattr(bundle_module.bundle_base, "DagBundleRefreshError", raising=False)
+
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")})
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    hook.current = DIGEST_B
+    timeout = OrasTimeoutError(f"simulated {operation} timeout")
+    if operation == "resolve":
+        hook.resolve_error = timeout
+    else:
+        hook.fail_pull_for = DIGEST_B
+        hook.pull_error = timeout
+
+    with pytest.raises(
+        refresh_error if supports_refresh_error else OrasDagBundleError, match=str(timeout)
+    ) as exc:
+        bundle.refresh()
+
+    assert exc.value.__cause__ is timeout
+    if supports_refresh_error:
+        assert exc.value.source_unchanged is True
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_bytes() == hook.artifacts[DIGEST_A]["project/dag.py"]
+    assert not list(bundle.base_dir.glob(".tracking.*"))
+
+    hook.resolve_error = None
+    hook.fail_pull_for = None
+    bundle.refresh()
+
+    assert get_current_version(bundle) == DIGEST_B
+    assert (bundle.path / "project" / "dag.py").read_bytes() == hook.artifacts[DIGEST_B]["project/dag.py"]
+
+
+def test_uninitialized_bundle_refresh_timeout_does_not_report_previous_source(
+    bundle_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {})
+    hook.resolve_error = OrasTimeoutError("simulated resolve timeout")
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+
+    with pytest.raises(OrasDagBundleError, match="simulated resolve timeout"):
+        bundle.refresh()
 
 
 def test_failed_atomic_replace_restores_previous_bundle(

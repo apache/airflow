@@ -27,10 +27,11 @@ from typing import Any
 
 import structlog
 
+from airflow.dag_processing.bundles import base as bundle_base
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
-from airflow.providers.oras.exceptions import OrasDagBundleError
+from airflow.providers.oras.exceptions import OrasDagBundleError, OrasTimeoutError
 from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook
 from airflow.providers.oras.validators import is_digest, validate_reference, validate_repository
 
@@ -180,6 +181,13 @@ class OrasDagBundle(BaseDagBundle):
                     self._log.debug("bundle already current", resolved_version=digest)
                     return
                 self._log.debug("bundle refreshed", resolved_version=digest)
+        except OrasTimeoutError as error:
+            message = f"Could not refresh ORAS Dag bundle: {error}"
+            refresh_error = getattr(bundle_base, "DagBundleRefreshError", None)
+            # CLI commands complete before the staged revision replaces the live tracking path.
+            if refresh_error is not None and self.is_initialized:
+                raise refresh_error(message, source_unchanged=True) from error
+            raise OrasDagBundleError(message) from error
         except (AirflowException, OSError, RuntimeError, TypeError, ValueError) as error:
             raise OrasDagBundleError(f"Could not refresh ORAS Dag bundle: {error}") from error
 
