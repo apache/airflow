@@ -210,9 +210,10 @@ to wait for a response, fails the task with ``UnsupportedToolDeferralError`` nam
 its interrupts, without retrying: nothing in the task can answer it, and a retry would
 stop at the same place. The saved state is kept. After you change the tool or hook so
 it no longer interrupts, clearing the task with its task state kept resumes from the
-last pause, so the cycle after it runs again; a clear that discards the task state
-starts the agent over (see :ref:`durable-clear`). To answer interrupts, call the agent
-yourself and handle ``result.interrupts``.
+state saved at the last pause. Whatever ran after that pause runs again: every tool
+of the cycle that stopped at the interrupt, the ones that already ran included. A
+clear that discards the task state starts the agent over (see :ref:`durable-clear`).
+To answer interrupts, call the agent yourself and handle ``result.interrupts``.
 
 A retry runs some work again:
 
