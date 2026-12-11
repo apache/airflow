@@ -38,12 +38,14 @@ def sanitize_uri(uri: SplitResult) -> SplitResult:
 
 
 def _sanitize_uri_string(uri: str) -> str:
+    """Return the URI string in canonical form when sanitization changes it."""
     parsed = urlsplit(uri)
     normalized = sanitize_uri(parsed)
     return uri if normalized == parsed else urlunsplit(normalized)
 
 
 def create_asset(*, repo_id: str, extra: dict | None = None):
+    """Create a dataset asset for a Hugging Face repository ID."""
     from airflow.sdk import Asset
 
     return Asset(uri=_sanitize_uri_string(f"hf://datasets/{repo_id}"), extra=extra)
@@ -79,6 +81,7 @@ def _provenance_facet_cls():
 
 
 def convert_asset_to_openlineage(asset, lineage_context):
+    """Convert a Hugging Face dataset asset to an OpenLineage dataset."""
     from airflow.providers.common.compat.openlineage.facet import (
         Dataset,
         DatasetVersionDatasetFacet,
