@@ -3166,10 +3166,12 @@ class TestOpenLineageListenerAirflow3:
 
         with (
             mock.patch(
-                "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor"
+                "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+                autospec=True,
             ) as mock_process_pool_cls,
             mock.patch(
-                "airflow.providers.openlineage.plugins.listener.ThreadPoolExecutor"
+                "airflow.providers.openlineage.plugins.listener.ThreadPoolExecutor",
+                autospec=True,
             ) as mock_thread_pool_cls,
         ):
             listener.before_stopping(MagicMock())
