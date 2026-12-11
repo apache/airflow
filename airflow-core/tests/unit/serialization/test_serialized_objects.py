@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import importlib.resources
 import json
 import math
 import pickle
@@ -24,6 +25,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 import pendulum
 import pytest
@@ -105,7 +107,11 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.encoders import (
+    encode_timezone,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.serialized_objects import (
@@ -962,6 +968,19 @@ def test_encode_timezone():
         encode_timezone(object())
 
 
+@pytest.mark.parametrize("name", ["UTC", "America/New_York", "Asia/Kolkata"])
+def test_encode_timezone_zoneinfo(name):
+    assert encode_timezone(ZoneInfo(name)) == name
+
+
+def test_encode_timezone_rejects_zoneinfo_without_key():
+    with importlib.resources.files("tzdata.zoneinfo").joinpath("UTC").open("rb") as f:
+        tz = ZoneInfo.from_file(f)
+
+    with pytest.raises(ValueError, match="zoneinfo.ZoneInfo with a key"):
+        encode_timezone(tz)
+
+
 @pytest.mark.parametrize(
     ("cls", "kwargs", "encode_type", "encode_var"),
     [
@@ -987,6 +1006,12 @@ def test_encode_timezone():
         (
             StartOfDayMapper,
             {"timezone": "Asia/Taipei"},
+            "airflow.partition_mappers.temporal.StartOfDayMapper",
+            {"timezone": "Asia/Taipei", "input_format": "%Y-%m-%dT%H:%M:%S", "output_format": "%Y-%m-%d"},
+        ),
+        (
+            StartOfDayMapper,
+            {"timezone": ZoneInfo("Asia/Taipei")},
             "airflow.partition_mappers.temporal.StartOfDayMapper",
             {"timezone": "Asia/Taipei", "input_format": "%Y-%m-%dT%H:%M:%S", "output_format": "%Y-%m-%d"},
         ),

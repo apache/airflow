@@ -21,6 +21,7 @@ import contextlib
 import datetime
 import functools
 from typing import TYPE_CHECKING, Any, TypeVar, overload
+from zoneinfo import ZoneInfo
 
 import attrs
 import pendulum
@@ -131,16 +132,19 @@ def encode_relativedelta(var: relativedelta) -> dict[str, Any]:
     return encoded
 
 
-def encode_timezone(var: str | pendulum.Timezone | pendulum.FixedTimezone) -> str | int:
+def encode_timezone(var: str | pendulum.Timezone | pendulum.FixedTimezone | ZoneInfo) -> str | int:
     """
-    Encode a Pendulum Timezone for serialization.
+    Encode a timezone for serialization.
 
-    Airflow only supports timezone objects that implements Pendulum's Timezone
-    interface. We try to keep as much information as possible to make conversion
+    Airflow supports Pendulum timezones and stdlib ``zoneinfo.ZoneInfo`` objects
+    that have a key. We try to keep as much information as possible to make conversion
     round-tripping possible (see ``decode_timezone``). We need to special-case
     UTC; Pendulum implements it as a FixedTimezone (i.e. it gets encoded as
     0 without the special case), but passing 0 into ``pendulum.timezone`` does
     not give us UTC (but ``+00:00``).
+
+    A stdlib ``zoneinfo.ZoneInfo`` is encoded by its IANA key, so it is
+    decoded as the equivalent Pendulum Timezone.
     """
     if isinstance(var, str):
         return var
@@ -150,8 +154,11 @@ def encode_timezone(var: str | pendulum.Timezone | pendulum.FixedTimezone) -> st
         return var.offset
     if isinstance(var, pendulum.Timezone):
         return var.name
+    # Checked after pendulum.Timezone, which subclasses ZoneInfo. ZoneInfo.from_file() has no key.
+    if isinstance(var, ZoneInfo) and var.key:
+        return var.key
     raise ValueError(
-        f"DAG timezone should be a pendulum.tz.Timezone, not {var!r}. "
+        f"DAG timezone should be a pendulum.tz.Timezone or a zoneinfo.ZoneInfo with a key, not {var!r}. "
         f"See {get_docs_url('timezone.html#time-zone-aware-dags')}"
     )
 

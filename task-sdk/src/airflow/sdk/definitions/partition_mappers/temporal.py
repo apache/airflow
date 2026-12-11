@@ -25,12 +25,16 @@ from airflow.sdk._shared.timezones.timezone import parse_timezone
 from airflow.sdk.definitions.partition_mappers.base import PartitionMapper
 
 if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
     from pendulum import FixedTimezone, Timezone
 
     from airflow.sdk.definitions.partition_mappers.window import Window
 
 
-def _timezone_converter(value: str | Timezone | FixedTimezone) -> Timezone | FixedTimezone:
+def _timezone_converter(
+    value: str | Timezone | FixedTimezone | ZoneInfo,
+) -> Timezone | FixedTimezone | ZoneInfo:
     if isinstance(value, str):
         return parse_timezone(value)
     return value
@@ -43,7 +47,7 @@ class _BaseTemporalMapper(PartitionMapper):
     default_output_format: ClassVar[str]
     expected_decoded_type: ClassVar[type] = datetime
 
-    _timezone: str | Timezone | FixedTimezone = attrs.field(
+    _timezone: str | Timezone | FixedTimezone | ZoneInfo = attrs.field(
         alias="timezone",
         default="UTC",
         kw_only=True,

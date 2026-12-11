@@ -27,6 +27,8 @@ from airflow.sdk.definitions.timetables._cron import CronMixin
 from airflow.sdk.definitions.timetables._delta import DeltaMixin
 
 if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
     from dateutil.relativedelta import relativedelta
     from pendulum.tz.timezone import FixedTimezone, Timezone
 
@@ -103,7 +105,7 @@ class MultipleCronTriggerTimetable(BaseTimetable):
     def __init__(
         self,
         *crons: str,
-        timezone: str | Timezone | FixedTimezone,
+        timezone: str | Timezone | FixedTimezone | ZoneInfo,
         interval: datetime.timedelta | relativedelta = datetime.timedelta(),
         run_immediately: bool | datetime.timedelta = False,
     ) -> None:
@@ -159,7 +161,7 @@ class CronPartitionTimetable(CronTriggerTimetable):
         self,
         cron: str,
         *,
-        timezone: str | Timezone | FixedTimezone,
+        timezone: str | Timezone | FixedTimezone | ZoneInfo,
         run_offset: int | datetime.timedelta | relativedelta | None = None,
         run_immediately: bool | datetime.timedelta = False,
         key_format: str = r"%Y-%m-%dT%H:%M:%S",

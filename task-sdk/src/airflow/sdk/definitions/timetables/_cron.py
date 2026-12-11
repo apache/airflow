@@ -24,6 +24,8 @@ from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 from airflow.sdk.exceptions import AirflowTimetableInvalid
 
 if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
     from pendulum.tz.timezone import FixedTimezone, Timezone
 
 
@@ -44,7 +46,7 @@ class CronMixin:
     """Mixin to provide interface to work with croniter."""
 
     expression: str
-    timezone: str | Timezone | FixedTimezone
+    timezone: str | Timezone | FixedTimezone | ZoneInfo
 
     def __attrs_post_init__(self) -> None:
         # Resolve preset aliases (e.g. "@quarterly") to their cron expressions
