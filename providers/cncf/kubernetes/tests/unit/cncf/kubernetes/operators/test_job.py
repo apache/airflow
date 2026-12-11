@@ -1263,7 +1263,7 @@ class TestKubernetesJobOperator:
 
     @pytest.mark.parametrize("retries", [3, 0])
     @pytest.mark.parametrize("parallelism", [1, 2])
-    @patch(JOB_OPERATORS_PATH.format("sleep"))
+    @patch(JOB_OPERATORS_PATH.format("sleep"), autospec=True)
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator.log_matching_pod"))
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator._build_find_pod_label_selector"))
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator.client"), new_callable=mock.PropertyMock)
@@ -1309,7 +1309,7 @@ class TestKubernetesJobOperator:
     @pytest.mark.parametrize(
         ("successful_try", "delay"), [(3, None), (0, None), (None, None), (1, 0.5), (1, 0)]
     )
-    @patch(JOB_OPERATORS_PATH.format("sleep"))
+    @patch(JOB_OPERATORS_PATH.format("sleep"), autospec=True)
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator.log_matching_pod"))
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator._build_find_pod_label_selector"))
     @patch(JOB_OPERATORS_PATH.format("KubernetesJobOperator.client"), new_callable=mock.PropertyMock)
@@ -1346,13 +1346,14 @@ class TestKubernetesJobOperator:
         op = KubernetesJobOperator(
             task_id="faketask", parallelism=1, discover_pods_retry_number=retries, **options
         )
+        pod_request = _pod("request-pod")
 
         if successful_try is None:
             with pytest.raises(AirflowException, match="No pods running with labels"):
-                op.get_pods(mock.MagicMock(), mock_context)
+                op.get_pods(pod_request, mock_context)
             expected_retries = retries
         else:
-            assert op.get_pods(mock.MagicMock(), mock_context) == return_value
+            assert op.get_pods(pod_request, mock_context) == return_value
             expected_retries = successful_try
 
         assert mock_client.return_value.list_namespaced_pod.call_count == expected_retries + 1
