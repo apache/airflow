@@ -8743,7 +8743,7 @@ class TestSchedulerJob:
         asset_event_ids = {event.id for event in asset_events}
         assert dag_run.consumed_asset_events == []
 
-        with assert_queries_count(1, session=session):
+        with assert_queries_count(2, session=session):  # the INSERT and the backfill-derived check
             consumed = _associate_asset_events_with_dag_run(
                 dag_run=dag_run,
                 asset_event_ids_select=select(AssetEvent.id.label("event_id")).where(
@@ -8952,6 +8952,62 @@ class TestSchedulerJob:
         )
 
         assert created_run.creating_job_id == scheduler_job.id
+
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.parametrize(
+        ("event_flags", "expected"),
+        [
+            pytest.param([False, False], False, id="all-normal"),
+            pytest.param([True, False], True, id="marked-first"),
+            pytest.param([False, True], True, id="marked-last"),
+            pytest.param([True, True], True, id="all-marked"),
+        ],
+    )
+    @conf_vars({("scheduler", "batch_asset_events"): "True"})
+    def test_create_dag_runs_assets_classifies_backfill_derived(
+        self, session, dag_maker, event_flags, expected
+    ):
+        asset = Asset(uri="test://derived", name="derived_asset", group="test_group")
+        with dag_maker(dag_id="derived-producer", start_date=timezone.utcnow(), session=session):
+            BashOperator(task_id="task", bash_command="echo 1", outlets=[asset])
+        dag_maker.create_dagrun(run_id="producer_run")
+        asset_id = session.scalar(select(AssetModel.id).where(AssetModel.uri == asset.uri))
+
+        with dag_maker(dag_id="derived-consumer", schedule=[asset]):
+            pass
+        consumer = dag_maker.dag
+        base = session.scalar(
+            select(DagScheduleAssetReference.created_at).where(
+                DagScheduleAssetReference.dag_id == consumer.dag_id
+            )
+        )
+        events = [
+            AssetEvent(
+                asset_id=asset_id,
+                source_task_id="task",
+                source_dag_id="derived-producer",
+                source_run_id="producer_run",
+                source_map_index=-1,
+                timestamp=base + timedelta(seconds=i + 1),
+                backfill_derived=flag,
+            )
+            for i, flag in enumerate(event_flags)
+        ]
+        session.add_all(events)
+        session.flush()
+        session.add_all(
+            AssetDagRunQueue(asset_id=asset_id, target_dag_id=consumer.dag_id, asset_event_id=e.id)
+            for e in events
+        )
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        with create_session() as session:
+            self.job_runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+
+        created_run = session.scalars(select(DagRun).where(DagRun.dag_id == consumer.dag_id)).one()
+        assert created_run.backfill_derived is expected
+        assert created_run.backfill_id is None
 
     @mock.patch.object(SchedulerJobRunner, "_get_current_dag", autospec=True)
     def test_create_dag_runs_asset_triggered_uses_behavior_flag(self, mock_get_current_dag):
@@ -15408,6 +15464,54 @@ def test_create_dagruns_asset_gated_dequeues_already_consumed_events(
 
 @pytest.mark.usefixtures("disable_load_example")
 @pytest.mark.need_serialized_dag
+@pytest.mark.parametrize(
+    ("event_flags", "expected"),
+    [
+        pytest.param([False, False], False, id="all-normal"),
+        pytest.param([False, True], True, id="one-marked"),
+    ],
+)
+def test_create_dagruns_asset_gated_classifies_backfill_derived(
+    session: Session, dag_maker, event_flags, expected
+):
+    asset = Asset(uri="test://asset-gated-derived", name="asset-gated-derived")
+    logical_date = pendulum.datetime(2026, 3, 29, 17, tz="UTC")
+    with dag_maker(
+        dag_id="asset-gated-derived",
+        schedule=AssetAndTimeSchedule(
+            timetable=CronTriggerTimetable("* * * * *", timezone="UTC"),
+            assets=[asset],
+        ),
+        session=session,
+    ):
+        EmptyOperator(task_id="dummy_task")
+    dag_model = dag_maker.dag_model
+    asset_id = session.scalar(select(AssetModel.id).where(AssetModel.uri == asset.uri))
+    events = [
+        AssetEvent(asset_id=asset_id, timestamp=logical_date, backfill_derived=flag) for flag in event_flags
+    ]
+    session.add_all(events)
+    session.flush()
+    session.add_all(
+        AssetDagRunQueue(asset_id=asset_id, target_dag_id=dag_model.dag_id, asset_event_id=event.id)
+        for event in events
+    )
+    dag_model.next_dagrun = logical_date
+    dag_model.next_dagrun_data_interval = (logical_date, logical_date)
+    dag_model.next_dagrun_create_after = logical_date
+    session.flush()
+
+    runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor()])
+    runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+    session.flush()
+
+    dag_run = session.scalars(select(DagRun).where(DagRun.dag_id == dag_model.dag_id)).one()
+    assert len(dag_run.consumed_asset_events) == len(events)
+    assert dag_run.backfill_derived is expected
+
+
+@pytest.mark.usefixtures("disable_load_example")
+@pytest.mark.need_serialized_dag
 @mock.patch("airflow.jobs.scheduler_job_runner._associate_asset_events_with_dag_run", autospec=True)
 def test_create_dagruns_asset_gated_event_queued_during_association_waits_for_next_run(
     mock_associate_asset_events, session: Session, dag_maker
@@ -18740,7 +18844,6 @@ def test_partition_cap_at_n_minus_one_leaves_one_pending(dag_maker: DagMaker, se
         session=session,
         dag_maker=dag_maker,
     )
-
     runner = SchedulerJobRunner(
         job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
     )
@@ -18756,6 +18859,37 @@ def test_partition_cap_at_n_minus_one_leaves_one_pending(dag_maker: DagMaker, se
     # Reporting the backlog belongs to the periodic callback, not the tick.
     assert _count_audit_log(session) == 0
     assert runner._partition_cap_reported_dag_ids == set()
+
+
+@pytest.mark.need_serialized_dag
+@pytest.mark.usefixtures("clear_asset_partition_rows")
+def test_partition_claim_leaves_backfill_derived_apdr_pending_at_cap(dag_maker: DagMaker, session: Session):
+    """A backfill-derived APDR is claimed after the normal ones, wherever the rotation starts."""
+    apdrs = _make_n_satisfied_apdrs(
+        consumer_dag_id="cap-consumer-backfill-derived",
+        asset=Asset(name="asset-cap-backfill-derived"),
+        partition_keys=["k1", "k2", "k3"],
+        session=session,
+        dag_maker=dag_maker,
+    )
+    derived_event_ids = select(PartitionedAssetKeyLog.asset_event_id).where(
+        PartitionedAssetKeyLog.asset_partition_dag_run_id == apdrs[0].id
+    )
+    session.execute(
+        update(AssetEvent).where(AssetEvent.id.in_(derived_event_ids)).values(backfill_derived=True)
+    )
+    session.commit()
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+    runner._max_partition_dag_runs_per_loop = 2
+
+    runner._create_dagruns_for_partitioned_asset_dags(session=session)
+
+    for apdr in apdrs:
+        session.refresh(apdr)
+    assert [apdr.created_dag_run_id is not None for apdr in apdrs] == [False, True, True]
 
 
 @pytest.mark.need_serialized_dag
@@ -20353,17 +20487,18 @@ def test_partition_loop_without_changes_writes_nothing(dag_maker: DagMaker, sess
 
 @pytest.mark.db_test
 @pytest.mark.usefixtures("clear_asset_partition_rows")
-@pytest.mark.parametrize(("dialect", "second_loop_queries"), [("postgresql", 3), ("mysql", 3), ("sqlite", 4)])
+@pytest.mark.parametrize(("dialect", "second_loop_queries"), [("postgresql", 4), ("mysql", 4), ("sqlite", 5)])
 @mock.patch("airflow.jobs.scheduler_job_runner.get_dialect_name", autospec=True)
 def test_partition_claim_queries_do_not_grow_with_pending_apdrs(
     get_dialect_name_mock, dag_maker: DagMaker, session: Session, dialect: str, second_loop_queries: int
 ):
     """
-    A loop that reads every pending id issues four queries, and a loop in between issues three.
+    A loop that reads every pending id issues five queries, and a loop in between issues four.
 
     The full read is ``max(id)`` and the read of every pending id; a loop in between reads only the
-    ids inserted since. Both then check the eligibility of the Dags, one query per 500 of them, and
-    lock one cap's worth of rows by primary key. SQLite reuses the ids of deleted rows, so it reads
+    ids inserted since. Both then check the eligibility of the Dags, one query per 500 of them, look
+    up which of the picked rows are backfill-derived, and lock one cap's worth of rows by primary
+    key. SQLite reuses the ids of deleted rows, so it reads
     in full on every loop.
     """
     get_dialect_name_mock.return_value = dialect
@@ -20379,7 +20514,7 @@ def test_partition_claim_queries_do_not_grow_with_pending_apdrs(
     with count_queries(session=session) as second_queries:
         second = runner._claim_pending_partition_dag_runs(session=session)
 
-    assert sum(first_queries.values()) == 4
+    assert sum(first_queries.values()) == 5
     assert sum(second_queries.values()) == second_loop_queries
     assert len(first) == len(second) == 4
 
@@ -20402,8 +20537,8 @@ def test_partition_dag_eligibility_is_read_in_chunks(dag_maker: DagMaker, sessio
     with count_queries(session=session) as queries:
         claimed = runner._claim_pending_partition_dag_runs(session=session)
 
-    # max(id), the read of every pending id, two eligibility chunks and one lock.
-    assert sum(queries.values()) == 5
+    # max(id), the read of every pending id, two eligibility chunks, the backfill lookup and one lock.
+    assert sum(queries.values()) == 6
     assert sorted(apdr.target_dag_id for apdr in claimed) == ["chunk-a", "chunk-c"]
 
 
