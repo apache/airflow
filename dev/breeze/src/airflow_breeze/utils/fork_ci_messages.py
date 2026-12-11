@@ -90,10 +90,11 @@ MARKER_PREFIX = "<!-- fork-ci-gate: "
 MARKER_PATTERN = re.compile(r"<!-- fork-ci-gate: (?P<payload>.*?) -->")
 # Texts on pull requests are for their authors, so they link the contributor documentation; it links
 # the design document for maintainers.
-CONTRIBUTING_URL = (
+CONTRIBUTION_WORKFLOW_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
-    "#ci-in-your-fork"
 )
+CONTRIBUTING_URL = f"{CONTRIBUTION_WORKFLOW_URL}#ci-in-your-fork"
+TARGET_BRANCH_FAILURE_URL = f"{CONTRIBUTION_WORKFLOW_URL}#when-fork-ci-fails-in-code-you-did-not-change"
 OPEN_PR_LIMIT_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/32_open_pull_request_limit.rst"
 )
@@ -337,9 +338,13 @@ TURNS = {
     TurnCase("failed"): Turn(
         Owner.AUTHOR,
         "fix the failed jobs",
-        author="CI for `{sha}` failed in your fork. Fix the failures and push again. If a failure does not "
-        "come from your change, re-run the failed jobs in your fork instead.",
+        author="CI for `{sha}` failed in your fork. Fix the failures and push again. A failure in code you "
+        "did not change can also come from a flaky test or from `{base_ref}`. Re-running the failed jobs "
+        "helps with a flaky test, but not with a failure from `{base_ref}`, because the re-run tests the "
+        "same commit of `{base_ref}` again: once `{base_ref}` is fixed, merge it or rebase on it, and push.",
         maintainers=_UNTIL_GREEN,
+        more=f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL}) shows how to "
+        "tell whether a failure comes from `{base_ref}`.",
     ),
     # A run that fails to start has no jobs and no log: GitHub rejected the workflow before running it,
     # which the "failed" texts, asking to fix the failures, do not explain.
@@ -641,7 +646,7 @@ def state_comment(
         if marker.failed_run and fork:
             run_id = marker.failed_run.split(":", 1)[0]
             rerun = _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
-            parts.append(f"To re-run only the failed jobs:\n\n{rerun}")
+            parts.append(f"To re-run only the failed jobs, for a flaky test:\n\n{rerun}")
     parts.append(f"**Maintainers:** {turn.maintainers.format(**fields)}")
     more = [turn.more.format(**fields)] if turn.more else []
     if base is not None:
