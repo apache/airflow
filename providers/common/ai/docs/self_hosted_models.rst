@@ -445,8 +445,7 @@ Routing through an AI gateway
 --------------------------------
 
 The same wiring routes through a bearer-token AI gateway instead of talking
-to the server directly -- swap three connection fields and nothing else
-changes:
+to the server directly -- swap three fields on the ``pydanticai`` connection:
 
 - ``host`` -- the gateway's base URL, with no ``/v1`` suffix; pydantic-ai's
   ``openai`` provider appends the API path itself.
@@ -458,6 +457,17 @@ Only ``api_key`` and ``base_url`` reach the provider class -- there is no
 extension point for custom headers. A gateway that authenticates with a
 bearer token works through this connection shape; one that requires
 additional custom headers does not.
+
+If you use the ``list_models`` tool from the example above, point the ``my_api``
+connection at the gateway too, otherwise the tool keeps listing the models of the
+server it was set up against instead of the gateway's routes. Use the same
+host as the ``pydanticai`` connection (no ``/v1``) and send the token as an
+``Authorization`` header in ``extra``. The HTTP connection's ``password`` is only
+used together with ``login`` for basic auth, so it does not carry a bearer token:
+
+.. code-block:: bash
+
+    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "https://gateway.example.com", "extra": {"Authorization": "Bearer <your-token>"}}'
 
 You can validate this pattern locally with any OpenAI-compatible proxy that
 speaks bearer-token auth -- for example, LiteLLM's proxy mode running in
