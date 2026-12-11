@@ -817,6 +817,47 @@ def test_tracking_path_file_is_rejected(
         bundle.initialize()
 
 
+def test_initialize_repairs_dangling_tracking_pointer(
+    bundle_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
+    attach_hook(monkeypatch, hook)
+    bundle = build_configured_bundle(bundle_storage)
+    bundle.base_dir.mkdir(parents=True)
+    bundle.tracking_path.symlink_to("tracking-revision-missing")
+
+    bundle.initialize()
+
+    assert hook.pull_calls == [DIGEST_A]
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+
+def test_refresh_rebuilds_missing_revision_after_registry_timeout(
+    bundle_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
+    attach_hook(monkeypatch, hook)
+    bundle = build_configured_bundle(bundle_storage)
+    bundle.initialize()
+    previous_target = bundle.tracking_path.readlink()
+    shutil.rmtree(bundle.base_dir / previous_target)
+    hook.resolve_error = OrasTimeoutError("simulated resolve timeout")
+
+    with pytest.raises(FileNotFoundError, match="tracking revision is missing"):
+        bundle.get_current_version()
+    with pytest.raises(OrasDagBundleError, match="simulated resolve timeout"):
+        bundle.refresh()
+
+    assert bundle.tracking_path.readlink() == previous_target
+    hook.resolve_error = None
+    bundle.refresh()
+
+    assert hook.pull_calls == [DIGEST_A, DIGEST_A]
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+
 @pytest.mark.parametrize("kind", ["symlink", "file"])
 def test_invalid_tracking_revision_is_rejected(
     bundle_storage: Path,

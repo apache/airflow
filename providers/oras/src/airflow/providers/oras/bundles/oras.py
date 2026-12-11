@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 from functools import cached_property
 from pathlib import Path
@@ -174,6 +175,7 @@ class OrasDagBundle(BaseDagBundle):
         """Resolve and atomically expose the latest tracking-reference digest."""
         if self.version is not None:
             raise RuntimeError("Refreshing a specific ORAS Dag bundle version is not supported")
+        current = None
         try:
             with self.lock():
                 current = self._get_tracking_revision()
@@ -188,7 +190,7 @@ class OrasDagBundle(BaseDagBundle):
             message = f"Could not refresh ORAS Dag bundle: {error}"
             refresh_error = getattr(bundle_base, "DagBundleRefreshError", None)
             # CLI commands complete before the staged revision replaces the live tracking path.
-            if refresh_error is not None and self.is_initialized:
+            if refresh_error is not None and self.is_initialized and current is not None:
                 raise refresh_error(message, source_unchanged=True) from error
             raise OrasDagBundleError(message) from error
         except (AirflowException, OSError, RuntimeError, TypeError, ValueError) as error:
@@ -292,11 +294,13 @@ class OrasDagBundle(BaseDagBundle):
         if target.parent != Path(".") or not target.name.startswith(_TRACKING_REVISION_PREFIX):
             raise ValueError("bundle tracking symbolic link must point to a local tracking revision")
         revision = self.base_dir / target
-        if revision.is_symlink():
+        try:
+            mode = revision.lstat().st_mode
+        except FileNotFoundError:
+            return None
+        if stat.S_ISLNK(mode):
             raise ValueError("bundle tracking revision must not be a symbolic link")
-        if not revision.exists():
-            raise FileNotFoundError("bundle tracking revision is missing")
-        if not revision.is_dir():
+        if not stat.S_ISDIR(mode):
             raise NotADirectoryError("bundle tracking revision is not a directory")
         return revision
 
