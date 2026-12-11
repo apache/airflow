@@ -28,13 +28,14 @@ import stat
 import tempfile
 import threading
 import weakref
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from pydantic_ai.workspaces import FileEntry, LocalWorkspaceBackend, WorkspaceError, WorkspaceRef
+from pydantic_ai.workspaces import FileEntry, WorkspaceError, WorkspaceRef
 
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset
-from airflow.providers.common.compat.sdk import get_current_context, mask_secret
+from airflow.providers.common.compat.sdk import AirflowNotFoundException, get_current_context, mask_secret
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
@@ -68,6 +69,9 @@ _INFO_ATTRIBUTES = "* -text -filter -ident -working-tree-encoding -diff -merge\n
 _REJECTED_NON_FAST_FORWARD = re.compile(
     r"^!\t[^\t]*\t\[rejected\] \((?:non-fast-forward|fetch first)\)", re.M
 )
+# A missing extra is reported as ValueError, not AirflowOptionalProviderFeatureException:
+# _ensure_checkout_sync passes only a plain ValueError through, and reduces any other exception to its
+# type name, which would drop the hint about the extra.
 _IMPORT_FAILED = (
     "GitWorkspace needs GitPython and a git executable on the PATH, and importing GitPython failed: {exc}. "
     "Install the 'memory-git' extra: pip install 'apache-airflow-providers-common-ai[memory-git]'."
@@ -84,7 +88,7 @@ class _GitFailure(Exception):
         self.stdout = stdout
 
 
-def _single_line(value: object) -> str:
+def _flatten_to_single_line(value: object) -> str:
     return str(value).replace("\r", " ").replace("\n", " ")
 
 
@@ -111,13 +115,14 @@ class GitWorkspace:
     resets its checkout to the remote and raises ``MemoryConflictError``, which the memory tools
     answer by reading the file again and applying the edit again. Any other rejection, such as
     branch protection, and any network failure, rolls the checkout back to the last state known to
-    match the remote and raises ``WorkspaceError``. After a failed or cancelled write the checkout
-    holds no commit that was not pushed. A write whose outcome was not confirmed, such as a push
-    that timed out, can already be on the remote.
+    match the remote and raises ``WorkspaceError``. After a failed or cancelled write or delete the
+    checkout holds no commit that was not pushed and no uncommitted change to a note. A read made
+    while a write is in progress waits for it to finish or to be rolled back. A write whose outcome
+    was not confirmed, such as a push that timed out, can already be on the remote.
 
     ``FileStore`` also keeps a ``.memory-operations.json`` file of write receipts, wherever its
     directory is in the repository; the backend commits it together with the next change to a
-    file, so a retried write is recognised in a new checkout. A write that does not change the
+    file, so a retried write is recognized in a new checkout. A write that does not change the
     file makes no commit.
 
     The commit message names the path and, inside a task, the Dag, task, run, map index and try as
@@ -127,7 +132,8 @@ class GitWorkspace:
     ``ValueError``, and such entries are not listed. So are paths outside the checkout, including
     those that reach outside through a symbolic link. The hooks of the repository are never run.
     Use one ``GitWorkspace`` for one ``FileStore``. Empty directories are not tracked by Git, so
-    one made with ``make_dir`` alone is gone the next time the repository is cloned.
+    one made with ``make_dir`` alone is gone the next time the repository is cloned. A write that
+    fails can likewise leave the empty directories it made in the checkout, until the checkout is gone.
 
     The worker needs ``git`` 2.31 or newer, and the ``memory-git`` extra of this provider.
 
@@ -187,8 +193,6 @@ class GitWorkspace:
         self._root: str | None = None
         self._repo: Repo | None = None
         self._hook: Any = None
-        self._local: LocalWorkspaceBackend | None = None
-        self._local_root: str | None = None
         # The commit the checkout is known to share with the remote: where a failed push rolls back to.
         self._tip: str | None = None
         self._finalizer: weakref.finalize | None = None
@@ -236,56 +240,45 @@ class GitWorkspace:
     # ------------------------------------------------------------------
 
     async def working_dir(self) -> str:
-        return await self._checkout()
+        return await self._get_checkout_root()
+
+    # Every operation but ``working_dir`` goes through ``run_blocking``, the lock a write holds from
+    # before it replaces a file until its push succeeded or its rollback finished. A read takes the
+    # same lock, so it never sees a write that is half done.
 
     async def read_bytes(self, path: str) -> bytes:
-        root = await self._checkout()
-        return await self._delegate(root).read_bytes(self._check_path(path, root))
+        return await AirflowToolset.run_blocking(self._read_bytes_sync, path)
 
     async def write_bytes(self, path: str, data: bytes) -> None:
         await AirflowToolset.run_blocking(self._write_bytes_sync, path, data)
 
     async def stat(self, path: str) -> FileEntry:
-        root = await self._checkout()
-        return await self._delegate(root).stat(self._check_path(path, root))
+        return await AirflowToolset.run_blocking(self._stat_sync, path)
 
     async def list_dir(self, path: str) -> Sequence[FileEntry]:
-        root = await self._checkout()
-        entries = await self._delegate(root).list_dir(self._check_path(path, root))
-        return [entry for entry in entries if not self._is_git_name(entry.name)]
+        return await AirflowToolset.run_blocking(self._list_dir_sync, path)
 
     async def make_dir(self, path: str) -> None:
-        root = await self._checkout()
-        await self._delegate(root).make_dir(self._check_path(path, root))
+        await AirflowToolset.run_blocking(self._make_dir_sync, path)
 
     async def remove(self, path: str) -> None:
         await AirflowToolset.run_blocking(self._remove_sync, path)
 
     async def exists(self, path: str) -> bool:
-        root = await self._checkout()
-        return await self._delegate(root).exists(self._check_path(path, root))
+        return await AirflowToolset.run_blocking(self._exists_sync, path)
 
     async def realpath(self, path: str) -> str:
-        root = await self._checkout()
-        # Only the spelling is checked here: FileStore judges where the resolved path ends up.
-        return await self._delegate(root).realpath(self._check_path(path, root, resolve=False))
+        return await AirflowToolset.run_blocking(self._resolve_realpath_sync, path)
 
     # ------------------------------------------------------------------
     # Paths.
     # ------------------------------------------------------------------
 
-    async def _checkout(self) -> str:
+    async def _get_checkout_root(self) -> str:
         """Return the real path of the checkout, creating it on first use."""
         if self._root is not None:
             return self._root
         return await AirflowToolset.run_blocking(self._ensure_checkout_sync)
-
-    def _delegate(self, root: str) -> LocalWorkspaceBackend:
-        # Reads, listings and realpath: a checkout is an ordinary directory.
-        if self._local is None or self._local_root != root:
-            self._local = LocalWorkspaceBackend(root)
-            self._local_root = root
-        return self._local
 
     @staticmethod
     def _is_git_name(name: str) -> bool:
@@ -318,6 +311,66 @@ class GitWorkspace:
         if not real.startswith(f"{root}/"):
             raise ValueError(f"{path!r} resolves outside {root}.")
         self._refuse_git_parts(real[len(root) + 1 :], path)
+
+    # ------------------------------------------------------------------
+    # Operations that read files. Each runs in a worker thread, under the lock of ``run_blocking``.
+    # They do what pydantic-ai's ``LocalWorkspaceBackend`` does, and raise the same errors.
+    # ------------------------------------------------------------------
+
+    def _read_bytes_sync(self, path: str) -> bytes:
+        target = self._check_path(path, self._ensure_checkout_sync())
+        # O_NONBLOCK lets a FIFO or a device be inspected without blocking on it.
+        descriptor = os.open(target, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            mode = os.fstat(descriptor).st_mode
+            if stat.S_ISDIR(mode):
+                raise IsADirectoryError(target)
+            if not stat.S_ISREG(mode):
+                raise OSError(f"not a regular file: {target!r}")
+            with open(descriptor, "rb", closefd=False) as file:
+                return file.read()
+        finally:
+            os.close(descriptor)
+
+    def _stat_sync(self, path: str) -> FileEntry:
+        target = self._check_path(path, self._ensure_checkout_sync())
+        info = os.stat(target)
+        is_dir = stat.S_ISDIR(info.st_mode)
+        return FileEntry(
+            name=posixpath.basename(target), path=target, is_dir=is_dir, size=None if is_dir else info.st_size
+        )
+
+    def _list_dir_sync(self, path: str) -> list[FileEntry]:
+        target = self._check_path(path, self._ensure_checkout_sync())
+        with os.scandir(target) as scan:
+            children = sorted(scan, key=lambda child: child.path)
+        entries: list[FileEntry] = []
+        for child in children:
+            if self._is_git_name(child.name):
+                continue
+            try:
+                is_dir = child.is_dir()
+            except OSError:
+                # A symbolic link loop has no target to resolve; the entry is kept, not the failure.
+                is_dir = False
+            try:
+                # stat, not lstat: a link to a file reports the size of the file, as ``stat`` does.
+                size = None if is_dir else child.stat().st_size
+            except OSError:
+                # A broken link must not fail the whole listing.
+                size = None
+            entries.append(FileEntry(name=child.name, path=child.path, is_dir=is_dir, size=size))
+        return entries
+
+    def _make_dir_sync(self, path: str) -> None:
+        Path(self._check_path(path, self._ensure_checkout_sync())).mkdir(parents=True, exist_ok=True)
+
+    def _exists_sync(self, path: str) -> bool:
+        return Path(self._check_path(path, self._ensure_checkout_sync())).exists()
+
+    def _resolve_realpath_sync(self, path: str) -> str:
+        # Only the spelling is checked here: FileStore judges where the resolved path ends up.
+        return os.path.realpath(self._check_path(path, self._ensure_checkout_sync(), resolve=False))
 
     # ------------------------------------------------------------------
     # Operations that change files. Each runs in a worker thread.
@@ -419,11 +472,26 @@ class GitWorkspace:
         target = os.path.join(parent, posixpath.basename(normal))
         # Without this, ``Notes.md`` would delete ``notes.md`` on disk while git removes nothing.
         self._refuse_other_spelling(target, root, path)
-        if os.path.isdir(target) and not os.path.islink(target):
-            shutil.rmtree(target)
+        # Outside the ``try``: a missing path raises its own error, and nothing is removed yet.
+        os.lstat(target)
+        relative = os.path.relpath(target, root)
+        try:
+            if os.path.isdir(target) and not os.path.islink(target):
+                shutil.rmtree(target)
+            else:
+                os.unlink(target)
+        except BaseException as exc:
+            # A removal that stopped part way left deleted files that nothing has staged: restore them.
+            self._rollback()
+            if not isinstance(exc, Exception):
+                raise
+            log.debug("Removing %r failed", relative, exc_info=exc)
+            error = WorkspaceError(f"Could not remove {relative!r}: {type(exc).__name__}")
         else:
-            os.unlink(target)
-        self._commit_and_push_sync(os.path.relpath(target, root), deleted=True)
+            self._commit_and_push_sync(relative, deleted=True)
+            return
+        # Raised here, not in the handler above, so it carries no chained exception.
+        raise error
 
     # ------------------------------------------------------------------
     # Git.
@@ -440,7 +508,7 @@ class GitWorkspace:
                 text = text.replace(hook.auth_token, "***")
         return text
 
-    def _git(self, *args: str, env: Mapping[str, str] | None = None, timeout: float | None = None) -> str:
+    def _run_git(self, *args: str, env: Mapping[str, str] | None = None, timeout: float | None = None) -> str:
         try:
             from git import Git, GitCommandError, GitCommandNotFound
         except ImportError as exc:
@@ -462,7 +530,7 @@ class GitWorkspace:
         raise failure
 
     @contextlib.contextmanager
-    def _network_env(self) -> Iterator[dict[str, str]]:
+    def _get_network_env(self) -> Iterator[dict[str, str]]:
         """Yield the environment for a git command that talks to the remote."""
         if self._conn_id is None:
             yield {}
@@ -474,7 +542,10 @@ class GitWorkspace:
                 raise ValueError(
                     f"GitWorkspace with conn_id requires the git provider. {_EXTRA_HINT}"
                 ) from exc
-            self._hook = GitHook(git_conn_id=self._conn_id, repo_url=self._repo_url)
+            try:
+                self._hook = GitHook(git_conn_id=self._conn_id, repo_url=self._repo_url)
+            except AirflowNotFoundException as exc:
+                raise ValueError(f"Connection {self._conn_id!r} not found.") from exc
         # configure_hook_env puts the token in os.environ as well as in hook.env, for as long as the
         # network command runs (up to _NETWORK_TIMEOUT). A subprocess that another thread of this
         # process starts in that time, such as an MCP server or a tool of your own, inherits it.
@@ -485,9 +556,9 @@ class GitWorkspace:
                 mask_secret(self._hook.auth_token)
             yield dict(self._hook.env)
 
-    def _network(self, *args: str) -> str:
-        with self._network_env() as env:
-            return self._git(*args, env=env, timeout=_NETWORK_TIMEOUT)
+    def _run_network_git(self, *args: str) -> str:
+        with self._get_network_env() as env:
+            return self._run_git(*args, env=env, timeout=_NETWORK_TIMEOUT)
 
     def _ensure_checkout_sync(self) -> str:
         with self._lock:
@@ -534,18 +605,18 @@ class GitWorkspace:
         os.makedirs(os.path.join(checkout, ".git", "info"), exist_ok=True)
         with open(os.path.join(checkout, ".git", "info", "attributes"), "w", encoding="utf-8") as attributes:
             attributes.write(_INFO_ATTRIBUTES)
-        self._git("config", "core.hooksPath", hooks)
+        self._run_git("config", "core.hooksPath", hooks)
         # Git on macOS would otherwise turn a decomposed file name into the composed one when it
         # stages it, and add a second file instead of updating the tracked one.
-        self._git("config", "core.precomposeunicode", "false")
-        self._git("remote", "add", "origin", self._repo_url)
+        self._run_git("config", "core.precomposeunicode", "false")
+        self._run_git("remote", "add", "origin", self._repo_url)
         for branch in {self._branch, self._push_branch} - {None}:
             try:
-                self._git("check-ref-format", f"refs/heads/{branch}")
+                self._run_git("check-ref-format", f"refs/heads/{branch}")
             except _GitFailure:
                 raise ValueError(f"{branch!r} is not a valid branch name.") from None
         wanted = [f"refs/heads/{branch}" for branch in (self._branch, self._push_branch) if branch]
-        listing = self._network("ls-remote", "--heads", "origin", *wanted)
+        listing = self._run_network_git("ls-remote", "--heads", "origin", *wanted)
         found = {line.split("\t", 1)[1] for line in listing.splitlines() if "\t" in line}
         if f"refs/heads/{self._branch}" not in found:
             raise ValueError(
@@ -553,11 +624,11 @@ class GitWorkspace:
                 "GitWorkspace does not create branches."
             )
         start = self._target_branch if f"refs/heads/{self._target_branch}" in found else self._branch
-        self._network("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")
-        self._git("checkout", "--quiet", "-B", self._target_branch, "FETCH_HEAD")
-        self._tip = self._git("rev-parse", "HEAD").strip()
+        self._run_network_git("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{start}")
+        self._run_git("checkout", "--quiet", "-B", self._target_branch, "FETCH_HEAD")
+        self._tip = self._run_git("rev-parse", "HEAD").strip()
         real_root = os.path.realpath(checkout)
-        porcelain = self._git("status", "--porcelain").strip()
+        porcelain = self._run_git("status", "--porcelain").strip()
         if porcelain:
             log.debug("Fresh checkout is not clean: %s", porcelain)
         collision = bool(porcelain)
@@ -565,7 +636,7 @@ class GitWorkspace:
             # Content-identical colliding names leave status clean, but one name is then missing
             # from the directory listing.
             listings: dict[str, set[str]] = {}
-            for relative in self._git("ls-files", "-z").split("\0"):
+            for relative in self._run_git("ls-files", "-z").split("\0"):
                 if not relative:
                     continue
                 try:
@@ -591,7 +662,7 @@ class GitWorkspace:
         if self._finalizer is not None:
             self._finalizer()
         self._finalizer = None
-        self._base_dir = self._root = self._repo = self._local = self._local_root = self._tip = None
+        self._base_dir = self._root = self._repo = self._tip = None
         self._receipt_paths = set()
 
     def _rollback(self, relative: str | None = None) -> None:
@@ -603,7 +674,7 @@ class GitWorkspace:
         """
         self._receipt_paths = set()
         try:
-            self._git("reset", "--quiet", "--hard", str(self._tip))
+            self._run_git("reset", "--quiet", "--hard", str(self._tip))
             if relative is not None:
                 self._remove_if_untracked(relative)
         except _GitFailure:
@@ -625,12 +696,12 @@ class GitWorkspace:
             return
         # Empty output means git does not track the path. A failing git raises, and the checkout is
         # then dropped, rather than the file being taken for an untracked one and deleted.
-        if not self._git("ls-files", "--", relative).strip():
+        if not self._run_git("ls-files", "--", relative).strip():
             with contextlib.suppress(OSError):
                 os.unlink(target)
 
-    def _commit_message(self, relative: str, *, deleted: bool) -> str:
-        subject = f"{'Delete' if deleted else 'Update'} agent memory: {_single_line(relative)}"
+    def _build_commit_message(self, relative: str, *, deleted: bool) -> str:
+        subject = f"{'Delete' if deleted else 'Update'} agent memory: {_flatten_to_single_line(relative)}"
         try:
             ti = get_current_context()["ti"]
         except RuntimeError:
@@ -645,7 +716,11 @@ class GitWorkspace:
             trailers.append(("Airflow-Map-Index", ti.map_index))
         trailers.append(("Airflow-Try-Number", ti.try_number))
         # A run id is user input; one line each keeps it from forging another trailer.
-        return subject + "\n\n" + "\n".join(f"{key}: {_single_line(value)}" for key, value in trailers)
+        return (
+            subject
+            + "\n\n"
+            + "\n".join(f"{key}: {_flatten_to_single_line(value)}" for key, value in trailers)
+        )
 
     def _commit_and_push_sync(self, relative: str, *, deleted: bool) -> None:
         """Commit the change to ``relative`` with the write receipts, and push it, or leave nothing behind."""
@@ -686,15 +761,15 @@ class GitWorkspace:
             "GIT_COMMITTER_EMAIL": self._author_email,
         }
         if deleted:
-            self._git("rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", relative)
+            self._run_git("rm", "-r", "--cached", "--quiet", "--ignore-unmatch", "--", relative)
             if receipts:
-                self._git("add", "--force", "--all", "--", *receipts)
+                self._run_git("add", "--force", "--all", "--", *receipts)
         else:
-            self._git("add", "--force", "--all", "--", relative, *receipts)
-        if not self._git("diff", "--cached", "--name-only", "--", relative).strip():
+            self._run_git("add", "--force", "--all", "--", relative, *receipts)
+        if not self._run_git("diff", "--cached", "--name-only", "--", relative).strip():
             # Nothing changed: the receipts stay in the checkout and go with the next real change.
-            self._git("reset", "--quiet")
-            elsewhere = self._changed_besides_receipts()
+            self._run_git("reset", "--quiet")
+            elsewhere = self._find_changes_besides_receipts()
             if elsewhere:
                 # The file system gave the write to a file that git tracks under another name.
                 self._rollback(relative)
@@ -703,7 +778,7 @@ class GitWorkspace:
                     "as changed instead, so the write was not saved."
                 )
             return None
-        self._git(
+        self._run_git(
             "-c",
             "commit.gpgsign=false",
             "commit",
@@ -711,36 +786,39 @@ class GitWorkspace:
             "--no-verify",
             "--cleanup=verbatim",
             "-m",
-            self._commit_message(relative, deleted=deleted),
+            self._build_commit_message(relative, deleted=deleted),
             env=author,
         )
-        commit = self._git("rev-parse", "HEAD").strip()
+        commit = self._run_git("rev-parse", "HEAD").strip()
         try:
-            self._network(
+            self._run_network_git(
                 "push", "--porcelain", "--no-verify", "origin", f"HEAD:refs/heads/{self._target_branch}"
             )
         except _GitFailure as exc:
             rejected = exc
         else:
             self._tip = commit
+            self._receipt_paths = set()
             return None
         if _REJECTED_NON_FAST_FORWARD.search(rejected.stdout):
             return self._resync_after_rejection(relative)
         self._rollback(relative)
         return WorkspaceError(f"Could not push {relative!r}: {rejected}")
 
-    def _changed_besides_receipts(self) -> list[str]:
+    def _find_changes_besides_receipts(self) -> list[str]:
         """Tracked files that differ from ``HEAD``, other than the write receipts waiting to be committed."""
-        listing = self._git("status", "--porcelain", "-z", "--untracked-files=no")
+        listing = self._run_git("status", "--porcelain", "-z", "--untracked-files=no")
         changed = [entry[3:] for entry in listing.split("\0") if len(entry) > 3]
         return sorted(path for path in changed if path not in self._receipt_paths)
 
     def _resync_after_rejection(self, relative: str) -> Exception:
         """Take the remote's newer state; return the ``MemoryConflictError`` to raise, or a failure after a rollback."""
         try:
-            self._network("fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{self._target_branch}")
-            self._git("reset", "--quiet", "--hard", "FETCH_HEAD")
-            self._tip = self._git("rev-parse", "HEAD").strip()
+            self._run_network_git(
+                "fetch", "--quiet", "--depth=1", "origin", f"refs/heads/{self._target_branch}"
+            )
+            self._run_git("reset", "--quiet", "--hard", "FETCH_HEAD")
+            self._tip = self._run_git("rev-parse", "HEAD").strip()
             self._receipt_paths = set()
         except _GitFailure as exc:
             failure = exc
