@@ -27,6 +27,11 @@
 Changelog
 ---------
 
+.. warning::
+    ``CloudMonitoringHook`` now uses credentials from its configured Google Cloud connection for alert
+    policy and notification channel operations instead of Application Default Credentials. Deployments
+    that relied on the previous identity must grant the required permissions to the connection identity.
+
 23.1.0
 ......
 
