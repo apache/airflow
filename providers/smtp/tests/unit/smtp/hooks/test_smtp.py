@@ -629,7 +629,7 @@ class TestSmtpHook:
         mock_conn.close.assert_called_once_with()
         assert hook._smtp_client is None
 
-    @patch(smtplib_string)
+    @patch(smtplib_string, autospec=True)
     def test_test_connection_closes_client_after_noop_error(self, mock_smtplib):
         mock_conn = _create_fake_smtp(mock_smtplib)
         mock_conn.noop.side_effect = OSError("NOOP failed")
