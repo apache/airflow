@@ -235,6 +235,9 @@ Example skeleton:
             return s3_key
 
         def deserialize_task_state_store_from_ref(self, stored: str) -> JsonValue:
+            if not stored.startswith("airflow/"):
+                # Older Airflow versions keep small values as a JSON-string reference.
+                return json.loads(stored)
             s3_object = s3_client.get_object(Bucket=BUCKET, Key=stored)
             return json.loads(s3_object["Body"].read().decode())
 
@@ -250,6 +253,9 @@ Example skeleton:
             return s3_key
 
         def deserialize_asset_state_store_from_ref(self, stored: str) -> JsonValue:
+            if not stored.startswith("airflow/"):
+                # Older Airflow versions keep small values as a JSON-string reference.
+                return json.loads(stored)
             s3_object = s3_client.get_object(Bucket=BUCKET, Key=stored)
             return json.loads(s3_object["Body"].read().decode())
 

@@ -374,8 +374,8 @@ class TestStateStoreObjectStorageBackend:
                 assert len(ObjectStoragePath(ref).read_bytes()) == stored_size
                 assert getattr(store, deserialize)(ref) == value
             else:
-                # The base class default keeps the value inline in the database.
-                assert ref is None
+                # Below the threshold the backend defers to the installed SDK's default.
+                assert ref == getattr(BaseStoreBackend, serialize)(store, value=value, key="k", scope=scope)
 
     @pytest.mark.parametrize(
         ("kind", "scope_fixture"),

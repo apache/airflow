@@ -2459,6 +2459,48 @@ class TestAssetStateStoreAccessor:
         assert [e for e in cap_structlog if e["log_level"] == "warning"] == []
 
     @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param({"__airflow_state_ref__": "/tmp/x", "other": 1}, id="marker-with-other-keys"),
+            pytest.param({"__airflow_state_ref__": 1}, id="non-string-marker-value"),
+        ],
+    )
+    def test_get_with_custom_backend_returns_marker_lookalike_without_deserializing(
+        self, mock_supervisor_comms, stored
+    ):
+        """Only an exact ``{marker: str}`` wrapper is treated as a backend reference."""
+        mock_supervisor_comms.send.return_value = AssetStateStoreResult(value=stored)
+
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = AssetStateStoreAccessor(name=self.ASSET_NAME).get("watermark")
+
+        assert result == stored
+        backend.deserialize_asset_state_store_from_ref.assert_not_called()
+
+    def test_get_with_custom_backend_resolves_empty_string_ref(self, mock_supervisor_comms):
+        """An empty reference is still a reference: set() wraps it, so get() must resolve it."""
+        mock_supervisor_comms.send.return_value = AssetStateStoreResult(value=_wrap_external_ref(""))
+
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.deserialize_asset_state_store_from_ref.return_value = "resolved"
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = AssetStateStoreAccessor(name=self.ASSET_NAME).get("watermark")
+
+        assert result == "resolved"
+        backend.deserialize_asset_state_store_from_ref.assert_called_once_with("")
+
+    @pytest.mark.parametrize(
         "value",
         [
             pytest.param({"__airflow_state_ref__": "/tmp/x"}, id="wrapper-shape"),
