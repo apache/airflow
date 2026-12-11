@@ -19,8 +19,8 @@ SEC EDGAR as a source of documents, for any spec with a ``source.sec_edgar`` sec
 
 Nothing here is specific to one form type: the spec says which forms to fetch, how EDGAR's fields
 fill its metadata, and what each filing must contain. The 10-K examples import this module, which
-has no Dag. Set ``EDGAR_USER_AGENT`` to your name and email before running them: SEC requires a
-contact address on every EDGAR request.
+has no Dag, and pass it the ``User-Agent`` for SEC's requests: SEC requires a contact name and email
+on every EDGAR request.
 """
 
 from __future__ import annotations
@@ -35,28 +35,24 @@ from typing import TYPE_CHECKING, Any
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 if TYPE_CHECKING:
-    from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, EdgarSource
+    from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec, EdgarSource, SpecCheck
 
 log = logging.getLogger(__name__)
 
-# SEC EDGAR requires a descriptive User-Agent header with a contact email on every request.
-# Set this to your name and email before running the examples.
-EDGAR_USER_AGENT = "Apache Airflow Example dev@airflow.apache.org"
 
-
-def _edgar_get_json(url: str) -> Any:
+def _edgar_get_json(url: str, user_agent: str) -> Any:
     """GET a JSON endpoint from SEC EDGAR (public, no auth)."""
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": EDGAR_USER_AGENT, "Accept": "application/json"},
+        headers={"User-Agent": user_agent, "Accept": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())
 
 
-def _edgar_get_text(url: str) -> str:
+def _edgar_get_text(url: str, user_agent: str) -> str:
     """GET an HTML/text document from SEC EDGAR."""
-    req = urllib.request.Request(url, headers={"User-Agent": EDGAR_USER_AGENT})
+    req = urllib.request.Request(url, headers={"User-Agent": user_agent})
     with urllib.request.urlopen(req, timeout=60) as resp:
         return resp.read().decode("utf-8", errors="replace")
 
@@ -84,26 +80,27 @@ def _strip_html_tags(html_text: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def _resolve_ticker(ticker: str) -> tuple[int, str]:
+def _resolve_ticker(ticker: str, user_agent: str) -> tuple[int, str]:
     """Look up a company's CIK number and name from its stock ticker.
 
     Returns (cik, company_name).
     """
-    data = _edgar_get_json("https://www.sec.gov/files/company_tickers.json")
+    data = _edgar_get_json("https://www.sec.gov/files/company_tickers.json", user_agent)
     for entry in data.values():
         if entry["ticker"].upper() == ticker.upper():
             return int(entry["cik_str"]), entry["title"]
     raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
 
 
-def _find_latest_filing(cik: int, source: EdgarSource) -> dict[str, Any]:
+def _find_latest_filing(cik: int, source: EdgarSource, user_agent: str) -> dict[str, Any]:
     """
     Find a company's latest filing of one of the forms the source names.
 
     Returns its URL, document name and form, and the metadata the source maps from EDGAR's fields.
     """
     padded = f"{cik:010d}"
-    recent = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")["filings"]["recent"]
+    submissions = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json", user_agent)
+    recent = submissions["filings"]["recent"]
     for i, form in enumerate(recent["form"]):
         if form in source.forms:
             accession = recent["accessionNumber"][i].replace("-", "")
@@ -117,20 +114,22 @@ def _find_latest_filing(cik: int, source: EdgarSource) -> dict[str, Any]:
     raise ValueError(f"No {' or '.join(source.forms)} filing found for CIK {padded}")
 
 
-def fetch_filing(ticker: str, spec: DocumentSpec) -> list[dict] | None:
+def fetch_filing(ticker: str, spec: DocumentSpec, user_agent: str) -> SpecCheck:
     """
     Fetch a company's latest filing of the forms ``spec`` names, and cut it into the items it requires.
 
-    Returns one labeled document per item, or None when the filing breaks the spec: embedding a
-    filing whose items cannot be found would index its cover pages and boilerplate instead.
+    ``user_agent`` is sent with every request to SEC, and must give a name and contact email.
+    Returns the spec check: one labeled document per item in ``passed``, or, when the filing
+    breaks the spec, nothing passed and the reasons in ``held_back``. Embedding a filing whose
+    items cannot be found would index its cover pages and boilerplate instead.
     """
     if spec.source is None or spec.source.sec_edgar is None:
         # A setting to fix, which a retry would read the same way.
         raise AirflowFailException(
             f"The {spec.document_type} spec has no source.sec_edgar section to fetch from"
         )
-    cik, company_name = _resolve_ticker(ticker)
-    filing = _find_latest_filing(cik, spec.source.sec_edgar)
+    cik, company_name = _resolve_ticker(ticker, user_agent)
+    filing = _find_latest_filing(cik, spec.source.sec_edgar, user_agent)
     metadata = {
         "cik": f"{cik:010d}",
         "ticker": ticker,
@@ -138,7 +137,7 @@ def fetch_filing(ticker: str, spec: DocumentSpec) -> list[dict] | None:
         **filing["metadata"],
         "file_name": filing["file_name"],
     }
-    text = _strip_html_tags(_edgar_get_text(filing["url"]))
+    text = _strip_html_tags(_edgar_get_text(filing["url"], user_agent))
     report = spec.check([{"text": text, "metadata": metadata}], by_section=True)
     if report.held_back:
         log.warning(
@@ -148,5 +147,4 @@ def fetch_filing(ticker: str, spec: DocumentSpec) -> list[dict] | None:
             filing["file_name"],
             "; ".join(report.held_back[filing["file_name"]]),
         )
-        return None
-    return report.passed
+    return report

@@ -45,8 +45,9 @@ What this demonstrates
 * A document spec, ``filings_10k.spec.yaml``, read by ``document_spec.py`` -- where filings
   come from (its ``source`` section, which ``sec_edgar.py`` follows), the metadata each filing
   must carry, and the items (Business, Risk Factors, MD&A, Financial Statements) it must
-  contain. A filing that breaks it is held back, with the reasons in the task log, and its
-  company keeps its last good index instead of having the filing's cover pages indexed.
+  contain. A filing that breaks it is held back, with the reasons in the task log and in
+  ``fetch_filings``' ``held_back`` XCom, and its company keeps its last good index instead of
+  having the filing's cover pages indexed.
 
 Run it
 ------
@@ -62,8 +63,9 @@ Run it
    retrieval (see :doc:`../connections/llamaindex`); ``pydanticai_default`` does
    decomposition and synthesis.
 
-3. Set ``EDGAR_USER_AGENT`` in ``sec_edgar.py``, next to the examples, to your name and
-   email. SEC requires a contact address on every EDGAR request. No API key is needed.
+3. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or replace its
+   default in the example Dag. SEC requires a contact address on every EDGAR request. No API
+   key is needed.
 
 4. Run the indexing Dag once, then trigger the analysis:
 
@@ -91,6 +93,10 @@ fetch from EDGAR; the rest says what each filing must carry and contain:
 .. literalinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/filings_10k.spec.yaml
     :language: yaml
     :start-after: under the License.
+
+Raise ``version`` when you change the rules. The indexes don't record it yet: a company whose
+new filing is held back keeps the index built under the earlier version, and nothing in that
+index says so.
 
 The indexing Dag
 ----------------

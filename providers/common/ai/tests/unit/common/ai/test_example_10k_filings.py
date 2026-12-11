@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import copy
 import importlib
+import io
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -30,6 +31,8 @@ from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 SPEC = DocumentSpec.load(Path(sec_edgar.__file__).parent / "filings_10k.spec.yaml")
+USER_AGENT = "Jane Doe jane@example.com"
+EXAMPLES = ["example_llamaindex_10k", "example_langchain_10k"]
 
 # EDGAR's list of a company's recent filings, newest first: an 8-K and a 10-Q came after the
 # latest 10-K.
@@ -99,7 +102,7 @@ def example():
         yield sec_edgar
 
 
-@pytest.mark.parametrize("name", ["example_llamaindex_10k", "example_langchain_10k"])
+@pytest.mark.parametrize("name", EXAMPLES)
 def test_both_examples_fetch_10ks_through_the_sec_edgar_source(name):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
 
@@ -109,11 +112,12 @@ def test_both_examples_fetch_10ks_through_the_sec_edgar_source(name):
 
 def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example):
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()) as get_text:
-        documents = example.fetch_filing("AAPL", SPEC)
+        report = example.fetch_filing("AAPL", SPEC, USER_AGENT)
 
     get_text.assert_called_once_with(
-        "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm"
+        "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm", USER_AGENT
     )
+    assert report.held_back == {}
     metadata = {
         "cik": "0000320193",
         "ticker": "AAPL",
@@ -123,7 +127,7 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
         "filing_date": "2025-10-31",
         "file_name": "aapl-20250927.htm",
     }
-    assert documents == [
+    assert report.passed == [
         {
             "text": f"AAPL | 10-K | fiscal year ended 2025-09-27\n{_as_text(item)}",
             "metadata": {**metadata, "section": section.heading},
@@ -135,9 +139,12 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
 def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(example, caplog):
     # Embedding it would index the filing's cover pages and boilerplate in place of its risk factors.
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html(without="1A")):
-        documents = example.fetch_filing("AAPL", SPEC)
+        report = example.fetch_filing("AAPL", SPEC, USER_AGENT)
 
-    assert documents is None
+    assert report.passed == []
+    assert report.held_back == {
+        "aapl-20250927.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 200"]
+    }
     assert caplog.messages == [
         "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 23 characters, fewer than 200"
     ]
@@ -151,9 +158,9 @@ def test_a_heading_split_across_spans_mid_word_is_found(example):
         '<span style="font-weight:700">K FACTORS</span></div>',
     )
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=split):
-        documents = example.fetch_filing("AAPL", SPEC)
+        documents = example.fetch_filing("AAPL", SPEC, USER_AGENT).passed
 
-    assert documents is not None
+    assert documents
     assert documents[1]["text"].split("\n")[1] == "ITEM 1A. RISK FACTORS"
 
 
@@ -174,7 +181,7 @@ def test_the_latest_10kt_is_fetched_too(example):
     submissions["filings"]["recent"]["form"][2] = "10-KT"
     example._edgar_get_json.return_value = submissions
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()):
-        documents = example.fetch_filing("AAPL", SPEC)
+        documents = example.fetch_filing("AAPL", SPEC, USER_AGENT).passed
 
     assert {doc["metadata"]["form_type"] for doc in documents} == {"10-KT"}
 
@@ -198,10 +205,10 @@ def test_another_spec_fetches_other_forms_through_the_same_source(example):
         }
     )
     with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()) as get_text:
-        documents = example.fetch_filing("AAPL", quarterly)
+        documents = example.fetch_filing("AAPL", quarterly, USER_AGENT).passed
 
     get_text.assert_called_once_with(
-        "https://www.sec.gov/Archives/edgar/data/320193/000032019326000006/aapl-20251227.htm"
+        "https://www.sec.gov/Archives/edgar/data/320193/000032019326000006/aapl-20251227.htm", USER_AGENT
     )
     assert documents == [
         {
@@ -223,4 +230,83 @@ def test_a_spec_without_a_source_fails_without_retrying(example):
     no_source = SPEC.model_copy(update={"source": None})
 
     with pytest.raises(AirflowFailException, match="form_10k spec has no source.sec_edgar section"):
-        example.fetch_filing("AAPL", no_source)
+        example.fetch_filing("AAPL", no_source, USER_AGENT)
+
+
+@pytest.mark.parametrize("get", ["_edgar_get_json", "_edgar_get_text"])
+def test_every_request_to_sec_carries_the_user_agent(get):
+    with patch.object(sec_edgar.urllib.request, "urlopen", autospec=True) as urlopen:
+        urlopen.return_value.__enter__.return_value = io.BytesIO(b"{}")
+        getattr(sec_edgar, get)("https://data.sec.gov/submissions/CIK0000320193.json", USER_AGENT)
+
+    request = urlopen.call_args.args[0]
+    assert request.get_header("User-agent") == USER_AGENT
+
+
+@pytest.fixture
+def reload_example():
+    """Reload an example module, and reload it again afterwards so later tests see it unchanged."""
+    modules = []
+
+    def reload(name):
+        modules.append(importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}"))
+        return importlib.reload(modules[-1])
+
+    yield reload
+    for module in modules:
+        importlib.reload(module)
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_the_examples_read_the_user_agent_from_the_environment(name, monkeypatch, reload_example):
+    # The examples import sec_edgar from the installed provider, so the user agent can't be set there.
+    monkeypatch.setenv("EDGAR_USER_AGENT", USER_AGENT)
+
+    assert reload_example(name).EDGAR_USER_AGENT == USER_AGENT
+
+
+def _fetch_filings_task(name: str):
+    """The index Dag's own fetch_filings function, as Airflow runs it."""
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
+    dag = getattr(module, f"{name}_index")()
+    return module, dag.get_task("fetch_filings").python_callable
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_held_back_filings_go_to_xcom_and_the_rest_are_indexed(name, example):
+    module, fetch_filings = _fetch_filings_task(name)
+    ti = MagicMock(spec=["xcom_push"])
+    with patch.object(
+        example,
+        "_edgar_get_text",
+        autospec=True,
+        side_effect=[_filing_html(), _filing_html(without="1A")],
+    ) as get_text:
+        result = fetch_filings(params={"tickers": "AAPL, MSFT"}, ti=ti)
+
+    assert [call.args[1] for call in get_text.call_args_list] == [module.EDGAR_USER_AGENT] * 2
+    assert len(result) == 1
+    assert [doc["metadata"]["section"] for doc in result[0]["documents"]] == [
+        section.heading for section in SPEC.required_sections
+    ]
+    ti.xcom_push.assert_called_once_with(
+        key="held_back",
+        value=[
+            {
+                "ticker": "MSFT",
+                "file_name": "aapl-20250927.htm",
+                "reasons": ["Item 1A. Risk Factors has 23 characters, fewer than 200"],
+            }
+        ],
+    )
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_held_back_is_pushed_empty_when_every_filing_passes(name, example):
+    # So a reader of the XCom can tell "nothing held back" from "the task never got that far".
+    _, fetch_filings = _fetch_filings_task(name)
+    ti = MagicMock(spec=["xcom_push"])
+    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()):
+        fetch_filings(params={"tickers": "AAPL"}, ti=ti)
+
+    ti.xcom_push.assert_called_once_with(key="held_back", value=[])

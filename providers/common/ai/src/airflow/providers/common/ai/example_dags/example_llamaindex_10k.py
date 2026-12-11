@@ -63,15 +63,17 @@ is supported -- configure via the ``tickers`` Dag parameter.
   tickers come from the Dag params and the report is left in XCom.
 * Each filing is checked against ``filings_10k.spec.yaml`` before it is
   embedded. A filing without the required metadata or items is held back,
-  with the reasons in the task log, and its company keeps its last good
-  index, instead of having the filing's cover pages indexed.
+  with the reasons in the task log and in ``fetch_filings``' ``held_back``
+  XCom, and its company keeps its last good index, instead of having the
+  filing's cover pages indexed.
 
 Before running:
 
 1. Create an LLM connection ``pydanticai_default`` for synthesis and
    decomposition, and ``llamaindex_default`` for embedding and retrieval.
-2. Update ``EDGAR_USER_AGENT`` in ``sec_edgar.py`` with your name and email (SEC requires a
-   descriptive User-Agent header on all EDGAR API requests).
+2. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or
+   replace its default below (SEC requires a descriptive User-Agent header on all
+   EDGAR API requests).
 3. Run ``example_llamaindex_10k_index`` once to fetch filings and build
    the vector indexes.
 4. Trigger ``example_llamaindex_10k_analysis`` to run the query pipeline.
@@ -79,6 +81,7 @@ Before running:
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -110,6 +113,10 @@ DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 # What each filing must contain and carry before it is embedded, and where filings come from:
 # the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
 SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
+
+# SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
+# EDGAR_USER_AGENT environment variable, or replace the default here.
+EDGAR_USER_AGENT = os.environ.get("EDGAR_USER_AGENT", "Apache Airflow Example dev@airflow.apache.org")
 
 # ---------------------------------------------------------------------------
 # Structured output models
@@ -199,18 +206,26 @@ def example_llamaindex_10k_index():
 
     # [START 10k_index_dtm]
     @task
-    def fetch_filings(params: dict) -> list[dict]:
+    def fetch_filings(params: dict, ti) -> list[dict]:
         tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
-        result = []
+        result, held_back = [], []
         for ticker in tickers:
+            check = fetch_filing(ticker, SPEC, EDGAR_USER_AGENT)
             # A company whose filing breaks the spec is left out, so it keeps its last good index.
-            if (documents := fetch_filing(ticker, SPEC)) is not None:
+            if check.held_back:
+                held_back += [
+                    {"ticker": ticker, "file_name": file_name, "reasons": reasons}
+                    for file_name, reasons in check.held_back.items()
+                ]
+            else:
                 result.append(
                     {
-                        "documents": documents,
+                        "documents": check.passed,
                         "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
                     }
                 )
+        # Why each filing was held back, to read without opening the task log.
+        ti.xcom_push(key="held_back", value=held_back)
         return result
 
     LlamaIndexEmbeddingOperator.partial(
