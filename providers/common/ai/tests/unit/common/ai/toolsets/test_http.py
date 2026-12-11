@@ -527,7 +527,7 @@ class TestResponse:
 class TestHeaderMasking:
     """An echoed header value is masked when Airflow treats its header name as sensitive."""
 
-    @pytest.mark.parametrize("header", ["Authorization", "X-API-Key"])
+    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token"])
     def test_a_sensitive_header_echoed_in_an_error_is_masked(self, header):
         toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
         echo = b"request header received: s3cr3t-header-value"
@@ -538,7 +538,7 @@ class TestHeaderMasking:
         assert "s3cr3t-header-value" not in exc.value.message
         assert "request header received: ***" in exc.value.message
 
-    @pytest.mark.parametrize("header", ["Authorization", "X-API-Key"])
+    @pytest.mark.parametrize("header", ["Authorization", "X-Auth-Token"])
     def test_a_sensitive_header_echoed_in_a_response_is_masked(self, header):
         toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
         echo = b"request header received: s3cr3t-header-value"
