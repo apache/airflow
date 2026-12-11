@@ -252,7 +252,7 @@ Extra                 Dependencies
 ``pdf``               ``pypdf>=4.0.0``
 ``docx``              ``python-docx>=1.1.2``
 ``git``               ``apache-airflow-providers-git``
-``http``              ``apache-airflow-providers-http``
+``http``              ``apache-airflow-providers-http>=5.2.0``
 ``claude-agent-sdk``  ``claude-agent-sdk>=0.2.160``
 ``openai-codex``      ``openai-codex>=0.163.0``, ``mcp>=2.2.0``, ``uvicorn>=0.31.1``
 ====================  =======================================================================================================================================
