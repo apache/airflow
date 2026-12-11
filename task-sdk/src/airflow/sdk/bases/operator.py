@@ -404,6 +404,8 @@ else:
         # Post-process arguments. Should be kept in sync with _TaskDecorator.expand().
         if "task_concurrency" in kwargs:  # Reject deprecated option.
             raise TypeError("unexpected argument: task_concurrency")
+        if partial_kwargs.get("wait_for_downstream"):
+            partial_kwargs["depends_on_past"] = True
         if start_date := partial_kwargs.get("start_date", None):
             partial_kwargs["start_date"] = timezone.convert_to_utc(start_date)
         if end_date := partial_kwargs.get("end_date", None):
