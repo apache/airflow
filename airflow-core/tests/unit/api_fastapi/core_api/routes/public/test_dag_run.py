@@ -2868,7 +2868,7 @@ class TestBulkClearDagRuns:
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_bulk_clear_commits_each_run(self, session):
-        with mock.patch.object(session, "commit", wraps=session.commit) as mock_commit:
+        with mock.patch.object(session, "commit", autospec=True, wraps=session.commit) as mock_commit:
             result = clear_dag_runs(
                 dag_id=DAG1_ID,
                 body=BulkDAGRunClearBody(
@@ -2910,6 +2910,7 @@ class TestBulkClearDagRuns:
         with mock.patch(
             "airflow.api_fastapi.core_api.routes.public.dag_run.perform_clear_dag_run",
             side_effect=finish_second_run_before_clearing_it,
+            autospec=True,
         ):
             clear_dag_runs(
                 dag_id=DAG1_ID,
@@ -2944,6 +2945,7 @@ class TestBulkClearDagRuns:
         with mock.patch(
             "airflow.api_fastapi.core_api.routes.public.dag_run.perform_clear_dag_run",
             side_effect=fail_on_second_run,
+            autospec=True,
         ):
             clear_dag_runs(
                 dag_id=DAG1_ID,
@@ -2990,7 +2992,7 @@ class TestBulkClearDagRuns:
         second_run_state = session.scalar(
             select(DagRun.state).where(DagRun.dag_id == DAG1_ID, DagRun.run_id == DAG1_RUN2_ID)
         )
-        with mock.patch("airflow.api_fastapi.core_api.routes.public.dag_run.log") as mock_log:
+        with mock.patch("airflow.api_fastapi.core_api.routes.public.dag_run.log", autospec=True) as mock_log:
             with pytest.raises(RuntimeError, match="lock timeout"):
                 self._clear_two_runs_failing_on_the_second(session, RuntimeError("lock timeout"))
         mock_log.exception.assert_called_once_with(
