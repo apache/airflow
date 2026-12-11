@@ -1287,6 +1287,9 @@ class WatchedSubprocess:
             fileno = "unknown"
             with suppress(Exception):
                 fileno = sock.fileno()
+                # The selector stays open until ``wait()`` ends, and a new socket may reuse this fd.
+                self.selector.unregister(sock)
+            with suppress(Exception):
                 sock.close()
             stuck_sockets.append(f"{socket_type}(fd={fileno})")
 
@@ -1294,7 +1297,6 @@ class WatchedSubprocess:
             log.warning("Force-closed stuck sockets", pid=self.pid, sockets=stuck_sockets)
 
         self._open_sockets.clear()
-        self.selector.close()
         self.stdin.close()
 
     def _signal_subprocess(self, sig: signal.Signals) -> None:
@@ -1807,30 +1809,31 @@ class ActivitySubprocess(WatchedSubprocess):
         if self._wait_completed and self._exit_code is not None:
             return self._exit_code
 
+        # Closed last, since reporting the state can still need it, such as for a coordinator's sidecar.
         try:
             self._monitor_subprocess()
+
+            # self._monitor_subprocess() will set the exit code when the process has finished
+            # If it hasn't, assume it's failed
+            self._exit_code = self._exit_code if self._exit_code is not None else 1
+            if self._exit_code != 0 and self._has_reported_state and not self._overtime_killed:
+                self.process_log.warning(
+                    "Task process exited with a non-zero code after reporting its state; "
+                    "the exit code does not change the reported state",
+                    exit_code=self._exit_code,
+                    reported_state=self._terminal_state,
+                )
+
+            try:
+                self.update_task_state_if_needed()
+            finally:
+                # Now at the last possible moment, when all logs and comms with the subprocess has finished,
+                # lets upload the remote logs. Run this in a `finally` so the logs are uploaded even if the
+                # state update above raised — a failed state update is exactly when the logs matter most.
+                self._wait_completed = True
+                self._upload_logs()
         finally:
             self.selector.close()
-
-        # self._monitor_subprocess() will set the exit code when the process has finished
-        # If it hasn't, assume it's failed
-        self._exit_code = self._exit_code if self._exit_code is not None else 1
-        if self._exit_code != 0 and self._has_reported_state and not self._overtime_killed:
-            self.process_log.warning(
-                "Task process exited with a non-zero code after reporting its state; "
-                "the exit code does not change the reported state",
-                exit_code=self._exit_code,
-                reported_state=self._terminal_state,
-            )
-
-        try:
-            self.update_task_state_if_needed()
-        finally:
-            # Now at the last possible moment, when all logs and comms with the subprocess has finished,
-            # lets upload the remote logs. Run this in a `finally` so the logs are uploaded even if the
-            # state update above raised — a failed state update is exactly when the logs matter most.
-            self._wait_completed = True
-            self._upload_logs()
 
         return self._exit_code
 

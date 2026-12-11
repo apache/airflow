@@ -1956,7 +1956,9 @@ class TestWatchedSubprocess:
         proc._monitor_subprocess()
         assert len(proc._open_sockets) == 0
         mock_socket.close.assert_called_once()
-        proc.selector.close.assert_called_once()
+        # The selector stays open until ``wait()`` ends, so a socket made later can reuse the fd.
+        proc.selector.unregister.assert_called_once_with(mock_socket)
+        proc.selector.close.assert_not_called()
         proc.stdin.close.assert_called_once()
 
     def test_task_runner_starts_in_new_process_group(self, client_with_ti_start):
@@ -4460,6 +4462,35 @@ class TestHandleRequest:
         assert process._pending_terminal_state_msg is msg
         process.client.task_instances.finish.assert_not_called()
         upload_logs.assert_called_once_with(process)
+
+    @pytest.mark.parametrize(
+        "monitor_error", [pytest.param(None, id="exited"), pytest.param(RuntimeError("boom"), id="raised")]
+    )
+    def test_wait_closes_the_selector_once_the_logs_are_uploaded(
+        self, watched_subprocess, mocker, monitor_error
+    ):
+        """Reporting the state and uploading the logs can still need the selector, such as for a sidecar."""
+        process, _ = watched_subprocess
+        selector_open_at_upload: list[bool] = []
+
+        def exit_child(process):
+            if monitor_error is not None:
+                raise monitor_error
+            process._exit_code = 0
+
+        mocker.patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True, side_effect=exit_child)
+        mocker.patch.object(
+            ActivitySubprocess,
+            "_upload_logs",
+            autospec=True,
+            side_effect=lambda proc: selector_open_at_upload.append(proc.selector.get_map() is not None),
+        )
+
+        with pytest.raises(RuntimeError, match="boom") if monitor_error else nullcontext():
+            process.wait()
+
+        assert selector_open_at_upload == ([] if monitor_error else [True])
+        assert process.selector.get_map() is None
 
     def test_server_termination_cancels_pending_retry(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
