@@ -4603,11 +4603,11 @@
                                 "default": {},
                                 "additionalProperties": {
                                     "type": [
+                                        "array",
                                         "boolean",
                                         "null",
                                         "number",
-                                        "string",
-                                        "array"
+                                        "string"
                                     ]
                                 }
                             }
