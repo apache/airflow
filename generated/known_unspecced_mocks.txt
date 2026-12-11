@@ -15,7 +15,6 @@ airflow-core/tests/unit/api_fastapi/common/test_dagbag.py::1
 airflow-core/tests/unit/api_fastapi/common/test_exceptions.py::14
 airflow-core/tests/unit/api_fastapi/common/test_http_metrics.py::17
 airflow-core/tests/unit/api_fastapi/common/test_parameters.py::6
-airflow-core/tests/unit/api_fastapi/common/test_partition_helpers.py::2
 airflow-core/tests/unit/api_fastapi/conftest.py::4
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_asset_state_store.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_assets.py::18
