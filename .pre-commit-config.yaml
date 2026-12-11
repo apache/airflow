@@ -346,7 +346,7 @@ repos:
           ^\.github/workflows/codeql-analysis\.yml$|
           ^java-sdk/buildSrc/src/main/kotlin/airflow-jvm-conventions\.gradle\.kts$|
           ^scripts/docker/install_os_dependencies\.sh$|
-          ^Dockerfile$|
+          ^Dockerfile\.PROD$|
           ^Dockerfile\.ci$
         pass_filenames: false
         require_serial: true
@@ -1022,12 +1022,12 @@ repos:
         files: ^dev/breeze/src/airflow_breeze/utils/docker_command_utils\.py$|^scripts/ci/docker_compose/local\.yml$
         pass_filenames: false
       - id: check-extras-order
-        name: Check order of extras in Dockerfile and sync its defaults to the docs
+        name: Check order of extras in Dockerfile.PROD and sync its defaults to the docs
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_order_dockerfile_extras.py
         language: python
-        files: ^Dockerfile$|^docker-stack-docs/build-arg-ref\.rst$
+        files: ^Dockerfile\.PROD$|^docker-stack-docs/build-arg-ref\.rst$
         pass_filenames: false
       - id: generate-airflow-diagrams
         name: Generate airflow diagrams
@@ -1798,13 +1798,22 @@ repos:
           track and have security implications. Please remove the zip file from the repository.
         files: \.zip$
       - id: update-inlined-dockerfile-scripts
-        name: Inline Dockerfile and Dockerfile.ci scripts
+        name: Inline Dockerfile.PROD and Dockerfile.ci scripts
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/inline_scripts_in_docker.py
         language: python
         pass_filenames: false
-        files: ^Dockerfile$|^Dockerfile\.ci$|^scripts/docker/.*$
+        files: ^Dockerfile\.PROD$|^Dockerfile\.ci$|^scripts/docker/.*$
+        require_serial: true
+      - id: generate-user-dockerfile
+        name: Generate the user Dockerfile from Dockerfile.PROD and check both
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/generate_user_dockerfile.py
+        language: python
+        pass_filenames: false
+        files: ^Dockerfile$|^Dockerfile\.PROD$|^scripts/docker/.*$|^scripts/ci/prek/generate_user_dockerfile\.py$
         require_serial: true
       - id: update-docker-gpg-keys
         name: Update Docker build GPG keys (manual)

@@ -219,6 +219,53 @@ jobs:
           /prod/python$DEFAULT_PYTHON_VERSION\" \
           uv run pytest tests/docker_tests/test_examples_of_prod_image_building.py -n auto --color=yes"
 
+  # The user Dockerfile is generated from Dockerfile.PROD (ADR 0023 in dev/breeze/doc/adr) and
+  # nothing else builds it in CI. Canary runs build it from an empty context for the option
+  # combinations listed - and justified - in USER_DOCKERFILE_BUILDS of the test, one per matrix job,
+  # so that a change to Dockerfile.PROD cannot silently break the file users download. Each entry is
+  # a full image build from PyPI, hence canary-only and on the larger runners.
+  test-user-dockerfile-builds:
+    timeout-minutes: 60
+    name: "Build the user Dockerfile (${{ matrix.build-id }})"
+    if: inputs.canary-run == 'true' && inputs.run-generic-prod-image-tests == 'true'
+    runs-on: ${{ format(fromJSON(inputs.runners)[0], '8+16', '32+64') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        build-id:
+          - default
+          - extras-and-python-deps
+          - compiled-deps-with-apt-deps
+          - slim-no-providers-constraints
+          - docker-context-files
+          - floating-base-image
+    env:
+      VERBOSE: "true"
+    steps:
+      - name: "Cleanup repo"
+        shell: bash
+        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: "Merge with the base branch"
+        if: inputs.merge-with != ''
+        uses: ./.github/actions/merge-with-base
+        with:
+          merge-with: ${{ inputs.merge-with }}
+      - name: "Install Breeze"
+        uses: ./.github/actions/breeze
+      - name: "Build the user Dockerfile (${{ matrix.build-id }})"
+        env:
+          BUILD_ID: ${{ matrix.build-id }}
+          RUN_USER_DOCKERFILE_BUILDS: "true"
+        run: >
+          cd ./docker-tests &&
+          uv run pytest --color=yes
+          "tests/docker_tests/test_examples_of_prod_image_building.py::test_user_dockerfile_builds_in_an_empty_directory[${BUILD_ID}]"
+
   test-docker-compose-quick-start:
     timeout-minutes: 60
     name: "Docker Compose quick start with PROD image verifying"
