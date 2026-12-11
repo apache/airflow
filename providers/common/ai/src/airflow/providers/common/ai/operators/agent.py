@@ -569,7 +569,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         cannot be deserialized from XCom.
     :param toolsets: List of pydantic-ai toolsets the agent can use
         (e.g. ``SQLToolset``, ``HookToolset``). The connection IDs of
-        ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` (its hook's
+        ``SQLToolset``, ``MCPToolset``, ``HttpToolset`` and ``HookToolset`` (its hook's
         ``conn_name_attr``) are templated, e.g.
         ``SQLToolset(db_conn_id="warehouse_{{ var.value.environment }}")`` per
         environment, or ``"tenant_{{ task.op_kwargs.customer }}"`` per map index of
@@ -1080,8 +1080,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         ``toolsets`` is not itself a template field: serializing it would put each
         toolset's repr -- which for pydantic-ai's dataclass toolsets embeds function
         addresses -- into the Dag hash and the rendered-fields view. Instead, each leaf
-        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, and
-        ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
+        toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, ``HttpToolset``,
+        and ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
         pydantic-ai's ``visit_and_replace`` inside
         ``.prefixed()`` / ``.filtered()`` wrappers, ``Toolset`` capabilities, and a
         ``toolsets`` list passed through ``agent_params``. A ``Toolset`` capability

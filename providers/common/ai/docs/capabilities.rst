@@ -68,7 +68,7 @@ Toolsets as capabilities
 ------------------------
 
 pydantic-ai's ``Toolset`` capability holds a toolset, so any toolset from this provider can be
-passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset`` and ``HookToolset`` are
+passed that way. The connection IDs of ``SQLToolset``, ``MCPToolset``, ``HookToolset`` and ``HttpToolset`` are
 templated inside a ``Toolset`` capability the same way as in ``toolsets=``:
 
 .. code-block:: python

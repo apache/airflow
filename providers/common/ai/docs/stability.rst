@@ -253,6 +253,9 @@ Everything this provider ships that is not in the table above is experimental.
        (:doc:`rag_pipelines`)
      - Whether retrieval pipelines belong in this provider, which bridges Airflow to agent
        frameworks rather than replacing them, is still open.
+   * - :class:`~airflow.providers.common.ai.toolsets.http.HttpToolset` (:doc:`toolsets/http`)
+     - New. The subset of JSON Schema it accepts for ``query_schema`` and its 30 second default
+       ``timeout`` may change with use.
    * - :class:`~airflow.providers.common.ai.toolsets.datafusion.DataFusionToolset`
        (:doc:`toolsets/datafusion`)
      - Runs on the DataFusion engine of ``common.sql``, which pins ``datafusion`` below 52

@@ -479,8 +479,11 @@ class TestAgentOperatorToolsetTemplating:
         assert SQLToolset.agent_template_fields == ("_db_conn_id",)
         assert MCPToolset.agent_template_fields == ("_mcp_conn_id",)
         assert HookToolset.agent_template_fields == ("conn_id",)
+        assert HttpToolset.agent_template_fields == ("_http_conn_id",)
 
-    @pytest.mark.parametrize("toolset_cls", [SQLToolset, MCPToolset, HookToolset, SandboxToolset])
+    @pytest.mark.parametrize(
+        "toolset_cls", [SQLToolset, MCPToolset, HookToolset, HttpToolset, SandboxToolset]
+    )
     def test_toolsets_do_not_opt_in_through_template_fields(self, toolset_cls):
         """Airflow's templater renders any object with ``template_fields`` in place wherever it is
         nested in a template field, which would leak one task instance's connection to the next."""

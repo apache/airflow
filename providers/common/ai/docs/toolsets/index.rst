@@ -172,6 +172,9 @@ Start with what you have
      - ``HookToolset``
    * - A question that is a query, against a DBAPI database
      - ``SQLToolset``
+   * - One read-only endpoint of a service that has an HTTP connection, where the model
+       fills in a few query parameters you declare
+     - ``HttpToolset``
    * - Files on an object store that the agent should read the way a person would:
        browse a directory, open a report, look at the first rows of a Parquet file
      - ``ObjectStorageToolset``
@@ -220,6 +223,10 @@ making on purpose rather than inheriting.
      - ``conn_id``; with ``conn_id=None``, the store's default credentials, such as
        the worker's AWS role
      - Worker process, against the store
+   * - ``HttpToolset``
+     - ``http_conn_id``: the connection's login, password and extras, as for any
+       ``HttpHook``
+     - Worker process, against the connection's host
    * - ``DataFusionToolset``
      - ``conn_id`` on each ``DataSourceConfig``
      - Worker process (embedded engine)
@@ -292,6 +299,9 @@ the call. What counts differs by toolset:
 - ``ObjectStorageToolset`` counts invalid arguments only. A path that does not exist or
   cannot be read goes back to the model as a failed result without using the budget;
   bound repeated failed reads with ``usage_limits``.
+- ``HttpToolset`` counts invalid arguments, including a value outside the ``enum``,
+  ``pattern`` or range of its ``query_schema``, a response that is not ``2xx``, and a
+  response it cannot read as text. Failing to reach the server fails the run straight away.
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
 
