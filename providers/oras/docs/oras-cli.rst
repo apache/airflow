@@ -34,5 +34,6 @@ Verify each runtime image or host before deploying:
     $ oras version
     Version:        1.4.0
 
-The provider checks the version before running any registry command. If the executable is
-unavailable or its version is unsupported, the provider reports the installation requirement.
+The provider checks the version before its first registry command for each Dag bundle or standalone
+hook instance. If the executable is unavailable or its version is unsupported, the provider reports
+the installation requirement.

@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -114,7 +116,9 @@ def build_configured_bundle(
 
 
 def attach_hook(monkeypatch: pytest.MonkeyPatch, hook: FakeOrasHook) -> None:
-    monkeypatch.setattr(bundle_module, "OrasHook", lambda **_: cast("OrasHook", hook))
+    monkeypatch.setattr(
+        bundle_module.OrasHook, "_create_with_executable_resolver", lambda **_: cast("OrasHook", hook)
+    )
 
 
 def get_current_version(bundle: OrasDagBundle) -> str:
@@ -294,8 +298,8 @@ def test_valid_cached_fixed_version_does_not_construct_hook(
     bundle.initialize()
     assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
     monkeypatch.setattr(
-        bundle_module,
-        "OrasHook",
+        bundle_module.OrasHook,
+        "_create_with_executable_resolver",
         lambda **_: pytest.fail("hook should not be constructed"),
     )
 
@@ -448,33 +452,58 @@ def test_each_operation_constructs_a_fresh_hook(
         factory_calls.append(kwargs)
         return cast("OrasHook", next(hooks))
 
-    monkeypatch.setattr(bundle_module, "OrasHook", build_hook)
+    monkeypatch.setattr(bundle_module.OrasHook, "_create_with_executable_resolver", build_hook)
     bundle.initialize()
     bundle.refresh()
 
-    assert factory_calls == [
-        {
-            "repository": "registry.test/example/dags",
-            "oras_conn_id": "registry",
-            "plain_http": False,
-            "insecure": True,
-            "ca_file": "/ca.pem",
-            "cert_file": "/cert.pem",
-            "key_file": "/key.pem",
-            "operation_timeout": 12.5,
-        },
-        {
-            "repository": "registry.test/example/dags",
-            "oras_conn_id": "registry",
-            "plain_http": False,
-            "insecure": True,
-            "ca_file": "/ca.pem",
-            "cert_file": "/cert.pem",
-            "key_file": "/key.pem",
-            "operation_timeout": 12.5,
-        },
-    ]
+    expected = {
+        "repository": "registry.test/example/dags",
+        "oras_conn_id": "registry",
+        "plain_http": False,
+        "insecure": True,
+        "ca_file": "/ca.pem",
+        "cert_file": "/cert.pem",
+        "key_file": "/key.pem",
+        "operation_timeout": 12.5,
+        "resolve_executable": mock.ANY,
+    }
+    assert factory_calls == [expected, expected]
     assert get_current_version(bundle) == DIGEST_B
+
+
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_refresh_reuses_verified_executable_and_loads_fresh_credentials(
+    run: mock.Mock, which: mock.Mock, bundle_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    connection = {"conn_type": "oras", "host": "registry.test", "login": "airflow", "password": "initial"}
+    monkeypatch.setenv("AIRFLOW_CONN_ORAS_TEST", json.dumps(connection))
+    descriptor = subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST_A}), "")
+    run.side_effect = [
+        subprocess.CompletedProcess([], 0, "Version: 1.4.0\n", ""),
+        descriptor,
+        subprocess.CompletedProcess([], 0, "", ""),
+        descriptor,
+    ]
+    bundle = build_configured_bundle(bundle_storage, oras_conn_id="oras_test")
+
+    bundle.initialize()
+    connection["password"] = "rotated"
+    monkeypatch.setenv("AIRFLOW_CONN_ORAS_TEST", json.dumps(connection))
+    bundle.refresh()
+
+    which.assert_called_once_with("oras")
+    assert [call.args[0][:2] for call in run.call_args_list] == [
+        ["/usr/bin/oras", "version"],
+        ["/usr/bin/oras", "manifest"],
+        ["/usr/bin/oras", "pull"],
+        ["/usr/bin/oras", "manifest"],
+    ]
+    assert [call.kwargs["input"] for call in run.call_args_list[1:]] == [
+        "initial\n",
+        "initial\n",
+        "rotated\n",
+    ]
 
 
 def test_failed_cli_operation_is_not_retried(
@@ -491,7 +520,7 @@ def test_failed_cli_operation_is_not_retried(
         factory_calls += 1
         return cast("OrasHook", hook)
 
-    monkeypatch.setattr(bundle_module, "OrasHook", build_hook)
+    monkeypatch.setattr(bundle_module.OrasHook, "_create_with_executable_resolver", build_hook)
 
     with pytest.raises(OrasDagBundleError, match="unauthorized"):
         bundle.initialize()
