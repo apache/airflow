@@ -31,7 +31,7 @@ from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 from airflow.providers.oras.exceptions import OrasDagBundleError
-from airflow.providers.oras.hooks.oras import OrasHook
+from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook
 from airflow.providers.oras.validators import is_digest, validate_reference, validate_repository
 
 if AIRFLOW_V_3_3_PLUS:
@@ -56,6 +56,7 @@ class OrasDagBundle(BaseDagBundle):
     :param ca_file: Path to a custom certificate authority bundle.
     :param cert_file: Path to a client certificate. Must be used with ``key_file``.
     :param key_file: Path to a client key. Must be used with ``cert_file``.
+    :param operation_timeout: Maximum seconds allowed for each registry command.
     :param view_url_template: Optional registry-specific URL template containing ``{version}``.
     """
 
@@ -72,6 +73,7 @@ class OrasDagBundle(BaseDagBundle):
         ca_file: str | None = None,
         cert_file: str | None = None,
         key_file: str | None = None,
+        operation_timeout: float = DEFAULT_OPERATION_TIMEOUT,
         view_url_template: str | None = None,
         **kwargs: Any,
     ) -> None:
@@ -91,6 +93,7 @@ class OrasDagBundle(BaseDagBundle):
         self.ca_file = ca_file
         self.cert_file = cert_file
         self.key_file = key_file
+        self.operation_timeout = operation_timeout
         self.tracking_path = self.base_dir / "tracking"
         self._previous_tracking_path = self.base_dir / "tracking.previous"
         self._log = log.bind(
@@ -192,6 +195,7 @@ class OrasDagBundle(BaseDagBundle):
             ca_file=self.ca_file,
             cert_file=self.cert_file,
             key_file=self.key_file,
+            operation_timeout=self.operation_timeout,
         )
 
     def _materialize(

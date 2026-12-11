@@ -79,6 +79,10 @@ Network and TLS behavior is configured explicitly on the bundle:
 ``plain_http`` and ``insecure`` are mutually exclusive. These settings are not read from the ORAS
 Connection. See :doc:`../security` before weakening the transport defaults.
 
+Set ``operation_timeout`` to a positive number of seconds to change the 60-second default.
+The timeout applies to each registry command. A refresh that resolves a tag and pulls a new
+digest can use the timeout twice. The CLI version check has a separate five-second timeout.
+
 Artifact contents and media types
 ---------------------------------
 

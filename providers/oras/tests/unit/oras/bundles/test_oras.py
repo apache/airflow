@@ -90,6 +90,7 @@ def build_configured_bundle(
     ca_file: str | None = None,
     cert_file: str | None = None,
     key_file: str | None = None,
+    operation_timeout: float = 60,
     view_url_template: str | None = None,
 ) -> OrasDagBundle:
     del bundle_storage
@@ -103,6 +104,7 @@ def build_configured_bundle(
         ca_file=ca_file,
         cert_file=cert_file,
         key_file=key_file,
+        operation_timeout=operation_timeout,
         view_url_template=view_url_template,
         version=version,
     )
@@ -448,6 +450,7 @@ def test_each_operation_constructs_a_fresh_hook(
         ca_file="/ca.pem",
         cert_file="/cert.pem",
         key_file="/key.pem",
+        operation_timeout=12.5,
     )
 
     def build_hook(**kwargs: Any) -> OrasHook:
@@ -467,6 +470,7 @@ def test_each_operation_constructs_a_fresh_hook(
             "ca_file": "/ca.pem",
             "cert_file": "/cert.pem",
             "key_file": "/key.pem",
+            "operation_timeout": 12.5,
         },
         {
             "repository": "registry.test/example/dags",
@@ -476,6 +480,7 @@ def test_each_operation_constructs_a_fresh_hook(
             "ca_file": "/ca.pem",
             "cert_file": "/cert.pem",
             "key_file": "/key.pem",
+            "operation_timeout": 12.5,
         },
     ]
     assert get_current_version(bundle) == DIGEST_B

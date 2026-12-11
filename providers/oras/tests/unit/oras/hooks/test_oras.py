@@ -21,6 +21,7 @@ import json
 import shutil
 import stat
 import subprocess
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,6 +30,7 @@ from unittest import mock
 import pytest
 
 import airflow.providers.oras.hooks.oras as hook_module
+from airflow.providers.oras.exceptions import OrasTimeoutError
 from airflow.providers.oras.get_provider_info import get_provider_info
 from airflow.providers.oras.hooks.oras import OrasHook
 
@@ -458,7 +460,9 @@ def test_hook_rejects_unsupported_versions_before_registry_commands(
         hook.resolve("latest")
 
     which.assert_called_once_with("oras")
-    run.assert_called_once_with(["/usr/bin/oras", "version"], capture_output=True, text=True, check=False)
+    run.assert_called_once_with(
+        ["/usr/bin/oras", "version"], capture_output=True, text=True, check=False, timeout=5
+    )
 
 
 @pytest.mark.parametrize("version", ["1.4.0", "v1.10.0+build.1"])
@@ -495,6 +499,45 @@ def test_error_running_version_check(run: mock.Mock, which: mock.Mock) -> None:
 
     which.assert_called_once_with("oras")
     run.assert_called_once()
+
+
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True, side_effect=subprocess.TimeoutExpired("oras version", 5))
+def test_version_check_timeout(run: mock.Mock, which: mock.Mock) -> None:
+    with pytest.raises(OrasTimeoutError, match="version check timed out after 5s"):
+        hook_module.get_oras_executable()
+
+    assert run.call_args.kwargs["timeout"] == 5
+
+
+@pytest.mark.parametrize("timeout", [True, "60", 0, -1, float("inf"), float("nan")])
+def test_invalid_operation_timeout(timeout: Any) -> None:
+    with pytest.raises((TypeError, ValueError), match="operation_timeout"):
+        OrasHook(repository="registry.test/example/dags", oras_conn_id=None, operation_timeout=timeout)
+
+
+@pytest.mark.parametrize(("operation", "timeout"), [("resolve", 60), ("pull", 12.5)])
+@mock.patch.object(subprocess, "run", autospec=True)
+@pytest.mark.usefixtures("mock_oras_executable")
+def test_operation_timeout(run: mock.Mock, operation: str, timeout: float, tmp_path: Path) -> None:
+    hook_kwargs = {} if operation == "resolve" else {"operation_timeout": timeout}
+    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None, **hook_kwargs)
+    run.side_effect = subprocess.TimeoutExpired("oras", timeout, stderr=b"sensitive CLI output")
+    invoke = (
+        partial(hook.resolve, "latest") if operation == "resolve" else partial(hook.pull, DIGEST, tmp_path)
+    )
+
+    with pytest.raises(
+        OrasTimeoutError, match=rf"timed out after .*s while attempting to {operation}"
+    ) as raised:
+        invoke()
+
+    run.assert_called_once()
+    assert run.call_args.kwargs["timeout"] == timeout
+    command = run.call_args.args[0]
+    assert not Path(command[command.index("--registry-config") + 1]).exists()
+    assert raised.value.__cause__ is run.side_effect
+    assert "sensitive CLI output" not in str(raised.value)
 
 
 @mock.patch.object(subprocess, "run", autospec=True, side_effect=OSError("sensitive launch detail"))

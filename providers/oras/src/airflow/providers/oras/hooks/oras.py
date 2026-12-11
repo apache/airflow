@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from airflow.providers.common.compat.sdk import BaseHook, redact
+from airflow.providers.oras.exceptions import OrasTimeoutError
 from airflow.providers.oras.validators import (
     get_reference_digest,
     is_digest,
@@ -39,6 +41,8 @@ from airflow.providers.oras.validators import (
 )
 
 _MINIMUM_ORAS_VERSION = (1, 4, 0)
+_VERSION_CHECK_TIMEOUT = 5
+DEFAULT_OPERATION_TIMEOUT = 60
 
 
 def get_oras_executable() -> str:
@@ -49,7 +53,15 @@ def get_oras_executable() -> str:
         raise FileNotFoundError(f"ORAS CLI executable was not found; install oras {minimum} or newer")
 
     try:
-        result = subprocess.run([executable, "version"], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [executable, "version"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=_VERSION_CHECK_TIMEOUT,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise OrasTimeoutError(f"ORAS CLI version check timed out after {_VERSION_CHECK_TIMEOUT}s") from error
     except OSError as error:
         raise OSError("Could not check the ORAS CLI version") from error
 
@@ -77,6 +89,7 @@ class OrasHook(BaseHook):
     :param ca_file: Path to a custom certificate authority bundle.
     :param cert_file: Path to a client certificate. Must be used with ``key_file``.
     :param key_file: Path to a client key. Must be used with ``cert_file``.
+    :param operation_timeout: Maximum seconds allowed for each registry command.
     """
 
     conn_name_attr = "oras_conn_id"
@@ -112,11 +125,17 @@ class OrasHook(BaseHook):
         ca_file: str | None = None,
         cert_file: str | None = None,
         key_file: str | None = None,
+        operation_timeout: float = DEFAULT_OPERATION_TIMEOUT,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
         self.oras_conn_id = oras_conn_id
         self.repository, self.registry = validate_repository(repository)
+        if isinstance(operation_timeout, bool) or not isinstance(operation_timeout, (int, float)):
+            raise TypeError("operation_timeout must be a number of seconds")
+        if not math.isfinite(operation_timeout) or operation_timeout <= 0:
+            raise ValueError("operation_timeout must be finite and positive")
+        self.operation_timeout = operation_timeout
 
         self.username: str | None = None
         self.password: str | None = None
@@ -231,7 +250,12 @@ class OrasHook(BaseHook):
                     text=True,
                     capture_output=True,
                     check=False,
+                    timeout=self.operation_timeout,
                 )
+            except subprocess.TimeoutExpired as error:
+                raise OrasTimeoutError(
+                    f"ORAS CLI timed out after {self.operation_timeout}s while attempting to {operation}"
+                ) from error
             except OSError as error:
                 raise OSError(f"Could not {operation} with the ORAS CLI") from error
 
