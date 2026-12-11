@@ -107,17 +107,20 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     declares; it cannot choose the path, the method, the headers, or any request option such
     as a proxy or ``verify``. ``headers`` are set by the Dag author and are not part of the
     tool schema. The connection's own settings, such as authentication and its extras, apply
-    as they do for any ``HttpHook``, with one exception: redirects are never followed, whatever
-    the connection's ``allow_redirects`` says. ``requests`` strips only the ``Authorization``
-    header when a redirect leaves the origin, so a custom header such as an API key would
-    otherwise be sent to another host. A ``3xx`` is handled like any other non-``2xx`` response.
-    The connection should set the ``timeout`` extra: without it a server that never answers
-    blocks the call indefinitely.
+    as they do for any ``HttpHook``, with two exceptions the toolset takes over. Redirects are
+    never followed, whatever the connection's ``allow_redirects`` says: ``requests`` keeps a
+    custom header such as an API key when a redirect leaves the origin, so it would otherwise
+    be sent to another host. A ``3xx`` is handled like any other non-``2xx`` response. And
+    ``timeout`` (30 seconds by default) wins over the connection's ``timeout`` extra; pass
+    ``timeout=None`` to use the connection's value instead. With neither set, a server that
+    never answers blocks the call, and the other blocking tool calls in the same process, for
+    good.
 
     The model gets the response body, not the ``requests`` response object: parsed JSON when
-    the content type is JSON, otherwise the text. Text is cut at ``max_response_bytes`` on a
-    UTF-8 boundary, with a note saying so. A JSON body that fits is returned parsed; one that
-    does not fit is returned as its serialized text, cut the same way, so the model may
+    the content type is JSON, otherwise the text. Text is cut at about ``max_response_bytes``, on
+    a UTF-8 boundary, followed by a note saying so, so the result is a few bytes longer. A JSON
+    body is judged by its size after it is serialized again: one that fits is returned parsed;
+    one that does not is returned as its serialized text, cut the same way, so the model may
     receive invalid JSON in that case. A response that is neither text nor JSON, such as an
     image, is refused with a message the model can act on. Any response outside ``2xx``,
     including a ``3xx``, goes back to the model as a retry
@@ -150,7 +153,11 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         ``[logging] min_length_masked_secret``, and the base64 form of Basic auth are not masked,
         so keep a secret in the connection (its password or a sensitive extra) rather than in a
         header with an ordinary name.
-    :param max_response_bytes: Most bytes of a response body handed to the model. Default 64 KiB.
+    :param max_response_bytes: About the most bytes of a response body handed to the model; the
+        note added when it is cut comes on top. Default 64 KiB.
+    :param timeout: Seconds to wait for the server, for the connect and for each read. Default
+        30. It wins over the connection's ``timeout`` extra. ``None`` uses the connection's
+        value, and waits without limit if the connection sets none.
     :param tool_prefix: Prefix for the tool name, e.g. ``"weather"`` gives ``weather_<name>``.
         Set it when two toolsets would otherwise expose the same tool name.
     :param max_retries: How many times the model may correct a call that fails before the run
@@ -171,6 +178,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         query_schema: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         max_response_bytes: int = 64 * 1024,
+        timeout: float | None = 30.0,
         tool_prefix: str = "",
         max_retries: int | None = None,
     ) -> None:
@@ -179,6 +187,8 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
             raise ValueError(f"name must be a valid Python identifier, got {name!r}.")
         if max_response_bytes < 1:
             raise ValueError(f"max_response_bytes must be at least 1, got {max_response_bytes}.")
+        if timeout is not None and timeout <= 0:
+            raise ValueError(f"timeout must be a positive number of seconds or None, got {timeout}.")
         if query_schema is not None:
             if query_schema.get("type", "object") != "object":
                 raise ValueError("query_schema must be a JSON Schema of type 'object'.")
@@ -196,6 +206,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         self._description = description
         self._headers = dict(headers) if headers else None
         self._max_response_bytes = max_response_bytes
+        self._timeout = timeout
         # Whatever query_schema says, nothing beyond its properties is accepted.
         self._schema: dict[str, Any] = {
             **(query_schema or {}),
@@ -247,11 +258,16 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         # Nothing the model sent reaches extra_options, headers or request kwargs: only
         # ``params`` is model-derived. check_response is off so the status is judged here, and
         # redirects are off (this wins over the connection's extra) so custom headers stay on-origin.
+        # Likewise a timeout given here wins over the connection's, which the hook applies only
+        # when extra_options has none.
+        extra_options: dict[str, Any] = {"check_response": False, "allow_redirects": False}
+        if self._timeout is not None:
+            extra_options["timeout"] = self._timeout
         response = hook.run(
             self._endpoint,
             data=params,
             headers=self._headers,
-            extra_options={"check_response": False, "allow_redirects": False},
+            extra_options=extra_options,
         )
         if not 200 <= response.status_code < 300:
             raise ModelRetry(

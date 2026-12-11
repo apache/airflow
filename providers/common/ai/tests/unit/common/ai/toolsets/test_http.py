@@ -366,7 +366,7 @@ class TestRequest:
             "api/v1/status",
             data={"service": "orders", "limit": 2},
             headers={"Accept": "application/json"},
-            extra_options={"check_response": False, "allow_redirects": False},
+            extra_options={"check_response": False, "allow_redirects": False, "timeout": 30.0},
         )
 
     def test_no_arguments_sends_no_data_and_no_headers(self):
@@ -376,8 +376,18 @@ class TestRequest:
             "api/v1/status",
             data=None,
             headers=None,
-            extra_options={"check_response": False, "allow_redirects": False},
+            extra_options={"check_response": False, "allow_redirects": False, "timeout": 30.0},
         )
+
+    def test_a_given_timeout_is_sent(self):
+        _, hook_cls = _call(_build_toolset(timeout=5), _build_response(b"{}"))
+
+        assert hook_cls.return_value.run.call_args.kwargs["extra_options"]["timeout"] == 5
+
+    def test_no_timeout_leaves_it_to_the_connection(self):
+        _, hook_cls = _call(_build_toolset(timeout=None), _build_response(b"{}"))
+
+        assert "timeout" not in hook_cls.return_value.run.call_args.kwargs["extra_options"]
 
     def test_nothing_from_the_model_reaches_options_headers_or_kwargs(self):
         toolset = _build_toolset(query_schema=QUERY_SCHEMA, headers={"Accept": "text/plain"})
@@ -385,7 +395,11 @@ class TestRequest:
         _, hook_cls = _call(toolset, _build_response(b"{}"), {"service": "proxies", "limit": 1})
 
         call = hook_cls.return_value.run.call_args
-        assert call.kwargs["extra_options"] == {"check_response": False, "allow_redirects": False}
+        assert call.kwargs["extra_options"] == {
+            "check_response": False,
+            "allow_redirects": False,
+            "timeout": 30.0,
+        }
         assert call.kwargs["headers"] == {"Accept": "text/plain"}
         assert set(call.kwargs) == {"data", "headers", "extra_options"}
         assert call.args == ("api/v1/status",)
@@ -604,7 +618,7 @@ class TestThroughTheRealHook:
         assert send.call_args.kwargs["allow_redirects"] is False
 
     def test_connection_settings_apply_and_the_model_cannot_change_them(self):
-        toolset = _build_toolset(query_schema=QUERY_SCHEMA)
+        toolset = _build_toolset(query_schema=QUERY_SCHEMA, timeout=None)
         conn_extra = {"proxies": {"https": "http://proxy:3128"}, "verify": False, "timeout": 7}
         ((_, tool),) = _get_tools(toolset).items()
 
@@ -617,6 +631,16 @@ class TestThroughTheRealHook:
         assert send.call_args.kwargs["proxies"] == {"https": "http://proxy:3128"}
         assert send.call_args.kwargs["verify"] is False
         assert send.call_args.kwargs["timeout"] == 7
+
+    def test_the_default_timeout_wins_over_the_connection(self):
+        _, send = self._call_real(_build_toolset(), {}, conn_extra={"timeout": 7})
+
+        assert send.call_args.kwargs["timeout"] == 30.0
+
+    def test_a_given_timeout_wins_over_the_connection(self):
+        _, send = self._call_real(_build_toolset(timeout=12), {}, conn_extra={"timeout": 7})
+
+        assert send.call_args.kwargs["timeout"] == 12
 
 
 class TestConstruction:
@@ -650,6 +674,8 @@ class TestConstruction:
         ("kwargs", "match"),
         [
             ({"max_response_bytes": 0}, "max_response_bytes"),
+            ({"timeout": 0}, "timeout"),
+            ({"timeout": -1}, "timeout"),
             ({"name": "get-status"}, "name"),
             ({"tool_prefix": "my-svc"}, "tool_prefix"),
         ],
