@@ -80,7 +80,7 @@ class HBaseStrategy(ABC):
         """Check if table exists."""
 
     @abstractmethod
-    def create_table(self, table_name: str, families: dict[str, dict]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
         """Create table."""
 
     @abstractmethod
@@ -188,7 +188,7 @@ class Thrift2Strategy(HBaseStrategy):
         """Check if table exists via Thrift2."""
         return self.client.table_exists(table_name)
 
-    def create_table(self, table_name: str, families: dict[str, dict]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
         """Create table via Thrift2."""
         self.client.create_table(table_name, families)
 
@@ -361,7 +361,7 @@ class PooledThrift2Strategy(HBaseStrategy):
         with self.pool.connection() as client:
             return client.table_exists(table_name)
 
-    def create_table(self, table_name: str, families: dict[str, dict]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
         """Create table via pooled Thrift2."""
         with self.pool.connection() as client:
             client.create_table(table_name, families)

@@ -88,7 +88,7 @@ create_table = HBaseCreateTableOperator(
     task_id="create_table",
     table_name=TABLE_NAME,
     families={
-        "cf1": {"max_versions": 1},
+        "cf1": {"max_versions": 3, "min_versions": 1, "time_to_live": 86400},
         "cf2": {"max_versions": 1},
     },
     hbase_conn_id=HBASE_CONN_ID,

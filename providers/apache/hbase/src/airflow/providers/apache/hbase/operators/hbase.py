@@ -100,7 +100,8 @@ class HBaseCreateTableOperator(BaseOperator):
     Operator to create HBase table.
 
     :param table_name: Name of the table to create.
-    :param families: Dictionary of column families and their configuration.
+    :param families: Family names mapped to configuration dictionaries. Supported keys are
+        ``max_versions``, ``min_versions``, and ``time_to_live`` (seconds).
     :param if_exists: Action to take if table already exists.
     :param hbase_conn_id: The connection ID to use for HBase connection.
     """
@@ -110,7 +111,7 @@ class HBaseCreateTableOperator(BaseOperator):
     def __init__(
         self,
         table_name: str,
-        families: dict[str, dict],
+        families: dict[str, dict[str, int]],
         if_exists: IfExistsAction = IfExistsAction.IGNORE,
         hbase_conn_id: str = HBaseThriftHook.default_conn_name,
         **kwargs,
