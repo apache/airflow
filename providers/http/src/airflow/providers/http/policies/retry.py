@@ -124,10 +124,14 @@ class HttpStatusRetryPolicy(RetryPolicy):
             return RetryDecision.default()
         if retry_after is not None:
             wait = min(retry_after, self.max_retry_after.total_seconds())
-            return RetryDecision.retry(
-                delay=timedelta(seconds=wait),
-                reason=f"HTTP {status}: retrying after the {wait:g} seconds the server asked for",
-            )
+            if wait < retry_after:
+                reason = (
+                    f"HTTP {status}: the server asked for {retry_after:g} seconds, "
+                    f"retrying after the max_retry_after of {wait:g}"
+                )
+            else:
+                reason = f"HTTP {status}: retrying after the {wait:g} seconds the server asked for"
+            return RetryDecision.retry(delay=timedelta(seconds=wait), reason=reason)
         if status < HTTPStatus.INTERNAL_SERVER_ERROR and status not in _TRANSIENT_CLIENT_ERRORS:
             return RetryDecision.fail(reason=f"HTTP {status}: the same request would be refused again")
         return RetryDecision.default()

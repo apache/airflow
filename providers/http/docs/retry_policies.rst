@@ -69,7 +69,8 @@ What the policy decides
      - No decision. The task's own ``retries`` and ``retry_delay`` apply.
 
 A retry the policy asks for still counts against the task's ``retries``. When a wait is cut to
-``max_retry_after``, the retry comes back before the server asked and may be refused again.
+``max_retry_after``, the retry comes back before the server asked and may be refused again. The reason on the
+decision then names both the wait the server asked for and the cap.
 
 ``409`` and ``423`` get no decision because the status does not say which case it is. Some services answer
 ``409`` while another operation on the resource is still running, and the same request succeeds a little later.

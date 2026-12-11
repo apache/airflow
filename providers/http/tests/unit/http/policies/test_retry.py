@@ -104,20 +104,42 @@ class TestHttpStatusRetryPolicy:
         assert decision.action is expected
 
     @pytest.mark.parametrize(
-        ("retry_after", "expected_delay"),
+        ("retry_after", "expected_delay", "expected_reason"),
         [
-            pytest.param(120.0, timedelta(seconds=120), id="server-wait"),
-            pytest.param(0.0, timedelta(0), id="no-wait"),
-            pytest.param(7200.0, timedelta(minutes=30), id="cut-to-max-retry-after"),
+            pytest.param(
+                120.0,
+                timedelta(seconds=120),
+                "HTTP 429: retrying after the 120 seconds the server asked for",
+                id="server-wait",
+            ),
+            pytest.param(
+                0.0,
+                timedelta(0),
+                "HTTP 429: retrying after the 0 seconds the server asked for",
+                id="no-wait",
+            ),
+            pytest.param(
+                1800.0,
+                timedelta(minutes=30),
+                "HTTP 429: retrying after the 1800 seconds the server asked for",
+                id="equal-to-max-retry-after",
+            ),
+            pytest.param(
+                7200.0,
+                timedelta(minutes=30),
+                "HTTP 429: the server asked for 7200 seconds, retrying after the max_retry_after of 1800",
+                id="cut-to-max-retry-after",
+            ),
         ],
     )
-    def test_rate_limit_waits_as_long_as_the_server_asked(self, retry_after, expected_delay):
+    def test_rate_limit_waits_as_long_as_the_server_asked(self, retry_after, expected_delay, expected_reason):
         policy = HttpStatusRetryPolicy(max_retry_after=timedelta(minutes=30))
 
         decision = _evaluate(policy, _build_hook_error(429, retry_after))
 
         assert decision.action is RetryAction.RETRY
         assert decision.retry_delay == expected_delay
+        assert decision.reason == expected_reason
 
     @pytest.mark.parametrize("status", [403, 413, 503])
     def test_retry_after_is_followed_on_any_error_status(self, status):
