@@ -64,6 +64,23 @@ def test_prod_image_base_image_follows_flavor_and_debian_version(
     assert build_args["AIRFLOW_IMAGE_FLAVOR"] == image_flavor
 
 
+@pytest.mark.parametrize(
+    ("debian_version", "expected_base_image"),
+    [
+        pytest.param("trixie", "python:3.12-slim-trixie", id="trixie"),
+        pytest.param("bookworm", "python:3.12-slim-bookworm", id="bookworm"),
+    ],
+)
+def test_official_flavor_starts_from_the_official_python_image(debian_version, expected_base_image):
+    params = BuildProdParams(python="3.12", image_flavor="official", debian_version=debian_version)
+
+    build_args = _build_args(params)
+
+    assert build_args["BASE_IMAGE"] == expected_base_image
+    assert build_args["AIRFLOW_IMAGE_FLAVOR"] == "official"
+    assert not [name for name in build_args if name.endswith("_OS_DEPS_IMAGE")]
+
+
 def test_prod_image_python_version_is_the_pinned_patchlevel():
     build_args = _build_args(BuildProdParams(python="3.12"))
 

@@ -180,9 +180,10 @@ OTHER_PROVIDERS_INTEGRATIONS = [OPENLINEAGE_INTEGRATION]
 # The first one is the default. Only the PROD image can be built on the others - the CI image is
 # always built on the default one.
 ALLOWED_DEBIAN_VERSIONS = ["trixie", "bookworm"]
-# "hardened" images get Python from a Docker Hardened Image base. The "legacy" flavor - Python
-# compiled from sources on Debian bookworm - is only built on the v3-4 branches.
-ALLOWED_IMAGE_FLAVORS = ["hardened"]
+# "hardened" images get Python from a Docker Hardened Image base, "official" ones from a Docker Official
+# Image "python". The "legacy" flavor - Python compiled from sources on Debian bookworm - is only built
+# on the v3-4 branches.
+ALLOWED_IMAGE_FLAVORS = ["hardened", "official"]
 ALL_CORE_INTEGRATIONS = sorted(
     [
         *TESTABLE_CORE_INTEGRATIONS,
@@ -1086,6 +1087,11 @@ def get_pinned_os_deps_image(image_type: str, python: str) -> str | None:
     tag = get_os_deps_image_tag(image_type, python)
     digest = HARDENED_OS_DEPS_IMAGE_DIGESTS.get(tag)
     return f"{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{tag}@{digest}" if digest else None
+
+
+def get_official_python_base_image(python: str, debian_version: str = ALLOWED_DEBIAN_VERSIONS[0]) -> str:
+    """The Docker Official Image "python" of a Python version - not mirrored or pinned like the hardened ones."""
+    return f"python:{python}-slim-{debian_version}"
 
 
 # Number of slices for low dep tests

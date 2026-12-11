@@ -121,7 +121,8 @@ option_image_flavor = click.option(
     type=BetterChoice(ALLOWED_IMAGE_FLAVORS),
     default=ALLOWED_IMAGE_FLAVORS[0],
     show_default=True,
-    help="Flavor of the PROD image. 'hardened' gets Python from a Docker Hardened Image.",
+    help="Flavor of the PROD image. 'hardened' gets Python from a Docker Hardened Image, "
+    "'official' from a Docker Official Image 'python'.",
     envvar="IMAGE_FLAVOR",
 )
 option_dev_apt_command = click.option(

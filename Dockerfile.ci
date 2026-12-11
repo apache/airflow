@@ -104,30 +104,52 @@ RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
-if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
-    if ! command -v python3 >/dev/null; then
-        echo
-        echo "ERROR! The hardened flavor takes Python from BASE_IMAGE, but this base image has no python3."
-        echo "Pick a BASE_IMAGE with Python."
-        echo
-        exit 1
-    fi
-    # The Debian 12 hardened images ship Python under /opt/python, the Debian 13 ones install it as
-    # Debian packages under /usr - so ask the base image's Python where it lives.
-    PYTHON_HOME=${PYTHON_HOME:-$(python3 -c 'import sys; print(sys.base_prefix)')}
-    # Read before apt runs: a package depending on python3 can pull another Python version in.
-    BASE_PYTHON_MAJOR_MINOR=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
-    if [[ -n "${AIRFLOW_PYTHON_VERSION}" && "${AIRFLOW_PYTHON_VERSION}." != "${BASE_PYTHON_MAJOR_MINOR}."* ]]; then
-        echo
-        echo "ERROR! AIRFLOW_PYTHON_VERSION is ${AIRFLOW_PYTHON_VERSION}, but the base image has Python ${BASE_PYTHON_MAJOR_MINOR}."
-        echo "The hardened flavor takes Python from BASE_IMAGE: leave AIRFLOW_PYTHON_VERSION empty or pick a BASE_IMAGE with that Python."
-        echo
-        exit 1
-    fi
-else
+BASE_IMAGE_ROOT=${BASE_IMAGE_ROOT:-}
+if [[ "${AIRFLOW_IMAGE_FLAVOR}" != "hardened" && "${AIRFLOW_IMAGE_FLAVOR}" != "official" ]]; then
     echo
-    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'official', not '${AIRFLOW_IMAGE_FLAVOR}'."
     echo "The 'legacy' flavor (Python compiled from sources on Debian bookworm) is not built since Airflow 3.5.0."
+    echo
+    exit 1
+fi
+if ! command -v python3 >/dev/null; then
+    echo
+    echo "ERROR! The ${AIRFLOW_IMAGE_FLAVOR} flavor takes Python from BASE_IMAGE, but this base image has no python3."
+    echo "Pick a BASE_IMAGE with Python."
+    echo
+    exit 1
+fi
+if grep -qs "Docker Hardened Images" "${BASE_IMAGE_ROOT}/etc/os-release" \
+        || [[ -f "${BASE_IMAGE_ROOT}/etc/apt/sources.list.d/dhi.sources" ]]; then
+    DETECTED_IMAGE_FLAVOR="hardened"
+else
+    DETECTED_IMAGE_FLAVOR="official"
+fi
+if [[ "${DETECTED_IMAGE_FLAVOR}" != "${AIRFLOW_IMAGE_FLAVOR}" ]]; then
+    echo
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
+        echo "ERROR! AIRFLOW_IMAGE_FLAVOR is 'hardened', but BASE_IMAGE is not a Docker Hardened Image."
+        echo "Set AIRFLOW_IMAGE_FLAVOR to 'official' to build on a Docker Official 'python' image."
+    else
+        echo "ERROR! AIRFLOW_IMAGE_FLAVOR is 'official', but BASE_IMAGE is a Docker Hardened Image."
+        echo "Set AIRFLOW_IMAGE_FLAVOR to 'hardened' (the default) to build on it."
+    fi
+    echo
+    exit 1
+fi
+PYTHON_HOME=${PYTHON_HOME:-$(python3 -c 'import sys; print(sys.base_prefix)')}
+if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "official" && "${PYTHON_HOME}" != "/usr/local" ]]; then
+    echo
+    echo "ERROR! The official flavor expects the Python of a Docker Official 'python' image in /usr/local,"
+    echo "but the Python of BASE_IMAGE lives in ${PYTHON_HOME}."
+    echo
+    exit 1
+fi
+BASE_PYTHON_MAJOR_MINOR=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
+if [[ -n "${AIRFLOW_PYTHON_VERSION}" && "${AIRFLOW_PYTHON_VERSION}." != "${BASE_PYTHON_MAJOR_MINOR}."* ]]; then
+    echo
+    echo "ERROR! AIRFLOW_PYTHON_VERSION is ${AIRFLOW_PYTHON_VERSION}, but the base image has Python ${BASE_PYTHON_MAJOR_MINOR}."
+    echo "Python comes from BASE_IMAGE: leave AIRFLOW_PYTHON_VERSION empty or pick a BASE_IMAGE with that Python."
     echo
     exit 1
 fi
@@ -496,6 +518,13 @@ function link_python() {
     if [[ ! -e /usr/python ]]; then
         ln -sv "${PYTHON_HOME}" /usr/python
     fi
+    # The official images already install Python in /usr/local with its python/pip links there, and
+    # their libraries are where the dynamic linker looks - linking /usr/python into /usr/local would
+    # make links point at themselves.
+    if [[ "$(readlink -f "${PYTHON_HOME}")" == "/usr/local" ]]; then
+        ldconfig
+        return
+    fi
     # The hardened base images have no /usr/local tree at all
     mkdir -p /usr/local/bin /usr/local/lib
     # link python binaries to /usr/local/bin and /usr/python/bin with and without 3 suffix
@@ -550,7 +579,8 @@ function compile_python_stdlib() {
     # the bytecode cache on every stdlib import, and in a read-only or non-writable directory it cannot
     # create one - each miss leaves a negative dentry in the kernel, which grows without bound in a
     # long-running container and can exhaust memory on the host. Compiling the standard library here
-    # restores what the previously compiled-in-image Python shipped.
+    # restores what the previously compiled-in-image Python shipped. Where .pyc files are already
+    # there - an official image may ship some - compiling again only keeps them.
     # See https://github.com/apache/airflow/pull/58944 and https://lwn.net/Articles/814535/
     local stdlib
     stdlib="$(/usr/python/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')"
@@ -649,8 +679,8 @@ function install_debian_runtime_dependencies() {
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         hold_hardened_python
         restore_thread_stack_size
-        compile_python_stdlib
     fi
+    compile_python_stdlib
     rm -rf /var/lib/apt/lists/* /var/log/*
 }
 
@@ -784,12 +814,12 @@ function remove_dropped_dev_packages() {
 function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
+    link_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
-        link_python
         hold_hardened_python
         restore_thread_stack_size
-        compile_python_stdlib
     fi
+    compile_python_stdlib
     install_additional_dev_dependencies
     install_rustup
 # [START user-dockerfile-skip]

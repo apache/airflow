@@ -28,6 +28,7 @@ from airflow_breeze.global_constants import (
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     ALLOWED_IMAGE_FLAVORS,
     get_airflow_extras,
+    get_official_python_base_image,
 )
 from airflow_breeze.params.common_build_params import CommonBuildParams
 from airflow_breeze.utils.console import console_print
@@ -59,6 +60,13 @@ class BuildProdParams(CommonBuildParams):
     runtime_apt_deps: str | None = None
     use_constraints_for_context_distributions: bool = False
     use_uv: bool = True
+
+    @property
+    def python_base_image(self):
+        """The official flavor starts from the Docker Official Image "python" instead of the hardened mirror."""
+        if self.python_image is None and self.image_flavor == "official":
+            return get_official_python_base_image(self.python, self.debian_version)
+        return super().python_base_image
 
     def _has_custom_database_clients(self) -> bool:
         return super()._has_custom_database_clients() or any(

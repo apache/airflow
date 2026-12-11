@@ -52,6 +52,9 @@ What do you want to do?
 
 * **Build an image that has to run in a FIPS-compliant environment** - see :ref:`image-build-fips`.
 
+* **Build on the Docker Official Image "python" instead of the Docker Hardened Image** - see
+  :ref:`image-build-official-python`.
+
 * **Understand why something behaves differently since Airflow 3.4.0** - for example ``apt`` installing
   a second Python, C extensions failing to compile, or renamed Debian packages - see
   :ref:`image-hardened-base` and :ref:`image-debian-trixie`.
@@ -163,6 +166,51 @@ Docker subscription, so they cannot be the default, but you can point the build 
    to make the image fully FIPS compliant. There might be other reasons for FIPS incompatibility
    (for example usage of non-FIPS compliant algorithms in the software installed in the image).
    You should verify the compliance of the image yourself.
+
+.. _image-build-official-python:
+
+Build images on the official Python images
+..........................................
+
+The default base image is a `Docker Hardened Image <https://dhi.io>`_ for Python (see
+:ref:`image-hardened-base`). As a supported alternative, the ``Dockerfile`` can build the image on the
+`Docker Official Image "python" <https://hub.docker.com/_/python>`_ - maintained by the
+`docker-library/python <https://github.com/docker-library/python>`_ community and built by Docker with
+provenance attestations and SBOMs. Select it with the ``AIRFLOW_IMAGE_FLAVOR`` build argument and pass
+the image, for example the "slim" Debian 13 variant:
+
+.. code-block:: bash
+
+    docker build . \
+      --build-arg AIRFLOW_IMAGE_FLAVOR="official" \
+      --build-arg BASE_IMAGE="python:3.14-slim-trixie" \
+      --tag my-image:my-tag
+
+The build checks that the flavor matches ``BASE_IMAGE`` - a Docker Hardened Image identifies itself in
+``/etc/os-release`` - and fails with a hint if it does not. The image has the same layout as the default
+one: Python is in ``/usr/local``, and ``/usr/python`` points to it as in every Airflow image; the compilers
+are only in the build stage.
+
+Choose it when:
+
+* you cannot or do not want to depend on Docker Hardened Images - for example when your policies only
+  allow Docker Official Images, or when the hardened images or their ``dhi.io`` apt repository are
+  unavailable to you;
+* you need stock Debian packages: the official images use Debian's own apt repositories only, with
+  none of the hardened-image adjustments described in :ref:`image-hardened-base`.
+
+Trade-offs compared to the default:
+
+* **CVE posture** - the hardened images are rebuilt with security fixes up to several times a day,
+  including fixes in Docker's rebuilds of Debian packages; the official images are rebuilt when Python or
+  the Debian base image is updated, and take Debian's security updates as Debian publishes them.
+* **Update cadence and pinning** - Airflow's CI pins the hardened base by digest and moves the pin only
+  after the full CI passes; the official image is not pinned by the ``Dockerfile``, so pin it yourself
+  (``python:3.14-slim-trixie@sha256:...``) if you need reproducible builds.
+* **Provenance** - both are built by Docker with provenance and SBOMs; the hardened images additionally
+  come with Docker's hardening (minimal OS, patched Python) and its FIPS variants.
+* **Testing** - the published images are built on the hardened base; Airflow's canary CI builds the
+  ``Dockerfile`` on the official image too, but the regular CI runs on the hardened one.
 
 The base image
 --------------
