@@ -55,7 +55,8 @@ def suggest_partition_key_for_dag(
     For an asset-driven partitioned Dag or a Dag partitioned at runtime, the first
     non-``None`` of these wins:
 
-    1. The oldest pending ``AssetPartitionDagRun``, in the scheduler's FIFO order. That
+    1. The pending ``AssetPartitionDagRun`` that has waited longest. It is not necessarily the
+       one the scheduler fires next, as it visits pending runs in rotation. That
        partition may still be waiting for other events, so it is not guaranteed to be satisfied.
        Triggering it manually does not mark it as handled, only the scheduler does that, so the
        scheduler may still create its own run for the same partition later, and this suggestion
