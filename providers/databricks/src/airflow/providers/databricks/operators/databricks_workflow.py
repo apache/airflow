@@ -26,6 +26,7 @@ from typing import TYPE_CHECKING, Any
 from mergedeep import merge
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup
+from airflow.providers.databricks.exceptions import DatabricksRunRepairError
 from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState
 from airflow.providers.databricks.plugins.databricks_workflow import (
     WorkflowJobRepairAllFailedLink,
@@ -347,7 +348,7 @@ class DatabricksRepairFailedOperator(BaseOperator):
     def execute(self, context: Context) -> Any:
         launch_metadata = context["ti"].xcom_pull(task_ids=self.launch_task_id)
         if not launch_metadata:
-            raise AirflowException(f"No run metadata found from task {self.launch_task_id}")
+            raise ValueError(f"No run metadata found from task {self.launch_task_id}")
         run_id = launch_metadata["run_id"]
         hook = DatabricksHook(self.databricks_conn_id)
 
@@ -355,7 +356,7 @@ class DatabricksRepairFailedOperator(BaseOperator):
         attempts = 0
         while not state.is_successful:
             if attempts >= self.max_repair_attempts:
-                raise AirflowException(
+                raise DatabricksRunRepairError(
                     f"Databricks run {run_id} is still failing after {attempts} repair attempt(s): "
                     f"{state.state_message}"
                 )
