@@ -85,9 +85,9 @@ No single layer is sufficient on its own. They work together.
        agent: ``toolsets``, ``agent_params``, or any capability, including your own.
        That covers ``AgentOperator``, the other LLM operators, an agent you build with
        ``PydanticAIHook.create_agent``, and one you build with ``Agent(...)`` and give
-       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, DataFusion, MCP,
-       sandbox and managed-agent toolsets apply it wherever they run, including in a Pydantic AI agent
-       you build yourself.
+       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, HTTP,
+       DataFusion, MCP, sandbox and managed-agent toolsets apply it wherever they run, including in a
+       Pydantic AI agent you build yourself.
      - Masks only secrets Airflow has registered, such as connection passwords and
        sensitive connection extras. A credential that exists only in the data itself is
        not recognized. Not masked: prompts, model output, errors raised while validating
@@ -106,6 +106,18 @@ No single layer is sufficient on its own. They work together.
        real limit, so scope its role or key to the prefix you pass as ``path``. On a
        filesystem that follows symlinks on the server side, such as SFTP, the path check
        cannot see where a link leads.
+   * - **HttpToolset: one fixed GET endpoint**
+     - The agent can call one ``GET`` endpoint on the host of the connection and fill in only
+       the query parameters ``query_schema`` declares. Every limit in it (``enum``,
+       ``pattern``, ranges) is enforced before the request is sent, and a keyword the toolset
+       cannot enforce is refused when the Dag is parsed. The method, path, headers and request
+       options are not the model's to set. Redirects are never followed, and a request times
+       out after 30 seconds unless you change ``timeout``.
+     - The host and credentials come from the connection, so what that connection can reach is
+       the real limit: scope its credentials. The response body goes to the model, and text
+       from a server you do not control can try to instruct it. A header value the server
+       echoes back is masked only when Airflow treats the header name as sensitive; see
+       :ref:`howto/toolset:http:headers`.
    * - **HookToolset: explicit allow-list**
      - Only methods listed in ``allowed_methods`` are exposed as tools.
        Auto-discovery is not supported. Methods are validated at Dag parse
