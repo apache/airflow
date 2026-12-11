@@ -45,7 +45,7 @@ import attrs
 import httpx2
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import delete, select, update
+from sqlalchemy import select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import load_only
 from tabulate import tabulate
@@ -569,11 +569,7 @@ class DagFileProcessorManager(LoggingMixin):
     def _get_importer_registry(self, bundle_name: str) -> DagImporterRegistry:
         if bundle_name in self._bundle_importer_registries:
             return self._bundle_importer_registries[bundle_name]
-        if (
-            parse_context := _get_bundle_config_source().parse_context(
-                bundle_name, manager=lambda: self._dag_bundle_manager
-            )
-        ) is None:
+        if (parse_context := self._dag_bundle_manager.get_bundle_parse_context(bundle_name)) is None:
             return get_importer_registry(bundle_name)
         registry = DagImporterRegistry.from_config(
             bundle_name=bundle_name, bundle_importers=parse_context.importers
@@ -690,18 +686,7 @@ class DagFileProcessorManager(LoggingMixin):
                 if stat.last_finish_time
             }
             self.deactivate_stale_dags(last_parsed=last_parsed)
-            self._bundle_lifecycle.cleanup()
             self._last_deactivate_stale_dags_time = time.monotonic()
-
-    @provide_session
-    def _clear_inactive_bundle_import_errors(self, *, session: Session = NEW_SESSION) -> None:
-        inactive_bundles = select(DagBundleModel.name).where(DagBundleModel.active.is_(False))
-        inactive_error = ParseImportError.bundle_name.in_(inactive_bundles)
-        ids = session.scalars(
-            select(ParseImportError.id).where(inactive_error).order_by(ParseImportError.id).limit(500)
-        ).all()
-        if ids:
-            session.execute(delete(ParseImportError).where(ParseImportError.id.in_(ids), inactive_error))
 
     def _cleanup_stale_bundle_versions(self):
         if self.stale_bundle_cleanup_interval <= 0:
@@ -2621,9 +2606,7 @@ class DagFileProcessorManager(LoggingMixin):
 
         callback_to_execute_for_file = self._callback_to_execute.pop(dag_file, [])
         try:
-            bundle_config = _get_bundle_config_source().parse_context(
-                dag_file.bundle_name, manager=lambda: self._dag_bundle_manager
-            )
+            bundle_config = self._dag_bundle_manager.get_bundle_parse_context(dag_file.bundle_name)
         except ValueError:
             self.log.warning(
                 "Skipping %s because bundle %s is no longer configured",

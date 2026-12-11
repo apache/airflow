@@ -342,13 +342,14 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded.
-FIXED_PER_CALL = 9
+# of them are already recorded. Both prices include locking the bundle row before import errors are
+# written, so none is written for an inactive bundle.
+FIXED_PER_CALL = 10
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
-# A file that failed to parse and so defines no Dags. Two of the five are import_error SELECTs: the
+# A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
 # bounded lookup, and the listener re-reading the row the update beside it already had.
-IMPORT_ERROR_PER_CALL = 5
+IMPORT_ERROR_PER_CALL = 6
 
 SWEEP_FILES = 4
 # Calls the manager takes for that sweep: one per file today, 1 if a sweep is ever batched.
@@ -6013,6 +6014,7 @@ class TestDagFileProcessorManager:
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None, "bundletwo": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [bundleone, bundletwo]
+                mock_bundle_manager.return_value.get_bundle_parse_context.return_value = None
 
                 # We should refresh bundleone twice, but bundletwo only once - it has a long refresh_interval
                 manager = DagFileProcessorManager(max_runs=2)
@@ -6229,6 +6231,7 @@ class TestDagFileProcessorManager:
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [mybundle]
+                mock_bundle_manager.return_value.get_bundle_parse_context.return_value = None
                 manager = DagFileProcessorManager(max_runs=1)
                 manager.run()
 
@@ -6284,6 +6287,7 @@ class TestDagFileProcessorManager:
             with mock.patch("airflow.dag_processing.manager.DagBundlesManager") as mock_bundle_manager:
                 mock_bundle_manager.return_value._bundle_config = {"bundleone": None}
                 mock_bundle_manager.return_value.get_all_dag_bundles.return_value = [bundleone]
+                mock_bundle_manager.return_value.get_bundle_parse_context.return_value = None
                 manager = DagFileProcessorManager(max_runs=1)
                 manager.run()  # run it once to warm up
 

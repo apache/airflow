@@ -193,9 +193,6 @@ class _BaseBundleLifecycle:
     def reconcile(self, known_files: dict[str, set[DagFileInfo]]) -> None:
         """Apply bundle additions and removals to the processor and the database."""
 
-    def cleanup(self) -> None:
-        """Remove state left behind by removed bundles; run after the stale-Dag scan."""
-
     def remove_stale_bundle_versions(self) -> None:
         """Remove stale local versions of the bundles this processor may clean up."""
         manager = BundleUsageTrackingManager()
@@ -228,19 +225,11 @@ class _ReloadingBundleLifecycle(_BaseBundleLifecycle):
     def reconcile(self, known_files: dict[str, set[DagFileInfo]]) -> None:
         self.processor._reconcile_bundles(known_files)
 
-    def cleanup(self) -> None:
-        # A processor that has not seen a removal yet can write import errors after deactivation.
-        if not self.processor.bundle_names_to_parse:
-            self.processor._clear_inactive_bundle_import_errors()
-
 
 class _BaseBundleConfigSource(ABC):
     """The bundle configuration of this process, chosen once per process."""
 
     lifecycle_class: ClassVar[type[_BaseBundleLifecycle]]
-
-    checks_bundle_names_when_parsing: ClassVar[bool]
-    """Whether a parsing process may validate bundle names by reading this source itself."""
 
     @abstractmethod
     def current(self) -> _BundleConfigSnapshot:
@@ -265,16 +254,17 @@ class _BaseBundleConfigSource(ABC):
 
     @abstractmethod
     def parse_context(
-        self,
-        name: str,
-        *,
-        manager: Callable[[], DagBundlesManager] | None = None,
+        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
     ) -> BundleParseContext | None:
         """
-        Return the accepted parse settings for *name*.
+        Return the accepted parse settings for *name*, from *adopted* when it has the bundle.
 
         ``None`` means parsing processes and workers read the configuration directly.
         """
+
+    @abstractmethod
+    def is_handler_bundle_valid(self, name: str) -> bool:
+        """Return whether a coordinator may name bundle *name* as its ``task_handler_bundle_name``."""
 
     @abstractmethod
     def get_bundle_teams(self) -> dict[str, str | None]:
@@ -285,7 +275,6 @@ class _StaticBundleConfigSource(_BaseBundleConfigSource):
     """``dag_bundle_config_list`` set literally, read on first use."""
 
     lifecycle_class = _StaticBundleLifecycle
-    checks_bundle_names_when_parsing = True
 
     @functools.cached_property
     def _accepted(self) -> _BundleConfigSnapshot:
@@ -304,12 +293,12 @@ class _StaticBundleConfigSource(_BaseBundleConfigSource):
         return self._accepted.configs.get(name)
 
     def parse_context(
-        self,
-        name: str,
-        *,
-        manager: Callable[[], DagBundlesManager] | None = None,
+        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
     ) -> BundleParseContext | None:
         return None
+
+    def is_handler_bundle_valid(self, name: str) -> bool:
+        return name in self._accepted.names
 
     def get_bundle_teams(self) -> dict[str, str | None]:
         return dict(self._accepted.team_names)
@@ -325,8 +314,6 @@ class _ReloadingBundleConfigSource(_BaseBundleConfigSource):
     """
 
     lifecycle_class = _ReloadingBundleLifecycle
-    # Parsing processes receive the accepted settings instead of running the command again.
-    checks_bundle_names_when_parsing = False
     _loadable: _BundleConfigSnapshot
 
     def __init__(self, read_raw: Callable[[], str | None]) -> None:
@@ -384,17 +371,17 @@ class _ReloadingBundleConfigSource(_BaseBundleConfigSource):
         return config
 
     def parse_context(
-        self,
-        name: str,
-        *,
-        manager: Callable[[], DagBundlesManager] | None = None,
+        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
     ) -> BundleParseContext | None:
-        if manager is not None:
-            config = manager()._get_bundle_config(name)
-            return BundleParseContext(importers=deepcopy(config.importers), team_name=config.team_name)
-        if (external := self.find_loadable(name)) is not None:
-            return BundleParseContext(importers=deepcopy(external.importers), team_name=external.team_name)
-        raise ValueError(f"Requested bundle '{name}' is not configured.")
+        config = None if adopted is None else adopted.configs.get(name)
+        if config is None and (config := self.find_loadable(name)) is None:
+            raise ValueError(f"Requested bundle '{name}' is not configured.")
+        return BundleParseContext(importers=deepcopy(config.importers), team_name=config.team_name)
+
+    def is_handler_bundle_valid(self, name: str) -> bool:
+        # The list changes at run time, and checking it would read it again in every parsing
+        # process; a task routed to a missing bundle fails when the coordinator launches it.
+        return True
 
     def _read(self, adopted: _BundleConfigSnapshot) -> None:
         accepted = self._accepted
@@ -814,9 +801,11 @@ class DagBundlesManager(LoggingMixin):
             bundle.active = False
             bundle.teams = []
             self.log.warning("DAG bundle %s is no longer found in config and has been disabled", name)
-            if bundle_instances is None:
-                session.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
-                self.log.info("Deleted import errors for bundle %s which is no longer configured", name)
+            # Import error writers lock this row, so update it before deleting: a writer then either
+            # commits first or waits and sees the bundle inactive.
+            session.flush()
+            session.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
+            self.log.info("Deleted import errors for bundle %s which is no longer configured", name)
 
     def reassign_dags_with_unconfigured_bundles(self) -> int:
         """
@@ -1049,6 +1038,10 @@ class DagBundlesManager(LoggingMixin):
             if (config := _get_bundle_config_source().find_loadable(name)) is not None:
                 return _build_internal_bundle_config(config)
         raise ValueError(f"Requested bundle '{name}' is not configured.")
+
+    def get_bundle_parse_context(self, name: str) -> BundleParseContext | None:
+        """Return the parse settings of bundle *name* in this manager's list; see ``parse_context``."""
+        return _get_bundle_config_source().parse_context(name, adopted=self._snapshot)
 
     def get_bundle(
         self, name: str, version: str | None = None, version_data: dict[str, Any] | None = None

@@ -1714,6 +1714,26 @@ class TestUpdateDagParsingResults:
         assert dag_in_bundle_a.has_import_errors is True
         assert dag_in_bundle_b.has_import_errors is False
 
+    @pytest.mark.usefixtures("clean_db")
+    def test_import_errors_of_inactive_bundle_are_not_written(self, session):
+        bundle = DagBundleModel(name="inactive_bundle")
+        bundle.active = False
+        session.add(bundle)
+        session.flush()
+
+        update_dag_parsing_results_in_db(
+            bundle_name="inactive_bundle",
+            bundle_version=None,
+            dags=[],
+            import_errors={("inactive_bundle", "abc.py"): "error"},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+            files_parsed={("inactive_bundle", "abc.py")},
+        )
+
+        assert session.scalars(select(ParseImportError)).all() == []
+
     @pytest.mark.need_serialized_dag(False)
     @pytest.mark.parametrize(
         ("attrs", "expected"),

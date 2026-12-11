@@ -2387,7 +2387,7 @@ def test_literal_configuration_does_not_reload(mock_command, mock_secret):
         assert source.lifecycle_class is _StaticBundleLifecycle
         assert source.parse_context("my-test-bundle") is None
         manager = DagBundlesManager()
-        assert source.parse_context("my-test-bundle", manager=lambda: manager) is None
+        assert manager.get_bundle_parse_context("my-test-bundle") is None
         assert get_configured_bundle_names() == {"my-test-bundle"}
         conf.set("dag_processor", "dag_bundle_config_list", json.dumps(SECOND_BUNDLE_CONFIG))
         _expire_bundle_config_snapshot()
@@ -2517,53 +2517,45 @@ def test_periodic_sync_batches_bundle_team_queries(clear_db, session, bundle_cou
 
 @pytest.mark.db_test
 @conf_vars({("core", "load_examples"): "False"})
-def test_periodic_sync_defers_import_errors_to_bounded_cleanup(clear_db, session):
+def test_periodic_sync_deactivates_bundle_before_deleting_its_import_errors(clear_db, session):
     removed = DagBundleModel(name="removed-bundle")
     active = DagBundleModel(name=BASIC_BUNDLE_CONFIG[0]["name"])
     session.add_all([removed, active])
     session.add_all(
-        ParseImportError(bundle_name=removed.name, filename=f"dag_{index}.py", stacktrace="error")
-        for index in range(501)
+        ParseImportError(bundle_name=name, filename="dag.py", stacktrace="error")
+        for name in (removed.name, active.name)
     )
-    session.add(ParseImportError(bundle_name=active.name, filename="dag.py", stacktrace="error"))
     session.flush()
-    with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)}):
-        DagBundlesManager().sync_bundles_to_db(bundle_instances={}, session=session)
-        assert removed.active is False
-        session.flush()
-        assert session.scalar(select(func.count()).select_from(ParseImportError)) == 502
-        processor = DagFileProcessorManager(max_runs=1)
-        processor._clear_inactive_bundle_import_errors(session=session)
-        assert sorted(session.scalars(select(ParseImportError.bundle_name))) == sorted(
-            [active.name, removed.name]
-        )
-        processor._clear_inactive_bundle_import_errors(session=session)
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, *args):
+        statements.append(" ".join(statement.split()[:3]).upper())
+
+    event.listen(session.get_bind(), "before_cursor_execute", record)
+    try:
+        with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)}):
+            DagBundlesManager().sync_bundles_to_db(bundle_instances={}, session=session)
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", record)
+
+    assert statements.index("UPDATE DAG_BUNDLE SET") < statements.index("DELETE FROM IMPORT_ERROR")
     assert session.scalars(select(ParseImportError.bundle_name)).all() == [active.name]
 
 
 @pytest.mark.parametrize(
-    ("lifecycle_class", "bundle_names_to_parse", "reconciled", "cleared"),
-    [
-        (_ReloadingBundleLifecycle, None, True, True),
-        (_ReloadingBundleLifecycle, ["my-test-bundle"], True, False),
-        (_StaticBundleLifecycle, None, False, False),
-    ],
-    ids=["reloading-unfiltered", "reloading-filtered", "static"],
+    ("lifecycle_class", "reconciled"),
+    [(_ReloadingBundleLifecycle, True), (_StaticBundleLifecycle, False)],
+    ids=["reloading", "static"],
 )
-def test_lifecycle_reconciles_and_cleans_up_only_when_reloading(
-    lifecycle_class, bundle_names_to_parse, reconciled, cleared
-):
+def test_lifecycle_reconciles_only_when_reloading(lifecycle_class, reconciled):
     processor = mock.create_autospec(DagFileProcessorManager, instance=True)
-    processor.bundle_names_to_parse = bundle_names_to_parse
     lifecycle = lifecycle_class(processor)
 
     lifecycle.reconcile(mock.sentinel.known_files)
-    lifecycle.cleanup()
 
     assert processor._reconcile_bundles.mock_calls == (
         [mock.call(mock.sentinel.known_files)] if reconciled else []
     )
-    assert processor._clear_inactive_bundle_import_errors.called is cleared
 
 
 @pytest.mark.parametrize(
@@ -2807,7 +2799,7 @@ def test_missing_bundle_lookup_recovers(
         def do_lookup(current: DagBundlesManager, name: str):
             if lookup == "get_bundle":
                 return current.get_bundle(name)
-            return _get_bundle_config_source().parse_context(name, manager=lambda: current)
+            return current.get_bundle_parse_context(name)
 
         with pytest.raises(ValueError, match="Requested bundle 'second-bundle' is not configured"):
             do_lookup(manager, "second-bundle")
@@ -2859,12 +2851,7 @@ def test_reconcile_rejects_missing_team_and_accepts_correction(
 
     assert processor._dag_bundles == [retained]
     assert set(processor._dag_bundle_manager._bundle_config) == {retained.name}
-    assert (
-        _get_bundle_config_source().parse_context(
-            retained.name, manager=lambda: processor._dag_bundle_manager
-        )
-        == BundleParseContext()
-    )
+    assert processor._dag_bundle_manager.get_bundle_parse_context(retained.name) == BundleParseContext()
     assert known_files == {retained.name: set()}
     mock_removed.assert_not_called()
     session.expire_all()
@@ -3023,7 +3010,7 @@ def test_bundle_configuration_preserves_importer_settings_without_validating_the
     dynamic_bundle_config.write_text(json.dumps([config]))
     manager = DagBundlesManager()
     assert manager.get_all_bundle_names() == ["my-test-bundle"]
-    parse_context = _get_bundle_config_source().parse_context(config["name"], manager=lambda: manager)
+    parse_context = manager.get_bundle_parse_context(config["name"])
     assert parse_context == BundleParseContext(importers=config["importers"])
 
 
@@ -3034,10 +3021,9 @@ def test_bundle_configuration_preserves_importer_settings_without_validating_the
 def test_parse_context_retains_accepted_data_without_refresh(mock_command, dynamic_bundle_config, importers):
     mock_command.return_value = json.dumps([{**BASIC_BUNDLE_CONFIG[0], "importers": importers}])
     manager = DagBundlesManager()
-    source = _get_bundle_config_source()
     mock_command.side_effect = OSError("configuration source unavailable")
 
-    accepted_context = source.parse_context("my-test-bundle", manager=lambda: manager)
+    accepted_context = manager.get_bundle_parse_context("my-test-bundle")
     assert accepted_context == BundleParseContext(importers=importers)
     assert accepted_context is not None
     accepted_importers = accepted_context.importers
@@ -3045,12 +3031,10 @@ def test_parse_context_retains_accepted_data_without_refresh(mock_command, dynam
         if accepted_importers:
             accepted_importers[0]["kwargs"]["changed_by_caller"] = True
         accepted_importers.append({"classpath": "changed.by.caller"})
-    assert source.parse_context("my-test-bundle", manager=lambda: manager) == BundleParseContext(
-        importers=importers
-    )
+    assert manager.get_bundle_parse_context("my-test-bundle") == BundleParseContext(importers=importers)
     mock_command.assert_called_once()
     with pytest.raises(ValueError, match="Requested bundle 'missing' is not configured"):
-        source.parse_context("missing", manager=lambda: manager)
+        manager.get_bundle_parse_context("missing")
     assert mock_command.call_count == 2
 
 
