@@ -146,6 +146,7 @@ ENV/
 !.claude/skills/airflow-pr-draft-summary
 !.claude/skills/airflow-provider-tests
 !.claude/skills/airflow-publish-changes
+!.claude/skills/airflow-runtime-verification
 !.claude/skills/airflow-translations
 !.claude/skills/prepare-providers-documentation
 !.claude/skills/upgrade-fab-provider
