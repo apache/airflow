@@ -862,13 +862,25 @@ def update_dag_parsing_results_in_db(
             import_errors.update(serialize_errors)
     # Record import errors into the ORM - we don't retry on this one as it's not as critical that it works
     try:
-        _update_import_errors(
-            files_parsed=files_parsed if files_parsed is not None else set(),
-            import_errors=import_errors,
-            session=session,
-            resolve_bundle_paths=resolve_bundle_paths,
-            mark_dags_stale=mark_errored_dags_stale,
+        # Deactivation updates this row before deleting the bundle's import errors, so with the row
+        # locked no error is written after that delete. A shared lock does not make concurrent writers
+        # wait, nor deadlock on MySQL when they already hold the shared foreign key lock on the row.
+        bundle_active = session.scalar(
+            with_row_locks(
+                select(DagBundleModel.active).where(DagBundleModel.name == bundle_name),
+                session=session,
+                key_share=False,
+                read=True,
+            )
         )
+        if bundle_active is not False:
+            _update_import_errors(
+                files_parsed=files_parsed if files_parsed is not None else set(),
+                import_errors=import_errors,
+                session=session,
+                resolve_bundle_paths=resolve_bundle_paths,
+                mark_dags_stale=mark_errored_dags_stale,
+            )
     except Exception:
         if atomic:
             raise

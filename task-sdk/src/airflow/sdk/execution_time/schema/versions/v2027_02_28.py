@@ -125,6 +125,16 @@ class AddXComBackendErrorType(VersionChange):
             response.body["error"] = ErrorType.GENERIC_ERROR.value
 
 
+class AddBundleConfigToDagFileParseRequest(VersionChange):
+    """Carry accepted importer settings and team ownership to the parsing process."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagFileParseRequest).field("bundle_config").didnt_exist,
+    )
+
+
 class AddRegionToGetXCom(VersionChange):
     """
     Add ``region_id`` and ``region_index`` to ``GetXCom``, naming the producer's region and pass.

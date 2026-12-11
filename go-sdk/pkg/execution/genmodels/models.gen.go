@@ -221,6 +221,15 @@ type BundleInfo struct {
 	VersionData *VersionData `msgpack:"version_data,omitempty"`
 }
 
+// The accepted settings that the files of a Dag bundle are parsed with.
+type BundleParseContext struct {
+	// Importers corresponds to the JSON schema field "importers".
+	Importers interface{} `msgpack:"importers,omitempty"`
+
+	// TeamName corresponds to the JSON schema field "team_name".
+	TeamName interface{} `msgpack:"team_name,omitempty"`
+}
+
 type ChosenOptions []string
 
 type ClearAssetStateStoreByName struct {
@@ -405,6 +414,9 @@ type DagCallbacksStarted struct {
 // file and
 // any other necessary metadata.
 type DagFileParseRequest struct {
+	// BundleConfig corresponds to the JSON schema field "bundle_config".
+	BundleConfig *BundleParseContext `msgpack:"bundle_config,omitempty"`
+
 	// BundleName corresponds to the JSON schema field "bundle_name".
 	BundleName string `msgpack:"bundle_name"`
 
@@ -1917,32 +1929,31 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
-type VersionData map[string]interface{}
-
 type TaskInstanceState string
 
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
+type Warnings []interface{}
+
+type VersionData map[string]interface{}
 
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
 const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
-
 const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
 const TaskInstanceStateFailed TaskInstanceState = "failed"
 const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+
 const TaskInstanceStateSuccess TaskInstanceState = "success"
-
-type TaskOutlets []AssetProfile
-
 const TaskInstanceStateRunning TaskInstanceState = "running"
 const TaskInstanceStateQueued TaskInstanceState = "queued"
 const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
+
+type TaskOutlets []AssetProfile
+
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
+
+type TriggerKwargs map[string]interface{}
 
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
