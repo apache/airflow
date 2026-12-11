@@ -57,7 +57,9 @@ def test_airflow_asset_factory_and_openlineage_converter_signatures():
     assert asset.extra == extra
 
     lineage_context = object()
-    with patch("airflow.providers.common.compat.openlineage.facet.Dataset") as openlineage_dataset:
+    with patch(
+        "airflow.providers.common.compat.openlineage.facet.Dataset", autospec=True
+    ) as openlineage_dataset:
         converted = convert_asset_to_openlineage(asset, lineage_context)
     openlineage_dataset.assert_called_once_with(
         namespace="https://huggingface.co", name="datasets/org/example", facets={}
