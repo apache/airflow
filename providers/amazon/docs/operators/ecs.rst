@@ -214,7 +214,7 @@ Control task termination
 
 By default, ``EcsRunTaskOperator`` requests that ECS stop the task when Airflow calls
 the operator's ``on_kill()`` callback, for example on an execution timeout while the
-worker is waiting for completion. Set ``stop_task_on_kill=False`` to let the ECS task
+worker is waiting for completion. Set ``cancel_on_kill=False`` to let the ECS task
 continue running independently. Local log fetching is stopped in either case.
 
 This option only controls ``on_kill()``. In deferrable mode, killing the Airflow task
