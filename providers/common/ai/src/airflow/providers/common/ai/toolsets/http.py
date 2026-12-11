@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -32,9 +33,9 @@ except ImportError as e:
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_core import SchemaError, SchemaValidator, core_schema
 
 from airflow.providers.common.ai.sandbox.output import format_size
-from airflow.providers.common.ai.utils.tool_definition import build_args_validator
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
 
@@ -44,6 +45,56 @@ if TYPE_CHECKING:
     from pydantic_ai._run_context import RunContext
 
 _TEXT_SUBTYPES = ("xml", "yaml")
+
+_SCALAR_TYPES = ("string", "integer", "number")
+_OBJECT_KEYWORDS = frozenset(
+    {"type", "properties", "required", "additionalProperties", "description", "title"}
+)
+_ANNOTATION_KEYWORDS = frozenset({"description", "title", "examples"})
+_STRING_KEYWORDS = frozenset({"pattern", "minLength", "maxLength"})
+_LENGTH_KEYWORDS = frozenset({"minLength", "maxLength"})
+_NUMBER_KEYWORDS = frozenset({"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"})
+_KEYWORDS_BY_TYPE = {
+    "string": frozenset({"type", "enum", "const"}) | _ANNOTATION_KEYWORDS | _STRING_KEYWORDS,
+    "integer": frozenset({"type", "enum", "const"}) | _ANNOTATION_KEYWORDS | _NUMBER_KEYWORDS,
+    "number": frozenset({"type", "enum", "const"}) | _ANNOTATION_KEYWORDS | _NUMBER_KEYWORDS,
+}
+_ALL_PROPERTY_KEYWORDS = frozenset().union(*_KEYWORDS_BY_TYPE.values())
+_SUPPORTED_SUMMARY = (
+    "Each property needs a 'type' of 'string', 'integer' or 'number', and may add 'enum', 'const', "
+    "'description', 'title' and 'examples'; a string may add 'pattern', 'minLength' and 'maxLength'; "
+    "a number or integer may add 'minimum', 'maximum', 'exclusiveMinimum' and 'exclusiveMaximum'."
+)
+_FLAT_HINT = "query parameters are flat, so declare one scalar property per value."
+_UNSUPPORTED_KEYWORD_HINTS = {
+    "format": "describe the shape with 'pattern' instead.",
+    "default": (
+        "the model is not given defaults. Put a value you always want sent in the query string of "
+        "'endpoint' instead."
+    ),
+    "$ref": "write the property out inline, with a single 'type'.",
+    "$defs": "write the property out inline, with a single 'type'.",
+    "anyOf": "declare a single 'type', and 'enum' for a fixed set of values.",
+    "oneOf": "declare a single 'type', and 'enum' for a fixed set of values.",
+    "allOf": "declare a single 'type', and 'enum' for a fixed set of values.",
+    "not": "declare a single 'type', and 'enum' for a fixed set of values.",
+    "items": _FLAT_HINT,
+    "properties": _FLAT_HINT,
+    "additionalProperties": _FLAT_HINT,
+    "patternProperties": _FLAT_HINT,
+}
+_UNSUPPORTED_TYPE_HINTS = {
+    "boolean": (
+        "requests would send it as 'True' or 'False', which most APIs do not read. Declare "
+        "{'type': 'string', 'enum': ['true', 'false']} with the spelling the API expects."
+    ),
+    "array": (
+        "requests would send one repeated key per item, which APIs read differently. Declare a "
+        "'string' (with 'enum' or 'pattern') in the format the API expects, or one property per value."
+    ),
+    "object": _FLAT_HINT,
+    "null": "declare a single scalar 'type'.",
+}
 
 
 class HttpToolset(ToolPrefixMixin, AirflowToolset):
@@ -82,7 +133,14 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     :param description: What the tool returns, as the model reads it.
     :param query_schema: JSON Schema (an ``object``) for the query parameters the model may
         pass. No other property is accepted. ``None`` (the default) makes a tool that takes
-        no arguments.
+        no arguments. Only a subset of JSON Schema is supported, and every keyword in it is
+        enforced before the request is sent. Each property needs a ``type`` of ``string``,
+        ``integer`` or ``number``, and may add ``enum`` or ``const``; a string may add ``pattern``
+        (matched anywhere in the value, with the syntax of the Rust ``regex`` crate: no look-around
+        and no backreferences), ``minLength`` and ``maxLength``; a number may add ``minimum``,
+        ``maximum``, ``exclusiveMinimum`` and ``exclusiveMaximum``. Any other keyword, such as
+        ``format``, ``default``, ``$ref``, ``anyOf`` or a ``boolean`` or ``array`` type, raises
+        ``ValueError`` when the toolset is created.
     :param headers: Extra request headers, set by the Dag author. Never shown to the model.
     :param max_response_bytes: Most bytes of a response body handed to the model. Default 64 KiB.
     :param tool_prefix: Prefix for the tool name, e.g. ``"weather"`` gives ``weather_<name>``.
@@ -113,8 +171,10 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
             raise ValueError(f"name must be a valid Python identifier, got {name!r}.")
         if max_response_bytes < 1:
             raise ValueError(f"max_response_bytes must be at least 1, got {max_response_bytes}.")
-        if query_schema is not None and query_schema.get("type", "object") != "object":
-            raise ValueError("query_schema must be a JSON Schema of type 'object'.")
+        if query_schema is not None:
+            if query_schema.get("type", "object") != "object":
+                raise ValueError("query_schema must be a JSON Schema of type 'object'.")
+            _validate_query_schema(query_schema)
         fixed_query = parse_qs(urlsplit(endpoint).query, keep_blank_values=True)
         if overlap := sorted(fixed_query.keys() & (query_schema or {}).get("properties", {}).keys()):
             raise ValueError(
@@ -151,7 +211,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
                     parameters_json_schema=self._schema,
                 ),
                 max_retries=self._get_tool_max_retries(ctx),
-                args_validator=build_args_validator(self._schema),
+                args_validator=_build_query_validator(self._schema),
             )
         }
 
@@ -225,3 +285,144 @@ def _cut(text: str, max_bytes: int) -> str:
         return text
     kept = encoded[:max_bytes].decode("utf-8", "ignore")
     return f"{kept}\n[... cut at {format_size(max_bytes)}]"
+
+
+def _validate_query_schema(query_schema: dict[str, Any]) -> None:
+    """Raise ``ValueError`` unless every keyword in ``query_schema`` is one the toolset enforces."""
+    if unsupported := sorted(query_schema.keys() - _OBJECT_KEYWORDS):
+        raise ValueError(
+            f"query_schema uses {unsupported}, which HttpToolset does not support at the top level. "
+            f"Supported keywords there: {sorted(_OBJECT_KEYWORDS)}."
+        )
+    properties = query_schema.get("properties", {})
+    if not isinstance(properties, dict):
+        raise ValueError("query_schema 'properties' must be a dict of property name to schema.")
+    required = query_schema.get("required", [])
+    if not isinstance(required, list) or not all(isinstance(name, str) for name in required):
+        raise ValueError("query_schema 'required' must be a list of property names.")
+    if undeclared := sorted(set(required) - properties.keys()):
+        raise ValueError(f"query_schema 'required' names {undeclared}, which are not in its 'properties'.")
+    for name, prop in properties.items():
+        _validate_query_property(name, prop)
+        try:
+            SchemaValidator(_build_property_schema(prop))
+        except SchemaError as e:
+            raise ValueError(
+                f"query_schema property {name!r} has a 'pattern' that cannot be compiled. HttpToolset "
+                f"matches patterns with the Rust regex syntax, which has no look-around or "
+                f"backreferences: {e}"
+            ) from e
+
+
+def _validate_query_property(name: str, prop: Any) -> None:
+    if not isinstance(prop, dict):
+        raise ValueError(f"query_schema property {name!r} must be a dict, got {type(prop).__name__}.")
+    if unsupported := sorted(prop.keys() - _ALL_PROPERTY_KEYWORDS):
+        hints = " ".join(
+            f"{keyword!r}: {_UNSUPPORTED_KEYWORD_HINTS[keyword]}"
+            for keyword in unsupported
+            if keyword in _UNSUPPORTED_KEYWORD_HINTS
+        )
+        raise ValueError(
+            f"query_schema property {name!r} uses {unsupported}, which HttpToolset cannot enforce, so it "
+            f"refuses them instead of ignoring them. {hints} {_SUPPORTED_SUMMARY}"
+        )
+    kind = prop.get("type")
+    if kind not in _SCALAR_TYPES:
+        if "type" not in prop:
+            problem = "has no 'type'"
+            hint = ""
+        else:
+            problem = f"has 'type' {kind!r}, which is not supported"
+            hint = (
+                "declare a single 'type', and 'enum' for a fixed set of values."
+                if isinstance(kind, list)
+                else _UNSUPPORTED_TYPE_HINTS.get(kind, "")
+            )
+        raise ValueError(
+            f"query_schema property {name!r} {problem}; use one of {list(_SCALAR_TYPES)}. "
+            f"{hint} {_SUPPORTED_SUMMARY}"
+        )
+    if misplaced := sorted(prop.keys() - _KEYWORDS_BY_TYPE[kind]):
+        raise ValueError(
+            f"query_schema property {name!r} is a {kind!r} but uses {misplaced}, which do not apply to it."
+        )
+    values = []
+    if "enum" in prop:
+        values = prop["enum"]
+        if not isinstance(values, list) or not values:
+            raise ValueError(f"query_schema property {name!r}: 'enum' must be a non-empty list.")
+    if "const" in prop:
+        values = [*values, prop["const"]]
+    if mismatched := [value for value in values if not _matches_type(value, kind)]:
+        raise ValueError(
+            f"query_schema property {name!r} is of 'type' {kind!r} but its 'enum' or 'const' holds "
+            f"{mismatched!r}."
+        )
+    for keyword in sorted(_LENGTH_KEYWORDS & prop.keys()):
+        if not _is_int(prop[keyword]) or prop[keyword] < 0:
+            raise ValueError(
+                f"query_schema property {name!r}: {keyword!r} must be a non-negative integer, "
+                f"got {prop[keyword]!r}."
+            )
+    if "pattern" in prop and not isinstance(prop["pattern"], str):
+        raise ValueError(f"query_schema property {name!r}: 'pattern' must be a string.")
+    for keyword in sorted(_NUMBER_KEYWORDS & prop.keys()):
+        if not _matches_type(prop[keyword], kind) or not math.isfinite(prop[keyword]):
+            raise ValueError(
+                f"query_schema property {name!r}: {keyword!r} must be a finite "
+                f"{'integer' if kind == 'integer' else 'number'}, got {prop[keyword]!r}."
+            )
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _matches_type(value: Any, kind: str) -> bool:
+    if kind == "string":
+        return isinstance(value, str)
+    if kind == "integer":
+        return _is_int(value)
+    return _is_int(value) or isinstance(value, float)
+
+
+def _build_property_schema(prop: dict[str, Any]) -> core_schema.CoreSchema:
+    match prop["type"]:
+        case "string":
+            base: core_schema.CoreSchema = core_schema.str_schema(
+                pattern=prop.get("pattern"),
+                min_length=prop.get("minLength"),
+                max_length=prop.get("maxLength"),
+            )
+        case "integer":
+            base = core_schema.int_schema(
+                ge=prop.get("minimum"),
+                le=prop.get("maximum"),
+                gt=prop.get("exclusiveMinimum"),
+                lt=prop.get("exclusiveMaximum"),
+            )
+        case _:
+            base = core_schema.float_schema(
+                ge=prop.get("minimum"),
+                le=prop.get("maximum"),
+                gt=prop.get("exclusiveMinimum"),
+                lt=prop.get("exclusiveMaximum"),
+                allow_inf_nan=False,
+            )
+    steps = [base]
+    if "enum" in prop:
+        steps.append(core_schema.literal_schema(prop["enum"]))
+    if "const" in prop:
+        steps.append(core_schema.literal_schema([prop["const"]]))
+    return core_schema.chain_schema(steps) if len(steps) > 1 else base
+
+
+def _build_query_validator(schema: dict[str, Any]) -> SchemaValidator:
+    """Build the validator for tool arguments from a schema that passed ``_validate_query_schema``."""
+    required = set(schema.get("required", []))
+    fields = {
+        name: core_schema.typed_dict_field(_build_property_schema(prop), required=name in required)
+        for name, prop in schema["properties"].items()
+    }
+    return SchemaValidator(core_schema.typed_dict_schema(fields, extra_behavior="forbid"))
