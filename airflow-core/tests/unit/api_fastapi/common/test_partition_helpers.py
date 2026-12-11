@@ -41,6 +41,10 @@ from airflow.utils.types import DagRunType
 NOW = pendulum.datetime(2025, 6, 1, tz="UTC")
 
 
+def _can_read_runs() -> bool:
+    return True
+
+
 def _make_serdag(exc: Exception):
     """
     Return a plain SerializedDagModel stand-in whose ``.dag`` property raises ``exc``.
@@ -296,10 +300,8 @@ class TestSuggestPartitionKeyForDag:
             ),
         ],
     )
-    def test_pending_apdr_is_picked_in_scheduler_fifo_order(
-        self, dag_maker, session, dag_id, apdrs, expected
-    ):
-        """The oldest pending APDR wins by ``(created_at, id)``, matching the scheduler's claim order."""
+    def test_pending_apdr_that_waited_longest_is_picked(self, dag_maker, session, dag_id, apdrs, expected):
+        """The pending APDR that has waited longest, by ``(created_at, id)``, wins."""
         timetable = _build_asset_driven_timetable(f"s3://bucket/{dag_id}")
         with dag_maker(dag_id=dag_id, schedule=timetable, serialized=True, session=session):
             EmptyOperator(task_id="t")
@@ -432,7 +434,7 @@ class TestSuggestPartitionKeyForDag:
             timetable_cls, instance=True, partitioned=partitioned, partitioned_at_runtime=False
         )
         timetable.suggest_partition_key.return_value = expected
-        can_read_runs = mock.Mock(return_value=True)
+        can_read_runs = mock.create_autospec(_can_read_runs, return_value=True)
 
         result = suggest_partition_key_for_dag(
             dag_id="no-database-sources-dag",
@@ -454,7 +456,7 @@ class TestSuggestPartitionKeyForDag:
             CronPartitionTimetable, instance=True, partitioned=True, partitioned_at_runtime=False
         )
         timetable.suggest_partition_key.side_effect = ValueError("plugin bug")
-        can_read_runs = mock.Mock(return_value=True)
+        can_read_runs = mock.create_autospec(_can_read_runs, return_value=True)
 
         result = suggest_partition_key_for_dag(
             dag_id="failing-cron-dag",
