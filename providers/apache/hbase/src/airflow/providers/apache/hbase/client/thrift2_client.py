@@ -273,21 +273,39 @@ class HBaseThrift2Client:
         table_name_obj = ttypes.TTableName(ns=self.config.namespace.encode(), qualifier=table_name.encode())
         return self._client.tableExists(table_name_obj)
 
-    def create_table(self, table_name: str, families: dict[str, dict]) -> None:
+    def create_table(self, table_name: str, families: dict[str, dict[str, int]]) -> None:
         """
         Create table.
 
         Args:
             table_name: Name of the table
-            families: Dictionary of column families
+            families: Mapping of family names to max_versions, min_versions and time_to_live settings.
+                time_to_live is measured in seconds.
         """
         if not self._client:
             raise RuntimeError("Client not connected")
         table_name_obj = ttypes.TTableName(ns=self.config.namespace.encode(), qualifier=table_name.encode())
 
+        option_fields = {
+            "max_versions": ("maxVersions", 1),
+            "min_versions": ("minVersions", 0),
+            "time_to_live": ("timeToLive", 1),
+        }
         column_families = []
-        for family_name in families.keys():
-            col_desc = ttypes.TColumnFamilyDescriptor(name=family_name.encode())
+        for family_name, settings in families.items():
+            unknown = settings.keys() - option_fields.keys()
+            if unknown:
+                raise ValueError(f"Unknown settings for column family {family_name!r}: {sorted(unknown)}")
+            options = {}
+            for name, value in settings.items():
+                field, minimum = option_fields[name]
+                if isinstance(value, bool) or not isinstance(value, int) or not minimum <= value <= 2**31 - 1:
+                    raise ValueError(
+                        f"Column family {family_name!r}: {name} must be an integer "
+                        f"between {minimum} and {2**31 - 1}"
+                    )
+                options[field] = value
+            col_desc = ttypes.TColumnFamilyDescriptor(name=family_name.encode(), **options)
             column_families.append(col_desc)
 
         table_desc = ttypes.TTableDescriptor(tableName=table_name_obj, columns=column_families)

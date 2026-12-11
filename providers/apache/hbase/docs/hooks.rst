@@ -40,6 +40,12 @@ Uses the Apache Thrift2 binary protocol to communicate with a running
 * **Connectivity check**: ``test_connection``, used by the Airflow *Test connection* UI and
   ``airflow connections test`` CLI command
 
+``create_table`` accepts a configuration dictionary for each column family.
+Supported keys are ``max_versions`` (positive integer), ``min_versions``
+(non-negative integer), and ``time_to_live`` (positive integer in seconds).
+Values must fit in a signed 32-bit integer. An empty dictionary uses HBase
+defaults; unknown settings are rejected.
+
 ``batch_get_rows`` returns one ``(row_key, data)`` tuple per requested key, in
 request order, including repeated keys. ``data`` maps column names to
 values, or is ``None`` if no columns are visible (for example, the row is

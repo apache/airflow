@@ -98,6 +98,11 @@ Create an HBase table with column families.
    * - ``if_exists``
      - ``IfExistsAction.IGNORE`` or ``.ERROR``
 
+Each family configuration supports ``max_versions`` (positive integer),
+``min_versions`` (non-negative integer), and ``time_to_live`` (positive integer,
+in seconds). Values must fit in a signed 32-bit integer. An empty configuration
+uses HBase defaults; unknown settings are rejected
+
 **HBaseDeleteTableOperator**
 
 Delete an HBase table.

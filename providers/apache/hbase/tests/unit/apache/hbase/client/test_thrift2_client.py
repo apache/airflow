@@ -183,6 +183,64 @@ class TestResolveTableName:
         assert table_arg == b"production:users"
 
 
+class TestCreateTable:
+    def test_sends_family_settings_and_preserves_defaults(self):
+        client = HBaseThrift2Client(host="localhost", namespace="production")
+        client._client = MagicMock()
+
+        client.create_table(
+            "table",
+            {
+                "configured": {"max_versions": 3, "min_versions": 1, "time_to_live": 3600},
+                "defaults": {},
+                "zero_min": {"min_versions": 0},
+            },
+        )
+
+        descriptor, splits = client._client.createTable.call_args.args
+        assert splits is None
+        assert descriptor.tableName.ns == b"production"
+        assert descriptor.tableName.qualifier == b"table"
+        configured, defaults, zero_min = descriptor.columns
+        assert (configured.name, configured.maxVersions, configured.minVersions, configured.timeToLive) == (
+            b"configured",
+            3,
+            1,
+            3600,
+        )
+        assert defaults.name == b"defaults"
+        assert defaults.maxVersions is None
+        assert defaults.minVersions is None
+        assert defaults.timeToLive is None
+        assert zero_min.minVersions == 0
+
+    def test_rejects_unknown_settings_before_creating_table(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = MagicMock()
+        with pytest.raises(ValueError, match="bad_family.*max_version"):
+            client.create_table("table", {"good_family": {}, "bad_family": {"max_version": 3}})
+        client._client.createTable.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [
+            ("max_versions", 0),
+            ("min_versions", -1),
+            ("time_to_live", 0),
+            ("max_versions", True),
+            ("max_versions", "3"),
+            ("time_to_live", 2**31),
+            ("min_versions", None),
+        ],
+    )
+    def test_rejects_invalid_values_before_creating_table(self, name, value):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = MagicMock()
+        with pytest.raises(ValueError, match=f"family.*{name}"):
+            client.create_table("table", {"family": {name: value}})
+        client._client.createTable.assert_not_called()
+
+
 class TestGetMultiple:
     def test_preserves_positions_keys_and_raw_values(self):
         client = HBaseThrift2Client(host="localhost", namespace="production")
