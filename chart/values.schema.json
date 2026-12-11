@@ -826,12 +826,12 @@
                 },
                 "pgbouncer": {
                     "repository": "apache/airflow",
-                    "tag": "airflow-pgbouncer-2026.10.13-1.25.2",
+                    "tag": "airflow-pgbouncer-2026.11.22-1.26.1",
                     "pullPolicy": "IfNotPresent"
                 },
                 "pgbouncerExporter": {
                     "repository": "apache/airflow",
-                    "tag": "airflow-pgbouncer-exporter-2026.10.13-0.21.0",
+                    "tag": "airflow-pgbouncer-exporter-2026.11.22-0.22.0",
                     "pullPolicy": "IfNotPresent"
                 },
                 "gitSync": {
@@ -3572,6 +3572,12 @@
             "description": "Airflow scheduler settings.",
             "type": "object",
             "default": {
+                "image": {
+                    "repository": null,
+                    "tag": null,
+                    "digest": null,
+                    "pullPolicy": null
+                },
                 "enabled": true,
                 "hostAliases": [],
                 "livenessProbe": {
@@ -4297,6 +4303,12 @@
             "description": "Airflow triggerer settings.",
             "type": "object",
             "default": {
+                "image": {
+                    "repository": null,
+                    "tag": null,
+                    "digest": null,
+                    "pullPolicy": null
+                },
                 "enabled": true,
                 "replicas": 1,
                 "revisionHistoryLimit": null,
@@ -5073,6 +5085,12 @@
             "description": "Airflow dag processor settings.",
             "type": "object",
             "default": {
+                "image": {
+                    "repository": null,
+                    "tag": null,
+                    "digest": null,
+                    "pullPolicy": null
+                },
                 "enabled": true,
                 "dagBundleConfigList": [
                     {
@@ -6534,6 +6552,12 @@
             "description": "Airflow API server settings. Airflow 3+ only.",
             "type": "object",
             "default": {
+                "image": {
+                    "repository": null,
+                    "tag": null,
+                    "digest": null,
+                    "pullPolicy": null
+                },
                 "enabled": true,
                 "httpRoute": {
                     "enabled": false,
