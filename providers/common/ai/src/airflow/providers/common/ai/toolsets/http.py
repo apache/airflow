@@ -38,6 +38,7 @@ from pydantic_core import SchemaError, SchemaValidator, core_schema
 from airflow.providers.common.ai.sandbox.output import format_size
 from airflow.providers.common.ai.utils.tool_prefix import ToolPrefixMixin
 from airflow.providers.common.ai.utils.toolset_base import AirflowToolset, validate_max_retries
+from airflow.providers.common.compat.sdk import mask_secret
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -104,7 +105,7 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     Exposes a single tool, named ``name``, that calls ``endpoint`` on the host of
     ``http_conn_id``. The model can only fill in the query parameters ``query_schema``
     declares; it cannot choose the path, the method, the headers, or any request option such
-    as a proxy or ``verify``. ``headers`` are set by the Dag author and never appear in the
+    as a proxy or ``verify``. ``headers`` are set by the Dag author and are not part of the
     tool schema. The connection's own settings, such as authentication and its extras, apply
     as they do for any ``HttpHook``, with one exception: redirects are never followed, whatever
     the connection's ``allow_redirects`` says. ``requests`` strips only the ``Authorization``
@@ -141,7 +142,14 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         ``maximum``, ``exclusiveMinimum`` and ``exclusiveMaximum``. Any other keyword, such as
         ``format``, ``default``, ``$ref``, ``anyOf`` or a ``boolean`` or ``array`` type, raises
         ``ValueError`` when the toolset is created.
-    :param headers: Extra request headers, set by the Dag author. Never shown to the model.
+    :param headers: Extra request headers, set by the Dag author. They are not part of the tool
+        schema. If the server echoes a request header back in a response, a value whose header
+        name Airflow treats as sensitive (the rule it applies to the extras of a connection, for
+        example ``Authorization`` or a name containing ``api_key``) is masked as ``***`` before
+        the model sees it. A value under any other name, a value shorter than
+        ``[logging] min_length_masked_secret``, and the base64 form of Basic auth are not masked,
+        so keep a secret in the connection (its password or a sensitive extra) rather than in a
+        header with an ordinary name.
     :param max_response_bytes: Most bytes of a response body handed to the model. Default 64 KiB.
     :param tool_prefix: Prefix for the tool name, e.g. ``"weather"`` gives ``weather_<name>``.
         Set it when two toolsets would otherwise expose the same tool name.
@@ -230,6 +238,12 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     def _get(self, params: dict[str, Any] | None) -> Any:
         # Built on use, not in __init__, so AgentOperator's rendering of _http_conn_id applies.
         hook = HttpHook(method="GET", http_conn_id=self._http_conn_id)
+        if self._headers:
+            # Register the whole dict, not each value: the masker then registers only the values whose
+            # header name it treats as sensitive, so ``Accept: application/json`` is not turned into
+            # ``***`` in every response. Done here and not in __init__, which runs when the Dag is
+            # parsed, in a process that is not the worker.
+            mask_secret(self._headers)
         # Nothing the model sent reaches extra_options, headers or request kwargs: only
         # ``params`` is model-derived. check_response is off so the status is judged here, and
         # redirects are off (this wins over the connection's extra) so custom headers stay on-origin.
