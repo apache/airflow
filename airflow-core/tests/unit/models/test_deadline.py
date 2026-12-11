@@ -698,7 +698,7 @@ class TestCalculatedDeadlineReferences:
         )
         interval = timedelta(minutes=10)
 
-        with mock.patch("airflow._shared.timezones.timezone.utcnow") as mock_utcnow:
+        with mock.patch("airflow._shared.timezones.timezone.utcnow", autospec=True) as mock_utcnow:
             mock_utcnow.return_value = DEFAULT_DATE
             result = reference.evaluate_with(
                 session=session, interval=interval, dagrun=SimpleNamespace(dag_id=DAG_ID)
