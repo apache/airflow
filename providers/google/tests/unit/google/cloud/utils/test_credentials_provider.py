@@ -472,7 +472,8 @@ class TestGetGcpCredentialsAndProjectId:
 
     @pytest.mark.parametrize("field", ["grant_type", "client_id", "client_secret", "oidc_issuer_url"])
     @mock.patch(
-        "airflow.providers.google.cloud.utils.credentials_provider.ClientCredentialsGrantFlowTokenSupplier"
+        "airflow.providers.google.cloud.utils.credentials_provider.ClientCredentialsGrantFlowTokenSupplier",
+        autospec=True,
     )
     def test_get_credentials_using_identity_provider_rejects_reserved_extra_params(
         self, mock_token_supplier, field
