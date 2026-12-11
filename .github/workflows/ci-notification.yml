@@ -33,6 +33,7 @@ env:
 jobs:
 
   workflow-status:
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     strategy:
       matrix:

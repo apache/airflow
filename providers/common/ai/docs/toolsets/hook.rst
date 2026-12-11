@@ -24,16 +24,17 @@ list; there is no auto-discovery.
 
 .. code-block:: python
 
-    from airflow.providers.http.hooks.http import HttpHook
+    from airflow.providers.amazon.aws.hooks.s3 import S3Hook
     from airflow.providers.common.ai.toolsets.hook import HookToolset
 
-    http_hook = HttpHook(http_conn_id="my_api")
-
     toolset = HookToolset(
-        http_hook,
-        allowed_methods=["run"],
-        tool_prefix="http",
+        S3Hook(aws_conn_id="aws_reports_reader"),
+        allowed_methods=["list_keys", "read_key"],
+        pinned_arguments={"bucket_name": "acme-reports"},
+        tool_prefix="s3",
     )
+
+Check each method before you list it: see :ref:`hook-toolset-restricted`.
 
 For each listed method, the introspection engine:
 
@@ -126,7 +127,18 @@ Restricting the agent
 
 ``allowed_methods`` decides which hook methods become tools, and ``pinned_arguments``
 decides which of their arguments the model cannot set. This agent can list and read
-one bucket through ``S3Hook``, and nothing else:
+one bucket through ``S3Hook`` (it needs the Amazon provider), and nothing else.
+
+Before you list a method, check three things:
+
+- What it does. A ``HookToolset`` can do whatever its listed methods do, writes and
+  deletes included; nothing in it is read-only by default.
+- Which of its arguments choose the resource. Pin those with ``pinned_arguments``, then
+  check that no argument you leave open can widen the call again.
+- What it returns. The model sees the result serialized as JSON, or as ``str()`` of an
+  object that is not JSON-compatible.
+
+The example below passes these checks:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_hook_toolset.py
     :language: python
@@ -156,6 +168,17 @@ The pin fixes the bucket and leaves every key in it to the model. Give
 ``aws_reports_reader`` credentials that can read only that bucket, so the connection
 holds the same limit if a method you expose later reaches another bucket some other
 way.
+
+Pinning the argument that picks the resource is not enough if another argument you
+leave open can widen the call again. ``HttpHook.run`` fails this test: pinning
+``endpoint`` still leaves ``extra_options``, which the hook merges over the connection's
+extras and which can set a proxy or turn off TLS verification for the request. The
+model could then send the request, with the connection's credentials, through a proxy it
+chose. ``headers``, ``data`` and any other request keyword (``**request_kwargs``) stay
+open too. ``HttpHook.run`` also returns a ``requests.Response``, which is not
+JSON-compatible, so the model sees only the string form of the ``Response`` object, not
+the body. Do not expose ``HttpHook.run`` through
+``HookToolset``.
 
 Parameters
 ----------
