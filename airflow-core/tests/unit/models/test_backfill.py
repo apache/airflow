@@ -522,10 +522,10 @@ def test_backfill_partitioned_does_not_duplicate_legacy_utc_keyed_run(dag_maker,
         ),
         pytest.param(
             [
-                ("queued", DagRunState.QUEUED, None, "2026-02-18T23:00:00"),
+                ("running", DagRunState.RUNNING, "2026-02-18T23:00:00", "2026-02-18T22:30:00"),
                 ("done", DagRunState.SUCCESS, "2026-02-19T00:00:00", "2026-02-18T23:30:00"),
             ],
-            id="older_queued_run_and_newer_finished_run",
+            id="older_running_run_and_newer_finished_run",
         ),
     ],
 )
@@ -1140,6 +1140,19 @@ def test_get_latest_dag_run_row_partitioned(session: Session):
     assert dr.start_date == timezone.parse("2026-02-23")
     # Matched despite the differing key string — deduplication is on partition_date.
     assert dr.partition_key == legacy_utc_key
+    session.add(
+        DagRun(
+            dag_id="test_dag_id",
+            run_id="test_run_id_queued",
+            start_date=None,
+            run_type="scheduled",
+            state=DagRunState.QUEUED,
+            partition_key=legacy_utc_key,
+            partition_date=partition_date,
+        )
+    )
+    session.commit()
+    assert session.scalar(stmt).run_id == "test_run_id_queued"
 
 
 @pytest.mark.parametrize(
