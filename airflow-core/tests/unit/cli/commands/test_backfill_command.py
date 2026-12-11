@@ -138,7 +138,7 @@ class TestCliBackfill:
             propagate_priority=False,
         )
 
-    @mock.patch("airflow.cli.commands.backfill_command._create_backfill")
+    @mock.patch("airflow.cli.commands.backfill_command._create_backfill", autospec=True)
     def test_backfill_with_propagate_priority(self, mock_create):
         args = [
             "backfill",
