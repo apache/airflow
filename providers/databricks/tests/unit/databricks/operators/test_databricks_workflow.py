@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -29,10 +29,20 @@ pytest.importorskip("flask_session")
 
 from airflow import DAG
 from airflow.models.baseoperator import BaseOperator
-from airflow.providers.common.compat.sdk import AirflowException, timezone
-from airflow.providers.databricks.hooks.databricks import RunLifeCycleState
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowFailException,
+    AirflowSkipException,
+    TaskGroup,
+    TaskInstanceState,
+    TriggerRule,
+    timezone,
+)
+from airflow.providers.databricks.exceptions import DatabricksWorkflowRunError
+from airflow.providers.databricks.hooks.databricks import RunLifeCycleState, RunState
 from airflow.providers.databricks.operators.databricks import DatabricksNotebookOperator
 from airflow.providers.databricks.operators.databricks_workflow import (
+    DatabricksRepairFailedOperator,
     DatabricksWorkflowTaskGroup,
     WorkflowRunMetadata,
     _CreateDatabricksWorkflowOperator,
@@ -649,3 +659,171 @@ class TestTaskGroupExternalDependencyTransfer:
             tg >> end
         nb = dag.get_task("tg.nb")
         assert "end" in nb.downstream_task_ids
+
+
+RUN_ID = 42
+LAUNCH_XCOM = {"conn_id": "databricks_conn", "job_id": 1, "run_id": RUN_ID, "task_key_map": {}}
+RUNNING = RunState("RUNNING")
+SUCCEEDED = RunState("TERMINATED", "SUCCESS")
+FAILED = RunState("INTERNAL_ERROR", "FAILED", "Task flaky failed")
+TIMED_OUT = RunState("TERMINATED", "TIMEDOUT")
+SUCCEEDED_WITH_FAILURES = RunState("TERMINATED", "SUCCESS_WITH_FAILURES")
+REPAIR = {"run_id": RUN_ID, "rerun_all_failed_tasks": True}
+
+
+@patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
+@patch("airflow.providers.databricks.operators.databricks_workflow.DatabricksHook", autospec=True)
+class TestDatabricksRepairFailedOperator:
+    @staticmethod
+    def _build_operator(**kwargs) -> DatabricksRepairFailedOperator:
+        with DAG(dag_id="test_repair", start_date=DEFAULT_DATE, schedule=None):
+            with TaskGroup(group_id="outer"):
+                wf = DatabricksWorkflowTaskGroup(group_id="wf", databricks_conn_id="databricks_conn")
+                with wf:
+                    pass
+            return DatabricksRepairFailedOperator(task_id="repair", workflow_task_group=wf, **kwargs)
+
+    @staticmethod
+    def _context(xcom: dict | None = LAUNCH_XCOM) -> dict:
+        ti = MagicMock(spec=["xcom_pull"])
+        ti.xcom_pull.return_value = xcom
+        return {"ti": ti}
+
+    @pytest.mark.parametrize(
+        ("kwargs", "trigger_rule"),
+        [({}, TriggerRule.ALL_DONE), ({"trigger_rule": TriggerRule.ONE_FAILED}, TriggerRule.ONE_FAILED)],
+    )
+    def test_init(self, mock_hook_cls, mock_time, kwargs, trigger_rule):
+        operator = self._build_operator(**kwargs)
+
+        assert operator.trigger_rule == trigger_rule
+        assert operator.launch_task_id == "outer.wf.launch"
+        assert operator.max_repair_attempts == 1
+        assert operator.polling_period_seconds == 5
+
+    def test_execute_does_nothing_when_run_succeeded(self, mock_hook_cls, mock_time):
+        hook = mock_hook_cls.return_value
+        hook.get_run_state.side_effect = [RUNNING, SUCCEEDED]
+        context = self._context()
+
+        self._build_operator(polling_period_seconds=3).execute(context)
+
+        context["ti"].xcom_pull.assert_called_once_with(task_ids="outer.wf.launch")
+        mock_hook_cls.assert_called_once_with("databricks_conn", caller="DatabricksRepairFailedOperator")
+        mock_time.sleep.assert_called_once_with(3)
+        hook.get_latest_repair_id.assert_not_called()
+        hook.repair_run.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("states", "latest_repair_ids", "max_repair_attempts", "expected_repairs"),
+        [
+            pytest.param([FAILED, SUCCEEDED], [None], 1, [REPAIR], id="failed"),
+            pytest.param([TIMED_OUT, SUCCEEDED], [None], 1, [REPAIR], id="timed-out"),
+            pytest.param(
+                [SUCCEEDED_WITH_FAILURES, SUCCEEDED], [None], 1, [REPAIR], id="success-with-failures"
+            ),
+            pytest.param(
+                [FAILED, FAILED, SUCCEEDED],
+                [None, 7],
+                2,
+                [REPAIR, {**REPAIR, "latest_repair_id": 7}],
+                id="second-repair-continues-the-chain",
+            ),
+        ],
+    )
+    def test_execute_repairs_failed_run(
+        self, mock_hook_cls, mock_time, states, latest_repair_ids, max_repair_attempts, expected_repairs
+    ):
+        hook = mock_hook_cls.return_value
+        hook.get_run_state.side_effect = states
+        hook.get_latest_repair_id.side_effect = latest_repair_ids
+
+        self._build_operator(max_repair_attempts=max_repair_attempts).execute(self._context())
+
+        assert hook.repair_run.call_args_list == [call(repair) for repair in expected_repairs]
+
+    @pytest.mark.parametrize(
+        ("states", "max_repair_attempts", "repairs"),
+        [
+            pytest.param([FAILED, FAILED], 1, 1, id="still-failing-after-repairs"),
+            pytest.param(
+                [SUCCEEDED_WITH_FAILURES, SUCCEEDED_WITH_FAILURES],
+                1,
+                1,
+                id="still-success-with-failures-after-repairs",
+            ),
+            pytest.param([FAILED], 0, 0, id="no-repairs-allowed"),
+            pytest.param([RunState("TERMINATED", "CANCELED")], 1, 0, id="cancelled"),
+            pytest.param([RunState("SKIPPED")], 1, 0, id="skipped"),
+        ],
+    )
+    def test_execute_fails_when_run_does_not_succeed(
+        self, mock_hook_cls, mock_time, states, max_repair_attempts, repairs
+    ):
+        hook = mock_hook_cls.return_value
+        hook.get_run_state.side_effect = states
+        hook.get_latest_repair_id.return_value = None
+        operator = self._build_operator(max_repair_attempts=max_repair_attempts)
+
+        with pytest.raises(
+            DatabricksWorkflowRunError, match=f"run {RUN_ID} ended with .* after {repairs} repair"
+        ):
+            operator.execute(self._context())
+
+        assert hook.repair_run.call_count == repairs
+
+    @pytest.mark.parametrize(
+        ("launch_state", "expected_exception", "message"),
+        [
+            (TaskInstanceState.SKIPPED, AirflowSkipException, "outer.wf.launch was skipped"),
+            (TaskInstanceState.FAILED, AirflowFailException, "outer.wf.launch did not start one"),
+            (TaskInstanceState.UPSTREAM_FAILED, AirflowFailException, "outer.wf.launch did not start one"),
+            pytest.param(None, AirflowFailException, "outer.wf.launch did not start one", id="no-launch-ti"),
+        ],
+    )
+    @pytest.mark.parametrize("airflow_v_3", [True, False], ids=["airflow-3", "airflow-2"])
+    def test_execute_without_launched_run(
+        self, mock_hook_cls, mock_time, airflow_v_3, launch_state, expected_exception, message
+    ):
+        ti = MagicMock(spec=["xcom_pull", "get_task_states", "dag_id", "run_id"])
+        ti.xcom_pull.return_value = None
+        ti.dag_id, ti.run_id = "test_repair", "run_1"
+        ti.get_task_states.return_value = {"run_1": {"outer.wf.launch": launch_state}} if launch_state else {}
+        dag_run = MagicMock(spec=["get_task_instance"])
+        dag_run.get_task_instance.return_value = (
+            MagicMock(spec=["state"], state=launch_state) if launch_state else None
+        )
+        operator = self._build_operator()
+
+        with patch(
+            "airflow.providers.databricks.operators.databricks_workflow.AIRFLOW_V_3_0_PLUS", airflow_v_3
+        ):
+            with pytest.raises(expected_exception, match=message):
+                operator.execute({"ti": ti, "dag_run": dag_run})
+
+        if airflow_v_3:
+            ti.get_task_states.assert_called_once_with(
+                dag_id="test_repair", task_ids=["outer.wf.launch"], run_ids=["run_1"]
+            )
+        else:
+            dag_run.get_task_instance.assert_called_once_with("outer.wf.launch")
+        mock_hook_cls.assert_not_called()
+
+    def test_on_kill_cancels_run_only_while_repairing(self, mock_hook_cls, mock_time):
+        hook = mock_hook_cls.return_value
+        hook.get_latest_repair_id.return_value = None
+        operator = self._build_operator()
+
+        def get_run_state(run_id):
+            operator.on_kill()
+            return SUCCEEDED if hook.repair_run.called else FAILED
+
+        hook.get_run_state.side_effect = get_run_state
+        hook.repair_run.side_effect = lambda payload: operator.on_kill()
+        operator.on_kill()
+        operator.execute(self._context())
+        operator.on_kill()
+
+        # Once while the repair call is in flight and once while waiting for the repair; never while
+        # waiting for the original run, nor before or after execute.
+        assert hook.cancel_run.call_args_list == [call(RUN_ID), call(RUN_ID)]

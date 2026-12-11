@@ -25,8 +25,17 @@ from typing import TYPE_CHECKING, Any
 
 from mergedeep import merge
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseOperator, TaskGroup
-from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState
+from airflow.providers.common.compat.sdk import (
+    AirflowException,
+    AirflowFailException,
+    AirflowSkipException,
+    BaseOperator,
+    TaskGroup,
+    TaskInstanceState,
+    TriggerRule,
+)
+from airflow.providers.databricks.exceptions import DatabricksWorkflowRunError
+from airflow.providers.databricks.hooks.databricks import DatabricksHook, RunLifeCycleState, RunState
 from airflow.providers.databricks.plugins.databricks_workflow import (
     WorkflowJobRepairAllFailedLink,
     WorkflowJobRunLink,
@@ -426,3 +435,114 @@ class DatabricksWorkflowTaskGroup(TaskGroup):
                     leaf_task.set_downstream(self.dag.get_task(downstream_id))
         finally:
             super().__exit__(_type, _value, _tb)
+
+
+# SUCCESS_WITH_FAILURES: a task failed, but a task that runs anyway (for example with ``run_if`` set
+# to ``ALL_DONE``) succeeded after it. A CANCELED run is not repaired: a member task cancels only its
+# own Databricks task, so a cancelled run was stopped on purpose (for example by the ``launch`` task's
+# ``on_kill``).
+REPAIRABLE_WORKFLOW_RESULT_STATES = ("FAILED", "TIMEDOUT", "SUCCESS_WITH_FAILURES")
+
+
+class DatabricksRepairFailedOperator(BaseOperator):
+    """
+    Repair the failed tasks of the Databricks run launched by a ``DatabricksWorkflowTaskGroup``.
+
+    Put it downstream of the group. With the default ``all_done`` trigger rule it runs once every
+    task of the group has finished and waits for the Databricks run to finish. If the run failed,
+    timed out or succeeded with failures, it re-runs all failed tasks with the Databricks repair API
+    and waits again, up to ``max_repair_attempts`` times in each try of this task. If every task of
+    the run succeeded, it does nothing.
+    If the group was skipped, this task is skipped too.
+
+    The failed tasks of the group stay failed in Airflow after a successful repair, so attach the
+    tasks that should run after the group to this task. Clearing a failed task afterwards picks up
+    the repaired attempt without running anything on Databricks.
+
+    Clearing this task while its repair is running cancels the repair, and the new try does not
+    repair a cancelled run, so it fails. Wait for the repair to finish before clearing this task.
+
+    .. seealso::
+        For more information on how to use this operator, take a look at the guide:
+        :ref:`howto/operator:DatabricksRepairFailedOperator`
+
+    :param workflow_task_group: The ``DatabricksWorkflowTaskGroup`` whose run to repair.
+    :param max_repair_attempts: How many times to repair the run before failing. Each Airflow retry
+        of this task repairs the run again up to this many times.
+    :param polling_period_seconds: How often to check the state of the run, in seconds.
+    """
+
+    def __init__(
+        self,
+        *,
+        workflow_task_group: DatabricksWorkflowTaskGroup,
+        max_repair_attempts: int = 1,
+        polling_period_seconds: int = 5,
+        **kwargs,
+    ) -> None:
+        kwargs.setdefault("trigger_rule", TriggerRule.ALL_DONE)
+        super().__init__(**kwargs)
+        self.launch_task_id = workflow_task_group.child_id("launch")
+        self.max_repair_attempts = max_repair_attempts
+        self.polling_period_seconds = polling_period_seconds
+        self._repairing_run: tuple[DatabricksHook, int] | None = None
+
+    def _wait_for_run(self, hook: DatabricksHook, run_id: int) -> RunState:
+        while not (state := hook.get_run_state(run_id)).is_terminal:
+            self.log.info("Databricks run %s is %s, waiting", run_id, state.life_cycle_state)
+            time.sleep(self.polling_period_seconds)
+        return state
+
+    def _is_launch_skipped(self, context: Context) -> bool:
+        ti = context["ti"]
+        if AIRFLOW_V_3_0_PLUS:
+            states = ti.get_task_states(dag_id=ti.dag_id, task_ids=[self.launch_task_id], run_ids=[ti.run_id])
+            state = states.get(ti.run_id, {}).get(self.launch_task_id)
+        else:
+            launch_ti = context["dag_run"].get_task_instance(self.launch_task_id)  # type: ignore[attr-defined]
+            state = launch_ti.state if launch_ti else None
+        return state == TaskInstanceState.SKIPPED
+
+    def execute(self, context: Context) -> None:
+        metadata = context["ti"].xcom_pull(task_ids=self.launch_task_id)
+        if not metadata:
+            # all_done also runs this task when the group was skipped. A failed launch must still
+            # fail it, since it is the task that decides the state of the Dag run.
+            if self._is_launch_skipped(context):
+                raise AirflowSkipException(
+                    f"{self.launch_task_id} was skipped, so there is nothing to repair."
+                )
+            raise AirflowFailException(
+                f"No Databricks run to repair: {self.launch_task_id} did not start one."
+            )
+        run = WorkflowRunMetadata(**metadata)
+        hook = DatabricksHook(run.conn_id, caller=self.__class__.__name__)
+        self.log.info("Watching Databricks run %s at %s", run.run_id, hook.get_run_page_url(run.run_id))
+        state = self._wait_for_run(hook, run.run_id)
+        repairs = 0
+        while state.result_state in REPAIRABLE_WORKFLOW_RESULT_STATES and repairs < self.max_repair_attempts:
+            payload: dict[str, Any] = {"run_id": run.run_id, "rerun_all_failed_tasks": True}
+            if (latest_repair_id := hook.get_latest_repair_id(run.run_id)) is not None:
+                payload["latest_repair_id"] = latest_repair_id
+            repairs += 1
+            self.log.info(
+                "Run %s ended with %s, starting repair %s of %s",
+                run.run_id,
+                state,
+                repairs,
+                self.max_repair_attempts,
+            )
+            self._repairing_run = (hook, run.run_id)
+            hook.repair_run(payload)
+            state = self._wait_for_run(hook, run.run_id)
+            self._repairing_run = None
+        if not state.is_successful:
+            raise DatabricksWorkflowRunError(
+                f"Databricks run {run.run_id} ended with {state} after {repairs} repair(s)."
+            )
+
+    def on_kill(self) -> None:
+        if self._repairing_run:
+            hook, run_id = self._repairing_run
+            hook.cancel_run(run_id)
+            self.log.info("Cancelled the repair of Databricks run %s.", run_id)
