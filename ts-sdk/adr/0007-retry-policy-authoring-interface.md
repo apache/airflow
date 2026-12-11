@@ -35,9 +35,11 @@ comes from core ADR-0019, which this ADR extends.
 1. **`retryPolicy` is a `DagSpec` and `TaskSpec` field.** On `DagSpec` it applies to every task that
    sets no policy. It is hand-written, like `DagSpec.queue`, and the serializer sets
    `has_retry_policy` on each task that ends up with a policy. `TaskSpec` has no `hasRetryPolicy`
-   key. `RetryPolicy.none()` on a `TaskSpec` opts the task out of the Dag's policy (core ADR-0021
-   decision 3). It returns a `NoRetryPolicy`, which is not a `RetryPolicy`, so `DagSpec` and
-   `RetryPolicy.chain` reject it at compile time, and throw on it for an untyped caller.
+   key. `dag.if` and `dag.switch` take the same `TaskSpec`, so a condition or switch task sets its
+   policy the same way. `RetryPolicy.none()` on a `TaskSpec` opts the task out of the Dag's policy
+   (core ADR-0021 decision 3). It returns a `NoRetryPolicy`, which is not a `RetryPolicy`, so
+   `DagSpec` and `RetryPolicy.chain` reject it at compile time, and throw on it for an untyped
+   caller.
 2. **A policy is a function, a rule policy, a chain, or a `PythonRetryPolicyRef`.** The function
    takes the thrown value and a `RetryContext`, and may be async. It receives `unknown`, since
    JavaScript can throw any value.
@@ -175,7 +177,7 @@ const fetchOrders = dag.task(
   },
 );
 
-const load = dag.task("load", async (orders: Orders) => warehouse.write(orders), {
+const load = dag.task("load", async ({ orders }: { orders: Orders }) => warehouse.write(orders), {
   retries: 3,
   // A policy that needs Python objects as arguments is built by a factory in the deployment.
   retryPolicy: retryPolicyRef("my_policies.orders_classifier"),
@@ -193,7 +195,7 @@ const audit = dag.task("audit", async () => ledger.check(), {
   retryPolicy: RetryPolicy.none(),
 });
 
-load(fetchOrders());
+load({ orders: fetchOrders() });
 publish();
 audit();
 ```

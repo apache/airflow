@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0006: Java Authoring Interface for Retry Policies
+# ADR-0007: Java Authoring Interface for Retry Policies
 
 ## Status
 
@@ -32,14 +32,15 @@ This ADR records the Java spelling of it on the interface surface (`DagDef`) and
 
 ## Decision
 
-1. **`retryPolicy` is a method on `DagDef` and `TaskRef`.** On `DagDef` it applies to every task
-   that sets no policy. A second call replaces the first. The serializer sets `has_retry_policy` on
-   each task that ends up with a policy. The generated `@Airflow.Task` has no `hasRetryPolicy`
-   attribute. `RetryPolicies.none()` on a `TaskRef`, or from a task's `@Airflow.RetryPolicy`
-   factory, opts the task out of the Dag's policy (core ADR-0021 decision 3). `DagDef.retryPolicy`,
-   `RetryPolicies.chain` and a Dag-level factory throw `IllegalArgumentException` on it.
-   `retryPolicy(null)` throws `NullPointerException`, like every SDK method whose Kotlin parameter
-   is not nullable.
+1. **`retryPolicy` is a method on `DagDef` and on every task handle.** The task handles are
+   `TaskRef`, `TaskDef` for `addTask`, `ConditionRef` for `If` and `SwitchRef` for `Switch`. On
+   `DagDef` it applies to every task that sets no policy. A second call replaces the first. The
+   serializer sets `has_retry_policy` on each task that ends up with a policy. The generated
+   `@Airflow.Task` has no `hasRetryPolicy` attribute. `RetryPolicies.none()` on a task handle, or
+   from a task's `@Airflow.RetryPolicy` factory, opts the task out of the Dag's policy (core
+   ADR-0021 decision 3). `DagDef.retryPolicy`, `RetryPolicies.chain` and a Dag-level factory throw
+   `IllegalArgumentException` on it. `retryPolicy(null)` throws `NullPointerException`, like every
+   SDK method whose Kotlin parameter is not nullable.
 2. **`RetryPolicy` is a functional interface.** It takes the `Throwable` and a `RetryContext`, so a
    lambda or method reference is a policy. `RetryPolicies.rules`, `RetryPolicies.chain` and
    `Python.retryPolicyRef` return implementations of it, so a chain mixes them freely.
@@ -131,6 +132,9 @@ static PythonRetryPolicyRef retryPolicyRef(String path, Map<String, Object> kwar
 // org.apache.airflow.sdk
 DagDef retryPolicy(RetryPolicy policy);
 TaskRef<T> retryPolicy(RetryPolicy policy);
+TaskDef retryPolicy(RetryPolicy policy);
+ConditionRef retryPolicy(RetryPolicy policy);
+SwitchRef retryPolicy(RetryPolicy policy);
 class AirflowFailException extends RuntimeException {
   AirflowFailException(String message);
   AirflowFailException(String message, Throwable cause);
@@ -227,6 +231,13 @@ public class OrdersSyncAnnotated {
     return error instanceof RateLimitException e
         ? RetryDecision.retry().delay(e.retryAfter()).reason("rate limited")
         : RetryDecision.useDefault();
+  }
+
+  @Airflow.Deps
+  static class Wiring implements OrdersSyncAnnotatedDeps {
+    void depends() {
+      load(fetchOrders());
+    }
   }
 }
 ```
