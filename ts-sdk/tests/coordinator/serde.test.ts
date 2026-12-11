@@ -332,7 +332,7 @@ describe("serializeDag", () => {
       expect((timetable["__var"] as Json)["expression"]).toBe(expression);
     });
 
-    it.each(["@midnight", "@annually"])(
+    it.each(["@midnight", "@annually", "@Daily", "@MIDNIGHT"])(
       "keeps the croniter alias %s unexpanded, as Python stores it",
       (schedule) => {
         const timetable = serializeWith({ schedule })["timetable"] as Json;
@@ -360,6 +360,8 @@ describe("serializeDag", () => {
       ["a list of named months", "0 0 1 JAN,JUL *"],
       ["the nth named weekday", "0 0 * * MON#2"],
       ["a step", "*/15 * * * *"],
+      ["croniter's random value", "R 0 * * *"],
+      ["a random value in a range", "R(0-29) 0 * * *"],
     ])("accepts %s", (_label, schedule) => {
       expect(() => serializeWith({ schedule })).not.toThrow();
     });
