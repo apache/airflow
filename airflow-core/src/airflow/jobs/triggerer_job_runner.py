@@ -366,7 +366,7 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name=__name__)
 # traceback stays in the logs.
 TRIGGER_ERROR_MAX_LENGTH = 1000
 
-# A trigger that stays up this long after it was last (re-)created has recovered, so one that crashes after
+# A trigger that stays up this long has recovered, so one that crashes after
 # running a while is not counted as failing ever since its first crash.
 TRIGGER_RECOVERY_UPTIME = 120.0
 
@@ -401,7 +401,8 @@ def _format_trigger_exception(exc: BaseException) -> list[str]:
 @attrs.define
 class _TriggerFailures:
     consecutive: int = 0
-    # When the trigger was last (re-)created, on the monotonic clock; None until it is running again.
+    # When the trigger was last (re-)created, or had an event refused by the database while it kept running,
+    # on the monotonic clock; None until it is running again.
     started_at: float | None = None
 
 
@@ -411,7 +412,8 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. Only triggers that failed since they last recovered are tracked.
+    since it was last (re-)created or, if it kept running, since the database last refused one of its events.
+    Only triggers that failed since they last recovered are tracked.
     """
 
     recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
@@ -1125,7 +1127,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         # The same intake as a failure the runner sends, so the success recorded when the event arrived
         # cannot clear it.
         self.failed_triggers.append((trigger_id, [f"{reason}\n"]))
-        self.failure_tracker.record_failure(trigger_id, time.monotonic())
+        now = time.monotonic()
+        self.failure_tracker.record_failure(trigger_id, now)
+        if trigger_id in self.running_triggers:
+            # A watcher keeps running after a refused event, so count its uptime from now.
+            self.failure_tracker.record_started((trigger_id,), now)
         self.recovered_triggers.discard(trigger_id)
 
     def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> None:

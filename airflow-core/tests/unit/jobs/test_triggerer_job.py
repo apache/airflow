@@ -6592,6 +6592,58 @@ class TestTriggerFailureRecording:
         assert list(supervisor.persisted_event_seqs) == [7, 8]
         assert [c.args[0] for c in incr.call_args_list] == ["triggers.succeeded", "triggers.failed"]
 
+    @staticmethod
+    def _refuse_event(supervisor, mocker, *, finished):
+        """Send an event of the running trigger 1 that the database refuses, and handle it as run_once does."""
+        mocker.patch.object(
+            TriggerRunnerSupervisor,
+            "on_trigger_event",
+            autospec=True,
+            side_effect=DataError("INSERT INTO asset_event", {}, ValueError("unsupported escape")),
+        )
+        supervisor._handle_request(
+            messages.TriggerStateChanges(
+                events=[TriggerEventEntry(1, TriggerEvent("order-2\x00"), None)],
+                finished=[1] if finished else None,
+            ),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=2,
+        )
+        supervisor.handle_events()
+        supervisor.handle_recovered_triggers()
+        supervisor.handle_failed_triggers()
+
+    def test_a_watcher_still_running_after_its_event_is_refused_recovers_once_it_stays_up(
+        self, supervisor, mocker, clock
+    ):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        self._start(supervisor, 1)
+        refused_at = clock.return_value = 1000.0 + 30
+        self._refuse_event(supervisor, mocker, finished=False)
+        assert supervisor.failure_tracker.consecutive(1) == 1
+
+        # It is not re-created, so its uptime counts from the refusal.
+        clock.return_value = refused_at + TRIGGER_RECOVERY_UPTIME - 1
+        supervisor.handle_recovered_triggers()
+        clear.assert_not_called()
+
+        clock.return_value = refused_at + TRIGGER_RECOVERY_UPTIME
+        supervisor.handle_recovered_triggers()
+        clear.assert_called_once_with({1}, triggerer_id=None)
+
+    def test_a_trigger_that_finished_with_its_refused_event_does_not_recover(self, supervisor, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        self._start(supervisor, 1)
+        self._refuse_event(supervisor, mocker, finished=True)
+
+        clock.return_value = 1000.0 + 10 * TRIGGER_RECOVERY_UPTIME
+        supervisor.handle_recovered_triggers()
+
+        clear.assert_not_called()
+        assert supervisor.failure_tracker.consecutive(1) == 1
+
 
 class TestTriggerFailureTracker:
     def test_only_triggers_that_failed_are_tracked(self):
