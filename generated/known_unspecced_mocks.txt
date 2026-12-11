@@ -1044,7 +1044,7 @@ providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::94
 providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
-providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::87
+providers/keycloak/tests/unit/keycloak/auth_manager/services/test_token.py::85
 providers/keycloak/tests/unit/keycloak/auth_manager/test_keycloak_auth_manager.py::96
 providers/keycloak/tests/unit/keycloak/auth_manager/test_middleware.py::8
 providers/keycloak/tests/unit/keycloak/cli/test_definition.py::2
