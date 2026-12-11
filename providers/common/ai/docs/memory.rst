@@ -55,7 +55,8 @@ extra's lower bound.
 ``pydantic-ai-harness`` is pre-1.0, and its API can change between minor releases.
 
 To :ref:`keep memory in a Git repository <howto/memory:git>`, install the ``memory-git``
-extra instead. It adds the Git provider, and the worker needs ``git`` 2.31 or newer.
+extra instead. It adds the Git provider, which needs Airflow 3.0 or newer, and the worker
+needs ``git`` 2.31 or newer.
 
 How it works
 ------------
@@ -206,8 +207,9 @@ When the push is refused:
 
 - If someone else pushed to the branch first, the backend does not merge. It resets its
   checkout to the remote, and ``Memory`` reads the file again and applies the edit again on
-  top of what the other writer wrote, up to 16 times. Text is never merged, so a
-  repository never gets conflict markers.
+  top of what the other writer wrote, up to a fixed number of times (16 in
+  ``pydantic-ai-harness`` 0.78). Text is never merged, so a repository never gets conflict
+  markers.
 - If the remote refuses for any other reason, for example a ``pre-receive`` hook on the
   server, or if the network fails, the write fails and the memory tool reports that it could
   not update the file. The checkout goes back to the last state known to match the remote: it
@@ -240,7 +242,8 @@ Requirements and limits:
   to push to the repository. The backend never creates a branch, and refuses an empty
   repository.
 - Use an ``https://`` URL with a token, or an SSH URL with a key, on the connection; the
-  URL must not carry a password or a token. SSH and GitHub App connections use the Git provider's own
+  URL must not carry credentials, so an ``https://`` URL with a user name, such as
+  ``https://user@host/repo.git``, is refused too. SSH and GitHub App connections use the Git provider's own
   handling and have no end-to-end test here.
 - A path with a part that starts with ``.git``, in any letter case, such as ``.git``,
   ``.gitignore`` or ``.gitattributes``, is refused and not listed. A path that leads outside
@@ -267,11 +270,16 @@ Requirements and limits:
   share the process makes its own clone.
 - The checkout is not refreshed while the task runs. A note that someone else pushed during
   the task is not read until a write of yours is refused and the checkout is updated.
-- Every push can take a second or two. High contention on one branch can use up the 16
+- Every push can take a second or two. High contention on one branch can use up the
   retries, and the tool then asks the model to try again.
 - A command that talks to the remote is stopped after 300 seconds. Until then it holds the
   lock that serializes the blocking calls of this provider's toolsets, so the blocking calls
-  of other toolsets in the same process wait for it. The command and its child processes are
+  of other toolsets in the same process wait for it. So do the reads of every ``GitWorkspace``:
+  a read made while a write is being committed and pushed waits for the write to finish or to
+  be rolled back, and sees the files from before it or after it, never part way. One write holds
+  the lock for up to about 600 seconds: a push, and, if the remote refuses it as not a
+  fast-forward, the fetch that follows. A read also waits behind any other write or blocking
+  call that holds the lock first, so it can wait longer. The command and its child processes are
   killed with the help of ``ps`` or ``pgrep``; on a worker image without them, a hung
   transport process could outlive the command. That case is untested.
 - While a command that talks to the remote runs, the connection's token is in the
@@ -320,11 +328,13 @@ What to watch for
   own operations, so two stores, or two processes, writing one directory can drop updates.
   With ``GitWorkspace``, two tasks that push to the same branch do not drop each other's
   notes: the later push is refused and its edit is applied again on top of the other one,
-  up to 16 times (see :ref:`howto/memory:git`).
-  Mapped tasks that write one directory can lose write receipts even with different
-  namespaces, because the receipts for the whole directory are kept in one write-receipt
-  file; a tool call that is sent again can then be applied twice. A note itself is lost only
-  if two writers write the same file. For concurrent writers use ``PostgresMemoryStore``.
+  up to the retry limit (see :ref:`howto/memory:git`). Within one process, ``GitWorkspace``
+  reads wait for a write in progress (see :ref:`howto/memory:git`).
+  With any other workspace, mapped tasks that write one directory can lose write receipts
+  even with different namespaces, because the receipts for the whole directory are kept in
+  one write-receipt file; a tool call that is sent again can then be applied twice. A note
+  itself is lost only if two writers write the same file. For concurrent writers use
+  ``PostgresMemoryStore``.
 - ``ObjectStorageWorkspace`` has no shell, so ``FileStore`` cannot stage a file and rename
   it. It overwrites each file in place, as one upload of the whole file. On ``file://``, an
   interrupted write can leave a half-written file.
