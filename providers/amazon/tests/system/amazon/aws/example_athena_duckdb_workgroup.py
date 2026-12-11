@@ -90,8 +90,6 @@ def read_results_arrow(query_execution_id: str) -> list[dict]:
         table = hook.get_query_results_arrow(query_execution_id)
     except AirflowOptionalProviderFeatureException as e:
         raise AirflowSkipException(str(e)) from e
-    if table is None:
-        raise ValueError(f"No results for query execution id {query_execution_id}")
     return table.to_pylist()
 
 

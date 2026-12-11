@@ -190,8 +190,9 @@ from PyArrow. If the response has no ``Content-Length`` and ends between complet
 PyArrow treats EOF as a valid end of stream because the Arrow IPC end marker is optional.
 A truncated response can therefore yield a partial result in this case.
 
-If the query has yet to succeed, ``get_query_results_arrow`` returns ``None`` and the reader's
-context manager yields ``None``. For a succeeded query whose results Athena can't
+If the query is not in the ``SUCCEEDED`` state, both methods raise a ``RuntimeError`` that names the
+query execution ID, the state and, for a failed or cancelled query, the reason Athena gives for it.
+For a succeeded query whose results Athena can't
 return as Apache Arrow, such as a query that ran on Athena engine version 3 or in a workgroup that
 stores its results in your own S3 bucket, Athena rejects the call with a
 ``botocore.exceptions.ClientError``. If Athena returns results that are not an Arrow stream, both

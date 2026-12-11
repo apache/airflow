@@ -374,27 +374,40 @@ class TestAthenaHook:
         if method == "get_query_results_arrow":
             return self.athena.get_query_results_arrow(query_execution_id)
         with self.athena.get_query_results_arrow_reader(query_execution_id) as reader:
-            return reader.read_all() if reader is not None else None
+            return reader.read_all()
 
     @pytest.mark.parametrize("method", ARROW_READ_METHODS)
     @pytest.mark.parametrize(
-        "query_execution",
+        ("status", "state_in_message"),
         [
-            pytest.param({"QueryExecution": {"Status": {"State": "QUEUED"}}}, id="queued"),
-            pytest.param(MOCK_RUNNING_QUERY_EXECUTION, id="running"),
-            pytest.param({"QueryExecution": {"Status": {"State": "FAILED"}}}, id="failed"),
-            pytest.param({"QueryExecution": {"Status": {"State": "CANCELLED"}}}, id="cancelled"),
-            pytest.param({"QueryExecution": {"Status": {"State": "UNKNOWN"}}}, id="unknown"),
-            pytest.param({}, id="malformed"),
+            pytest.param({"State": "QUEUED"}, "the query is in state QUEUED, not SUCCEEDED.", id="queued"),
+            pytest.param({"State": "RUNNING"}, "the query is in state RUNNING, not SUCCEEDED.", id="running"),
+            pytest.param(
+                {"State": "FAILED", "StateChangeReason": "TABLE_NOT_FOUND: no such table"},
+                "the query is in state FAILED, not SUCCEEDED. Reason: TABLE_NOT_FOUND: no such table",
+                id="failed",
+            ),
+            pytest.param(
+                {"State": "CANCELLED", "StateChangeReason": "Query was cancelled by user"},
+                "the query is in state CANCELLED, not SUCCEEDED. Reason: Query was cancelled by user",
+                id="cancelled",
+            ),
+            pytest.param({}, "the query is in state None, not SUCCEEDED.", id="no-state"),
         ],
     )
     @pytest.mark.usefixtures("pyarrow")
-    def test_get_query_results_arrow_with_non_succeeded_query(self, athena_client, query_execution, method):
-        athena_client.get_query_execution.return_value = query_execution
+    def test_get_query_results_arrow_with_non_succeeded_query(
+        self, athena_client, status, state_in_message, method
+    ):
+        athena_client.get_query_execution.return_value = {"QueryExecution": {"Status": status}}
 
-        result = self._read_arrow_results(method)
+        with pytest.raises(RuntimeError) as error:
+            self._read_arrow_results(method)
 
-        assert result is None
+        assert str(error.value) == (
+            f"Cannot read the results of query execution ID {MOCK_DATA['query_execution_id']} "
+            f"as Apache Arrow: {state_in_message}"
+        )
         athena_client.get_query_result_stream.assert_not_called()
 
     @pytest.mark.parametrize("method", ARROW_READ_METHODS)

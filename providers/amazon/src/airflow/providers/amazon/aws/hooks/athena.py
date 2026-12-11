@@ -325,7 +325,7 @@ class AthenaHook(AwsBaseHook):
         paginator = self.get_conn().get_paginator("get_query_results")
         return paginator.paginate(**result_params)
 
-    def get_query_results_arrow(self, query_execution_id: str) -> pa.Table | None:
+    def get_query_results_arrow(self, query_execution_id: str) -> pa.Table:
         """
         Fetch the results of a succeeded query as an Apache Arrow table.
 
@@ -338,24 +338,21 @@ class AthenaHook(AwsBaseHook):
         permissions.
 
         :param query_execution_id: Id of submitted athena query
-        :return: Query results if the query succeeded, or *None* otherwise.
+        :return: The query results.
         :raises ValueError: If Athena returns the results in another format than an Arrow
             IPC stream. Use :meth:`get_query_results` for those queries.
         :raises botocore.exceptions.ClientError: If Athena rejects the call.
         :raises botocore.exceptions.IncompleteReadError: If botocore detects a short response
             using ``Content-Length``.
         :raises OSError: If PyArrow detects a short record batch body while reading the stream.
-        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
+        :raises RuntimeError: If the query is not in the ``SUCCEEDED`` state, or if the loaded
+            Athena model lacks ``GetQueryResultStream``.
         """
         with self.get_query_results_arrow_reader(query_execution_id) as reader:
-            if reader is None:
-                return None
             return reader.read_all()
 
     @contextmanager
-    def get_query_results_arrow_reader(
-        self, query_execution_id: str
-    ) -> Iterator[pa.RecordBatchReader | None]:
+    def get_query_results_arrow_reader(self, query_execution_id: str) -> Iterator[pa.RecordBatchReader]:
         """
         Open a context manager for the Apache Arrow record batches of a succeeded query.
 
@@ -368,14 +365,15 @@ class AthenaHook(AwsBaseHook):
         ``athena:GetQueryExecution`` and ``athena:GetQueryResultStream`` permissions.
 
         :param query_execution_id: Id of submitted athena query
-        :yield: A reader of the query results if the query succeeded, or *None* otherwise.
+        :yield: A reader of the query results.
         :raises ValueError: If Athena returns the results in another format than an Arrow
             IPC stream. Use :meth:`get_query_results` for those queries.
         :raises botocore.exceptions.ClientError: If Athena rejects the call.
         :raises botocore.exceptions.IncompleteReadError: While reading batches if botocore
             detects a short response using ``Content-Length``.
         :raises OSError: While reading batches if PyArrow detects a short record batch body.
-        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
+        :raises RuntimeError: If the query is not in the ``SUCCEEDED`` state, or if the loaded
+            Athena model lacks ``GetQueryResultStream``.
         """
         try:
             from pyarrow import ipc
@@ -391,15 +389,15 @@ class AthenaHook(AwsBaseHook):
                 + _ATHENA_MODEL_UPGRADE_GUIDANCE
             )
 
-        query_state = self.check_query_status(query_execution_id)
+        status = self.get_query_info(query_execution_id).get("QueryExecution", {}).get("Status", {})
+        query_state = status.get("State")
         if query_state not in self.SUCCESS_STATES:
-            self.log.error(
-                'Query is in "%s" state. Cannot fetch Arrow results. Query execution ID: %s',
-                query_state,
-                query_execution_id,
+            reason = status.get("StateChangeReason")
+            raise RuntimeError(
+                f"Cannot read the results of query execution ID {query_execution_id} as Apache Arrow: "
+                f"the query is in state {query_state}, not SUCCEEDED."
+                + (f" Reason: {reason}" if reason else "")
             )
-            yield None
-            return
         response = client.get_query_result_stream(QueryExecutionId=query_execution_id)
         with closing(response["Body"]) as body:
             content_type = response.get("ContentType")
