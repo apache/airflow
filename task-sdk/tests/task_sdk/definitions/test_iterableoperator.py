@@ -125,6 +125,7 @@ from airflow.sdk.execution_time.task_runner import (
     RuntimeTaskInstance,
     _run_execute_callable,
 )
+from airflow.sdk.execution_time.timeout import TimeoutPosix
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.triggers.base import BaseTrigger
 
@@ -482,10 +483,7 @@ FIRED_CALLBACKS: list = []
 
 class MockCallbackTimeoutOperator(BaseAsyncOperator):
     """
-    Async operator in which the parent's execution timeout strikes; records which callback fired.
-
-    Async, because the parent's limit lands on the main thread, where async operators run; a sync
-    operator raising ``AirflowTaskTimeout`` in its worker thread raised its own.
+    Async operator that raises ``AirflowTaskTimeout`` for callback tests under a simulated parent timeout.
     """
 
     template_fields = ()
@@ -1087,7 +1085,10 @@ class TestIterableOperator:
                 context["ti"].try_number = 2
                 context["ti"].max_tries = 1
                 monkeypatch.setattr(MockAttemptOperator, "times_out_on", {2})
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
                 context["ti"].try_number = 3
@@ -2296,7 +2297,10 @@ class TestIterableOperator:
             with mock_context(task=iterable_op) as context:
                 context["ti"].try_number = 1
                 context["ti"].max_tries = 3
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
         assert FIRED_CALLBACKS == ["retry"]
@@ -2329,6 +2333,51 @@ class TestIterableOperator:
                 store = context["task_state_store"]
                 with pytest.raises(AirflowTaskTimeout, match="gave up waiting"):
                     iterable_op.execute(context=context)
+
+                assert store.checkpoint(0)["status"] == "up_for_retry"
+                assert store.checkpoint(1)["status"] == "success"
+        assert killed == []
+
+    def test_an_async_indexed_tasks_own_timeout_is_its_failure(self, mock_supervisor_comms):
+        """
+        An async operator may raise ``AirflowTaskTimeout`` itself, as a hook that gave up waiting
+        does. When the parent's timeout handler has not fired, that is the indexed task's own
+        failure, matching a sync operator: the sibling runs, nothing is killed, and the task fails
+        with it as with any failed indexed task.
+        """
+        killed: list = []
+
+        class GivingUpAsyncOperator(BaseAsyncOperator):
+            template_fields = ("arg1",)
+
+            def __init__(self, arg1=None, **kwargs):
+                super().__init__(**kwargs)
+                self.arg1 = arg1
+
+            async def aexecute(self, context):
+                if self.arg1 == 1:
+                    raise AirflowTaskTimeout("gave up waiting")
+                return self.arg1
+
+            def on_kill(self):
+                killed.append(self.arg1)
+
+        with DAG("test_dag") as dag:
+            expand_input = ListOfDictsExpandInput([{"arg1": 1}, {"arg1": 2}])
+            mapped_op = create_mapped_operator(
+                dag,
+                expand_input,
+                task_id="async_own_timeout",
+                iteration_concurrency=1,
+                execution_timeout=timedelta(seconds=60),
+                operator_class=GivingUpAsyncOperator,
+            )
+            iterable_op = IterableOperator(operator=mapped_op, expand_input=expand_input, dag=dag)
+
+            with mock_context(task=iterable_op) as context:
+                store = context["task_state_store"]
+                with pytest.raises(AirflowTaskTimeout, match="gave up waiting"):
+                    _run_execute_callable(context, iterable_op.execute, iterable_op)
 
                 assert store.checkpoint(0)["status"] == "up_for_retry"
                 assert store.checkpoint(1)["status"] == "success"
@@ -3717,7 +3766,10 @@ class TestIterableOperator:
             )
 
             with mock_context(task=iterable_op) as context:
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
                 assert context["task_state_store"].checkpoint(0) is None
@@ -5058,7 +5110,7 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
         into a failure without a retry and the job would go on. The struck indexed task stays registered and
         the parent
         kills it off the loop with the others. The strike is simulated by the indexed task raising the
-        timeout itself, as the signal handler would inside its coroutine.
+        timeout while ``TimeoutPosix`` reports it as timed out.
         """
 
         class SyncHookOnKill(MockSlowAsyncKillableOperator):
@@ -5082,7 +5134,10 @@ class TestExecutionTimeoutKillsInFlightIndexedTasks:
                 operator_class=SyncHookOnKill,
             )
             with mock_context(task=iterable_op) as context:
-                with pytest.raises(AirflowTaskTimeout):
+                with (
+                    patch.object(TimeoutPosix, "has_timed_out", autospec=True, return_value=True),
+                    pytest.raises(AirflowTaskTimeout),
+                ):
                     iterable_op.execute(context=context)
 
         assert sorted(KILLED_ON_TIMEOUT) == [("async", 1), ("async", 2)]
