@@ -75,6 +75,33 @@ Set the ``timeout`` extra on the connection. There is no default timeout, so a s
 never answers blocks the call, and with it the other blocking tool calls in the same worker
 process.
 
+.. _howto/toolset:http:headers:
+
+Headers and what is masked
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``headers`` are not part of the tool schema, so the model is never told they exist, and it cannot
+set or change them. The server can still send a header value back in its response, for
+example in an error message that repeats the request, and that response goes to the model.
+
+What goes through Airflow's secret masker before the model sees it:
+
+- A value whose header name Airflow treats as sensitive. This is the rule Airflow applies to the
+  extras of a connection, so ``Authorization`` or a name that contains ``api_key`` count. The
+  value is replaced by ``***`` in the response body and in the text of a failed-request retry.
+- Everything the connection registers, such as its password and its sensitive extras.
+
+What is not masked:
+
+- A value under any other header name, such as ``X-Tenant``, reaches the model as the server
+  sent it.
+- A value shorter than ``[logging] min_length_masked_secret`` (5 characters by default).
+- A different form of the value. A server that echoes ``Authorization: Basic <base64>`` shows the
+  base64 text, which the masker does not know.
+
+Put a credential in the connection (its password, or an extra with a sensitive name), not in a
+header with an ordinary name.
+
 What comes back
 ---------------
 
@@ -115,7 +142,8 @@ Parameters
     A JSON Schema ``object`` for the query parameters the model may pass, limited to the subset
     above. Default ``None``: no arguments.
 ``headers``
-    Request headers set by the Dag author, never shown to the model.
+    Request headers set by the Dag author. They are not part of the tool schema. See
+    :ref:`howto/toolset:http:headers` for what is masked if the server echoes them back.
 ``max_response_bytes``
     The most bytes of a response body handed to the model. Default 64 KiB.
 ``tool_prefix``

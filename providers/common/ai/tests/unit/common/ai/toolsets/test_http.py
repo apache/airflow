@@ -486,6 +486,53 @@ class TestResponse:
         assert "y" * 6 not in exc.value.message
 
 
+@pytest.mark.enable_redact
+@pytest.mark.usefixtures("register_secret")  # resets the masker, and skips where it cannot be used
+class TestHeaderMasking:
+    """An echoed header value is masked when Airflow treats its header name as sensitive."""
+
+    @pytest.mark.parametrize("header", ["Authorization", "X-API-Key"])
+    def test_a_sensitive_header_echoed_in_an_error_is_masked(self, header):
+        toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
+        echo = b"request header received: s3cr3t-header-value"
+
+        with pytest.raises(ModelRetry) as exc:
+            _call(toolset, _build_response(echo, status=500, content_type="text/plain"))
+
+        assert "s3cr3t-header-value" not in exc.value.message
+        assert "request header received: ***" in exc.value.message
+
+    @pytest.mark.parametrize("header", ["Authorization", "X-API-Key"])
+    def test_a_sensitive_header_echoed_in_a_response_is_masked(self, header):
+        toolset = _build_toolset(headers={header: "s3cr3t-header-value"})
+        echo = b"request header received: s3cr3t-header-value"
+
+        result, _ = _call(toolset, _build_response(echo, content_type="text/plain"))
+
+        assert result == "request header received: ***"
+
+    def test_a_header_with_an_ordinary_name_is_not_masked(self):
+        toolset = _build_toolset(headers={"X-Tenant": "tenant-plain-77"})
+
+        result, _ = _call(toolset, _build_response(b"tenant tenant-plain-77", content_type="text/plain"))
+
+        assert result == "tenant tenant-plain-77"
+
+    def test_a_harmless_header_value_is_not_masked_everywhere(self):
+        toolset = _build_toolset(headers={"Accept": "application/json"})
+
+        result, _ = _call(toolset, _build_response(b"served application/json", content_type="text/plain"))
+
+        assert result == "served application/json"
+
+    @pytest.mark.parametrize("headers", [None, {}])
+    @patch("airflow.providers.common.ai.toolsets.http.mask_secret", autospec=True)
+    def test_no_headers_registers_nothing(self, mask_secret, headers):
+        _call(_build_toolset(headers=headers), _build_response(b"{}"))
+
+        mask_secret.assert_not_called()
+
+
 class TestThroughTheRealHook:
     """Only the transport (``Session.send``) is patched; ``HttpHook.run`` and ``run_and_check`` run."""
 

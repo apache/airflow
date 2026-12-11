@@ -44,7 +44,7 @@ def example_http_toolset():
                     },
                     "required": ["service"],
                 },
-                # Set by the Dag author; never shown to the model.
+                # Set by the Dag author; not part of the tool schema.
                 headers={"Accept": "application/json"},
                 # Hand the model at most 16 KiB of a response.
                 max_response_bytes=16 * 1024,
