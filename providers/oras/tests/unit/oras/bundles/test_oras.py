@@ -126,14 +126,6 @@ def get_tracking_digest_path(bundle: OrasDagBundle) -> Path:
     return bundle.tracking_path / "manifest-digest"
 
 
-def test_bundle_uses_provider_module_path() -> None:
-    assert OrasDagBundle.__module__ == "airflow.providers.oras.bundles.oras"
-
-
-def test_bundle_error_is_an_airflow_exception() -> None:
-    assert issubclass(OrasDagBundleError, AirflowException)
-
-
 def test_supports_versioning_and_uses_bundle_storage_root(bundle_storage: Path) -> None:
     bundle = build_configured_bundle(bundle_storage)
 

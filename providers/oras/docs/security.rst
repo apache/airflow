@@ -22,7 +22,7 @@ Trusting executable Dag content
 -------------------------------
 
 Files pulled by this provider become executable Dag content. The configured registry repository and
-its Trusted Publishers are therefore part of the Airflow deployment's code trust boundary. Restrict
+its trusted publishers are therefore part of the Airflow deployment's code trust boundary. Restrict
 write and tag-mutation permissions, protect publishing credentials, review publisher pipelines, and
 prefer immutable digest promotion when policy requires it.
 
@@ -44,7 +44,7 @@ ORAS login configuration. The provider invokes the executable without a shell an
 secrets from bounded error detail. Operators should still restrict process tracing, crash dumps, and
 access to task and component logs according to their deployment's credential policy.
 
-Transport Configuration
+Transport configuration
 -----------------------
 
 TLS certificate verification is enabled by default. Configure a private registry CA with
@@ -60,9 +60,10 @@ access to those files.
 Filesystem protections and limits
 ---------------------------------
 
-The bundle pulls into a staging directory and publishes Tracking Materializations by atomic rename.
-It validates expected directories and digest markers, refuses symbolic links at security-sensitive
-paths, and does not replace a usable tracking directory until the new artifact is complete.
+The bundle pulls into a staging directory. It checks for a real ``content/`` directory and writes
+the manifest digest before it atomically switches the ``tracking.current`` symlink to the new
+revision. The symlink must point directly to a tracking directory under the bundle's storage
+directory. Before reusing a revision, the bundle checks the content directory and digest marker.
 
 These checks do not isolate the bundle from another local principal that can modify its storage
 directory. Give Dag processors and workers dedicated identities, limit write access to their bundle

@@ -39,7 +39,7 @@ or an OCI image index containing multiple artifacts as a versioned Dag bundle.
       }
     ]'
 
-Repository and Tracking Reference
+Repository and tracking reference
 ---------------------------------
 
 ``repository`` is a tagless repository such as ``registry.example.com/airflow/dags``. It must not
@@ -50,23 +50,21 @@ contain a scheme, embedded credentials, tag, or digest. ``tracking_ref`` accepts
 * a pinned ``tag@digest`` reference, where the digest is used directly.
 
 For a tag, the Dag processor resolves the current manifest digest on initialization and refresh.
-A digest or ``tag@digest`` Tracking Reference is already pinned, so resolving it does not contact
-the registry. Pulling content still requires registry access unless that immutable materialization
-is already present locally.
+A digest or ``tag@digest`` already identifies a version, so resolving it does not contact the
+registry. Pulling the files still requires registry access unless that version is cached locally.
 
 Versioned materialization
 -------------------------
 
-The Dag processor reads a stable Tracking Materialization at ``tracking.current/content/``.
-A refresh stages the new artifact and switches the tracking link in one atomic rename.
+The Dag processor reads the current bundle at ``tracking.current/content/``.
+A refresh stages the new artifact and atomically switches the tracking symlink.
 A failed refresh leaves the previous usable content in place.
 
-Workers use the manifest digest recorded for the Dag run. Each Pinned Reference is materialized at
-``versions/<digest>/content/`` and is never refreshed in place, allowing Dag runs assigned to
-different versions to execute concurrently. The cache is local to each component; shared storage
-is not required.
+Workers load the version identified by the manifest digest recorded for the Dag run. Each version
+is cached separately at ``versions/<digest>/content/``, so runs assigned to different versions
+can execute concurrently. Each component can use a local cache.
 
-Transport Configuration
+Transport configuration
 -----------------------
 
 Network and TLS behavior is configured explicitly on the bundle:
@@ -131,8 +129,7 @@ Airflow uses the **index digest** as the bundle version, so Dag runs pinned to t
 continue to use its original artifacts. Retain previous indexes and their referenced artifacts in
 the registry for as long as those bundle versions may be needed.
 
-On refresh, Airflow stages and replaces the complete bundle directory. Independent artifact
-publishing does not make the provider's local materialization incremental.
+Every refresh to a new index stages the entire bundle, even if only one child artifact changed.
 
 See the ORAS documentation for `creating an index
 <https://oras.land/docs/commands/oras_manifest_index_create/>`__ and `updating an index
