@@ -138,7 +138,8 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
     :param query_schema: JSON Schema (an ``object``) for the query parameters the model may
         pass. No other property is accepted. ``None`` (the default) makes a tool that takes
         no arguments. Only a subset of JSON Schema is supported, and every keyword in it is
-        enforced before the request is sent. Each property needs a ``type`` of ``string``,
+        enforced when an agent calls the tool, before the request is sent (the agent's tool layer does
+        the validation, so a direct call of ``call_tool()`` does not check it). Each property needs a ``type`` of ``string``,
         ``integer`` or ``number``, and may add ``enum`` or ``const``; a string may add ``pattern``
         (matched anywhere in the value, with the syntax of the Rust ``regex`` crate: no look-around
         assertions and no references back to an earlier group), ``minLength`` and
@@ -148,12 +149,14 @@ class HttpToolset(ToolPrefixMixin, AirflowToolset):
         ``ValueError`` when the toolset is created.
     :param headers: Extra request headers, set by the Dag author. They are not part of the tool
         schema. If the server echoes a request header back in a response, a value whose header
-        name Airflow treats as sensitive (the rule it applies to the extras of a connection, for
-        example ``Authorization`` or a name containing ``api_key``) is masked as ``***`` before
-        the model sees it. A value under any other name, a value shorter than
-        ``[logging] min_length_masked_secret``, and the base64 form of Basic auth are not masked,
-        so keep a secret in the connection (its password or a sensitive extra) rather than in a
-        header with an ordinary name.
+        name Airflow's secrets masker treats as sensitive is masked as ``***`` before the model
+        sees it. In the Airflow 2.11.0 and 3.2.2 sources that is a lowercase substring test for
+        words such as ``authorization``, ``token`` or ``api_key``, without normalizing ``-``, so
+        ``X-Auth-Token`` matches and ``X-API-Key`` does not; the tests for this run on Airflow
+        3.1 and later, and older versions are not guaranteed. A value under any other name, a
+        value shorter than the masker's minimum length, and the base64 form of Basic auth are
+        not masked. Keep a secret in the connection (its password or a sensitive extra) rather
+        than in ``headers``.
     :param max_response_bytes: About the most bytes of a response body handed to the model; the
         note added when it is cut comes on top. Default 64 KiB.
     :param timeout: Seconds to wait for the connection, and for each read of the response; not a

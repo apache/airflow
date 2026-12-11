@@ -37,7 +37,9 @@ arguments are exactly the properties of ``query_schema``, sent as query paramete
 ``query_schema=None`` the tool takes no arguments. Any other argument, such as ``headers``,
 ``proxies``, ``verify`` or ``endpoint``, is rejected as invalid.
 
-Every keyword you put in ``query_schema`` is enforced before the request is sent. A call that
+Every keyword you put in ``query_schema`` is enforced when an agent calls the tool, before the
+request is sent: the validation is done by the agent's tool layer, so a direct call of the
+toolset's ``call_tool()`` does not check it. A call that
 breaks a limit, for example a ``region`` outside its ``enum``, goes back to the model as a
 retry that names the parameter and says what is allowed, and counts against ``max_retries``;
 no request is made. ``HttpToolset`` supports this subset of JSON Schema:
@@ -90,21 +92,28 @@ example in an error message that repeats the request, and that response goes to 
 
 What goes through Airflow's secret masker before the model sees it:
 
-- A value whose header name Airflow treats as sensitive. This is the rule Airflow applies to the
-  extras of a connection, so ``Authorization`` or a name that contains ``api_key`` count. The
-  value is replaced by ``***`` in the response body and in the text of a failed-request retry.
+- A value whose header name Airflow's secrets masker treats as sensitive, which is the rule it
+  applies to the extras of a connection. The value is replaced by ``***`` in the response body
+  and in the text of a failed-request retry. In the Airflow 2.11.0 and 3.2.2 sources the masker
+  lowercases the name and checks whether it contains one of its sensitive words, such as
+  ``authorization``, ``token``, ``password``, ``secret`` or ``api_key``. It does not normalize
+  ``-``, so ``Authorization`` and ``X-Auth-Token`` match and ``X-API-Key`` does not. A later
+  release may match more names. The tests for this behavior run on Airflow 3.1 and later;
+  on older versions the masking is not guaranteed.
 - Everything the connection registers, such as its password and its sensitive extras.
 
 What is not masked:
 
 - A value under any other header name, such as ``X-Tenant``, reaches the model as the server
   sent it.
-- A value shorter than ``[logging] min_length_masked_secret`` (5 characters by default).
+- A value shorter than the masker's minimum length: the ``[logging] min_length_masked_secret``
+  option, which exists from Airflow 3.0 (default 5 characters). Airflow 2.11 has no such option.
 - A different form of the value. A server that echoes ``Authorization: Basic <base64>`` shows the
   base64 text, which the masker does not know.
 
-Put a credential in the connection (its password, or an extra with a sensitive name), not in a
-header with an ordinary name.
+Put a credential in the connection (its password, or an extra with a sensitive name) rather than
+in ``headers``. Masking of ``headers`` depends on the header name and on the Airflow version, and
+a connection's password is masked on every version.
 
 What comes back
 ---------------
