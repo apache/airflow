@@ -814,8 +814,8 @@ def get_xcom_by_keys(
     caller's iteration, from the previous one with ``previous_iteration``, or from the region and
     pass ``region_id`` and ``region_index`` name, as an iterated task's result does.
     """
-    key_list = request_body.keys
-    if not key_list:
+    keys = request_body.keys
+    if not keys:
         return XComSequenceSliceResponse([])
 
     xcom_read = _build_xcom_read(
@@ -832,11 +832,9 @@ def get_xcom_by_keys(
         region_index=region_index,
     ).statement
     entity = xcom_entity(xcom_read)
-    query = (
-        xcom_read.with_only_columns(entity.key, entity.value).where(entity.key.in_(key_list)).order_by(None)
-    )
+    query = xcom_read.with_only_columns(entity.key, entity.value).where(entity.key.in_(keys)).order_by(None)
     rows = {row.key: row.value for row in session.execute(query)}
-    return XComSequenceSliceResponse([rows.get(key) for key in key_list])
+    return XComSequenceSliceResponse([rows.get(key) for key in keys])
 
 
 # TODO: once we have JWT tokens, then remove dag_id/run_id/task_id from the URL and just use the info in
