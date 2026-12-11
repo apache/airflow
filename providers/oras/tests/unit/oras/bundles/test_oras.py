@@ -359,7 +359,6 @@ def test_refresh_moves_tag_and_preserves_historical_version(
 
     assert get_current_version(tracking) == DIGEST_B
     assert (tracking.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
-    assert not tracking._previous_tracking_path.exists()
 
     historical = build_configured_bundle(bundle_storage, version=DIGEST_A)
     historical.initialize()
@@ -539,55 +538,6 @@ def test_lock_failure_is_translated_at_bundle_boundary(
     lock.assert_called_once_with(bundle)
 
 
-def test_initialize_recovers_legacy_tracking_before_resolving_tag(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
-    bundle.initialize()
-    revision = bundle.tracking_path.resolve()
-    bundle.tracking_path.unlink()
-    revision.rename(bundle._previous_tracking_path)
-
-    restarted = build_configured_bundle(bundle_storage)
-    hook.resolve_error = RuntimeError("registry unavailable")
-    with pytest.raises(OrasDagBundleError, match="registry unavailable"):
-        restarted.initialize()
-
-    assert not restarted._previous_tracking_path.exists()
-    assert (restarted.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-
-    hook.resolve_error = None
-    restarted.initialize()
-
-    assert not restarted._previous_tracking_path.exists()
-    assert get_tracking_digest_path(restarted).read_text() == DIGEST_A
-    assert (restarted.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-    assert hook.pull_calls == [DIGEST_A]
-
-
-def test_initialize_removes_stale_previous_tracking_copy(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
-    bundle.initialize()
-    revision = bundle.tracking_path.resolve()
-    bundle.tracking_path.unlink()
-    revision.rename(bundle._legacy_tracking_path)
-    bundle._previous_tracking_path.mkdir()
-
-    restarted = build_configured_bundle(bundle_storage)
-    restarted.initialize()
-
-    assert not restarted._previous_tracking_path.exists()
-    assert hook.pull_calls == [DIGEST_A]
-
-
 def test_failed_refresh_preserves_previous_bundle(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -608,7 +558,6 @@ def test_failed_refresh_preserves_previous_bundle(
     assert get_current_version(bundle) == DIGEST_A
     assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-    assert not bundle._previous_tracking_path.exists()
 
 
 @pytest.mark.parametrize(
@@ -705,7 +654,6 @@ def test_tracking_pointer_keeps_previous_content_visible_until_promotion(
         bundle.refresh()
         assert get_current_version(bundle) == DIGEST_B
         assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
-    assert not bundle._previous_tracking_path.exists()
 
 
 def test_refresh_prunes_revisions_older_than_the_previous_one(
@@ -841,22 +789,21 @@ def test_tracking_path_file_is_rejected(
 
 
 @pytest.mark.parametrize("kind", ["symlink", "file"])
-def test_invalid_previous_tracking_path_is_rejected(
+def test_invalid_tracking_revision_is_rejected(
     bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
     kind: str,
 ) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
     bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
     bundle.base_dir.mkdir(parents=True)
+    revision = bundle.base_dir / "tracking-revision-invalid"
+    bundle.tracking_path.symlink_to(revision.name)
     if kind == "symlink":
-        outside = bundle_storage / "outside-previous"
+        outside = bundle_storage / "outside-revision"
         outside.mkdir()
-        bundle._previous_tracking_path.symlink_to(outside, target_is_directory=True)
+        revision.symlink_to(outside, target_is_directory=True)
         message = "symbolic link"
     else:
-        bundle._previous_tracking_path.write_text("not a directory")
+        revision.write_text("not a directory")
         message = "not a directory"
 
     with pytest.raises(OrasDagBundleError, match=message):
@@ -1041,20 +988,21 @@ def test_partial_work_directory_is_cleaned_after_failure(
     assert not bundle.tracking_path.exists()
 
 
-def test_previous_tracking_cleanup_failure_does_not_fail_bundle(
+def test_tracking_revision_cleanup_failure_does_not_fail_bundle(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bundle = build_configured_bundle(bundle_storage)
-    bundle._previous_tracking_path.mkdir(parents=True)
+    revision = bundle.base_dir / "tracking-revision-inactive"
+    revision.mkdir(parents=True)
 
     def fail_cleanup(path: Path) -> None:
-        assert path == bundle._previous_tracking_path
+        assert path == revision
         raise OSError("simulated cleanup failure")
 
     monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
 
-    bundle._remove_tracking_revision(bundle._previous_tracking_path)
+    bundle._remove_tracking_revision(revision)
 
 
 def test_tracking_bundle_is_outside_stale_version_cleanup(

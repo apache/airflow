@@ -97,8 +97,6 @@ class OrasDagBundle(BaseDagBundle):
         self.key_file = key_file
         self.operation_timeout = operation_timeout
         self.tracking_path = self.base_dir / "tracking.current"
-        self._legacy_tracking_path = self.base_dir / "tracking"
-        self._previous_tracking_path = self.base_dir / "tracking.previous"
         self._log = log.bind(
             bundle_name=self.name,
             repository=self.repository,
@@ -152,7 +150,7 @@ class OrasDagBundle(BaseDagBundle):
                     digest = self.version
                     self._materialize_version(digest)
                 else:
-                    current = self._prepare_tracking_revision()
+                    current = self._get_tracking_revision()
                     hook = self._get_hook()
                     digest = hook.resolve(self.tracking_ref)
                     self._materialize_tracking(digest, current=current, hook=hook)
@@ -177,7 +175,7 @@ class OrasDagBundle(BaseDagBundle):
             raise RuntimeError("Refreshing a specific ORAS Dag bundle version is not supported")
         try:
             with self.lock():
-                current = self._prepare_tracking_revision()
+                current = self._get_tracking_revision()
                 hook = self._get_hook()
                 digest = hook.resolve(self.tracking_ref)
                 changed = self._materialize_tracking(digest, current=current, hook=hook)
@@ -266,20 +264,18 @@ class OrasDagBundle(BaseDagBundle):
             revision = Path(tempfile.mkdtemp(prefix=_TRACKING_REVISION_PREFIX, dir=self.base_dir))
             try:
                 os.replace(staging_root / digest, revision)
-                self._publish_tracking_revision(revision, link=staging_root / "current")
+                link = staging_root / "current"
+                link.symlink_to(revision.name, target_is_directory=True)
+                os.replace(link, self.tracking_path)
             except OSError:
                 self._remove_tracking_revision(revision)
                 raise
 
         # A reader may still be resolving the link to the previous revision.
-        for candidate in (*self.base_dir.glob(f"{_TRACKING_REVISION_PREFIX}*"), self._legacy_tracking_path):
+        for candidate in self.base_dir.glob(f"{_TRACKING_REVISION_PREFIX}*"):
             if candidate not in (revision, current):
                 self._remove_tracking_revision(candidate)
         return True
-
-    def _publish_tracking_revision(self, revision: Path, *, link: Path) -> None:
-        link.symlink_to(revision.name, target_is_directory=True)
-        os.replace(link, self.tracking_path)
 
     def _get_tracking_revision(self) -> Path | None:
         if not self.tracking_path.is_symlink():
@@ -287,15 +283,15 @@ class OrasDagBundle(BaseDagBundle):
                 raise ValueError("bundle tracking pointer must be a symbolic link")
             return None
         target = self.tracking_path.readlink()
-        if target.parent != Path(".") or (
-            target.name != self._legacy_tracking_path.name
-            and not target.name.startswith(_TRACKING_REVISION_PREFIX)
-        ):
+        if target.parent != Path(".") or not target.name.startswith(_TRACKING_REVISION_PREFIX):
             raise ValueError("bundle tracking symbolic link must point to a local tracking revision")
         revision = self.base_dir / target
-        self._validate_tracking_directory(revision)
+        if revision.is_symlink():
+            raise ValueError("bundle tracking revision must not be a symbolic link")
         if not revision.exists():
             raise FileNotFoundError("bundle tracking revision is missing")
+        if not revision.is_dir():
+            raise NotADirectoryError("bundle tracking revision is not a directory")
         return revision
 
     def _is_tracking_materialization_current(self, current: Path, digest: str) -> bool:
@@ -343,31 +339,6 @@ class OrasDagBundle(BaseDagBundle):
         descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(descriptor, "w", encoding="ascii") as marker_file:
             marker_file.write(digest)
-
-    def _prepare_tracking_revision(self) -> Path | None:
-        revision = self._get_tracking_revision()
-        if revision is not None:
-            return revision
-
-        legacy = self._legacy_tracking_path
-        previous = self._previous_tracking_path
-        self._validate_tracking_directory(legacy)
-        self._validate_tracking_directory(previous)
-        if not legacy.exists():
-            if not previous.exists():
-                return None
-            os.replace(previous, legacy)
-        with tempfile.TemporaryDirectory(prefix=".tracking.", dir=self.base_dir) as directory:
-            self._publish_tracking_revision(legacy, link=Path(directory) / "current")
-        self._remove_tracking_revision(previous)
-        return legacy
-
-    @staticmethod
-    def _validate_tracking_directory(path: Path) -> None:
-        if path.is_symlink():
-            raise ValueError("bundle tracking revision must not be a symbolic link")
-        if path.exists() and not path.is_dir():
-            raise NotADirectoryError("bundle tracking revision is not a directory")
 
     def _remove_tracking_revision(self, revision: Path) -> None:
         try:
