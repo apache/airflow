@@ -31,7 +31,7 @@ import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
-import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
+import { edgeTypes, nodeTypes, opacityStyle } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
@@ -184,6 +184,7 @@ export const Graph = () => {
 
     return {
       ...node,
+      ...(assetConditionStatus?.fadedNodeIds.has(node.id) ? { style: opacityStyle(true) } : {}),
       data: {
         ...node.data,
         conditionStatus: assetConditionStatus?.conditions.get(node.id),
@@ -217,19 +218,22 @@ export const Graph = () => {
     ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isGatePathSelected)
     : new Set<string>();
   const usedEdgeIds = assetConditionStatus?.usedEdgeIds;
+  const fadedEdgeIds = assetConditionStatus?.fadedEdgeIds;
   const edges =
     gatePathEdgeIds.size > 0 || (usedEdgeIds?.size ?? 0) > 0
       ? filteredEdges.map((edge) => {
           const isSelected = gatePathEdgeIds.has(edge.id);
           const isUsed = usedEdgeIds?.has(edge.id) ?? false;
+          const isFaded = fadedEdgeIds?.has(edge.id) ?? false;
 
-          return isSelected || isUsed
+          return isSelected || isUsed || isFaded
             ? {
                 ...edge,
                 data: {
                   ...edge.data,
                   rest: {
                     ...edge.data?.rest,
+                    isFaded,
                     isSelected: isSelected || edge.data?.rest.isSelected,
                     isUsed,
                   },

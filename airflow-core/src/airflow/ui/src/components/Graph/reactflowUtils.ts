@@ -143,6 +143,7 @@ type Edge = {
 export type EdgeData = {
   rest: {
     edgeType?: "data" | "scheduling";
+    isFaded?: boolean;
     isFiltered?: boolean;
     isSelected?: boolean;
     isSetupTeardown?: boolean;

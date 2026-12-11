@@ -313,6 +313,8 @@ describe("Graph asset condition status", () => {
   it("bolds only the used inputs once the status is known", () => {
     const { edgeRest, props } = renderGraph({
       conditions: new Map([[GATE, { met: 1, satisfied: false, total: 2 }]]),
+      fadedEdgeIds: new Set(),
+      fadedNodeIds: new Set(),
       queuedEvents: new Map([["asset:1", "2026-12-01T00:00:00Z"]]),
       usedEdgeIds: new Set([`asset:1-${GATE}`]),
     });
@@ -328,5 +330,21 @@ describe("Graph asset condition status", () => {
     expect(props?.nodes?.find((node) => node.id === "asset:1")?.data.queuedEventTimestamp).toBe(
       "2026-12-01T00:00:00Z",
     );
+  });
+
+  it("fades the inputs that met nothing", () => {
+    const { edgeRest, props } = renderGraph({
+      conditions: new Map([[GATE, { met: 1, satisfied: true, total: 2 }]]),
+      fadedEdgeIds: new Set([`asset:2-${GATE}`]),
+      fadedNodeIds: new Set(["asset:2"]),
+      queuedEvents: new Map(),
+      usedEdgeIds: new Set([`asset:1-${GATE}`, `${GATE}-dag:test_dag`]),
+    });
+    const nodeStyle = (id: string) => props?.nodes?.find((node) => node.id === id)?.style;
+
+    expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isFaded: true, isUsed: false });
+    expect(edgeRest(`asset:1-${GATE}`)).toMatchObject({ isFaded: false, isUsed: true });
+    expect(nodeStyle("asset:2")).toMatchObject({ opacity: 0.2 });
+    expect(nodeStyle("asset:1")).toBeUndefined();
   });
 });
