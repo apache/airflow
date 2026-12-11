@@ -95,9 +95,9 @@ What goes through Airflow's secret masker before the model sees it:
 - A value whose header name Airflow's secrets masker treats as sensitive, which is the rule it
   applies to the extras of a connection. The value is replaced by ``***`` in the response body
   and in the text of a failed-request retry. In the Airflow 2.11.0 and 3.2.2 sources the masker
-  lowercases the name and checks whether it contains one of its sensitive words, such as
-  ``authorization``, ``token``, ``password``, ``secret`` or ``api_key``. It does not normalize
-  ``-``, so ``Authorization`` and ``X-Auth-Token`` match and ``X-API-Key`` does not. A later
+  converts the name to lower case and checks whether it contains one of its sensitive words,
+  such as ``authorization``, ``token``, ``password``, ``secret`` or ``api_key``. It does not
+  normalize ``-``, so ``Authorization`` and ``X-Auth-Token`` match and ``X-API-Key`` does not. A later
   release may match more names. The tests for this behavior run on Airflow 3.1 and later;
   on older versions the masking is not guaranteed.
 - Everything the connection registers, such as its password and its sensitive extras.
