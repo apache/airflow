@@ -37,7 +37,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from enum import Enum
-from functools import partial
+from functools import cache, partial
 from multiprocessing import get_context
 from pathlib import Path
 from subprocess import DEVNULL
@@ -2344,6 +2344,46 @@ def clean_old_provider_artifacts(
                 run_command(command, check=False)
 
 
+DEFAULT_PYTHON_FOR_IMAGES_PATTERN = re.compile(
+    r'^DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = \(?\s*"(\d+\.\d+)"', re.MULTILINE
+)
+
+
+@cache
+def get_default_python_for_images(airflow_version: str) -> str:
+    """
+    Return the Python version whose image the plain ``X.Y.Z`` and ``latest`` tags of a release point to.
+
+    Each release line sets it on its own branches, so the images of another line released from this branch
+    (for example a 3.4.x patch release run from main) take it from that line's ``vX-Y-stable`` branch.
+    """
+    import requests
+    from packaging.version import Version
+
+    major, minor = Version(airflow_version).release[:2]
+    if Version(get_airflow_version()).release[:2] == (major, minor):
+        return DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+    branch = f"v{major}-{minor}-stable"
+    url = (
+        f"https://raw.githubusercontent.com/{APACHE_AIRFLOW_GITHUB_REPOSITORY}/{branch}"
+        f"/dev/breeze/src/airflow_breeze/global_constants.py"
+    )
+    try:
+        response = requests.get(url, timeout=60)
+    except requests.RequestException as e:
+        console_print(f"[error]Could not read the default image Python of {branch} from {url}: {e}[/]")
+        sys.exit(1)
+    match = DEFAULT_PYTHON_FOR_IMAGES_PATTERN.search(response.text) if response.status_code == 200 else None
+    if not match:
+        console_print(
+            f"[error]Could not read the default image Python of {branch} from {url} "
+            f"(status code {response.status_code}).[/]"
+        )
+        sys.exit(1)
+    console_print(f"[info]Using Python {match[1]} as the default image Python of {branch}.[/]")
+    return match[1]
+
+
 def alias_images(
     airflow_version: str,
     dockerhub_repo: str,
@@ -2354,9 +2394,9 @@ def alias_images(
     console_print("[info]Waiting for a few seconds for the new images to refresh.[/]")
     time.sleep(10)
     console_print("[info]Aliasing images with links to the newly created images.[/]")
+    default_python = get_default_python_for_images(airflow_version)
     for python in python_versions:
-        # Always alias the last python version to point to the non-python version
-        if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES:
+        if python == default_python:
             console_print(
                 f"[info]Aliasing the {image_prefix}{airflow_version}-python{python} "
                 f"version with {image_prefix}{airflow_version}[/]"
@@ -2380,7 +2420,7 @@ def alias_images(
                     f"{dockerhub_repo}:{airflow_version}-python{python}",
                     f"{dockerhub_repo}:latest-python{python}",
                 )
-            if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES:
+            if python == default_python:
                 alias_image(
                     f"{dockerhub_repo}:{image_prefix}{airflow_version}",
                     f"{dockerhub_repo}:{image_prefix}latest",
@@ -2611,7 +2651,7 @@ def release_prod_images(
         run_command(docker_buildx_command)
         if metadata_file:
             console_print(f"[green]Metadata file stored in {metadata_file}")
-        if python == DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES and not metadata_file:
+        if not metadata_file and python == get_default_python_for_images(airflow_version):
             console_print(f"[info]Aliasing the latest {python} version to {image_prefix}{airflow_version}[/]")
             alias_image(
                 image_name,
