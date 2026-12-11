@@ -30,6 +30,7 @@ import pytest
 
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.providers.oras.bundles.oras import OrasDagBundle
+from airflow.providers.oras.exceptions import OrasDagBundleError
 from airflow.providers.oras.hooks.oras import OrasHook, get_oras_executable
 from airflow.providers.oras.validators import is_digest
 
@@ -46,6 +47,8 @@ _BUNDLE_NAME = "oci-integration"
 _REGISTRY_AUTHORITY = "oras-registry:5000"
 _ARTIFACT_TYPE = "application/vnd.airflow-oci-bundle.dag-bundle.v1"
 _CONNECTION_ID = "oras_integration"
+_REGISTRY_USERNAME = "oras-integration"
+_REGISTRY_PASSWORD = "oras-integration-fixture"
 _BUNDLE_DAG_BAG_CLASS = getattr(
     importlib.import_module(
         "airflow.dag_processing.dagbag" if AIRFLOW_V_3_1_PLUS else "airflow.models.dagbag"
@@ -69,6 +72,8 @@ def require_oras_cli() -> None:
 
 def configure_oras_connection(
     monkeypatch: pytest.MonkeyPatch,
+    *,
+    password: str = _REGISTRY_PASSWORD,
 ) -> None:
     monkeypatch.setenv(
         "AIRFLOW_CONN_ORAS_INTEGRATION",
@@ -77,6 +82,8 @@ def configure_oras_connection(
                 "conn_type": "oras",
                 "host": "oras-registry",
                 "port": 5000,
+                "login": _REGISTRY_USERNAME,
+                "password": password,
             }
         ),
     )
@@ -160,11 +167,13 @@ def publish_with_oras(
 
 def run_oras_publish(command: list[str], *, cwd: Path | None = None) -> str:
     result = subprocess.run(
-        command,
+        [*command, "--username", _REGISTRY_USERNAME, "--password-stdin"],
         cwd=cwd,
+        input=f"{_REGISTRY_PASSWORD}\n",
         check=False,
         capture_output=True,
         text=True,
+        timeout=30,
     )
     output = f"{result.stdout}\n{result.stderr}"
     if result.returncode != 0:
@@ -237,6 +246,37 @@ def test_oras_hook_resolves_and_pulls_index_with_multiple_artifacts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     check_oras_hook_resolves_and_pulls_bundle(tmp_path, published_index, monkeypatch)
+
+
+def test_private_digest_requires_valid_connection_credentials(
+    tmp_path: Path,
+    bundle_source: Path,
+    published_bundle: PublishedBundle,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle_kwargs = {
+        "repository": published_bundle.repository,
+        "tracking_ref": published_bundle.reference,
+        "version": published_bundle.digest,
+        "oras_conn_id": _CONNECTION_ID,
+        "plain_http": True,
+    }
+    with conf_vars({("dag_processor", "dag_bundle_storage_path"): str(tmp_path)}):
+        configure_oras_connection(monkeypatch)
+        allowed = OrasDagBundle(name="authenticated", **bundle_kwargs)
+        allowed.initialize()
+
+        for relative_path in published_bundle.dag_files.values():
+            assert (allowed.path / relative_path).read_bytes() == (
+                bundle_source.parent / relative_path
+            ).read_bytes()
+
+        configure_oras_connection(monkeypatch, password="wrong-fixture-password")
+        denied = OrasDagBundle(name="rejected", **bundle_kwargs)
+        with pytest.raises(OrasDagBundleError, match=r"(?i)(401|unauthorized)"):
+            denied.initialize()
+
+        assert not denied.path.parent.exists()
 
 
 def check_oras_hook_resolves_and_pulls_bundle(
