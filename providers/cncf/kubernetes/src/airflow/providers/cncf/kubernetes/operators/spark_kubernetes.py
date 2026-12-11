@@ -422,7 +422,7 @@ class SparkKubernetesOperator(KubernetesPodOperator):
         self.pod = self.get_or_create_spark_crd(self.launcher, context)
         self.pod_request_obj = self.launcher.pod_spec
 
-    def _add_xcom_sidecar(self, spec: dict) -> None:
+    def _add_xcom_sidecar(self, spec: dict[str, Any]) -> None:
         """
         Add the xcom volume, driver volume mount and sidecar to the SparkApplication spec.
 
