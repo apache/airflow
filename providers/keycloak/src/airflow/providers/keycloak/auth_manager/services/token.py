@@ -164,14 +164,11 @@ def create_token_for(
 ) -> str:
     client = KeycloakAuthManager.get_keycloak_client()
 
+    # Keycloak answers 400 for a disabled account whatever the password, so every refusal must look
+    # like a wrong password, or the status would tell which accounts exist and are disabled.
+    with translate_keycloak_outage(rejected_detail="Invalid credentials"):
+        tokens = client.token(username, password)
     with translate_keycloak_outage():
-        try:
-            tokens = client.token(username, password)
-        except KeycloakAuthenticationError:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Invalid credentials",
-            )
         return _create_api_jwt_from_keycloak_tokens(client, tokens, expiration_time_in_seconds)
 
 

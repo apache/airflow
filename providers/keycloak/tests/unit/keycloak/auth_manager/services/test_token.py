@@ -28,7 +28,6 @@ import time_machine
 from keycloak import KeycloakAuthenticationError, KeycloakOpenID
 from keycloak.exceptions import KeycloakConnectionError, KeycloakGetError, KeycloakPostError
 
-from airflow.providers.common.compat.sdk import conf
 from airflow.providers.keycloak.auth_manager.exceptions import AuthManagerRefreshTokenExpiredException
 from airflow.providers.keycloak.auth_manager.keycloak_auth_manager import KeycloakAuthManager
 from airflow.providers.keycloak.auth_manager.services.token import (
@@ -107,24 +106,61 @@ class TestTokenService:
         assert user.access_token == self.test_access_token
         assert user.refresh_token is None
 
-    @conf_vars(
-        {
-            ("api_auth", "jwt_cli_expiration_time"): "10",
-            ("api_auth", "jwt_expiration_time"): "10",
-        }
+    @pytest.mark.parametrize(
+        ("error", "oauth_error"),
+        [
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=b'{"error":"invalid_grant","error_description":"Invalid user credentials"}',
+                ),
+                "invalid_grant",
+                id="wrong-password",
+            ),
+            pytest.param(
+                KeycloakPostError(
+                    "Bad request",
+                    response_code=400,
+                    response_body=b'{"error":"invalid_grant","error_description":"Account disabled"}',
+                ),
+                "invalid_grant",
+                id="account-disabled",
+            ),
+            pytest.param(
+                KeycloakAuthenticationError(
+                    "Unauthorized",
+                    response_code=401,
+                    response_body=(
+                        b'{"error":"unauthorized_client",'
+                        b'"error_description":"Invalid client or Invalid client credentials"}'
+                    ),
+                ),
+                "unauthorized_client",
+                id="wrong-client-secret",
+            ),
+        ],
     )
-    @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")
-    def test_create_token_with_invalid_creds(self, mock_get_keycloak_client):
-        mock_keycloak_client = Mock()
-        mock_keycloak_client.token.side_effect = KeycloakAuthenticationError()
-        mock_get_keycloak_client.return_value = mock_keycloak_client
+    @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_create_token_rejected(self, mock_get_keycloak_client, mock_log, error, oauth_error):
+        mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
+        mock_get_keycloak_client.return_value.token.side_effect = error
 
-        with pytest.raises(fastapi.exceptions.HTTPException):
-            create_token_for(
-                username=self.test_username,
-                password=self.test_password,
-                expiration_time_in_seconds=conf.getint("api_auth", "jwt_cli_expiration_time"),
-            )
+        with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
+            create_token_for(username=self.test_username, password=self.test_password)
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "Invalid credentials"
+        mock_log.warning.assert_called_once_with(
+            "Keycloak rejected the request (%s, response code %s, error %s)",
+            type(error).__name__,
+            error.response_code,
+            oauth_error,
+        )
 
     @pytest.mark.parametrize(
         ("failing_call", "error"),
