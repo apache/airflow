@@ -27,9 +27,8 @@ from airflow_breeze.global_constants import (
     AIRFLOW_SOURCES_TO,
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     ALLOWED_IMAGE_FLAVORS,
-    LEGACY_PYTHON_VERSIONS,
     get_airflow_extras,
-    get_legacy_base_image,
+    get_official_python_base_image,
 )
 from airflow_breeze.params.common_build_params import CommonBuildParams
 from airflow_breeze.utils.console import console_print
@@ -64,13 +63,13 @@ class BuildProdParams(CommonBuildParams):
 
     @property
     def python_base_image(self):
-        """The legacy flavor compiles Python itself, so it starts from plain Debian."""
-        if self.python_image is None and self.image_flavor == "legacy":
-            return get_legacy_base_image(self.debian_version)
+        """The official flavor starts from the Docker Official Image "python" instead of the hardened mirror."""
+        if self.python_image is None and self.image_flavor == "official":
+            return get_official_python_base_image(self.python, self.debian_version)
         return super().python_base_image
 
     def _has_custom_database_clients(self) -> bool:
-        return super()._has_custom_database_clients() or any(
+        return any(
             [
                 self.disable_mssql_client_installation,
                 self.disable_mysql_client_installation,
@@ -92,8 +91,6 @@ class BuildProdParams(CommonBuildParams):
 
     @property
     def python_patchlevel_version(self) -> str:
-        if self.image_flavor == "legacy":
-            return LEGACY_PYTHON_VERSIONS.get(self.python, self.python)
         return ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION.get(self.python, self.python)
 
     @property
@@ -281,7 +278,6 @@ class BuildProdParams(CommonBuildParams):
         self._opt_arg("BUILD_PROGRESS", self.build_progress)
         self._req_arg("INSTALL_MSSQL_CLIENT", self.install_mssql_client)
         self._opt_arg("INSTALL_MYSQL_CLIENT", self.install_mysql_client)
-        self._req_arg("INSTALL_MYSQL_CLIENT_TYPE", self.install_mysql_client_type)
         self._opt_arg("RUNTIME_APT_COMMAND", self.runtime_apt_command)
         self._opt_arg("RUNTIME_APT_DEPS", self.runtime_apt_deps)
         if self._can_use_pinned_os_deps_images() and self.image_flavor == "hardened":

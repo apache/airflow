@@ -25,22 +25,24 @@ if [[ "$#" != 1 ]]; then
     exit 1
 fi
 
+# [START user-dockerfile-skip]
 # The images built on a pinned OS-dependencies image (see "breeze release-management
 # build-os-deps-images") start from a layer this script already ran in. The marker records what it
-# ran with: this script, the database client scripts it runs with common.sh and the keys they use, the
+# ran with: this script, the MSSQL client script it runs with common.sh and the keys it uses, the
 # installation type and every environment variable that changes what gets installed - read before the
 # defaults below are applied, as those are part of the script. The CI image's DEPENDENCIES_EPOCH_NUMBER
 # is among them, so bumping it reinstalls on a pinned image too. When nothing differs there is nothing
 # left to install. When anything does - a PR changing one of the scripts, the apt dependencies or the
 # database clients - all of the installation runs again on top, so the change is exercised.
+# [END user-dockerfile-skip]
 OS_DEPENDENCIES_SCRIPTS_DIR="$(dirname "${BASH_SOURCE[0]}")"
+# [START user-dockerfile-skip]
 OS_DEPENDENCIES_MARKER=/usr/share/airflow/os-dependencies.sha256
 OS_DEPENDENCIES_INPUTS_HASH=$(
     {
         echo "${1}"
         for file in "${BASH_SOURCE[0]}" "${OS_DEPENDENCIES_SCRIPTS_DIR}/common.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
+                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
             sha256sum "${file}" | cut -d ' ' -f 1
         done
         for variable in AIRFLOW_IMAGE_FLAVOR AIRFLOW_PYTHON_VERSION PYTHON_HOME \
@@ -48,9 +50,8 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_DEV_APT_ENV RUNTIME_APT_DEPS ADDITIONAL_RUNTIME_APT_DEPS RUNTIME_APT_COMMAND \
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
-                RUSTUP_HOME CARGO_HOME COSIGN_VERSION LDFLAGS EXTRA_CFLAGS DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
-                INSTALL_POSTGRES_CLIENT_SOURCE; do
+                RUSTUP_HOME CARGO_HOME DEPENDENCIES_EPOCH_NUMBER \
+                INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -68,40 +69,83 @@ NODEJS_VERSION=${NODEJS_VERSION:-22.23.1}
 # Keep in sync with the "packageManager" pin in ts-sdk/package.json so the version corepack
 # resolves for ts-sdk is the one baked into the image.
 PNPM_VERSION=${PNPM_VERSION:-10.28.1}
+# [END user-dockerfile-skip]
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
-# "hardened" images get Python from a Docker Hardened Image base, "legacy" ones compile it from
-# source on top of a plain debian-slim base.
+# Whether to install each of the database clients - they all are, unless the build turns one off.
+INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT:-true}
+INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT:-true}
+INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT:-true}
+for variable in INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+    if [[ "${!variable}" != "true" && "${!variable}" != "false" ]]; then
+        echo
+        echo "ERROR! ${variable} should be 'true' or 'false', not '${!variable}'."
+        echo
+        exit 1
+    fi
+done
+# The kind of BASE_IMAGE: "hardened" - a Docker Hardened Image for Python (the default) - or "official" -
+# a Docker Official Image "python" (for example "python:3.14-slim-trixie"). Both take Python from
+# BASE_IMAGE; only the hardened ones need the steps that adapt Docker's hardened OS (its apt repository,
+# held Python packages, stripped /etc, small thread stacks).
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
-# Empty by default: the hardened flavor takes Python from the base image, and the legacy flavor
-# needs it named (MAJOR.MINOR builds the latest release of that line).
+# Empty by default: Python comes from the base image, and a version passed here must match it.
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
-COSIGN_VERSION=${COSIGN_VERSION:-3.0.5}
-if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
-    if ! command -v python3 >/dev/null; then
-        echo
-        echo "ERROR! The hardened flavor takes Python from BASE_IMAGE, but this base image has no python3."
-        echo "Pick a BASE_IMAGE with Python, or set AIRFLOW_IMAGE_FLAVOR to 'legacy' to build on a plain Debian image."
-        echo
-        exit 1
-    fi
-    # The Debian 12 hardened images ship Python under /opt/python, the Debian 13 ones install it as
-    # Debian packages under /usr - so ask the base image's Python where it lives.
-    PYTHON_HOME=${PYTHON_HOME:-$(python3 -c 'import sys; print(sys.base_prefix)')}
-    # Read before apt runs: a package depending on python3 can pull another Python version in.
-    BASE_PYTHON_MAJOR_MINOR=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
-    if [[ -n "${AIRFLOW_PYTHON_VERSION}" && "${AIRFLOW_PYTHON_VERSION}." != "${BASE_PYTHON_MAJOR_MINOR}."* ]]; then
-        echo
-        echo "ERROR! AIRFLOW_PYTHON_VERSION is ${AIRFLOW_PYTHON_VERSION}, but the base image has Python ${BASE_PYTHON_MAJOR_MINOR}."
-        echo "The hardened flavor takes Python from BASE_IMAGE: leave AIRFLOW_PYTHON_VERSION empty or pick a BASE_IMAGE with that Python."
-        echo
-        exit 1
-    fi
-elif [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
-    PYTHON_HOME=${PYTHON_HOME:-/usr/python}
-else
+# Where the base image's root is - only tests point it elsewhere.
+BASE_IMAGE_ROOT=${BASE_IMAGE_ROOT:-}
+if [[ "${AIRFLOW_IMAGE_FLAVOR}" != "hardened" && "${AIRFLOW_IMAGE_FLAVOR}" != "official" ]]; then
     echo
-    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'legacy', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "ERROR! AIRFLOW_IMAGE_FLAVOR should be 'hardened' or 'official', not '${AIRFLOW_IMAGE_FLAVOR}'."
+    echo "The 'legacy' flavor (Python compiled from sources on Debian bookworm) is not built since Airflow 3.5.0."
+    echo
+    exit 1
+fi
+if ! command -v python3 >/dev/null; then
+    echo
+    echo "ERROR! The ${AIRFLOW_IMAGE_FLAVOR} flavor takes Python from BASE_IMAGE, but this base image has no python3."
+    echo "Pick a BASE_IMAGE with Python."
+    echo
+    exit 1
+fi
+# The flavor is not guessed from the image name: it is checked against the base image, so a mismatch
+# fails here with a hint instead of half-way through the apt steps meant for the other kind of image.
+# The hardened images identify themselves in /etc/os-release, and the Debian 13 ones also configure
+# Docker's apt repository.
+if grep -qs "Docker Hardened Images" "${BASE_IMAGE_ROOT}/etc/os-release" \
+        || [[ -f "${BASE_IMAGE_ROOT}/etc/apt/sources.list.d/dhi.sources" ]]; then
+    DETECTED_IMAGE_FLAVOR="hardened"
+else
+    DETECTED_IMAGE_FLAVOR="official"
+fi
+if [[ "${DETECTED_IMAGE_FLAVOR}" != "${AIRFLOW_IMAGE_FLAVOR}" ]]; then
+    echo
+    if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
+        echo "ERROR! AIRFLOW_IMAGE_FLAVOR is 'hardened', but BASE_IMAGE is not a Docker Hardened Image."
+        echo "Set AIRFLOW_IMAGE_FLAVOR to 'official' to build on a Docker Official 'python' image."
+    else
+        echo "ERROR! AIRFLOW_IMAGE_FLAVOR is 'official', but BASE_IMAGE is a Docker Hardened Image."
+        echo "Set AIRFLOW_IMAGE_FLAVOR to 'hardened' (the default) to build on it."
+    fi
+    echo
+    exit 1
+fi
+# The Debian 12 hardened images ship Python under /opt/python, the Debian 13 ones install it as Debian
+# packages under /usr, and the official images build it into /usr/local - so ask the base image's Python
+# where it lives.
+PYTHON_HOME=${PYTHON_HOME:-$(python3 -c 'import sys; print(sys.base_prefix)')}
+if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "official" && "${PYTHON_HOME}" != "/usr/local" ]]; then
+    echo
+    echo "ERROR! The official flavor expects the Python of a Docker Official 'python' image in /usr/local,"
+    echo "but the Python of BASE_IMAGE lives in ${PYTHON_HOME}."
+    echo
+    exit 1
+fi
+# Read before apt runs: a package depending on python3 can pull another Python version in.
+BASE_PYTHON_MAJOR_MINOR=$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')
+if [[ -n "${AIRFLOW_PYTHON_VERSION}" && "${AIRFLOW_PYTHON_VERSION}." != "${BASE_PYTHON_MAJOR_MINOR}."* ]]; then
+    echo
+    echo "ERROR! AIRFLOW_PYTHON_VERSION is ${AIRFLOW_PYTHON_VERSION}, but the base image has Python ${BASE_PYTHON_MAJOR_MINOR}."
+    echo "Python comes from BASE_IMAGE: leave AIRFLOW_PYTHON_VERSION empty or pick a BASE_IMAGE with that Python."
     echo
     exit 1
 fi
@@ -110,8 +154,10 @@ if [[ "${1}" == "runtime" ]]; then
     INSTALLATION_TYPE="RUNTIME"
 elif   [[ "${1}" == "dev" ]]; then
     INSTALLATION_TYPE="DEV"
+# [START user-dockerfile-skip]
 elif   [[ "${1}" == "ci" ]]; then
     INSTALLATION_TYPE="CI"
+# [END user-dockerfile-skip]
 else
     echo
     echo "ERROR! Wrong argument. Passed ${1} and it should be one of 'runtime', 'ci' or 'dev'.".
@@ -164,20 +210,6 @@ wget \
 xz-utils \
 zlib1g-dev \
 "
-        if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "legacy" ]]; then
-            # Needed only to compile Python from sources - without them it builds, but silently
-            # lacks modules such as sqlite3, lzma or readline.
-            local debian_version
-            # shellcheck disable=SC1091
-            debian_version=$(. /etc/os-release; printf '%s\n' "$VERSION_CODENAME")
-            if [[ "${debian_version}" == "bookworm" ]]; then
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses5-dev libreadline6-dev libsqlite3-dev libzstd-dev lzma lzma-dev tk-dev uuid-dev"
-            else
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
-liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libzstd-dev tk-dev uuid-dev"
-            fi
-        fi
         export DEV_APT_DEPS
     fi
 }
@@ -280,9 +312,8 @@ function prefer_hardened_apt_repository() {
     # only when it does not.
     # The priority stays below 1000 so the preference never forces a downgrade: apt still favors
     # dhi.io's build of a package it publishes, but may take a newer version from another repository
-    # when a dependency requires it - for example PGDG's libpq5, which postgresql-client-18 needs at
-    # ">= 18.6" and dhi.io does not carry. The renumbered builds that sort below the image's own copy
-    # are handled by align_image_packages_with_hardened_repository instead.
+    # when a dependency requires it. The renumbered builds that sort below the image's own copy are
+    # handled by align_image_packages_with_hardened_repository instead.
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
@@ -301,8 +332,8 @@ function align_image_packages_with_hardened_repository() {
     # depending on the exact new version (gcc-14 on gcc-14-base, libgmp-dev on libgmp10) are then
     # uninstallable, because apt will not downgrade the image's copy at a priority below 1000
     # (docker-hardened-images/catalog#689). Only installed versions no repository offers any more
-    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories - such as
-    # PGDG's libpq5 - are left alone.
+    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories are left
+    # alone.
     local package
     local dhi_version
     local -a downgrades=()
@@ -447,6 +478,7 @@ function install_debian_dev_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_DEV_APT_ENV?}
     if [[ ${DEV_APT_COMMAND} != "" ]]; then
@@ -456,6 +488,7 @@ function install_debian_dev_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_DEV_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     local debian_version
     local debian_version_apt_deps
     # Get debian version without installing lsb_release
@@ -481,6 +514,13 @@ function link_python() {
     # (Debian 12) or /usr (Debian 13), so keep the historical location working as a symlink.
     if [[ ! -e /usr/python ]]; then
         ln -sv "${PYTHON_HOME}" /usr/python
+    fi
+    # The official images already install Python in /usr/local with its python/pip links there, and
+    # their libraries are where the dynamic linker looks - linking /usr/python into /usr/local would
+    # make links point at themselves.
+    if [[ "$(readlink -f "${PYTHON_HOME}")" == "/usr/local" ]]; then
+        ldconfig
+        return
     fi
     # The hardened base images have no /usr/local tree at all
     mkdir -p /usr/local/bin /usr/local/lib
@@ -536,7 +576,8 @@ function compile_python_stdlib() {
     # the bytecode cache on every stdlib import, and in a read-only or non-writable directory it cannot
     # create one - each miss leaves a negative dentry in the kernel, which grows without bound in a
     # long-running container and can exhaust memory on the host. Compiling the standard library here
-    # restores what the previously compiled-in-image Python shipped.
+    # restores what the previously compiled-in-image Python shipped. Where .pyc files are already
+    # there - an official image may ship some - compiling again only keeps them.
     # See https://github.com/apache/airflow/pull/58944 and https://lwn.net/Articles/814535/
     local stdlib
     stdlib="$(/usr/python/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["stdlib"])')"
@@ -601,136 +642,6 @@ function check_no_system_python() {
     fi
 }
 
-function install_cosign() {
-    local arch
-    arch="$(dpkg --print-architecture)"
-    declare -A cosign_sha256s=(
-        # https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign_checksums.txt
-        [amd64]="db15cc99e6e4837daabab023742aaddc3841ce57f193d11b7c3e06c8003642b2"
-        [arm64]="d098f3168ae4b3aa70b4ca78947329b953272b487727d1722cb3cb098a1a20ab"
-    )
-    local cosign_sha256="${cosign_sha256s[${arch}]}"
-    if [[ -z "${cosign_sha256}" ]]; then
-        echo "Unsupported architecture for cosign: ${arch}"
-        exit 1
-    fi
-    curl -fsSL --retry 3 --retry-delay 5 \
-        "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${arch}" \
-        -o /tmp/cosign
-    echo "${cosign_sha256}  /tmp/cosign" | sha256sum --check
-    chmod +x /tmp/cosign
-}
-
-function resolve_python_version() {
-    if [[ -z "${AIRFLOW_PYTHON_VERSION}" ]]; then
-        echo
-        echo "ERROR! The legacy flavor compiles Python from sources, so AIRFLOW_PYTHON_VERSION has to name it:"
-        echo "MAJOR.MINOR for the latest release of that line, or MAJOR.MINOR.PATCH."
-        echo
-        exit 1
-    fi
-    if [[ ! "${AIRFLOW_PYTHON_VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
-        return
-    fi
-    # A release directory appears on python.org with its first pre-release, so take the newest one
-    # that already holds the final tarball.
-    local candidate
-    for candidate in $(wget --tries=3 --waitretry=5 -qO- https://www.python.org/ftp/python/ \
-            | grep -oE "href=\"${AIRFLOW_PYTHON_VERSION//./\\.}\.[0-9]+/\"" \
-            | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V -r); do
-        if wget --tries=3 --waitretry=5 -q --spider \
-                "https://www.python.org/ftp/python/${candidate}/Python-${candidate}.tar.xz"; then
-            echo "Python ${AIRFLOW_PYTHON_VERSION} resolved to its latest release ${candidate}"
-            AIRFLOW_PYTHON_VERSION="${candidate}"
-            return
-        fi
-    done
-    echo
-    echo "ERROR! No release of Python ${AIRFLOW_PYTHON_VERSION} found on python.org."
-    echo
-    exit 1
-}
-
-function install_python() {
-    # Only the legacy image flavor compiles Python - the hardened flavor gets it from the base image.
-    resolve_python_version
-    wget --tries=3 --waitretry=5 -O python.tar.xz "https://www.python.org/ftp/python/${AIRFLOW_PYTHON_VERSION%%[a-z]*}/Python-${AIRFLOW_PYTHON_VERSION}.tar.xz"
-    local major_minor_version
-    major_minor_version="${AIRFLOW_PYTHON_VERSION%.*}"
-    echo "Verifying Python ${AIRFLOW_PYTHON_VERSION} (${major_minor_version})"
-    # Sigstore verification (PEP 761)
-    declare -A sigstore_identities=(
-        # https://peps.python.org/pep-0664/#release-manager-and-crew
-        [3.11]="pablogsal@python.org"
-        # https://peps.python.org/pep-0693/#release-manager-and-crew
-        [3.12]="thomas@python.org"
-        # https://peps.python.org/pep-0719/#release-manager-and-crew
-        [3.13]="thomas@python.org"
-        # https://peps.python.org/pep-0745/#release-manager-and-crew
-        [3.14]="hugo@python.org"
-        # https://peps.python.org/pep-0790/#release-manager-and-crew
-        [3.15]="hugo@python.org"
-    )
-    declare -A sigstore_issuers=(
-        [3.11]="https://accounts.google.com"
-        [3.12]="https://accounts.google.com"
-        [3.13]="https://accounts.google.com"
-        [3.14]="https://github.com/login/oauth"
-        [3.15]="https://github.com/login/oauth"
-    )
-    wget --tries=3 --waitretry=5 -O python.tar.xz.sigstore \
-        "https://www.python.org/ftp/python/${AIRFLOW_PYTHON_VERSION%%[a-z]*}/Python-${AIRFLOW_PYTHON_VERSION}.tar.xz.sigstore"
-    install_cosign
-    local identity="${sigstore_identities[${major_minor_version}]}"
-    local issuer="${sigstore_issuers[${major_minor_version}]}"
-    /tmp/cosign verify-blob \
-        --bundle python.tar.xz.sigstore \
-        --certificate-identity "${identity}" \
-        --certificate-oidc-issuer "${issuer}" \
-        python.tar.xz
-    rm -f python.tar.xz.sigstore /tmp/cosign
-    mkdir -p /usr/src/python
-    tar --extract --directory /usr/src/python --strip-components=1 --file python.tar.xz
-    rm python.tar.xz
-    cd /usr/src/python
-    arch="$(dpkg --print-architecture)"; arch="${arch##*-}"
-    gnuArch="$(dpkg-architecture --query DEB_BUILD_GNU_TYPE)"
-    EXTRA_CFLAGS="$(dpkg-buildflags --get CFLAGS)"
-    EXTRA_CFLAGS="${EXTRA_CFLAGS:-} -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer";
-    LDFLAGS="$(dpkg-buildflags --get LDFLAGS)"
-    LDFLAGS="${LDFLAGS:--Wl},--strip-all"
-    local build_log
-    build_log=$(mktemp)
-    echo "Building Python ${AIRFLOW_PYTHON_VERSION} from source..."
-    if ! (
-        ./configure --enable-optimizations --prefix=/usr/python/ --with-ensurepip --build="$gnuArch" \
-            --enable-loadable-sqlite-extensions --enable-option-checking=fatal \
-                --enable-shared --with-lto && \
-        make -s -j "$(nproc)" "EXTRA_CFLAGS=${EXTRA_CFLAGS:-}" \
-            "LDFLAGS=${LDFLAGS:--Wl},-rpath='\$\$ORIGIN/../lib'" python && \
-        make -s -j "$(nproc)" install
-    ) > "${build_log}" 2>&1; then
-        echo
-        echo "ERROR! Python build failed. Build output:"
-        echo
-        cat "${build_log}"
-        rm -f "${build_log}"
-        exit 1
-    fi
-    rm -f "${build_log}"
-    # CPython builds without the optional modules whose -dev packages are missing, so check them here
-    # rather than finding out from a broken image.
-    /usr/python/bin/python3 -c "import bz2, ctypes, dbm.gnu, lzma, readline, sqlite3, ssl, uuid, zlib"
-    cd /
-    rm -rf /usr/src/python
-    find /usr/python -depth \
-      \( \
-        \( -type d -a \( -name test -o -name tests -o -name idle_test \) \) \
-        -o \( -type f -a \( -name 'libpython*.a' \) \) \
-    \) -exec rm -rf '{}' +
-    link_python
-}
-
 function install_debian_runtime_dependencies() {
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         keep_image_conffiles
@@ -747,6 +658,7 @@ function install_debian_runtime_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_RUNTIME_APT_ENV?}
     if [[ "${RUNTIME_APT_COMMAND}" != "" ]]; then
@@ -756,8 +668,9 @@ function install_debian_runtime_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_RUNTIME_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS}
+    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS=}
     apt-get autoremove -yqq --purge
     apt-get clean
     check_no_system_python
@@ -765,11 +678,12 @@ function install_debian_runtime_dependencies() {
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
         hold_hardened_python
         restore_thread_stack_size
-        compile_python_stdlib
     fi
+    compile_python_stdlib
     rm -rf /var/lib/apt/lists/* /var/log/*
 }
 
+# [START user-dockerfile-skip]
 function install_golang() {
     curl --retry 3 --retry-delay 5 "https://dl.google.com/go/go${GOLANG_MAJOR_MINOR_VERSION}.linux-$(dpkg --print-architecture).tar.gz" -o "go${GOLANG_MAJOR_MINOR_VERSION}.linux.tar.gz"
     rm -rf /usr/local/go && tar -C /usr/local -xzf go"${GOLANG_MAJOR_MINOR_VERSION}".linux.tar.gz
@@ -823,6 +737,7 @@ function install_nodejs() {
     # image so it is available offline and matches the version ts-sdk pins.
     corepack prepare "pnpm@${PNPM_VERSION}" --activate
 }
+# [END user-dockerfile-skip]
 
 function install_rustup() {
     local arch
@@ -859,22 +774,38 @@ function install_rustup() {
 }
 
 function install_database_clients() {
-    # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
-    # image built on one does not install them from the live apt repositories. They run in the same
-    # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
-    if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
-        return
+    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories -
+    # Debian's, and on the hardened images Docker's dhi.io as well. Microsoft's ODBC driver for MSSQL is in
+    # none of them, so install_mssql.sh adds Microsoft's repository for it.
+    local -a packages=()
+    if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(libmariadb3 mariadb-client)
+        else
+            packages+=(libmariadb-dev-compat mariadb-client)
+        fi
     fi
-    # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
-    if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
+    if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(postgresql-client)
+        else
+            packages+=(libpq-dev postgresql-client)
+        fi
     fi
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
+    if (( ${#packages[@]} )); then
+        apt-get update
+        # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+        if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]] && apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+            packages+=(mariadb-client-compat)
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
+        # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+        if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]] && ! command -v psql >/dev/null; then
+            ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+        fi
+        apt_clean
+    fi
+    INSTALL_MSSQL_CLIENT="${INSTALL_MSSQL_CLIENT}" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
 }
 
 function remove_dropped_dev_packages() {
@@ -896,21 +827,21 @@ function remove_dropped_dev_packages() {
 function install_dev_os_dependencies() {
     get_dev_apt_deps
     install_debian_dev_dependencies
+    link_python
     if [[ "${AIRFLOW_IMAGE_FLAVOR}" == "hardened" ]]; then
-        link_python
         hold_hardened_python
         restore_thread_stack_size
-        compile_python_stdlib
-    else
-        install_python
     fi
+    compile_python_stdlib
     install_additional_dev_dependencies
     install_rustup
+# [START user-dockerfile-skip]
     if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
         install_golang
         install_jdk
         install_nodejs
     fi
+# [END user-dockerfile-skip]
     install_docker_cli
     # On a pinned OS-dependencies image this runs again over packages an earlier run installed, so a
     # package since dropped from the dependencies - and a system libpython it pulled in - is still
@@ -937,6 +868,7 @@ else
 fi
 install_database_clients
 
+# [START user-dockerfile-skip]
 mkdir -p "$(dirname "${OS_DEPENDENCIES_MARKER}")"
 echo "${OS_DEPENDENCIES_INPUTS_HASH}" > "${OS_DEPENDENCIES_MARKER}"
 # The base image the OS dependencies were first installed on. An image built on a pinned OS-dependencies
@@ -946,3 +878,4 @@ OS_DEPENDENCIES_BASE_IMAGE_FILE="$(dirname "${OS_DEPENDENCIES_MARKER}")/os-depen
 if [[ ! -f "${OS_DEPENDENCIES_BASE_IMAGE_FILE}" ]]; then
     echo "${BASE_IMAGE:-unknown}" > "${OS_DEPENDENCIES_BASE_IMAGE_FILE}"
 fi
+# [END user-dockerfile-skip]

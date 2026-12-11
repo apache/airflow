@@ -47,10 +47,6 @@ on:  # yamllint disable-line rule:truthy
         description: "Base Debian distribution to use for the PROD image build (trixie/bookworm)"
         type: string
         default: "trixie"
-      install-mysql-client-type:
-        description: "MySQL client type to use during build (mariadb/mysql)"
-        type: string
-        default: "mariadb"
       platform:
         description: "Platform for the build - 'linux/amd64' or 'linux/arm64'"
         required: true
@@ -112,7 +108,6 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}
       INCLUDE_SUCCESS_OUTPUTS: "${{ inputs.include-success-outputs }}"
-      INSTALL_MYSQL_CLIENT_TYPE: ${{ inputs.install-mysql-client-type }}
       PYTHON_MAJOR_MINOR_VERSION: "${{ matrix.python }}"
       UPGRADE_TO_NEWER_DEPENDENCIES: "false"
       VERBOSE: "true"
@@ -186,7 +181,6 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}
-      INSTALL_MYSQL_CLIENT_TYPE: ${{ inputs.install-mysql-client-type }}
       PYTHON_MAJOR_MINOR_VERSION: "${{ matrix.python }}"
       UPGRADE_TO_NEWER_DEPENDENCIES: "false"
       VERBOSE: "true"

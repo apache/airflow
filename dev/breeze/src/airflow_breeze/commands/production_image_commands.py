@@ -45,7 +45,6 @@ from airflow_breeze.commands.common_image_options import (
     option_github_token_for_images,
     option_image_file_dir,
     option_image_flavor,
-    option_install_mysql_client_type,
     option_platform_multiple,
     option_prepare_buildx_cache,
     option_pull,
@@ -264,7 +263,6 @@ def prod_image_group():
 @option_github_token
 @option_image_flavor
 @option_include_success_outputs
-@option_install_mysql_client_type
 @option_parallelism
 @option_platform_multiple
 @option_prepare_buildx_cache
@@ -321,7 +319,6 @@ def build(
     include_success_outputs,
     install_airflow_reference: str | None,
     install_airflow_version: str | None,
-    install_mysql_client_type: str,
     install_distributions_from_context: bool,
     installation_method: str,
     parallelism: int,
@@ -430,7 +427,6 @@ def build(
         github_token=github_token,
         install_airflow_reference=install_airflow_reference,
         install_airflow_version=install_airflow_version,
-        install_mysql_client_type=install_mysql_client_type,
         install_distributions_from_context=install_distributions_from_context,
         installation_method=installation_method,
         prepare_buildx_cache=prepare_buildx_cache,

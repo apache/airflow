@@ -28,6 +28,11 @@
 - [Building PROD docker images from released PIP packages](#building-prod-docker-images-from-released-pip-packages)
 - [Using docker cache during builds](#using-docker-cache-during-builds)
 - [Pinned OS-dependencies images](#pinned-os-dependencies-images)
+- [Dockerfile.PROD and the user Dockerfile](#dockerfileprod-and-the-user-dockerfile)
+  - [Markers](#markers)
+  - [Invariants](#invariants)
+  - [What the user Dockerfile leaves out](#what-the-user-dockerfile-leaves-out)
+  - [Build arguments only in Dockerfile.PROD](#build-arguments-only-in-dockerfileprod)
 - [Naming conventions](#naming-conventions)
 - [Customizing the CI image](#customizing-the-ci-image)
   - [CI image build arguments](#ci-image-build-arguments)
@@ -40,11 +45,14 @@
 
 Airflow has two main images (build from Dockerfiles):
 
-- Production image (Dockerfile) - that can be used to build your own
-  production-ready Airflow installation. You can read more about
+- Production image (Dockerfile.PROD) - the reference image Airflow publishes, that can be
+  used to build your own production-ready Airflow installation. You can read more about
   building and using the production image in the
   [Docker stack](https://airflow.apache.org/docs/docker-stack/index.html)
-  documentation. The image is built using [Dockerfile](../../../../Dockerfile).
+  documentation. CI, Breeze and the release process build the image using
+  [Dockerfile.PROD](../../../../Dockerfile.PROD). The [Dockerfile](../../../../Dockerfile)
+  users download is generated from it - see
+  [Dockerfile.PROD and the user Dockerfile](#dockerfileprod-and-the-user-dockerfile).
 - CI image (Dockerfile.ci) - used for running tests and local
   development. The image is built using [Dockerfile.ci](../../../../Dockerfile.ci).
 
@@ -110,6 +118,8 @@ you can choose different installation methods as described in [Building
 PROD docker images from released PIP packages](#building-prod-docker-images-from-released-pip-packages). Detailed
 reference for building production image from different sources can be
 found in: [Build Args reference](../../../../docker-stack-docs/build-arg-ref.rst#installing-airflow-using-different-methods)
+and - for the build arguments only `Dockerfile.PROD` has, such as installing from local sources - in
+[Build arguments only in Dockerfile.PROD](#build-arguments-only-in-dockerfileprod).
 
 You can build the CI image using current sources this command:
 
@@ -331,6 +341,152 @@ How it fits together:
 
 To install the OS dependencies from the live repositories locally, for example to check that a
 `dhi.io` change does not break the next pinned image, build with `--no-use-pinned-os-deps-images`.
+
+# Dockerfile.PROD and the user Dockerfile
+
+The PROD image has two Dockerfiles - see
+[ADR 0023](../adr/0023-generate-user-dockerfile-from-dockerfile-prod.md) for the reasons:
+
+- [Dockerfile.PROD](../../../../Dockerfile.PROD) is the source of truth. CI, Breeze
+  (`breeze prod-image build`) and the release process (`breeze release-management release-prod-images`)
+  build the images from it. Besides what users need, it covers the CI and development cases:
+  installing Airflow and providers from the sources, the pinned OS-dependencies images, upgrading
+  to the newest dependencies and pre-release builds.
+- [Dockerfile](../../../../Dockerfile) is the file users download to build and customize the image
+  (see the [Docker stack documentation](https://airflow.apache.org/docs/docker-stack/build.html)). It is
+  generated from `Dockerfile.PROD` by the `generate-user-dockerfile` prek hook
+  ([generate_user_dockerfile.py](../../../../scripts/ci/prek/generate_user_dockerfile.py)) and must not
+  be edited by hand.
+
+Change `Dockerfile.PROD` (and the scripts in `scripts/docker/`, which the
+`update-inlined-dockerfile-scripts` hook inlines into it) and let the hooks regenerate `Dockerfile`.
+CI runs the same hooks, so a `Dockerfile` that does not match `Dockerfile.PROD` fails the static checks.
+
+## Markers
+
+What the user `Dockerfile` leaves out or changes is marked in `Dockerfile.PROD` with comments. The
+markers can also be used in the scripts in `scripts/docker/` - the inlining keeps them - and they may be
+indented, but they cannot be nested.
+
+```dockerfile
+# [START user-dockerfile-skip]
+ARG UPGRADE_RANDOM_INDICATOR_STRING=""
+# [END user-dockerfile-skip]
+
+# [START user-dockerfile-replace]
+FROM ${DEV_OS_DEPS_IMAGE} as dev-os-deps
+# [WITH user-dockerfile]
+# FROM ${BASE_IMAGE} as dev-os-deps
+# [END user-dockerfile-replace]
+```
+
+- Lines between the `user-dockerfile-skip` markers are left out of the user `Dockerfile`.
+- In a `user-dockerfile-replace` block the lines before `[WITH user-dockerfile]` are left out, and the
+  lines after it are uncommented into the user `Dockerfile`: one leading `#` and the space after it
+  are removed, so write a
+  comment as `# # comment`. The part before `[WITH user-dockerfile]` may be empty, which only adds lines.
+
+## Invariants
+
+The hook checks both Dockerfiles for two properties and fails when one of them is broken:
+
+- **Standalone.** The default build needs no file from the build context: a user can download just the
+  Dockerfile to an empty folder and run `docker build .` (`docker build -f Dockerfile.PROD .` for
+  `Dockerfile.PROD`). Every `COPY` copies from a stage defined earlier in the file or from a heredoc -
+  the scripts the build needs are inlined. The only exception are the two `COPY` instructions of
+  `Dockerfile.PROD` that copy `DOCKER_CONTEXT_FILES` and `AIRFLOW_SOURCES_FROM`: both default to
+  `Dockerfile.PROD` itself. The user `Dockerfile` does not install from `docker-context-files` at all,
+  and fails when `DOCKER_CONTEXT_FILES` or `INSTALL_DISTRIBUTIONS_FROM_CONTEXT` is passed.
+- **Multi-stage.** The build tools - compilers, Rust, development headers - are only installed in the
+  `airflow-build-image` stage. The final `main` stage is not built on top of it, installs no build tools
+  and copies only the installed packages (`~/.local`) and the constraints from it (plus, in
+  `Dockerfile.PROD`, the Airflow sources for builds from sources).
+
+The hook also checks that every script inlined into the user `Dockerfile` is valid bash, that it contains
+only Dockerfile instructions and that both files start with the same `# syntax=` directive.
+The tests are in [test_generate_user_dockerfile.py](../../../../scripts/tests/ci/prek/test_generate_user_dockerfile.py).
+
+Canary runs also build the user `Dockerfile`, from an empty context, in the "Build the user Dockerfile"
+job of [additional-prod-image-tests.yml](../../../../.github/workflows/additional-prod-image-tests.yml) -
+one matrix job per option combination in `USER_DOCKERFILE_BUILDS` of
+[test_examples_of_prod_image_building.py](../../../../docker-tests/tests/docker_tests/test_examples_of_prod_image_building.py).
+Locally, run them with
+`cd docker-tests && uv run pytest tests/docker_tests/test_examples_of_prod_image_building.py -k test_user_dockerfile_builds`.
+When you add a combination, add its id to the job's matrix as well.
+
+## What the user Dockerfile leaves out
+
+- The pinned OS-dependencies images (`DEV_OS_DEPS_IMAGE`, `RUNTIME_OS_DEPS_IMAGE`) and the marker
+  `install_os_dependencies.sh` writes for them - user builds install the OS dependencies on `BASE_IMAGE`.
+- Installing Airflow from the sources (`AIRFLOW_INSTALLATION_METHOD="."`, `AIRFLOW_SOURCES_FROM`,
+  `AIRFLOW_SOURCES_TO`).
+- The CI-only build arguments `UPGRADE_RANDOM_INDICATOR_STRING`, `INCLUDE_PRE_RELEASE`,
+  `USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS`, `VERSION_SUFFIX`, `AIRFLOW_REPO` and `AIRFLOW_BRANCH`.
+- The CI image tools in `install_os_dependencies.sh` (Go, JDK and Node.js).
+- Since Airflow 3.5.0, everything but the common changes, so that users can read and edit the file:
+  - installing from `docker-context-files` - local packages, `requirements.txt`, `pip.conf` - and with it
+    `install_airflow.py`, `get_distribution_specs.py`, `filter_ci_install_set.py`,
+    `install_packaging_tools.sh`, `create_prod_venv.sh` and the packaging-tool functions of `common.sh`.
+    The user `Dockerfile` installs Airflow with a single `uv pip install` in the build stage instead;
+  - every build argument but the ones in the
+    [build arguments reference](../../../../docker-stack-docs/build-arg-ref.rst) - they are listed
+    [below](#build-arguments-only-in-dockerfileprod).
+
+The default build of the user `Dockerfile` therefore installs the same Airflow, extras and constraints as
+the default build of `Dockerfile.PROD`, but it is not the same image: it records fewer labels and
+environment variables
+(no `AIRFLOW_PYTHON_VERSION`, `AIRFLOW_USE_UV`, `AIRFLOW_IMAGE_TYPE`, build id or commit), and it has none
+of the diagnostic files - no `/Dockerfile` copy, no `AIRFLOW_OS_DEPS_IMAGE` variable and no
+`/usr/share/airflow/os-dependencies.*` files.
+
+## Build arguments only in Dockerfile.PROD
+
+| Build argument                               | Default           | Description                                                                                                                                                                   |
+|----------------------------------------------|-------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `DEV_OS_DEPS_IMAGE`                          | `BASE_IMAGE`      | The image the build stage installs its OS dependencies on. CI and release builds pass a pinned image that already has them - see [Pinned OS-dependencies images](#pinned-os-dependencies-images). |
+| `RUNTIME_OS_DEPS_IMAGE`                      | `BASE_IMAGE`      | The same for the `runtime-os-deps` stage of the final image.                                                                                                                  |
+| `AIRFLOW_INSTALLATION_METHOD`                | `apache-airflow`  | `.` installs Airflow and the providers from the sources copied with `AIRFLOW_SOURCES_FROM` and `AIRFLOW_SOURCES_TO`.                                                           |
+| `AIRFLOW_SOURCES_FROM`                       | `Dockerfile.PROD` | The sources of Airflow in the build context. Set it to `.` to install from local sources.                                                                                      |
+| `AIRFLOW_SOURCES_TO`                         | `/Dockerfile`     | Where the sources are copied. Set it to `/opt/airflow` to install from local sources.                                                                                          |
+| `DOCKER_CONTEXT_FILES`                       | `Dockerfile.PROD` | The folder in the build context copied to `/docker-context-files` of the build stage, for example `docker-context-files`.                                                     |
+| `USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS`  | `false`           | Install the distributions in `docker-context-files` with constraints - CI builds them with the source constraints.                                                             |
+| `UPGRADE_RANDOM_INDICATOR_STRING`            |                   | A random, non-empty value upgrades the dependencies to the newest versions. CI sets it to the build id, so that subsequent builds do not reuse cached layers.                   |
+| `INCLUDE_PRE_RELEASE`                        | `false`           | Allow pre-release versions of the dependencies.                                                                                                                               |
+| `VERSION_SUFFIX`, `AIRFLOW_REPO`, `AIRFLOW_BRANCH` |             | Not used by the scripts of the build.                                                                                                                                        |
+| `INSTALL_DISTRIBUTIONS_FROM_CONTEXT`         | `false`           | Install Airflow, the providers and other packages from the `.whl`/`.tar.gz` files in `DOCKER_CONTEXT_FILES` - for example in air-gapped environments. A `requirements.txt`, `pip.conf` or `.piprc` there is used too. |
+| `AIRFLOW_CONSTRAINTS_MODE`                   | `constraints`     | `constraints`, `constraints-no-providers` or `constraints-source-providers`.                                                                                                  |
+| `AIRFLOW_CONSTRAINTS_REFERENCE`              |                   | The branch or tag of the constraints - auto-detected from `AIRFLOW_VERSION` if empty.                                                                                         |
+| `AIRFLOW_CONSTRAINTS_LOCATION`               |                   | A URL or a file (in `DOCKER_CONTEXT_FILES`) to take the constraints from instead.                                                                                             |
+| `CONSTRAINTS_GITHUB_REPOSITORY`, `DEFAULT_CONSTRAINTS_BRANCH` | `apache/airflow`, `constraints-main` | Where the constraints are downloaded from.                                                                                              |
+| `AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION` | `false`         | Install without constraints when installing with them fails.                                                                                                                  |
+| `AIRFLOW_VERSION_SPECIFICATION`              |                   | A version specifier for Airflow instead of `==AIRFLOW_VERSION`, for example `<3.6.0`.                                                                                         |
+| `AIRFLOW_USE_UV`                             | `false`           | Install with `uv` instead of `pip`. The user `Dockerfile` always uses `uv`.                                                                                                   |
+| `ADDITIONAL_PIP_INSTALL_FLAGS`, `PIP_PROGRESS_BAR` |   | Extra flags for the installation commands; the `pip` progress bar.                                                                                                              |
+| `AIRFLOW_PYTHON_VERSION`                     |                   | Checked against the Python of `BASE_IMAGE` and recorded in the labels - Breeze passes the patch release.                                                                       |
+| `AIRFLOW_IMAGE_TYPE`, `AIRFLOW_IMAGE_REPOSITORY`, `AIRFLOW_IMAGE_README_URL`, `AIRFLOW_IMAGE_DATE_CREATED`, `BUILD_ID`, `COMMIT_SHA` | | Recorded in the environment and the labels of the published images. |
+| `DEV_APT_DEPS`, `RUNTIME_APT_DEPS`           | (the defaults in `install_os_dependencies.sh`) | Replace the apt dependencies of the build stage and the final image.                                                                             |
+| `DEV_APT_COMMAND`, `ADDITIONAL_DEV_APT_COMMAND`, `RUNTIME_APT_COMMAND`, `ADDITIONAL_RUNTIME_APT_COMMAND` | | Commands run before the apt dependencies are installed - for example to add an apt repository.                         |
+| `ADDITIONAL_DEV_APT_ENV`, `ADDITIONAL_RUNTIME_APT_ENV` |         | Environment variables set when the apt dependencies are installed.                                                                                                            |
+| `INSTALL_MYSQL_CLIENT`, `INSTALL_MSSQL_CLIENT`, `INSTALL_POSTGRES_CLIENT` | `true` | Install the database clients. Without the MySQL or Postgres client, the `mysql` or `postgres` extra is dropped.                                                |
+| `DEPENDENCY_CACHE_EPOCH`                     | `11`              | Part of the id of the dependency cache - a new value starts with an empty cache.                                                                                              |
+
+Air-gapped builds - installing from packages downloaded beforehand - need `Dockerfile.PROD` with
+`--build-arg DOCKER_CONTEXT_FILES=<folder>` and `--build-arg INSTALL_DISTRIBUTIONS_FROM_CONTEXT="true"`,
+and usually `--build-arg AIRFLOW_CONSTRAINTS_LOCATION=/docker-context-files/<constraints file>`.
+
+To build the PROD image from local sources without Breeze (Breeze passes these arguments for you):
+
+```bash
+docker build . -f Dockerfile.PROD \
+  --build-arg AIRFLOW_INSTALLATION_METHOD="." \
+  --build-arg AIRFLOW_SOURCES_FROM="." \
+  --build-arg AIRFLOW_SOURCES_TO="/opt/airflow" \
+  --tag my-airflow-from-sources
+```
+
+An image built on a pinned OS-dependencies image names the image its OS dependencies came from in the
+`AIRFLOW_OS_DEPS_IMAGE` environment variable, and the base image they were installed on - which can be an
+older digest than `BASE_IMAGE` - in `/usr/share/airflow/os-dependencies.base-image`.
 
 # Naming conventions
 

@@ -41,6 +41,72 @@ Airflow 3.5.0
     ``-pythonX.Y`` suffix - such as ``apache/airflow:3.5.0``, ``latest`` and their ``slim-`` variants -
     now use Python 3.14. Use the ``-python3.13`` images to stay on Python 3.13.
 
+  * The ``Dockerfile`` is now generated from ``Dockerfile.PROD``, from which Airflow's CI and release
+    process build the published images. It leaves out what only Airflow's CI and development use:
+    installing Airflow from its sources (``AIRFLOW_SOURCES_FROM``, ``AIRFLOW_SOURCES_TO`` and
+    ``AIRFLOW_INSTALLATION_METHOD="."``), the pinned OS-dependencies images (``DEV_OS_DEPS_IMAGE``,
+    ``RUNTIME_OS_DEPS_IMAGE``) and ``UPGRADE_RANDOM_INDICATOR_STRING``. Use ``Dockerfile.PROD`` from the
+    Airflow sources if you need them. It also leaves out most build arguments - see the breaking change
+    below.
+
+  * The ``legacy`` image flavor - Python compiled from python.org sources on Debian 12 "bookworm",
+    selected with ``AIRFLOW_IMAGE_FLAVOR="legacy"`` - is removed, as announced for 3.5.0. Neither
+    ``Dockerfile`` nor ``Dockerfile.PROD`` can build it any more, and ``AIRFLOW_IMAGE_FLAVOR`` only accepts
+    ``hardened``; the build fails with a clear error for ``legacy``. The ``Dockerfile.PROD`` of Airflow 3.4
+    still builds it for the 3.4.x line.
+
+  * ``Dockerfile.PROD`` installs Airflow and its Python dependencies with a Python script
+    (``scripts/docker/install_airflow.py``) instead of bash scripts. Its build arguments are the same, with
+    these differences:
+
+    * ``ADDITIONAL_PYTHON_DEPS`` and ``ADDITIONAL_PIP_INSTALL_FLAGS`` are split on whitespace, without the
+      shell glob expansion that could replace a value such as ``package[extra]`` with matching file names.
+    * The install commands are logged as ``+ <command>`` lines.
+    * When dependencies are upgraded, previously installed Airflow distributions listed as
+      ``name @ file://...`` are uninstalled correctly.
+    * ``INSTALL_MYSQL_CLIENT="false"`` and ``INSTALL_POSTGRES_CLIENT="false"`` now drop the ``mysql``
+      and ``postgres`` extras wherever they are in ``AIRFLOW_EXTRAS``. Before, the extra stayed when it
+      was the only or the last one, so its packages were installed without the client libraries
+      they need.
+
+  * The images take the MariaDB (MySQL-compatible) and PostgreSQL clients from the apt repositories of
+    the base image - Debian's, and the hardened image's ``dhi.io`` repository - instead of MariaDB's and
+    PostgreSQL's own repositories, so their client versions are the ones the base image's Debian release
+    ships. The ``INSTALL_MYSQL_CLIENT_TYPE`` and ``INSTALL_POSTGRES_CLIENT_SOURCE`` build arguments are
+    removed. The MSSQL ODBC driver still comes from Microsoft's repository.
+  * The image can be built on the Docker Official Image ``python`` as a supported alternative to the
+    Docker Hardened Image: ``--build-arg AIRFLOW_IMAGE_FLAVOR="official"`` together with, for example,
+    ``--build-arg BASE_IMAGE="python:3.14-slim-trixie"``. The build checks that the flavor matches the
+    base image. The published images stay on the hardened base. See :ref:`image-build-official-python`.
+
+  * The image entrypoint (``/entrypoint``) is a Python script instead of a bash script. Its behaviour
+    and variables are unchanged, and wrapping it with ``exec /entrypoint "$@"`` from your own entrypoint
+    works as before, with these differences:
+
+    * ``_PIP_ADDITIONAL_REQUIREMENTS`` is split on whitespace, without shell glob expansion.
+    * A ``CONNECTION_CHECK_MAX_COUNT`` or ``CONNECTION_CHECK_SLEEP_TIME`` that is not an integer now fails
+      with a clear error; before, it was silently treated as 0.
+
+    ``scripts/docker/entrypoint_prod.sh`` only remains to hand over to ``/entrypoint`` for Dockerfiles that
+    download it; use ``/entrypoint`` of the image instead.
+
+  * BREAKING CHANGE: the ``Dockerfile`` keeps only the build arguments for the common changes -
+    ``AIRFLOW_VERSION``, ``AIRFLOW_EXTRAS``, ``ADDITIONAL_AIRFLOW_EXTRAS``, ``ADDITIONAL_PYTHON_DEPS``,
+    ``BASE_IMAGE``, ``AIRFLOW_IMAGE_FLAVOR``, ``ADDITIONAL_DEV_APT_DEPS``, ``ADDITIONAL_RUNTIME_APT_DEPS``,
+    ``AIRFLOW_UID``, ``AIRFLOW_HOME``, ``AIRFLOW_USER_HOME_DIR``, ``AIRFLOW_PIP_VERSION`` and
+    ``AIRFLOW_UV_VERSION``. For anything else, edit the ``Dockerfile`` - it is now about half as long and
+    meant to be read and changed - or extend the image. See :ref:`build-args-removed-in-3-5-0` for the removed
+    arguments.
+
+    * Installing from ``docker-context-files`` - local packages, ``requirements.txt``, ``pip.conf`` - is
+      not supported by the ``Dockerfile`` any more. A build that passes ``DOCKER_CONTEXT_FILES`` or
+      ``INSTALL_DISTRIBUTIONS_FROM_CONTEXT`` fails with an error, rather than silently installing from
+      PyPI. Put a ``pip.conf`` or ``requirements.txt`` into a Dockerfile that extends the image; for
+      air-gapped builds use ``Dockerfile.PROD`` from the Airflow sources, which keeps all the build
+      arguments, see :ref:`image-build-secure-environments`.
+    * Airflow is always installed with ``uv``, with the constraints of ``AIRFLOW_VERSION``.
+    * The MariaDB and PostgreSQL clients are always installed.
+
 Airflow 3.4.1
 ~~~~~~~~~~~~~
 

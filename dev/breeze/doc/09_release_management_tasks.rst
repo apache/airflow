@@ -1160,8 +1160,8 @@ These are all available flags of ``workflow-run release-constraints`` command:
 Refreshing the base images before a release
 """""""""""""""""""""""""""""""""""""""""""
 
-The images are built on hardened Python base images pinned to digests, and the legacy images on pinned
-Python patch releases. Only the "Upgrade important CI environment" upgrade moves those pins, to images the
+The images are built on hardened Python base images pinned to digests (on the v3-4 branches the legacy
+images also on pinned Python patch releases). Only the "Upgrade important CI environment" upgrade moves those pins, to images the
 mirror already has, so the release manager runs it before every beta (for ``main``) and before every
 test-to-stable PR (for the release branch), with one command.
 

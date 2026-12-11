@@ -72,7 +72,6 @@ class BuildCiParams(CommonBuildParams):
             self._opt_arg("UPGRADE_RANDOM_INDICATOR_STRING", f"{random.randrange(2**32):x}")
         # optional build args
         self._set_common_opt_args()
-        self._opt_arg("INSTALL_MYSQL_CLIENT_TYPE", self.install_mysql_client_type)
         if self._can_use_pinned_os_deps_images() and not self._has_custom_dev_apt_dependencies:
             self._set_os_deps_image_arg("ci", "CI_OS_DEPS_IMAGE")
         # Convert to build args

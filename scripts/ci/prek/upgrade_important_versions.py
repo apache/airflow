@@ -62,7 +62,7 @@ _github_token: str | None = None
 
 # List of files to update and whether to keep total length of the original value when replacing.
 FILES_TO_UPDATE: list[tuple[Path, bool]] = [
-    (AIRFLOW_ROOT_PATH / "Dockerfile", False),
+    (AIRFLOW_ROOT_PATH / "Dockerfile.PROD", False),
     (AIRFLOW_ROOT_PATH / "Dockerfile.ci", False),
     (AIRFLOW_ROOT_PATH / "scripts" / "ci" / "prek" / "check_imports_in_providers.py", False),
     (AIRFLOW_ROOT_PATH / "scripts" / "ci" / "prek" / "ruff_format.py", False),
@@ -581,45 +581,6 @@ def write_pins_file(path: Path, pins: dict[str, str]) -> bool:
     path.write_text(new_content)
     console.print(f"[bright_blue]Updated {path}")
     return True
-
-
-PYTHON_ORG_FTP_URL = "https://www.python.org/ftp/python/"
-# The patchlevels the legacy flavor compiles from python.org sources - breeze reads them from this file.
-# They follow python.org rather than the hardened images, which publish a patch release days later.
-LEGACY_PYTHON_VERSIONS_PATH = (
-    AIRFLOW_ROOT_PATH / "dev" / "breeze" / "src" / "airflow_breeze" / "files" / "legacy_python_versions.json"
-)
-
-
-def get_latest_released_python_version(python_major_minor: str, ftp_listing: str) -> str:
-    """Return the newest python.org release of a major.minor, given the python.org FTP listing."""
-    pattern = rf'href="({re.escape(python_major_minor)}\.\d+)/"'
-    for candidate in sorted((Version(v) for v in re.findall(pattern, ftp_listing)), reverse=True):
-        # A release directory appears with the first pre-release, before the final tarball is in it.
-        response = requests.head(
-            f"{PYTHON_ORG_FTP_URL}{candidate}/Python-{candidate}.tar.xz",
-            headers={"User-Agent": "Python requests"},
-            allow_redirects=True,
-            timeout=30,
-        )
-        # Any other error must not fall through to an older release, which would downgrade the pin.
-        if response.status_code != 404:
-            response.raise_for_status()
-            return str(candidate)
-    console.print(f"[bright_red]No released Python {python_major_minor} found on {PYTHON_ORG_FTP_URL}")
-    sys.exit(1)
-
-
-def fetch_legacy_python_versions() -> dict[str, str]:
-    """Fetch the latest python.org release of every supported major.minor for the legacy flavor."""
-    if not UPGRADE_PYTHON:
-        return {}
-    response = requests.get(PYTHON_ORG_FTP_URL, headers={"User-Agent": "Python requests"}, timeout=30)
-    response.raise_for_status()
-    return {
-        python_major_minor: get_latest_released_python_version(python_major_minor, response.text)
-        for python_major_minor in ALL_PYTHON_MAJOR_MINOR_VERSIONS
-    }
 
 
 def update_python_image_digests(content: str, python_image_digests: dict[str, str]) -> str:
@@ -1449,8 +1410,6 @@ def main() -> None:
     latest_python_versions = fetch_python_versions()
     python_image_digests = fetch_python_image_digests(latest_python_versions)
 
-    legacy_python_versions = fetch_legacy_python_versions()
-
     changed = process_all_files(versions, latest_python_versions, python_image_digests)
     if python_image_digests:
         changed = write_pins_file(PYTHON_IMAGE_DIGESTS_PATH, python_image_digests) or changed
@@ -1461,8 +1420,6 @@ def main() -> None:
                 read_airflow_branch(),
             )
             changed = write_pins_file(OS_DEPS_IMAGE_DIGESTS_PATH, os_deps_image_digests) or changed
-    if legacy_python_versions:
-        changed = write_pins_file(LEGACY_PYTHON_VERSIONS_PATH, legacy_python_versions) or changed
 
     # Resolve hatchling transitive dependencies and update all pyproject.toml build-system sections
     if UPGRADE_HATCHLING or UPGRADE_FLIT_CORE:

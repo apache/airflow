@@ -61,7 +61,6 @@ CI_IMAGE_TOOLS_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] = {
                 "--cache-from-image",
                 "--commit-sha",
                 "--disable-airflow-repo-cache",
-                "--install-mysql-client-type",
                 "--python-image",
                 "--use-uv",
             ],

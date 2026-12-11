@@ -96,7 +96,6 @@ PRODUCTION_IMAGE_TOOLS_PARAMETERS: dict[str, list[dict[str, str | list[str]]]] =
                 "--installation-method",
                 "--install-airflow-reference",
                 "--install-distributions-from-context",
-                "--install-mysql-client-type",
                 "--cleanup-context",
                 "--use-constraints-for-context-distributions",
                 "--disable-airflow-repo-cache",

@@ -31,6 +31,7 @@ function common::get_colors() {
     export COLOR_YELLOW
 }
 
+# [START user-dockerfile-skip]
 function common::get_packaging_tool() {
     : "${AIRFLOW_USE_UV:?Should be set}"
 
@@ -75,62 +76,6 @@ function common::get_packaging_tool() {
         if [[ ${INCLUDE_PRE_RELEASE=} == "true" ]]; then
             EXTRA_INSTALL_FLAGS="${EXTRA_INSTALL_FLAGS} --pre"
         fi
-    fi
-}
-
-function common::get_airflow_version_specification() {
-    if [[ -z ${AIRFLOW_VERSION_SPECIFICATION=}
-        && -n ${AIRFLOW_VERSION}
-        && ${AIRFLOW_INSTALLATION_METHOD} != "." ]]; then
-        AIRFLOW_VERSION_SPECIFICATION="==${AIRFLOW_VERSION}"
-    fi
-}
-
-function common::get_constraints_location() {
-    # When installing from sources without upgrade, generate constraints from uv.lock
-    if [[ ${AIRFLOW_INSTALLATION_METHOD=} == "." && -z "${UPGRADE_RANDOM_INDICATOR_STRING=}" ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing from sources with uv.lock - generating constraints from uv.lock${COLOR_RESET}"
-        echo
-        uv export --frozen --no-hashes --no-emit-project --no-editable --no-header \
-            --no-annotate > "${HOME}/constraints.txt" 2>/dev/null || true
-        return
-    fi
-
-    # auto-detect Airflow-constraint reference and location
-    if [[ -z "${AIRFLOW_CONSTRAINTS_REFERENCE=}" ]]; then
-        if  [[ ${AIRFLOW_VERSION} =~ v?2.* || ${AIRFLOW_VERSION} =~ v?3.* ]]; then
-            AIRFLOW_CONSTRAINTS_REFERENCE=constraints-${AIRFLOW_VERSION}
-        else
-            AIRFLOW_CONSTRAINTS_REFERENCE=${DEFAULT_CONSTRAINTS_BRANCH}
-        fi
-    fi
-
-    if [[ -z ${AIRFLOW_CONSTRAINTS_LOCATION=} ]]; then
-        local constraints_base="https://raw.githubusercontent.com/${CONSTRAINTS_GITHUB_REPOSITORY}/${AIRFLOW_CONSTRAINTS_REFERENCE}"
-        local python_version
-        python_version=$(python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
-        AIRFLOW_CONSTRAINTS_LOCATION="${constraints_base}/${AIRFLOW_CONSTRAINTS_MODE}-${python_version}.txt"
-    fi
-
-    if [[ ${AIRFLOW_CONSTRAINTS_LOCATION} =~ http.* ]]; then
-        echo
-        echo "${COLOR_BLUE}Downloading constraints from ${AIRFLOW_CONSTRAINTS_LOCATION} to ${HOME}/constraints.txt ${COLOR_RESET}"
-        echo
-        if ! curl -sSf -o "${HOME}/constraints.txt" "${AIRFLOW_CONSTRAINTS_LOCATION}"; then
-            echo
-            echo "${COLOR_YELLOW}Constraints file not found at ${AIRFLOW_CONSTRAINTS_LOCATION} (new Python version being bootstrapped?).${COLOR_RESET}"
-            echo "${COLOR_YELLOW}Falling back to no-constraints installation.${COLOR_RESET}"
-            echo
-            AIRFLOW_CONSTRAINTS_LOCATION=""
-            # Create an empty constraints file so --constraint flag still works
-            touch "${HOME}/constraints.txt"
-        fi
-    else
-        echo
-        echo "${COLOR_BLUE}Copying constraints from ${AIRFLOW_CONSTRAINTS_LOCATION} to ${HOME}/constraints.txt ${COLOR_RESET}"
-        echo
-        cp "${AIRFLOW_CONSTRAINTS_LOCATION}" "${HOME}/constraints.txt"
     fi
 }
 
@@ -219,6 +164,7 @@ function common::install_packaging_tools() {
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
     fi
 }
+# [END user-dockerfile-skip]
 
 function common::debian_codename() {
     # shellcheck disable=SC1091
