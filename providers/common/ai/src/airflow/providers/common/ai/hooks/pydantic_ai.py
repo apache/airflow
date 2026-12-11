@@ -90,15 +90,13 @@ _UNSET: Any = object()
 FALLBACK_CONN_IDS_EXTRA_KEY = "fallback_conn_ids"
 MODEL_PROVIDER_EXTRA_KEY = "model_provider"
 
-# Extra keys the hook itself consumes; everything else in the extra reaches the provider class.
-_HOOK_EXTRA_KEYS = frozenset(
-    {"model", MODEL_PROVIDER_EXTRA_KEY, FALLBACK_CONN_IDS_EXTRA_KEY, _ALLOW_AMBIENT_OAUTH_HOST}
-)
+# The only Extra keys sent to the provider class (``account`` is Snowflake's); any other key is ignored.
+_PROVIDER_EXTRA_KEYS = frozenset({"account"})
 
 # Names a provider class may use instead of the ``api_key`` / ``base_url`` the connection's
 # password / host map to, tried in order when the class does not accept the default name.
 _CONNECTION_FIELD_ALIASES: dict[str, tuple[str, ...]] = {
-    "base_url": ("api_base", "api_host", "azure_endpoint"),
+    "base_url": ("api_base", "api_host"),
     "api_key": ("token",),
 }
 
@@ -189,10 +187,10 @@ class PydanticAIHook(BaseHook):
     Covers providers that use a standard ``api_key`` + optional ``base_url``
     (OpenAI, Anthropic, Groq, Mistral, DeepSeek, Ollama, vLLM, GitHub Copilot, …).
     The password and host are renamed to what the provider class accepts instead
-    (``base_url`` to ``api_base`` / ``api_host`` / ``azure_endpoint``, ``api_key`` to
-    ``token``), and a host the class has no parameter for is skipped with a warning.
-    Every other key in the extra (besides the ones this hook reads) is passed to the
-    provider class as is.
+    (``base_url`` to ``api_base`` / ``api_host``, ``api_key`` to
+    ``token``), and a host the class has no parameter for is rejected with a ``ValueError``.
+    Besides the password and host, only the extra keys in ``_PROVIDER_EXTRA_KEYS``
+    (currently ``account``) are passed to the provider class; every other key is ignored.
 
     For cloud providers with non-standard auth use the dedicated subclasses:
     :class:`PydanticAIAzureHook`, :class:`PydanticAIBedrockHook`,
@@ -204,7 +202,8 @@ class PydanticAIHook(BaseHook):
         - **extra** JSON: ``{"model": "openai:gpt-6.1-sol",
           "fallback_conn_ids": ["anthropic_prod", "bedrock_dr"]}``; add
           ``"model_provider": "openai-chat"`` to resolve bare model names on this connection.
-          Any other key is passed to the provider class as a keyword argument.
+          ``"account"`` is also passed to the provider class as a keyword argument; any other
+          key is ignored.
 
     :param llm_conn_id: Airflow connection ID for the LLM provider.
     :param model_id: Model identifier. A name whose segment before the first ``:``
@@ -361,12 +360,13 @@ class PydanticAIHook(BaseHook):
         used by OpenAI, Anthropic, Groq, Mistral, Ollama, and most other
         providers.
 
-        It also passes every ``extra`` key other than the ones the hook reads itself
-        (``model``, ``model_provider``, ``fallback_conn_ids``) to the provider class, so
-        parameters beyond ``api_key`` and ``base_url`` can be set there.  :meth:`get_conn`
-        then renames ``api_key`` / ``base_url`` to a name the provider class accepts, or
-        drops ``base_url`` when it has none (``api_key`` is kept, so the provider rejects
-        it).  That adaptation only applies to this base implementation, not to overrides.
+        It also passes the ``extra`` keys listed in ``_PROVIDER_EXTRA_KEYS`` (currently
+        ``account``, when it is a non-empty string) to the provider class and ignores
+        every other ``extra`` key.
+        :meth:`get_conn` then renames ``api_key`` / ``base_url`` to a name the provider
+        class accepts, or raises ``ValueError`` when it has none for ``base_url``
+        (``api_key`` is kept, so the provider rejects it).  That adaptation only applies to this base implementation,
+        not to overrides.
 
         :param api_key: Value of ``conn.password``.
         :param base_url: Value of ``conn.host``.
@@ -380,19 +380,23 @@ class PydanticAIHook(BaseHook):
             kwargs["api_key"] = api_key
         if base_url:
             kwargs["base_url"] = base_url
-        kwargs.update({k: v for k, v in extra.items() if k not in _HOOK_EXTRA_KEYS})
+        kwargs.update(
+            {k: extra[k] for k in _PROVIDER_EXTRA_KEYS if isinstance(extra.get(k), str) and extra[k]}
+        )
         return kwargs
 
     def _adapt_connection_fields(
-        self, provider_name: str, provider_cls: Any, kwargs: dict[str, Any], extra: dict[str, Any]
+        self, provider_name: str, provider_cls: Any, kwargs: dict[str, Any]
     ) -> dict[str, Any]:
         """
         Fit the ``api_key`` / ``base_url`` derived from the connection to *provider_cls*.
 
         Only those two derived values are touched, and only when this hook uses the base
         :meth:`_get_provider_kwargs` -- the vendor subclasses build their own kwargs and
-        keep them verbatim.  A key given explicitly in the extra always wins and is never
-        renamed or dropped, so a mismatch there still surfaces as the provider's own error.
+        keep them verbatim.
+
+        :raises ValueError: if the provider class has no parameter the host can be sent as.
+            Skipping it would send the credentials to the provider's default endpoint.
         """
         if type(self)._get_provider_kwargs is not PydanticAIHook._get_provider_kwargs:
             return kwargs
@@ -417,30 +421,21 @@ class PydanticAIHook(BaseHook):
             return kwargs
         adapted = dict(kwargs)
         for name in ("api_key", "base_url"):
-            if name not in adapted or name in extra or name in accepted:
+            if name not in adapted or name in accepted:
                 continue
-            field = "password" if name == "api_key" else "host"
             value = adapted.pop(name)
             alias = next((a for a in _CONNECTION_FIELD_ALIASES[name] if a in accepted), None)
-            if alias in extra:
-                self.log.warning(
-                    "Provider '%s': the connection's %s is not passed because the extra sets '%s'.",
-                    provider_name,
-                    field,
-                    alias,
-                )
-            elif alias:
+            if alias:
                 adapted[alias] = value
             elif name == "api_key":
                 # Keep the credential so the provider rejects it: skipping it silently would
                 # authenticate as a different identity.
                 adapted[name] = value
             else:
-                self.log.warning(
-                    "Provider '%s' accepts no parameter for the connection's %s; not passing '%s'.",
-                    provider_name,
-                    field,
-                    name,
+                raise ValueError(
+                    f"Provider '{provider_name}' has no parameter for the Host of connection "
+                    f"'{self.llm_conn_id}', so it cannot be sent. Clear Host, or use the dedicated "
+                    "connection type for this provider if there is one."
                 )
         return adapted
 
@@ -734,7 +729,7 @@ class PydanticAIHook(BaseHook):
                         "to be sent to it."
                     )
                 provider_cls = infer_provider_class(pname)
-                kwargs = self._adapt_connection_fields(pname, provider_cls, _kwargs, extra)
+                kwargs = self._adapt_connection_fields(pname, provider_cls, _kwargs)
                 if kwargs.keys() != _kwargs.keys():
                     # Same throttle as the credentials line above: batch polling rebuilds per call.
                     log_adapted = self.log.debug if self._logged_adapted_fields else self.log.info

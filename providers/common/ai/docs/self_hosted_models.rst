@@ -454,11 +454,10 @@ to the server directly -- swap three fields on the ``pydanticai`` connection:
 - ``extra["model"]`` -- ``openai:<route>``, where ``<route>`` is the route
   name the gateway exposes for the model you want.
 
-Besides ``api_key`` and ``base_url``, the other keys in ``extra`` reach the
-provider class as constructor arguments, but there is no dedicated setting
-for custom headers. A gateway that authenticates with a bearer
-token works through this connection shape; one that requires additional
-custom headers does not.
+Only ``api_key`` and ``base_url`` reach the provider class -- there is no
+extension point for custom headers. A gateway that authenticates with a
+bearer token works through this connection shape; one that requires
+additional custom headers does not.
 
 If you use the ``list_models`` tool from the example above, point the ``my_api``
 connection at the gateway too, otherwise the tool keeps listing the models of the

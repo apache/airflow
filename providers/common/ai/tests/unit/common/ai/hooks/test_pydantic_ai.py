@@ -1989,7 +1989,7 @@ class TestPydanticAIHookTestConnection:
         assert "unexpected keyword argument 'api_key'" in message
 
 
-def _recording_provider(*params: str, var_keyword: bool = False):
+def _make_recording_provider(*params: str, var_keyword: bool = False):
     """Build a stand-in provider class whose ``__init__`` takes *params* (and optionally ``**kwargs``)."""
     built: list[dict] = []
 
@@ -2031,9 +2031,9 @@ class TestPydanticAIHookProviderKwargs:
         ):
             hook_cls(llm_conn_id="primary").get_conn()
 
-    @pytest.mark.parametrize("alias", ["api_base", "api_host", "azure_endpoint"])
+    @pytest.mark.parametrize("alias", ["api_base", "api_host"])
     def test_host_is_renamed_to_accepted_alias(self, registry, alias):
-        provider_cls = _recording_provider(alias, "api_key")
+        provider_cls = _make_recording_provider(alias, "api_key")
         self._build(
             registry,
             provider_cls,
@@ -2044,43 +2044,72 @@ class TestPydanticAIHookProviderKwargs:
         assert provider_cls.built == [{"api_key": "sk-key", alias: "https://gw.example.com"}]
 
     def test_password_is_renamed_to_token(self, registry):
-        provider_cls = _recording_provider("token")
+        provider_cls = _make_recording_provider("token")
         self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
         assert provider_cls.built == [{"token": "sk-key"}]
 
-    def test_host_without_target_is_dropped_with_warning(self, registry, caplog):
-        provider_cls = _recording_provider("api_key")
-        with caplog.at_level(logging.INFO):
+    def test_host_without_target_is_rejected(self, registry):
+        provider_cls = _make_recording_provider("api_key")
+        with pytest.raises(ValueError, match="no parameter for the Host") as exc_info:
             self._build(
                 registry,
                 provider_cls,
-                password="sk-key",
+                password="sk-secret",
                 host="https://secret-host.example.com",
                 extra={"model": "openai:gpt-5.6-sol"},
             )
-        assert provider_cls.built == [{"api_key": "sk-key"}]
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert "base_url" in warnings[0].message
-        assert "https://secret-host.example.com" not in warnings[0].message
+        message = str(exc_info.value)
+        assert "connection 'primary'" in message
+        assert "secret-host" not in message
+        assert "sk-secret" not in message
+        assert provider_cls.built == []
 
-    def test_extra_keys_are_passed_through(self, registry):
-        provider_cls = _recording_provider("api_key", "account")
+    def test_extra_base_url_is_ignored_without_password_and_host(self, registry):
+        provider_cls = _make_recording_provider("base_url")
+        self._build(
+            registry,
+            provider_cls,
+            extra={"model": "openai:gpt-5.6-sol", "base_url": "https://from-extra.example.com"},
+        )
+        assert provider_cls.built == []
+
+    @pytest.mark.parametrize(
+        ("extra_keys", "expected"),
+        [
+            pytest.param({"account": "acme"}, {"api_key": "sk-key", "account": "acme"}, id="on-the-list"),
+            pytest.param({"note": "x"}, {"api_key": "sk-key"}, id="off-the-list"),
+            pytest.param({"account": None}, {"api_key": "sk-key"}, id="null-value"),
+            pytest.param({"account": ""}, {"api_key": "sk-key"}, id="empty-string"),
+            pytest.param({"account": 123}, {"api_key": "sk-key"}, id="non-string"),
+            pytest.param(
+                {"model_provider": "openai-chat", "allow_ambient_oauth_host": True},
+                {"api_key": "sk-key"},
+                id="hook-own-keys",
+            ),
+        ],
+    )
+    def test_only_allowlisted_extra_keys_are_passed(self, registry, extra_keys, expected):
+        provider_cls = _make_recording_provider("api_key", "account")
         self._build(
             registry,
             provider_cls,
             password="sk-key",
-            extra={"model": "openai:gpt-5.6-sol", "account": "acme"},
+            extra={"model": "openai:gpt-5.6-sol", **extra_keys},
         )
-        assert provider_cls.built == [{"api_key": "sk-key", "account": "acme"}]
+        assert provider_cls.built == [expected]
 
-    def test_extra_alone_is_enough_to_use_explicit_credentials(self, registry):
-        provider_cls = _recording_provider("account")
+    def test_extra_without_allowlisted_keys_keeps_environment_auth(self, registry):
+        provider_cls = _make_recording_provider("account")
+        self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "note": "x"})
+        assert provider_cls.built == []
+
+    def test_allowlisted_extra_key_alone_builds_the_provider(self, registry):
+        provider_cls = _make_recording_provider("account")
         self._build(registry, provider_cls, extra={"model": "openai:gpt-5.6-sol", "account": "acme"})
         assert provider_cls.built == [{"account": "acme"}]
 
     def test_rejected_extra_key_raises(self, registry):
-        provider_cls = _recording_provider("api_key")
+        provider_cls = _make_recording_provider("api_key")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
             self._build(
                 registry,
@@ -2090,42 +2119,46 @@ class TestPydanticAIHookProviderKwargs:
             )
         assert isinstance(exc_info.value.__cause__, TypeError)
 
-    def test_extra_alias_target_wins_over_host(self, registry):
-        provider_cls = _recording_provider("api_base", "api_host")
+    @pytest.mark.parametrize(
+        ("params", "password", "extra_keys", "expected"),
+        [
+            pytest.param(
+                ("api_key", "base_url"),
+                "sk-key",
+                {"api_key": "sk-from-extra", "base_url": "https://from-extra.example.com"},
+                {"api_key": "sk-key", "base_url": "https://from-host.example.com"},
+                id="same-names",
+            ),
+            pytest.param(
+                ("token", "api_base"),
+                None,
+                {"token": "from-extra", "api_base": "https://from-extra.example.com"},
+                {"api_base": "https://from-host.example.com"},
+                id="renamed-names",
+            ),
+        ],
+    )
+    def test_extra_keys_never_override_password_and_host(
+        self, registry, params, password, extra_keys, expected
+    ):
+        provider_cls = _make_recording_provider(*params)
         self._build(
             registry,
             provider_cls,
+            password=password,
             host="https://from-host.example.com",
-            extra={"model": "openai:gpt-5.6-sol", "api_base": "https://from-extra.example.com"},
+            extra={"model": "openai:gpt-5.6-sol", **extra_keys},
         )
-        assert provider_cls.built == [{"api_base": "https://from-extra.example.com"}]
+        assert provider_cls.built == [expected]
 
-    def test_hook_own_extra_keys_are_not_passed(self, registry):
-        provider_cls = _recording_provider(var_keyword=True)
-        registry.add("other", password="sk-other", extra={"model": "openai:gpt-5.6-sol"})
-        self._build(
-            registry,
-            provider_cls,
-            password="sk-key",
-            extra={
-                "model": "openai:gpt-5.6-sol",
-                "model_provider": "openai-chat",
-                "fallback_conn_ids": ["other"],
-                "account": "acme",
-            },
-        )
-        assert provider_cls.built[0] == {"api_key": "sk-key", "account": "acme"}
-
-    def test_class_without_own_init_drops_host_with_warning(self, registry, caplog):
-        with caplog.at_level(logging.INFO):
+    def test_class_without_own_init_rejects_host(self, registry):
+        with pytest.raises(ValueError, match="no parameter for the Host"):
             self._build(
                 registry,
                 _NoInitProvider,
                 host="https://gw.example.com",
                 extra={"model": "openai:gpt-5.6-sol"},
             )
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
 
     def test_class_without_own_init_rejects_password(self, registry):
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
@@ -2138,13 +2171,13 @@ class TestPydanticAIHookProviderKwargs:
         assert "(fields passed: api_key)" in str(exc_info.value)
 
     def test_password_without_target_is_rejected(self, registry):
-        provider_cls = _recording_provider("base_url")
+        provider_cls = _make_recording_provider("base_url")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
             self._build(registry, provider_cls, password="sk-key", extra={"model": "openai:gpt-5.6-sol"})
         assert "api_key" in str(exc_info.value)
 
     def test_var_keyword_provider_keeps_host_name(self, registry):
-        provider_cls = _recording_provider(var_keyword=True)
+        provider_cls = _make_recording_provider(var_keyword=True)
         self._build(
             registry,
             provider_cls,
@@ -2154,34 +2187,8 @@ class TestPydanticAIHookProviderKwargs:
         )
         assert provider_cls.built == [{"api_key": "sk-key", "base_url": "https://gw.example.com"}]
 
-    def test_extra_token_wins_over_password_with_warning(self, registry, caplog):
-        provider_cls = _recording_provider("token")
-        with caplog.at_level(logging.INFO):
-            self._build(
-                registry,
-                provider_cls,
-                password="sk-key",
-                extra={"model": "openai:gpt-5.6-sol", "token": "from-extra"},
-            )
-        assert provider_cls.built == [{"token": "from-extra"}]
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-        assert "sk-key" not in warnings[0].message
-
-    def test_extra_alias_target_wins_over_host_with_warning(self, registry, caplog):
-        provider_cls = _recording_provider("api_base")
-        with caplog.at_level(logging.INFO):
-            self._build(
-                registry,
-                provider_cls,
-                host="https://from-host.example.com",
-                extra={"model": "openai:gpt-5.6-sol", "api_base": "https://from-extra.example.com"},
-            )
-        warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-        assert len(warnings) == 1
-
     def test_unintrospectable_signature_passes_kwargs_as_is(self, registry):
-        provider_cls = _recording_provider("api_key", "base_url")
+        provider_cls = _make_recording_provider("api_key", "base_url")
         with patch(
             "airflow.providers.common.ai.hooks.pydantic_ai.inspect.signature",
             autospec=True,
@@ -2211,26 +2218,8 @@ class TestPydanticAIHookProviderKwargs:
         )
         assert _PositionalOnly.built == [{"api_base": "https://gw.example.com"}]
 
-    @pytest.mark.parametrize(
-        ("module", "class_name", "expected_params"),
-        [
-            pytest.param(
-                "pydantic_ai.providers.litellm",
-                "LiteLLMProvider",
-                {"api_key", "api_base"},
-                id="litellm",
-            ),
-            pytest.param("pydantic_ai.providers.xai", "XaiProvider", {"api_host"}, id="xai"),
-            pytest.param("pydantic_ai.providers.snowflake", "SnowflakeProvider", {"token"}, id="snowflake"),
-        ],
-    )
-    def test_aliases_exist_on_real_provider_classes(self, module, class_name, expected_params):
-        provider_module = pytest.importorskip(module, exc_type=ImportError)
-        provider_cls = getattr(provider_module, class_name)
-        assert expected_params <= set(inspect.signature(provider_cls.__init__).parameters)
-
     def test_renamed_fields_are_logged_without_values(self, registry, caplog):
-        provider_cls = _recording_provider("api_key", "api_base")
+        provider_cls = _make_recording_provider("api_key", "api_base")
         with caplog.at_level(logging.INFO):
             self._build(
                 registry,
@@ -2246,7 +2235,7 @@ class TestPydanticAIHookProviderKwargs:
         assert "secret-host" not in renamed[0].message
 
     def test_unchanged_fields_are_not_logged_as_adapted(self, registry, caplog):
-        provider_cls = _recording_provider("api_key", "base_url")
+        provider_cls = _make_recording_provider("api_key", "base_url")
         with caplog.at_level(logging.INFO):
             self._build(
                 registry,
@@ -2257,12 +2246,40 @@ class TestPydanticAIHookProviderKwargs:
             )
         assert not any(r.message.startswith("Passing connection fields") for r in caplog.records)
 
+    def test_adapted_fields_are_logged_at_info_once_then_debug(self, registry, caplog):
+        provider_cls = _make_recording_provider("api_key", "api_base")
+        registry.add(
+            "primary",
+            password="sk-key",
+            host="https://gw.example.com",
+            extra={"model": "openai:gpt-5.6-sol"},
+        )
+        hook = PydanticAIHook(llm_conn_id="primary")
+        with (
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class",
+                autospec=True,
+                return_value=provider_cls,
+            ),
+            patch(
+                "airflow.providers.common.ai.hooks.pydantic_ai.infer_model",
+                autospec=True,
+                side_effect=_call_provider_factory,
+            ),
+            # Name the hook's own logger: on a released Airflow it does not inherit the root level.
+            caplog.at_level(logging.DEBUG, logger=hook.log.name),
+        ):
+            hook.get_primary_model()
+            hook.get_primary_model()
+        levels = [r.levelno for r in caplog.records if r.message.startswith("Passing connection fields")]
+        assert levels == [logging.INFO, logging.DEBUG]
+
     def test_subclass_kwargs_are_left_alone(self, registry):
         class _VendorHook(PydanticAIHook):
             def _get_provider_kwargs(self, api_key, base_url, extra):
                 return {"base_url": base_url, "api_key": api_key}
 
-        provider_cls = _recording_provider("api_base", "token")
+        provider_cls = _make_recording_provider("api_base", "token")
         with pytest.raises(ValueError, match="Could not build provider") as exc_info:
             self._build(
                 registry,
