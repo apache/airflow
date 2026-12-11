@@ -149,7 +149,6 @@ def test_ci_image_installs_os_dependencies_itself(params):
             {"DEV_OS_DEPS_IMAGE": _pinned("dev"), "RUNTIME_OS_DEPS_IMAGE": _pinned("runtime")},
             id="both",
         ),
-        pytest.param({"image_flavor": "legacy"}, {}, id="legacy-flavor"),
         pytest.param({"python_image": "my-registry/python:x"}, {}, id="custom-base-image"),
         pytest.param({"debian_version": "bookworm"}, {}, id="other-debian-version"),
         pytest.param(
@@ -508,19 +507,6 @@ def test_ci_dependencies_epoch_is_a_marker_input():
     assert "DEPENDENCIES_EPOCH_NUMBER=${DEPENDENCIES_EPOCH_NUMBER}" in stage
 
 
-def test_legacy_python_is_in_place_before_the_runtime_os_dependencies_install():
-    dockerfile = (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text()
-    runtime_stage = extract_dockerfile_stage(dockerfile, "runtime-os-deps")
-    python_dist_stage = extract_dockerfile_stage(dockerfile, "python-dist")
-    main_stage = extract_dockerfile_stage(dockerfile, "main")
-
-    assert python_dist_stage.startswith("FROM dev-os-deps as python-dist\n")
-    assert runtime_stage.index("COPY --from=python-dist /python-dist/ /") < runtime_stage.index(
-        "RUN bash /scripts/docker/install_os_dependencies.sh runtime"
-    )
-    assert "/python-dist" not in main_stage
-
-
 def test_os_deps_image_builds_use_the_given_base_image_digests():
     # No registry: the digest the mirror job of the same run mirrored is used as given.
     with mock.patch(f"{PATCH_PREFIX}.run_command", autospec=True, side_effect=FakeRegistry()):
@@ -707,7 +693,7 @@ def test_hardened_flavor_explains_a_base_image_without_python(tmp_path):
     )
 
     assert result.returncode == 1
-    assert "AIRFLOW_IMAGE_FLAVOR to 'legacy'" in result.stdout
+    assert "this base image has no python3" in result.stdout
 
 
 def test_marker_files_match_the_image_tag_inputs_and_the_ci_file_group():
@@ -755,29 +741,3 @@ def test_ci_image_with_another_mysql_client_installs_it_itself():
     assert "CI_OS_DEPS_IMAGE" not in _build_args(
         BuildCiParams(python="3.12", install_mysql_client_type="mysql")
     )
-
-
-@pytest.mark.parametrize("existing", ["merged", "platform", "none"])
-def test_runtime_os_deps_image_build_starts_from_the_built_dev_image(registry, existing):
-    (dev_build,) = get_os_deps_image_builds("3.12", ("dev",))
-    (runtime_build,) = get_os_deps_image_builds("3.12", ("runtime",))
-    dev_image = {
-        "merged": f"{REPOSITORY}:{dev_build.content_tag}",
-        "platform": f"{REPOSITORY}:{dev_build.content_tag}-arm64",
-        "none": None,
-    }[existing]
-    if dev_image:
-        registry.digests[dev_image] = OS_DEPS_DIGEST
-
-    result = CliRunner().invoke(
-        build_os_deps_images,
-        ["--python", "3.12", "--image-type", "runtime", "--platform", "linux/arm64"],
-        catch_exceptions=False,
-    )
-
-    assert result.exit_code == 0
-    (command,) = registry.builds
-    build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
-    assert build_args.get("DEV_OS_DEPS_IMAGE") == dev_image
-    # The dev image the runtime build starts from is not one of its inputs.
-    assert command[command.index("--tag") + 1] == f"{REPOSITORY}:{runtime_build.content_tag}-arm64"

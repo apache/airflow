@@ -39,8 +39,8 @@ Those are the most common arguments that you use when you want to build a custom
 | ``AIRFLOW_VERSION``                      | :subst-code:`|airflow-version|`           | Version of Airflow.                            |
 +------------------------------------------+-------------------------------------------+------------------------------------------------+
 | ``AIRFLOW_IMAGE_FLAVOR``                 | ``hardened``                              | Only ``hardened``: Python comes from           |
-|                                          |                                           | ``BASE_IMAGE``. The ``legacy`` flavor is built |
-|                                          |                                           | from ``Dockerfile.PROD``, see                  |
+|                                          |                                           | ``BASE_IMAGE``. The ``legacy`` flavor is not   |
+|                                          |                                           | built since Airflow 3.5.0, see                 |
 |                                          |                                           | :doc:`legacy-images`.                          |
 +------------------------------------------+-------------------------------------------+------------------------------------------------+
 | ``AIRFLOW_PYTHON_VERSION``               |                                           | Python version recorded, as passed, in the     |
@@ -107,8 +107,8 @@ credentials; pulling ``dhi.io`` directly requires a ``docker login dhi.io``.
 
 ``BASE_IMAGE`` has to provide Python, so the build fails on a plain Debian image such as
 ``debian:trixie-slim``. Images built the way all images were built before 3.4.0 - Python compiled from
-python.org sources on a ``debian:bookworm-slim`` base - are not published; for the 3.4.x line you can build
-them from ``Dockerfile.PROD``, see :doc:`legacy-images`.
+python.org sources on a ``debian:bookworm-slim`` base - are not built since Airflow 3.5.0, see
+:doc:`legacy-images`.
 
 List of default extras in the production Dockerfile:
 
