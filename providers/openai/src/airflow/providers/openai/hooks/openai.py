@@ -57,7 +57,6 @@ from airflow.providers.common.compat.connection import get_async_connection, get
 from airflow.providers.common.compat.module_loading import import_string
 from airflow.providers.common.compat.sdk import AirflowException, BaseHook
 from airflow.providers.openai.exceptions import (
-    OpenAIAgentSessionError,
     OpenAIBatchCancelled,
     OpenAIBatchJobException,
     OpenAIBatchTimeout,
@@ -687,12 +686,7 @@ class OpenAIHook(BaseHook):
 
     @cached_property
     def _managed_agents(self) -> Any:
-        agents = getattr(self.conn.beta, "agents", None)
-        if agents is None:
-            raise OpenAIAgentSessionError(
-                "Managed Agents requires openai>=3.13.0. Upgrade the OpenAI SDK on workers and triggerers."
-            )
-        return agents
+        return self.conn.beta.agents
 
     def create_agent(self, **kwargs: Any) -> Any:
         """Create a reusable Managed Agent using the SDK's agent configuration arguments."""

@@ -24,6 +24,240 @@
 
 .. towncrier release notes start
 
+Airflow 3.4.1 (2026-12-11)
+--------------------------
+
+Significant Changes
+^^^^^^^^^^^^^^^^^^^
+
+- Testing a connection uses either the stored connection or the one in the request, never a mix of both
+
+  ``POST /api/v2/connections/test`` with the ``connection_id`` of an existing connection used to fill in the stored password and ``extra`` for the fields the request left out or sent back masked. The request now takes one of two forms:
+
+  - only ``connection_id``: the stored connection is tested as it is, or the response is a 404 when it does not exist or cannot be read. ``team_name`` may be sent along with it for a team connection kept only in a secrets backend, which has no stored team to read.
+  - a complete connection, with every field present (``null`` when unset): it is tested exactly as sent, and nothing is read from a stored connection with the same ``connection_id``.
+
+  A partial request, or one that contains masked values (``***``), is rejected with a 422. ``conn_type`` is no longer required in this request. Testing a saved connection from the UI uses the new request form. The latest ``airflowctl`` release at the time of writing (0.1.6) still sends the old request form, so ``airflowctl connections test`` gets a 422 from Airflow 3.4.1 until an ``airflowctl`` release with the matching change is available. Use the UI or the REST API meanwhile. With an ``airflowctl`` that has the change, pass only ``--connection-id`` to test a stored connection: a ``--conn-type`` without the rest of the connection is rejected. (#76458)
+
+- Dag bundles have their own read permission
+
+  The Dag Bundles page and the Dag bundle APIs used to show a bundle to anyone who could read a Dag in
+  it. They now need the new Dag bundles permission, because they show every file and count in
+  a bundle. Users who can read Dags but lack it get a 403. By default it is held by:
+
+  * Simple auth manager: ``op`` and ``admin``.
+  * FAB auth manager: ``Op`` and ``Admin``. Upgrade ``apache-airflow-providers-fab`` together with
+    Airflow, since older releases deny the page to every role. Custom roles need ``can read`` and
+    ``menu access`` on ``Dag Bundles``.
+  * Keycloak auth manager: every role. In multi-team mode, ``SuperAdmin`` only. Multi-team
+    deployments must upgrade ``apache-airflow-providers-keycloak`` together with Airflow, since older
+    releases let every team role read it. When upgrading from Airflow 3.4.0, also re-run
+    ``airflow keycloak-auth-manager create-team`` for each team, which removes the Dag bundles menu
+    entry that team roles can no longer open. (#76474)
+
+- HITL detail read endpoints now also require Task Instance read permission
+
+  For security reasons, the permission model of the HITL detail read endpoints changed. Their
+  responses include the task instance, so on top of HITL Detail read permission they now require
+  read permission on ``DagAccessEntity.TASK_INSTANCE``, like the task instance endpoints:
+
+  - ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
+  - ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
+  - ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
+
+  Users authorized to read HITL details but not ``DagAccessEntity.TASK_INSTANCE`` on a Dag now get a
+  ``403`` from these endpoints, including in the "Required Actions" page of the UI. Grant them read
+  access on ``DagAccessEntity.TASK_INSTANCE`` for those Dags to keep their access. (#77794)
+
+- Rendered fields cleanup after each task execution no longer removes every older record
+
+  After each task execution, Airflow deletes the task's rendered template fields from Dag runs older than the
+  most recent ``[core] num_dag_runs_to_retain_rendered_fields`` runs. Since Airflow 3.4.0 this cleanup read
+  every attempt the task ever had, which made it one of the most expensive database statements on busy
+  deployments and could stall the API server.
+
+  The cleanup now only deletes the task's records from the next ``num_dag_runs_to_retain_rendered_fields``
+  older Dag runs, so its cost no longer grows with the task's history. Records from older runs than that are
+  no longer deleted during task execution. This affects tasks that skip many Dag runs, for example a weekly
+  task in an hourly Dag, and records left behind after lowering ``num_dag_runs_to_retain_rendered_fields``.
+
+  **Action:** to keep the rendered fields table bounded, run ``airflow db clean`` periodically. It removes
+  these records together with their task instances. (#77598)
+
+Bug Fixes
+^^^^^^^^^
+
+- Fix the backfill list endpoint authorizing against the wrong Dag (#77795)
+- Check login redirect targets the way a browser reads them (#77797)
+- Fix logged-out tokens being accepted again before the JWT leeway ends (#77793)
+- Keep extra cookies set by a route in ``JWTRefreshMiddleware`` (#75411)
+- Encrypt trigger arguments stored in plaintext when the triggerer picks them up (#77472)
+- Redact ``Connection`` extra fields that providers declare as secrets (#73797)
+- Fix multi-line secrets leaking in logs formatted with ``pprint`` (#75651)
+- Raise the FAB provider minimum to 3.10.2 so Dag permission sync works (#76509)
+- Fix the ``Variable`` deprecation warning from cached ``PythonVirtualenvOperator`` tasks (#76911)
+- Preserve ``Decimal`` precision through ``XCom`` serialization (#72064)
+- Fix triggers being cut off before ``on_kill`` finishes when they are cancelled repeatedly (#76210)
+- Fix asset watcher failures after an emitted event not being recorded (#77745)
+- Fix the API server stalling under load when checking access to pools, connections and variables in multi-team mode (#76515)
+- Fix the API server stalling under load when listing Dags and deadlines (#76525)
+- Fix the API server stalling under load when building some responses, such as clearing Dag runs in bulk (#76537)
+- Fix slow component health checks on databases with a long job history (#76751)
+- Fix remote logging crashing the Dag processor for log files outside ``[logging] base_log_folder`` (#75572)
+- Lock only trigger rows when the triggerer claims triggers, avoiding deadlocks (#76213)
+- Fix ``MetastoreBackend`` lookups committing or closing the caller's database session (#76547)
+- Fix ``dag.test()`` Debug Console hanging under IDE debuggers (#77297)
+- Fix ``dag.test()`` failing for task ids with non-ASCII characters (#74472)
+- Fix false triggerer deadlock reports when the supervisor loop is slow (#76885)
+- Run triggerer asset listeners after the event is committed (#77024)
+- Fix Dag bundle sync losing updates when a bundle reads a connection (#76188)
+- Fix Airflow failing when Python runs with ``PYTHONOPTIMIZE=2`` (#77013)
+- Preserve explicit falsy ``partial()`` values on mapped operators (#75679)
+- Fix the scheduler refusing to start when ``only_idle`` is enabled (#76262)
+- Skip Kubernetes volume internals when discovering Dag and plugin files (#76186)
+- Fix a race when concurrent tasks first emit the same asset through an alias (#76827)
+- Fix serialization of Dags scheduled with the Task SDK ``EventsTimetable`` (#77616)
+- Fix ``rotate-fernet-key`` failing on trigger rows from deferred tasks (#77614)
+- Fix stale reads in async MySQL metadata sessions by using ``READ COMMITTED`` (#76694)
+- Fix triggerer startup with a fractional health check threshold (#76211)
+- Make task success independent of ``clear_on_success`` cleanup failures (#76021)
+- Fix mapped ``XCom`` slices with out-of-range bounds returning wrong rows or failing (#75015)
+- Order partitioned asset fan-out keys consistently (#75524)
+- Link asset events emitted in a task loop to their iteration (#76840)
+- Validate Human-in-the-Loop params answers against their schemas on submit (#74569)
+- Fix removed tasks not honoring ``fail_fast`` and finished task instances being overwritten (#76191)
+- Clean up triggers still referenced by task instances with no state (#76834)
+- Fix a notifier crash when a callback receives a serialized Dag, for example under ``airflow dags test`` (#74973)
+- Fix the wrong watcher name for assets sharing an identical trigger (#76982)
+- Fix ``DagRun.dag_versions`` after a partial ``run_on_latest_version`` clear (#71459)
+- Stop the SQLAlchemy subquery warning when loading the latest serialized Dag (#73461)
+- Fix psycopg 3 lock errors crashing the scheduler and Dag processor (#77246)
+- Fix the scheduler queuing task instances that left the scheduled state (#77247)
+- Fix ``airflow db migrate`` hanging on PostgreSQL with psycopg 3 when an external DB manager creates an index concurrently (#76976)
+- Reject reserved loop keys when deleting an ``XCom`` (#76892)
+- Fix ``XCom`` values of task-end trigger events being JSON-encoded twice (#76596)
+- Don't retry Java tasks if the classpath can't be built (#76707)
+- Return 404 when a Dag run disappears during task API writes (#72907)
+- Catch lazy timetable errors when starting queued Dag runs (#76288)
+- Fix duplicated asset events when ``name_prefix_pattern`` matches all (#74816)
+- Apply the note before the state in bulk Dag run updates so listeners see it (#74890)
+- Speed up reading the logs of finished tasks (#70671)
+- Fix a scheduler memory spike when a Dag run has a large ``conf`` (#73907)
+- Keep masked ``Variable`` values when saving an edited ``Variable`` (#76012)
+- Fix tasks failing before they start when a Dag run consumed many asset events (#76513)
+- Fix the Audit Log page loading slowly on large installs by using cursor pagination (#76932)
+- Fix a bare string for Dag ``tags`` creating one tag per character, and accept a single string for ``allowed_run_types`` (#75379)
+- Fix admin user creation in the Docker image at DEBUG log level (#77631)
+- Fix API client errors losing their detail behind a reverse proxy (#75493)
+- Fix global environment variables shadowing team secrets in tasks and triggers (#75998)
+- Fix the API server stalling under load when checking backfill permissions (#76493)
+- Fix the API server stalling under load when checking access to the audit log (#76583)
+- Prevent bulk pool delete from removing ``default_pool`` (#76566)
+- Apply per-file authorization to Dag warning messages (#76457)
+- Fix ``airflow dags test`` exiting non-zero for Dags that set a ``deadline`` (#73430)
+- Revoke every ``_token`` cookie a browser sends on logout (#77796)
+- Authenticate with the ``_token`` cookie of the most specific path (#77959)
+- Keep the scheduler running when updating the run states of paused Dags fails (#77305, #78036)
+- Fix tasks hanging past their ``execution_timeout`` when the timeout fires while the task is writing a log line (#77877)
+- Fix Dag runs mixing two bundle versions when a Dag changes twice within ``[core] min_serialized_dag_update_interval`` (#77847)
+- Don't fail the request with a bare 500 on transient JWT refresh errors (#74722)
+- Stop the CLI printing ``argparse.FileType`` deprecation warnings on Python 3.14 (#77853)
+- Stop warning about a missing ``graphviz`` on every ``airflow dags`` command (#77852)
+- Don't fail deadline callbacks when the Execution API is briefly slow or down (#76571)
+- Fix callbacks failing to find their team in multi-team deployments (#75653)
+- UI: Stop a failed import-error count refresh from showing a 500 error banner (#76954)
+- UI: Keep a failing page plugin from taking down the page (#77408)
+- UI: Name the Security menu links by their translated label (#77474)
+- UI: Offer every run type the API accepts in the run type filter (#77473)
+- UI: Stop the Mark As menu tooltips from shifting the page layout (#77199)
+- UI: Keep grid and log filters when switching detail tabs (#76483)
+- UI: Scope the Dags list import errors badge to the selected bundle (#77186)
+- UI: Stop the Dag page from sending duplicate Grid refresh requests (#75979)
+- UI: Render object enum values in the trigger form dropdown menus (#76606)
+- UI: Send the hide-paused default with the first Dags list request (#76689)
+- UI: Apply Gantt date filters to mapped tasks and task groups (#75725)
+- UI: Refresh Dag cards after Dag run changes (#76274)
+- UI: Fix operator-triggered runs showing a raw translation key (#77008)
+- UI: Keep Dag list filters when returning through the Dags link (#76953)
+- UI: Keep Dag card columns aligned across cards (#76004)
+- UI: Fix select filter pills staying open in Safari (#76013)
+- UI: Preserve task instance bulk selections across pages (#75905)
+- UI: Restore the default Graph view layout (#76488)
+- Mask the whole secret when one registered secret is a prefix of another, so a multi-line secret logged in one piece no longer leaks its short lines (#76142)
+- Fix writing a Dag with deadline alerts again from its stored data failing with ``AttributeError`` (#78026)
+- UI: Show Dag bundles whose Dags all sit at the bundle root in the Dags page folder tree (#78133)
+- UI: Fix Calendar view colors and legend labels so cells with different run counts no longer share a color and the legend shows only ranges present in the data (#78309)
+- Fix the PROD image log groomer trying to delete the logs directory itself when the logs volume is empty (#77196)
+
+Miscellaneous
+^^^^^^^^^^^^^
+
+- Emit the ``dag.auto_paused`` metric (#69078)
+- Avoid needless Dag file parsing when a deferred task ends from a trigger and has no ``on_success_callback`` (#77741)
+- Stop using the deprecated ``pathspec`` ``GitWildMatchPattern`` for ``.airflowignore`` (#77567)
+- Warn when partitioned asset consumers wait too long (#76991)
+- Validate the timetable of Dags from language SDK runtimes (#77304)
+- Make ``JWTRefreshMiddleware`` extensible via ``BaseAuthManager.get_jwt_refresh_middleware()`` (#70783)
+- Lower the severity of handled ``XCom`` misses (#73198)
+- Add a ``partition_key`` to the ``DagRun Finished`` log line (#76557)
+- Inline the GPG keys into the PROD ``Dockerfile`` (#76644)
+- Speed up scheduler dependency checks by reading a task instance's Dag run more cheaply (#77979)
+- Speed up Execution API asset-event responses (#76024)
+- List cleared and updated task instances in the order they ran (#77950)
+- Exclude every Python 3.15 release in ``requires-python``, not only 3.15.0 (#77947)
+- Bump the simple auth manager UI dependencies, including ``react-router-dom`` to ``7.18.7`` and ``vite`` to ``8.4.0`` (#78079)
+- UI: Add a match-anywhere toggle to the tags filter (#73616)
+- UI: Move the Dag list folder toggle next to the filters (#76691)
+- UI: Show partition status per asset in a Partitions tab (#77211)
+- UI: Expose list filters the API already supported (#74764)
+- UI: Add tooltips to the copy buttons in import error views (#77165)
+- UI: Copy the stack trace from the Dag import error modals (#76924)
+- UI: Let plugin tabs show their icon beside the label (#76842)
+- UI: Collapse detail tabs that do not fit into a More menu (#76742)
+- UI: Load the React plugin compatibility runtime only when a plugin needs it (#75083)
+- UI: Show the user's display name in the "Signed in as" menu (#76812)
+- UI: Keep the end of long task names visible in the grid and graph (#77649)
+- UI: Highlight the table row under the mouse on the list pages (#78102)
+- UI: Add an accessible name to the Dag search input (#77608)
+- Bump the core UI dependencies, including ``mermaid`` to ``12.4.0``, ``react-router-dom`` to ``7.18.7`` and ``vite`` to ``8.4.0`` (#78085)
+- Stop installing ``prek`` in the PROD image, which makes the image about 44 MB smaller (#78199)
+- Stop image scanners reporting superseded OS packages in hardened images (#78184)
+
+Doc Only Changes
+^^^^^^^^^^^^^^^^
+
+- Update Italian (it) UI translations (#77883)
+- Update Portuguese (pt) UI translations (#77884)
+- Update Spanish (es) UI translations (#77882, #76647)
+- Update French (fr) UI translations (#77891)
+- Update Taiwanese Mandarin (zh-TW) UI translations (#77897, #77624, #77644)
+- Update Hebrew (he) UI translations (#77880, #76562)
+- Update the UI translations (#77872)
+- Update Catalan (ca) UI translations (#77602)
+- Update Simplified Chinese (zh-CN) UI translations (#76700, #74294)
+- Update Polish (pl) UI translations (#77992)
+- Update German (de) UI translations (#77986, #77987)
+- Warn that ``BACKWARD`` windows never fire with ``RollupMapper`` (#77671)
+- Let readers open docs diagrams at full size to zoom into the ERD (#77257)
+- Make the add-providers image example work on bookworm and ARM images (#77098)
+- Document that the API server uses a second database connection pool (#76430)
+- Document that a mapped task state store index is positional (#76283)
+- Link the security policy and docs to the website security pages (#77651)
+- Clarify the workload token and ``ti:self`` scope wording in the security docs (#77656)
+- Restructure the Docker image docs around small production images (#76792)
+- Fix dead external links in core and chart docs (#77336)
+- Document ``pool=None``, ``-1`` and ``0`` pool slots (#77203)
+- Show the same Dag in each language SDK in tabs (#77002)
+- Fix the last loop iteration index in the task loops docs (#76831)
+- Keep the language SDKs marked experimental in the docs (#76584)
+- Import ``TriggerRule`` from ``airflow.sdk`` in docs examples (#76522)
+- Fix the hourly-to-daily rollup example in the partitioned asset docs (#77668)
+- Describe multiple callbacks as a regular capability in the callbacks docs (#77975)
+- Show the task lifecycle as small state diagrams (#75534)
+- Add ``TriggerRule`` to the Airflow 3 upgrade guide (#78366)
+- Clarify the Python defaults for Airflow images on the supported versions page (#78290)
+- Fix the task instance Queue label in the Traditional Chinese (zh-TW) UI translations (#78270)
+
 Airflow 3.4.0 (2026-11-06)
 --------------------------
 

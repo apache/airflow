@@ -175,7 +175,8 @@ value must match a model your server is really serving:
 - vLLM -- defaults to its ``--model`` startup argument; the
   ``--served-model-name`` flag can set an alias explicitly (e.g. to
   ``gemma4``) if you want the served name to differ from ``--model``.
-- LM Studio -- the model identifier shown for whatever you loaded in its UI.
+- LM Studio -- the model ``key`` that ``GET /api/v1/models`` lists.
+  ``LMStudioBackend`` accepts only that key.
 - Any of the three (and any other OpenAI-compatible server) --
   ``curl <host>/v1/models`` lists what the server actually reports as
   available.
@@ -231,31 +232,51 @@ Tool calling needs a model that supports pydantic-ai's ``tools`` capability
         Its docs note that smaller models, or ones not trained for tool use,
         may return improperly formatted tool calls.
 
-``AgentOperator`` can wrap an existing Airflow hook as a tool via
-``HookToolset``. This example wraps an HTTP connection named ``my_api`` --
-point it at any reachable HTTP endpoint that returns JSON:
+``AgentOperator`` can call an HTTP endpoint through a small toolset of your own.
+This example uses an HTTP connection named ``my_api`` -- point it at the same
+server that runs your model, using the same base URL as the ``pydanticai``
+connection but without the trailing ``/v1``, because the tool adds
+``/v1/models`` itself:
 
-.. code-block:: bash
+.. tab-set::
 
-    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "<your reachable API base URL>"}'
+    .. tab-item:: Ollama
+        :sync: ollama
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:11434"}'
+
+    .. tab-item:: vLLM
+        :sync: vllm
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:8000"}'
+
+    .. tab-item:: LM Studio
+        :sync: lmstudio
+
+        .. code-block:: bash
+
+            export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "http://localhost:1234"}'
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
     :language: python
     :start-after: [START howto_agent_self_hosted]
     :end-before: [END howto_agent_self_hosted]
 
-The hook above is constructed with ``method="GET"`` because the target
-endpoint -- the OpenAI-compatible model list (``/v1/models``) every one of
-these servers exposes -- is GET-only, while ``HttpHook``
-defaults to ``method="POST"``
-(:class:`~airflow.providers.http.hooks.http.HttpHook`) -- fixed once the
-hook is constructed, not something the model can change per call.
+The ``list_models`` tool takes no arguments. It fixes the method (``GET``) and
+the endpoint (``/v1/models``, the OpenAI-compatible model list every one of
+these servers exposes) itself, and returns the parsed JSON body, so the model
+reads the real response. See :ref:`howto/toolset:custom` for how to write a
+toolset.
 
-The prompt itself just asks a natural question -- it's the ``system_prompt``
-that tells the agent where to find the answer (``GET /v1/models``), so the
-model doesn't have to guess a path. That matters because ``HttpHook`` raises
-on any response outside the 2xx/3xx range: if the model guessed wrong, the
-task would fail outright rather than the agent recovering gracefully.
+Because the tool fixes the endpoint, the ``system_prompt`` does not need to
+tell the model where to look.
+
+If the server answers outside the 2xx/3xx range, the call raises and the task fails;
+the model does not get to retry (see :ref:`howto/toolset:custom`).
 
 .. _self_hosted_models_ensure_model_ready:
 
@@ -316,10 +337,12 @@ load to help. With one Ollama on each worker (a ``localhost`` connection) or sev
 replicas behind a load balancer, the load request can reach a different server
 than the LLM call, and then it has no effect on that call.
 
-``timeout`` is passed as is to the load request. Running out ends in a
-``TimeoutError`` naming the model, or the server when it cannot be reached.
-Nothing is retried, so a wrong host, a server error or a request timing out is
-raised right away.
+``timeout`` is passed as is to the load request. Running out while the model
+loads ends in a ``TimeoutError`` naming the model. A refused connection raises
+``httpx2.ConnectError`` and a connect timeout, such as a host that drops
+packets, raises ``TimeoutError``; both name the server, not the model. Nothing
+is retried, so a wrong host, a server error or a request timing out is raised
+right away.
 
 .. _self_hosted_models_readiness_backend:
 
@@ -360,12 +383,69 @@ server. When it points at Ollama, pass ``OllamaBackend`` as the factory
     hook = PydanticAIHook(llm_conn_id="pydanticai_default", model_id="openai:llama3")
     hook.ensure_model_ready(backend_factory=OllamaBackend)
 
+For LM Studio, pass ``LMStudioBackend``. It needs LM Studio 0.4.0 or later, the
+release that introduced the native
+`v1 REST API <https://lmstudio.ai/docs/developer/rest>`__ (see also the
+`API changelog <https://lmstudio.ai/docs/developer/api-changelog>`__). It lists
+the models with
+`GET /api/v1/models <https://lmstudio.ai/docs/developer/rest/list>`__ and sends
+`POST /api/v1/models/load <https://lmstudio.ai/docs/developer/rest/load>`__
+only when the model has no loaded instance.
+
+.. code-block:: python
+
+    from airflow.providers.common.ai.hooks.lmstudio import LMStudioBackend
+
+    hook = PydanticAIHook(llm_conn_id="pydanticai_default", model_id="openai:qwen3")
+    hook.ensure_model_ready(backend_factory=LMStudioBackend)
+
+Things to know:
+
+- **List first, then load.** LM Studio answers a load request for a model that
+  is already loaded by loading a second instance of it, so the backend lists the
+  models first and sends the load request only when the model has no loaded
+  instance. The load request returns once the model is loaded. A failed load is
+  reported with the server's error message when the response has one, or the
+  start of the response body otherwise.
+- **Model name and list shape.** The model name is compared with the ``key`` of
+  the listed models, so use the model key that LM Studio lists. If no listed
+  model has that key, ``ValueError`` names the listed keys and nothing is
+  loaded. A ``loaded_instances`` that is missing, empty or not a list counts as
+  not loaded, and an entry without a ``key`` never matches and is not listed. If
+  the list is not a JSON object with a ``models`` list of objects, for example
+  when a proxy answers with a login page, ``ValueError`` is raised instead of
+  loading anyway.
+- **Timeout.** The list request gets ``timeout`` seconds and the load request
+  gets the time the list request left. Each is an httpx2 timeout, which applies
+  to the connect, write and read phases separately, so both requests together
+  can take longer than ``timeout``. A timeout message names the time that
+  request was given.
+- **Concurrent tasks.** The list and the load are two requests, not one atomic
+  step, so two tasks that start together can both see the model as not loaded
+  and both send a load request. Each of those loads is another instance, and as
+  the next item says, it stays in memory until you unload it.
+- **The model stays loaded.** The load request sends no TTL, and a model loaded
+  this way has none: LM Studio neither unloads it when it is idle nor evicts it
+  to make room for another model, both of which only apply to models with a TTL
+  or loaded just in time (see
+  `TTL and auto-evict <https://lmstudio.ai/docs/developer/core/ttl-and-auto-evict>`__).
+  It stays in memory until you unload it, for example with
+  `POST /api/v1/models/unload <https://lmstudio.ai/docs/developer/rest/unload>`__.
+  This holds only for a load the backend sends. If the list already shows an
+  instance of the model, for example one an earlier LLM call loaded just in
+  time, the backend sends no load request and that instance keeps whatever TTL
+  it was loaded with.
+- **Connection.** ``base_url`` may end in ``/v1`` or ``/api/v1`` and must be set
+  (``ValueError`` otherwise). The backend does not send an API token, so LM
+  Studio with
+  `authentication <https://lmstudio.ai/docs/developer/core/authentication>`__
+  turned on is not supported.
+
 Routing through an AI gateway
 --------------------------------
 
 The same wiring routes through a bearer-token AI gateway instead of talking
-to the server directly -- swap three connection fields and nothing else
-changes:
+to the server directly -- swap three fields on the ``pydanticai`` connection:
 
 - ``host`` -- the gateway's base URL, with no ``/v1`` suffix; pydantic-ai's
   ``openai`` provider appends the API path itself.
@@ -377,6 +457,17 @@ Only ``api_key`` and ``base_url`` reach the provider class -- there is no
 extension point for custom headers. A gateway that authenticates with a
 bearer token works through this connection shape; one that requires
 additional custom headers does not.
+
+If you use the ``list_models`` tool from the example above, point the ``my_api``
+connection at the gateway too, otherwise the tool keeps listing the models of the
+server it was set up against instead of the gateway's routes. Use the same
+host as the ``pydanticai`` connection (no ``/v1``) and send the token as an
+``Authorization`` header in ``extra``. The HTTP connection's ``password`` is only
+used together with ``login`` for basic auth, so it does not carry a bearer token:
+
+.. code-block:: bash
+
+    export AIRFLOW_CONN_MY_API='{"conn_type": "http", "host": "https://gateway.example.com", "extra": {"Authorization": "Bearer <your-token>"}}'
 
 You can validate this pattern locally with any OpenAI-compatible proxy that
 speaks bearer-token auth -- for example, LiteLLM's proxy mode running in
