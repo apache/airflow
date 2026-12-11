@@ -206,6 +206,8 @@ def _build_agent(
 
 
 def _build_interrupt_message(result: AgentResult) -> str:
+    # Names only: a reason comes from the tool or hook and may carry sensitive data, and this message
+    # ends up in the task log.
     names = ", ".join(sorted({interrupt.name for interrupt in result.interrupts or ()}))
     return (
         f"The agent stopped at an interrupt ({names}) to wait for a response, and invoke_durably() "
