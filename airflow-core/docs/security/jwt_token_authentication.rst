@@ -59,7 +59,7 @@ claims, and scope semantics.
         CLI -->|Bearer| APISVR
         EXT -->|Bearer| APISVR
         WORKER -->|Bearer<br/>workload &rarr; execution| EXECAPI
-        DFP -. in-process by default<br/>JWT bypassed .-> EXECAPI
+        DFP -->|Bearer<br/>session, Job, parse| EXECAPI
         TRG -. in-process<br/>JWT bypassed .-> EXECAPI
 
         classDef internal fill:#bbdefb,stroke:#1565c0,stroke-width:2px,color:#000
@@ -471,38 +471,17 @@ Default timings (Execution API)
 Dag File Processor and Triggerer
 ---------------------------------
 
-The **Dag File Processor** and **Triggerer** are internal Airflow components that also
-interact with the Execution API, but by default they do so via an **in-process** transport
-(``InProcessExecutionAPI``) rather than over the network. A Dag File Processor can instead use
-authenticated HTTP without database access; see `Dag processor HTTP client credentials`_. This
-in-process API:
+The Dag File Processor communicates with the Execution API over authenticated HTTP. Its manager
+uses credentials scoped to its assigned bundles. A parsing child sends requests over its supervisor
+socket. See `Dag processor HTTP client credentials`_.
 
-- Runs the Execution API application directly within the same process, using an ASGI/WSGI
-  bridge.
-- **Potentially bypasses JWT authentication** — the JWT bearer dependency is overridden to
-  always return a synthetic ``TIToken`` with the ``"execution"`` scope, effectively bypassing
-  token validation.
-- Also potentially bypasses per-resource access controls (connection, variable, and XCom access
-  checks are overridden to always allow).
+The Triggerer uses an in-process Execution API transport. Its JWT dependency supplies a synthetic
+execution token and its resource dependencies allow access to Connections, Variables and XComs.
+Trigger code runs under the same Unix user as the parent and may access credentials available to
+that user, including metadata database credentials. Dag parsing code likewise shares its parent's
+Unix user and can read any processor credentials accessible to that user.
 
-Airflow implements software guards that prevent accidental direct database access from Dag
-author code in these components. However, because the child processes that parse Dag files and
-execute trigger code run as the **same Unix user** as their parent processes, these guards do
-not protect against intentional access. A deliberately malicious Dag author can potentially
-retrieve the parent process's database credentials (via ``/proc/<PID>/environ``, configuration
-files, or secrets manager access) and gain full read/write access to the metadata database and
-all Execution API operations — without needing a valid JWT token.
-
-This is in contrast to workers/task execution, where the isolation is implemented ad deployment
-level - where sensitive configuration of database credentials is not available to Airflow
-processes because they are not set in their deployment configuration at all, and communicate
-exclusively through the Execution API.
-
-In the default deployment, a **single Dag File Processor instance** parses Dag files for all
-teams and a **single Triggerer instance** handles all triggers across all teams. This means
-that Dag author code from different teams executes within the same process, with potentially
-shared access to the in-process Execution API and the metadata database.
-
+By default a single processor parses all configured bundles and one Triggerer handles all teams.
 For multi-team deployments that require isolation, Deployment Managers must run **separate
 Dag File Processor and Triggerer instances per team** as a deployment-level measure — Airflow
 does not provide built-in support for per-team DFP or Triggerer instances. Even with separate
@@ -519,11 +498,11 @@ guidance, and the planned strategic and tactical improvements.
 Dag processor HTTP client credentials
 -------------------------------------
 
-Set ``[dag_processor] use_execution_api = True`` to run ``airflow dag-processor`` without metadata
-database access. Job registration, heartbeats, completion, bundle secrets and metadata, result
-publication, and delivery of callback and priority requests then use the Execution API. The
-setting defaults to ``False``. Configure the credential with
-``[dag_processor] execution_api_token_file``; setting a token file alone does not enable API mode.
+The Dag processor uses authenticated HTTP for Job registration, heartbeats, completion,
+bundle metadata and secrets, result publication, and delivery of callback and priority requests.
+Set ``[dag_processor] execution_api_token_file`` to its scoped session credential. Startup fails
+if the credential is missing. The processor waits for its first successful catalog read before
+parsing any files.
 
 Provisioning
 ^^^^^^^^^^^^
@@ -545,18 +524,19 @@ writes the token atomically and keeps an existing file's mode and group, so gran
 read access once. Keep the provisioner running and mount its directory rather than a single file,
 so token replacement stays visible. Each processor process needs its own session.
 
+The ``airflow standalone`` launcher synchronizes the catalog after initializing its database.
+It provisions and rotates a local session token unless an external token file is configured.
+Standalone runs under one Unix account and its components share the development configuration.
+
 Point the processor at the API server with ``[core] execution_api_server_url`` and start it::
 
-    AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API=True \
     AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/processor.jwt \
         airflow dag-processor --bundle-name dags-folder
 
 The processor does not need metadata database credentials, the Fernet key, or API signing keys.
-Enabling the setting does not remove them: take them out of its environment and mounted
-configuration, and block its database network path. With the standard image, also set
-``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE``, its deprecated alias
-``_AIRFLOW_DB_UPGRADE``, and ``_AIRFLOW_WWW_USER_CREATE`` unset, so the entrypoint does not check
-or change the database.
+Remove them from its environment and mounted configuration, and block its database network
+path. The standard image starts the processor without a database preflight. Run database
+migrations and user provisioning only in trusted containers.
 
 Credentials
 ^^^^^^^^^^^
@@ -580,7 +560,7 @@ so the API server needs the same ``[dag_processor] dag_bundle_config_list`` as t
 client. ``Variable.set`` upserts on the key alone, so in multi-team mode a write can overwrite
 another team's Variable with the same key, as it can with task tokens.
 
-The processor does not use the shared SDK secret cache in this mode, even when
+The processor does not use the shared SDK secret cache, even when
 ``[secrets] use_cache`` is enabled, because SDK cache lookups do not include the bundle identity
 that the API uses for authorization.
 
@@ -600,11 +580,12 @@ Operating the processor
   than ``job_heartbeat_timeout``: a higher value stops the processor from starting and makes the
   API server refuse its registration.
 - ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
-  requires a recent API heartbeat. Both work only with ``use_execution_api`` enabled and read
-  ``[dag_processor] health_check_file`` without querying the database. Processors that share an
-  ``AIRFLOW_HOME`` need distinct health files.
+  requires a recent API heartbeat. Both read ``[dag_processor] health_check_file`` without
+  querying the database. Processors that share an ``AIRFLOW_HOME`` need distinct health files.
 - A restart request, a replaced Job or a retired registration stops parsing. The deployment's
   process supervisor must restart the command.
+
+.. _dag-processor-api-callback-delivery:
 
 Callbacks are delivered at least once. An acknowledgment confirms delivery, not successful
 execution of user code, so a crash after a callback's side effect can repeat it. So can a
@@ -702,12 +683,9 @@ All JWT-related configuration parameters:
    * - ``[execution_api] jwt_audience``
      - ``urn:airflow.apache.org:task``
      - Audience claim for Execution API tokens.
-   * - ``[dag_processor] use_execution_api``
-     - ``False``
-     - Run the Dag processor through the Execution API instead of the metadata database.
    * - ``[dag_processor] execution_api_token_file``
      - None
-     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. Required when ``use_execution_api`` is enabled.
+     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. The processor does not start without it.
 
 .. important::
 

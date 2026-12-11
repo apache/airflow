@@ -37,6 +37,12 @@ services:
       - ../task-sdk/src:/opt/airflow/task-sdk/src
     environment:
       - DEV_MODE=true
+  airflow-dag-processor-token:
+    volumes:
+      - ../airflow-core/src:/opt/airflow/airflow-core/src
+      - ../task-sdk/src:/opt/airflow/task-sdk/src
+    environment:
+      - DEV_MODE=true
   airflow-dag-processor:
     volumes:
       - ../airflow-core/src:/opt/airflow/airflow-core/src

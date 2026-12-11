@@ -864,7 +864,7 @@ def _setup_openlineage_integration(dot_env_file, tmp_dir, compose_file_names):
     mounts the generated ``dag_doc.md`` where the docs DAG resolves it.
     """
     from airflow_e2e_tests.openlineage_tests import remove_unused_providers
-    from airflow_e2e_tests.openlineage_tests.prepare_dags import prepare_dags
+    from airflow_e2e_tests.openlineage_tests.prepare_dags import get_target_airflow_version, prepare_dags
 
     console.print("[yellow]Preparing OpenLineage DAGs from the provider system tests...")
     prepare_dags(tmp_dir / "dags")
@@ -874,7 +874,7 @@ def _setup_openlineage_integration(dot_env_file, tmp_dir, compose_file_names):
         tmp_dir / "remove_unused_providers.py",
     )
 
-    if os.environ.get("E2E_TARGET_AIRFLOW_VERSION", "").strip():
+    if (target_version := get_target_airflow_version()) and target_version < (3, 5):
         copyfile(OPENLINEAGE_COMPAT_DB_COMPOSE_PATH, tmp_dir / "openlineage-compat-db.yml")
         compose_file_names.append("openlineage-compat-db.yml")
 

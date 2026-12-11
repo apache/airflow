@@ -40,6 +40,9 @@ AIRFLOW_WWW_USER_USERNAME = os.environ.get("_AIRFLOW_WWW_USER_USERNAME", "airflo
 AIRFLOW_WWW_USER_PASSWORD = os.environ.get("_AIRFLOW_WWW_USER_PASSWORD", "airflow")
 DAG_ID = "example_simplest_dag"
 DAG_RUN_ID = "test_dag_run_id"
+QUICK_START_COMPOSE = AIRFLOW_ROOT_PATH / "airflow-core/docs/howto/docker-compose/docker-compose.yaml"
+SDK_TESTS = AIRFLOW_ROOT_PATH / "task-sdk-integration-tests"
+E2E_OVERLAYS = AIRFLOW_ROOT_PATH / "airflow-e2e-tests/docker"
 
 
 def api_request(
@@ -114,8 +117,19 @@ def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory,
         compose.up(detach=True, wait=True, color=not os.environ.get("NO_COLOR"))
         console.print("[green] Docker compose started")
 
-        # Before we proceed, let's make sure our DAG has been parsed
-        compose.execute(service="airflow-dag-processor", command=["airflow", "dags", "reserialize"])
+        compose.execute(
+            service="airflow-dag-processor", command=["airflow", "dag-processor", "--check-ready"]
+        )
+        for _ in range(120):
+            try:
+                api_request("GET", path=f"dags/{DAG_ID}")
+                break
+            except requests.HTTPError as error:
+                if error.response.status_code != 404:
+                    raise
+                sleep(1)
+        else:
+            pytest.fail(f"Dag processor did not publish {DAG_ID}")
 
         # Verify API server health endpoint is accessible and returns valid response
         health_status = api_request("GET", path="monitor/health").get("metadatabase").get("status")
@@ -156,13 +170,12 @@ def test_trigger_dag_and_wait_for_result(default_docker_image, tmp_path_factory,
             console.print(" ".join(quoted_command))
 
 
-def test_airflow_uid_default_in_chown(tmp_path_factory, monkeypatch):
-    tmp_dir = tmp_path_factory.mktemp("airflow-uid-default")
-    compose_file_path = (
-        AIRFLOW_ROOT_PATH / "airflow-core" / "docs" / "howto" / "docker-compose" / "docker-compose.yaml"
-    )
-    copyfile(compose_file_path, tmp_dir / "docker-compose.yaml")
-    (tmp_dir / ".env").touch()
+@pytest.fixture
+def render_services(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.touch()
+    monkeypatch.setenv("ENV_FILE_PATH", str(env_file))
+    monkeypatch.setenv("AIRFLOW_IMAGE_NAME", "airflow-test:local")
     monkeypatch.delenv("AIRFLOW_UID", raising=False)
 
     try:
@@ -170,10 +183,47 @@ def test_airflow_uid_default_in_chown(tmp_path_factory, monkeypatch):
     except DockerException:
         pytest.skip("`docker compose` not available. Make sure compose plugin is installed")
 
-    compose = DockerClient(compose_project_directory=tmp_dir).compose
-    rendered = compose.config(return_json=True)
+    def render(*files):
+        compose = DockerClient(compose_project_directory=tmp_path, compose_files=list(files)).compose
+        return compose.config(return_json=True)["services"]
 
-    init_cmd = rendered["services"]["airflow-init"]["command"]  # type: ignore[index]
+    return render
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        (QUICK_START_COMPOSE,),
+        (SDK_TESTS / "docker-compose.yaml",),
+        (SDK_TESTS / "docker-compose.yaml", SDK_TESTS / "docker-compose-local.yaml"),
+    ],
+    ids=["quick-start", "task-sdk", "task-sdk-local"],
+)
+def test_processor_uses_its_own_credentials_and_network(render_services, files):
+    services = render_services(*files)
+    processor = services["airflow-dag-processor"]
+    token_dir = "/run/dag-processor"
+    assert processor["environment"]["AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE"].startswith(
+        token_dir + "/"
+    )
+    assert not {
+        "AIRFLOW__DATABASE__SQL_ALCHEMY_CONN",
+        "AIRFLOW__API_AUTH__JWT_SECRET",
+        "AIRFLOW__CORE__FERNET_KEY",
+    }.intersection(processor["environment"])
+    assert set(processor["networks"]).isdisjoint(services["postgres"]["networks"])
+    assert set(processor["networks"]).intersection(services["airflow-apiserver"]["networks"])
+    token_volume = next(volume for volume in processor["volumes"] if volume["target"] == token_dir)
+    assert token_volume["read_only"]
+    signer = services["airflow-dag-processor-token"]
+    assert any(
+        volume["source"] == token_volume["source"] and not volume.get("read_only")
+        for volume in signer["volumes"]
+    )
+
+
+def test_airflow_uid_default_in_chown(render_services):
+    init_cmd = render_services(QUICK_START_COMPOSE)["airflow-init"]["command"]
     if isinstance(init_cmd, list):
         init_cmd = "\n".join(str(part) for part in init_cmd)
 
@@ -181,6 +231,68 @@ def test_airflow_uid_default_in_chown(tmp_path_factory, monkeypatch):
     assert 'chown -v -R "50000:0" /opt/airflow/{logs,dags,plugins,config}' in init_cmd, init_cmd
     assert 'chown -R ":0" /opt/airflow/' not in init_cmd, init_cmd
     assert 'chown -v -R ":0" /opt/airflow/{logs,dags,plugins,config}' not in init_cmd, init_cmd
+
+
+def test_custom_build_applies_to_all_airflow_services(render_services, tmp_path):
+    compose_file = tmp_path / "docker-compose.yaml"
+    compose_file.write_text(
+        QUICK_START_COMPOSE.read_text()
+        .replace("  image: ${AIRFLOW_IMAGE_NAME:-apache/airflow:|version|}", "")
+        .replace("  # build: .", "  build: .")
+    )
+    services = render_services(compose_file)
+    for name, service in services.items():
+        if name.startswith("airflow-"):
+            assert service["build"]["context"] == str(tmp_path)
+
+
+def test_compose_passes_parser_configuration_to_its_consumers(render_services, tmp_path):
+    bundle_key = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
+    parser_settings = {
+        bundle_key: json.dumps(
+            [
+                {
+                    "name": "custom",
+                    "classpath": "airflow.dag_processing.bundles.local.LocalDagBundle",
+                    "kwargs": {},
+                }
+            ]
+        ),
+        "AIRFLOW__DAG_PROCESSOR__DAG_IMPORTER_CONFIGS": json.dumps(
+            [{"classpath": "airflow.sdk.importers.yaml_importer.YamlDagImporter"}]
+        ),
+        "AIRFLOW__SDK__COORDINATORS": json.dumps(
+            {"go": {"classpath": "airflow.sdk.coordinators.executable.ExecutableCoordinator"}}
+        ),
+        "AIRFLOW__SDK__QUEUE_TO_COORDINATOR": '{"golang":"go"}',
+        "AIRFLOW__SDK__DAG_BUNDLE_TO_COORDINATOR": '{"custom":"go"}',
+        "_PIP_ADDITIONAL_REQUIREMENTS": "attrs",
+    }
+    (tmp_path / ".env").write_text("".join(f"{k}='{v}'\n" for k, v in parser_settings.items()))
+    services = render_services(QUICK_START_COMPOSE, E2E_OVERLAYS / "yaml-dag.yml")
+    assert parser_settings.items() <= services["airflow-dag-processor"]["environment"].items()
+    for name in ("airflow-init", "airflow-dag-processor-token", "airflow-apiserver"):
+        assert services[name]["environment"][bundle_key] == parser_settings[bundle_key]
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "pre-3.5"])
+def test_openlineage_stack_uses_supported_processor_commands(render_services, legacy):
+    files = [QUICK_START_COMPOSE, E2E_OVERLAYS / "openlineage.yml"]
+    if legacy:
+        files.append(E2E_OVERLAYS / "openlineage-compat-db.yml")
+    services = render_services(*files)
+    init = services["airflow-init"]
+    processor = services["airflow-dag-processor"]
+    assert ("dag-processor-sync-bundles" in " ".join(init["command"])) == (not legacy)
+    assert ("airflow-dag-processor-token" in services) == (not legacy)
+    assert set(processor["networks"]).isdisjoint(services["postgres"]["networks"]) == (not legacy)
+    if not legacy:
+        bundle_key = "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST"
+        assert init["environment"][bundle_key] == processor["environment"][bundle_key]
+        assert (
+            services["airflow-dag-processor-token"]["environment"][bundle_key]
+            == init["environment"][bundle_key]
+        )
 
 
 def print_diagnostics(compose: DockerClient, compose_version: str, docker_version: str):

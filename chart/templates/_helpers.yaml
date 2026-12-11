@@ -58,15 +58,18 @@ If release name contains chart name it will be used as a full name.
   {{- toYaml $rendered -}}
 {{- end }}
 
-{{/* Standard Airflow environment variables */}}
-{{- define "standard_airflow_environment" }}
-  # Hard Coded Airflow Envs
+{{- define "airflow_home_environment" }}
   - name: AIRFLOW_HOME
     value: {{ .Values.airflowHome }}
   {{- if .Values.mountConfigAsDir }}
   - name: AIRFLOW_CONFIG
     value: {{ printf "%s/airflow.cfg" (include "airflow_config_dir" .) | quote }}
   {{- end }}
+{{- end }}
+
+{{/* Standard Airflow environment variables */}}
+{{- define "standard_airflow_environment" }}
+  {{- include "airflow_home_environment" . }}
   {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__CORE__FERNET_KEY }}
   - name: AIRFLOW__CORE__FERNET_KEY
     valueFrom:
@@ -111,6 +114,10 @@ If release name contains chart name it will be used as a full name.
         name: {{ template "opensearch_secret" . }}
         key: connection
   {{- end }}
+  {{- include "airflow_otel_environment" . }}
+{{- end }}
+
+{{- define "airflow_otel_environment" }}
   {{- if or .Values.otelCollector.tracesEnabled .Values.otelCollector.metricsEnabled }}
   - name: OTEL_SERVICE_NAME
     value: "airflow"
@@ -131,7 +138,7 @@ If release name contains chart name it will be used as a full name.
   {{- end }}
 {{- end }}
 
-{{/* JWT signing and validation secret, only needed by the API server and the scheduler */}}
+{{/* JWT credentials for trusted signing and validation components. */}}
 {{- define "jwt_secret_environment" }}
   {{- if .Values.enableBuiltInSecretEnvVars.AIRFLOW__API_AUTH__JWT_SECRET }}
   - name: AIRFLOW__API_AUTH__JWT_SECRET
@@ -239,6 +246,54 @@ A backend set in a way the chart cannot see counts as unset, which only leaves t
   {{- with .Values.extraEnv }}
     {{- tpl . $Global | nindent 2 }}
   {{- end }}
+{{- end }}
+
+{{/* The processor, signer and migration Job must agree on the implicit example bundles. */}}
+{{- define "dag_processor_example_environment" }}
+  {{- range $env := include "custom_airflow_environment" . | fromYamlArray }}
+    {{- if and (kindIs "map" $env) (eq $env.name "AIRFLOW__CORE__LOAD_EXAMPLES") }}
+  - {{- toYaml $env | nindent 4 }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{/*
+Comma-separated names set by the global env, secret and extraEnv values that match a pattern but are
+missing from the names a container receives. On Airflow 3.5+ the Dag processor and its token
+provisioner receive only their own environment, so a global setting can silently not apply to them.
+Arguments: root context, received names, pattern, and a pattern of names to ignore ("" for none).
+*/}}
+{{- define "unreceived_global_env_names" -}}
+  {{- $root := index . 0 }}
+  {{- $received := index . 1 }}
+  {{- $pattern := index . 2 }}
+  {{- $ignored := index . 3 }}
+  {{- $names := list }}
+  {{- range $env := include "custom_airflow_environment" $root | fromYamlArray }}
+    {{- $name := "" }}
+    {{- if kindIs "map" $env }}
+      {{- $name = toString (get $env "name") }}
+    {{- end }}
+    {{- if and (regexMatch $pattern $name) (not (has $name $received)) (not (and $ignored (regexMatch $ignored $name))) }}
+      {{- $names = append $names $name }}
+    {{- end }}
+  {{- end }}
+  {{- $names | uniq | sortAlpha | join ", " }}
+{{- end }}
+
+{{/* Global settings the Dag processor and its token provisioner must both receive to agree on bundles. */}}
+{{- define "dag_processor_bundle_config_pattern" -}}
+^AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST(_CMD|_SECRET)?$
+{{- end }}
+
+{{/* Global settings the token provisioner signs with (see create_jwt_generator and get_signing_args). */}}
+{{- define "dag_processor_signer_config_pattern" -}}
+^AIRFLOW__(API_AUTH__JWT_(ISSUER|ALGORITHM|KID|PRIVATE_KEY_PATH)|EXECUTION_API__JWT_AUDIENCE)(_CMD|_SECRET)?$
+{{- end }}
+
+{{/* Credentials the Dag processor must not hold, left out of the warning about global settings. */}}
+{{- define "dag_processor_withheld_config_pattern" -}}
+^AIRFLOW__(DATABASE__|CORE__FERNET_KEY|API_AUTH__JWT_SECRET|API__SECRET_KEY)
 {{- end }}
 
 {{/* User defined Airflow environment from */}}
@@ -868,6 +923,14 @@ server_tls_key_file = /etc/pgbouncer/server.key
   {{- include "_serviceAccountName" (merge (dict "key" "databaseCleanup" "nameSuffix" "database-cleanup") .) -}}
 {{- end }}
 
+{{- define "migrate-database-command" -}}
+{{- if and .Values.dagProcessor.enabled (semverCompare ">=3.5.0-0" .Values.airflowVersion) -}}
+airflow db migrate && exec airflow dag-processor-sync-bundles{{ if not .Values.apiServer.enabled }} --keep-unconfigured-bundles{{ end }}
+{{- else -}}
+exec airflow db migrate
+{{- end -}}
+{{- end }}
+
 {{- define "wait-for-migrations-command" }}
   - airflow
   - db
@@ -905,7 +968,11 @@ server_tls_key_file = /etc/pgbouncer/server.key
   - -c
   - |
     CONNECTION_CHECK_MAX_COUNT=0 AIRFLOW__LOGGING__LOGGING_LEVEL=ERROR exec /entrypoint \
+    {{- if semverCompare ">=3.5.0-0" .Values.airflowVersion }}
+    airflow dag-processor --check-health
+    {{- else }}
     airflow jobs check --local --job-type DagProcessorJob
+    {{- end }}
 {{- end }}
 
 {{- define "registry_docker_config" }}

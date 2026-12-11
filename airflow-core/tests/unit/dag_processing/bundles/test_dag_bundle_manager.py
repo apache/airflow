@@ -868,6 +868,63 @@ def test_sync_bundles_to_db_keeps_configured_bundle_active_when_template_fails(
     assert bundle._unsign_url() == "https://github.com/example/repo/tree/{version}/{subdir}"
 
 
+UNIMPORTABLE_BUNDLE_CONFIG = [
+    {"name": "new-custom", "classpath": "missing_company.bundles.CustomBundle", "kwargs": {}},
+    {
+        "name": "stored-custom",
+        "classpath": "unit.dag_processing.bundles.test_dag_bundle_manager.MissingBundle",
+        "kwargs": {},
+        "team_name": "team-a",
+    },
+]
+
+
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(UNIMPORTABLE_BUNDLE_CONFIG),
+    }
+)
+def test_unimportable_bundle_class_fails_by_default():
+    with pytest.raises(ImportError, match="missing_company"):
+        DagBundlesManager()
+
+
+@pytest.mark.db_test
+@conf_vars({("core", "LOAD_EXAMPLES"): "False", ("core", "multi_team"): "True"})
+def test_sync_provisions_bundles_whose_class_cannot_be_imported(clean_db_with_connection, session):
+    team = Team(name="team-a")
+    stored = DagBundleModel(name="stored-custom")
+    stored.active = False
+    stored.signed_url_template = "stored-url"
+    stored.template_params = {"subdir": "stored"}
+    session.add_all([team, stored])
+    session.commit()
+
+    config = [*UNIMPORTABLE_BUNDLE_CONFIG, *TEMPLATE_BUNDLE_CONFIG]
+    with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(config)}):
+        manager = DagBundlesManager(allow_unimportable_bundles=True)
+        manager.sync_bundles_to_db()
+        assert manager.get_all_bundle_names() == ["template-bundle"]
+
+    session.expire_all()
+    new = session.get(DagBundleModel, "new-custom")
+    assert (new.active, new.signed_url_template, new.template_params, new.team_name) == (
+        True,
+        None,
+        None,
+        None,
+    )
+    stored = session.get(DagBundleModel, "stored-custom")
+    assert (stored.active, stored.signed_url_template, stored.template_params, stored.team_name) == (
+        True,
+        "stored-url",
+        {"subdir": "stored"},
+        "team-a",
+    )
+    assert session.get(DagBundleModel, "template-bundle")._unsign_url() is not None
+
+
 def test_get_all_bundle_names():
     bundle_names = DagBundlesManager().get_all_bundle_names()
     # Built-in bundles are always present.

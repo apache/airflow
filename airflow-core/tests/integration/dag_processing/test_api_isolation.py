@@ -160,6 +160,9 @@ def test_processor_without_database_network_or_server_credentials(
         ]
         environment = {
             "USER": processor_environment["USER"],
+            "PYTHONPATH": "/tmp/db-audit",
+            "_AIRFLOW_DB_MIGRATE": "true",
+            "_AIRFLOW_WWW_USER_CREATE": "true",
             "AIRFLOW_USER_HOME_DIR": "/tmp/airflow-user",
             "AIRFLOW_HOME": "/tmp/isolated-airflow",
             "AIRFLOW_CONFIG": "/tmp/isolated-airflow/airflow.cfg",
@@ -176,12 +179,9 @@ def test_processor_without_database_network_or_server_credentials(
             "AIRFLOW__API_AUTH__JWT_PRIVATE_KEY_PATH": "",
             "AIRFLOW__CORE__LOAD_EXAMPLES": "False",
             "AIRFLOW__CORE__EXECUTION_API_SERVER_URL": worker_api_url,
-            "AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API": "True",
             "AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE": "/tmp/processor.jwt",
             "AIRFLOW__DAG_PROCESSOR__HEALTH_CHECK_THRESHOLD": "5",
             "AIRFLOW__SCHEDULER__JOB_HEARTBEAT_SEC": "1",
-            # Taken from the example so dropping it there, which makes startup contact the database, fails here.
-            "CONNECTION_CHECK_MAX_COUNT": processor_environment["CONNECTION_CHECK_MAX_COUNT"],
             "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST": json.dumps(
                 [
                     {
@@ -248,6 +248,42 @@ def test_processor_without_database_network_or_server_credentials(
             "cat > /tmp/processor-entrypoint.sh",
             input=entrypoint.read_text(),
         )
+        # Record every SQLAlchemy connection attempt, including an accidental fallback to SQLite.
+        run_docker(
+            "exec",
+            "-i",
+            worker,
+            "sh",
+            "-c",
+            "mkdir -p /tmp/db-audit && cat > /tmp/db-audit/sitecustomize.py",
+            input=(
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "from sqlalchemy import event\n"
+                "from sqlalchemy.engine import Engine\n"
+                "@event.listens_for(Engine, 'do_connect')\n"
+                "def deny_connection(*args):\n"
+                "    Path(os.environ.get('PROCESSOR_DB_MARKER', '/tmp/processor-sql-attempt')).touch()\n"
+                "    raise RuntimeError('Processor attempted a database connection')\n"
+                "sys.addaudithook(lambda event, args: deny_connection() if event == 'sqlite3.connect' else None)\n"
+            ),
+        )
+        for connect in (
+            "from sqlalchemy import create_engine; create_engine('sqlite://').connect()",
+            "import sqlite3; sqlite3.connect(':memory:')",
+        ):
+            control = run_docker(
+                "exec",
+                "-e",
+                "PROCESSOR_DB_MARKER=/tmp/db-audit-control",
+                worker,
+                "python",
+                "-c",
+                connect,
+                check=False,
+            )
+            assert control.returncode != 0
+            assert "Processor attempted a database connection" in control.stderr
         assert not Path("/tmp/worker-only-dags/a.py").exists()
         denied = run_docker(
             "exec",
@@ -319,6 +355,7 @@ def test_processor_without_database_network_or_server_credentials(
                 session.scalar(select(Job)).state = "restarting"
                 session.commit()
             assert (process.wait(timeout=30) == 0) == (shutdown == "signal")
+            run_docker("exec", worker, "test", "!", "-e", "/tmp/processor-sql-attempt")
             session.expire_all()
             assert session.scalar(select(Job.state)) == ("success" if shutdown == "signal" else "failed")
     finally:

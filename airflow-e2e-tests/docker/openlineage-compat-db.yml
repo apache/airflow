@@ -15,7 +15,8 @@
 # specific language governing permissions and limitations
 # under the License.
 
-# Docker Compose override for the openlineage E2E compat matrix (``--airflow-version``).
+# Released images before 3.5 start the Dag processor with database access and
+# have neither the session-token issuer nor the catalog synchronization command.
 #
 # docker-compose.yaml points sql_alchemy_conn/result_backend at the ``psycopg`` (v3) driver, matching
 # the current default. The compat matrix runs unmodified released ``apache/airflow:<version>`` images
@@ -35,8 +36,19 @@ services:
     environment:
       <<: *airflow-common-compat-db-env
   airflow-dag-processor:
+    networks: [default]
+    depends_on:
+      airflow-dag-processor-token:
+        condition: service_healthy
+        required: false
     environment:
       <<: *airflow-common-compat-db-env
+      AIRFLOW__CORE__FERNET_KEY: ${FERNET_KEY}
+      AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
+      AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW__API_AUTH__JWT_SECRET:-airflow_jwt_secret}
+      AIRFLOW__API_AUTH__JWT_ISSUER: ${AIRFLOW__API_AUTH__JWT_ISSUER:-airflow}
+  airflow-dag-processor-token:
+    profiles: [api-only]
   airflow-triggerer:
     environment:
       <<: *airflow-common-compat-db-env
@@ -44,5 +56,10 @@ services:
     environment:
       <<: *airflow-common-compat-db-env
   airflow-init:
+    command:
+      - -ec
+      - |
+        /entrypoint airflow version
+        chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/{logs,dags,plugins,config}
     environment:
       <<: *airflow-common-compat-db-env

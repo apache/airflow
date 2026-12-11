@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""API-mode manager paths that must not reach the metadata database."""
+"""Check that Dag processor runtime paths do not access the metadata database."""
 
 from __future__ import annotations
 
@@ -81,17 +81,7 @@ def database_calls(monkeypatch):
     return calls
 
 
-@mock.patch.object(DagFileProcessorManager, "deactivate_stale_dags", autospec=True)
-def test_stale_dag_scan_does_not_deactivate_dags(deactivate):
-    manager = create_manager(max_runs=1, api_client=_create_client(), parsing_cleanup_interval=0)
-
-    manager._scan_stale_dags()
-
-    deactivate.assert_not_called()
-
-
-@mock.patch.object(DagFileProcessorManager, "get_bundle_state", autospec=True, return_value=None)
-def test_unreadable_catalog_does_not_read_bundle_state_or_refresh(get_bundle_state):
+def test_unreadable_catalog_does_not_read_bundle_state_or_refresh(database_calls):
     client = _create_client()
     client.get_bundles.side_effect = httpx2.ConnectError("API unavailable")
     manager = create_manager(max_runs=1, api_client=client, bundle_refresh_check_interval=0)
@@ -100,7 +90,7 @@ def test_unreadable_catalog_does_not_read_bundle_state_or_refresh(get_bundle_sta
 
     manager._refresh_dag_bundles({})
 
-    get_bundle_state.assert_not_called()
+    assert database_calls == []
     bundle.refresh.assert_not_called()
 
 
@@ -112,12 +102,14 @@ def test_unreadable_catalog_does_not_read_bundle_state_or_refresh(get_bundle_sta
     ],
 )
 @mock.patch("airflow.dag_processing.manager.DagBundlesManager", autospec=True)
-def test_sync_bundles_checks_provisioning_without_writing_bundles(bundles_manager, provisioned, expectation):
+def test_validate_bundle_catalog_checks_provisioning_without_writing_bundles(
+    bundles_manager, provisioned, expectation
+):
     client = _create_client(*provisioned)
     manager = create_manager(max_runs=1, api_client=client, bundle_names_to_parse=["a", "b"])
 
     with expectation:
-        manager.sync_bundles()
+        manager.validate_bundle_catalog()
 
     client.get_bundles.assert_called_once()
     bundles_manager.return_value.sync_bundles_to_db.assert_not_called()
@@ -139,14 +131,7 @@ def test_stale_bundle_version_cleanup_is_scoped_to_loaded_versioned_bundles(trac
 def test_parsing_loop_publishes_through_the_api_without_database_calls(
     gc, register_exit_signals, database_calls, tmp_path, monkeypatch
 ):
-    """
-    One full ``run()`` of an API-mode manager, observed in the manager process only.
-
-    Removing the API-mode guard in ``_scan_stale_dags`` or ``sync_bundles`` fails this test. It
-    does not cover the guard for an unreadable catalog in ``_refresh_dag_bundles``, because the
-    catalog read succeeds here, nor the one in ``cleanup_stale_bundle_versions``, whose
-    database-mode fallback lists bundles without querying the database; the tests above cover both.
-    """
+    """Run a full parsing cycle with every database connection entry point disabled."""
     dags = tmp_path / "dags"
     dags.mkdir()
     (dags / "api_mode_dag.py").write_text(
@@ -186,9 +171,7 @@ def test_parsing_loop_publishes_through_the_api_without_database_calls(
         }
     ):
         _load_bundle_config_snapshot.cache_clear()
-        manager = create_manager(
-            max_runs=1, api_client=client, parsing_cleanup_interval=0, stale_bundle_cleanup_interval=1
-        )
+        manager = create_manager(max_runs=1, api_client=client, stale_bundle_cleanup_interval=1)
         try:
             manager.run()
         finally:

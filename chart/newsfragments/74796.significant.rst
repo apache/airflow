@@ -1,0 +1,17 @@
+The Dag processor connects to the Execution API with a session token from Airflow 3.5
+
+With ``airflowVersion`` 3.5.0 or later, the Dag processor pod no longer receives metadata database
+credentials, the Fernet key, or the global ``env``, ``secret``, ``extraEnv``, ``extraEnvFrom`` and
+volume mounts. Move settings the processor needs, such as bundle or remote logging credentials, to
+``dagProcessor.env``, ``dagProcessor.extraVolumes`` and ``dagProcessor.extraVolumeMounts``. The notes
+Helm prints after an install or upgrade list the global ``AIRFLOW__*`` settings the processor does not
+receive. Rendering fails
+when ``AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST`` is set globally without also being set for the
+processor and its token provisioner, or when a JWT setting the provisioner signs with is set globally
+without also being set in ``dagProcessor.tokenProvisioner.env``. Each pod runs a token provisioner
+that signs a short-lived session with the chart's JWT Secret, and the migration Job synchronizes
+``dagProcessor.dagBundleConfigList`` after migrating the database. A release with the API server and
+processor enabled needs the complete bundle list. A processor-only release preserves bundles owned
+by other releases with ``--keep-unconfigured-bundles``. When you upgrade from an Airflow
+version before 3.5, set ``dagProcessor.strategy`` to ``type: Recreate`` with ``rollingUpdate: null``
+for that upgrade so the old processors stop before the new ones start.

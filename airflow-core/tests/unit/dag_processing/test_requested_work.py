@@ -30,7 +30,7 @@ from airflow.dag_processing.api_client import DagProcessorAPIClient
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.dag_processing.manager import DagFileInfo, DagFileProcessorManager, PendingDagPublication
 from airflow.dag_processing.processor import DagFileProcessorProcess
-from airflow.dag_processing.requested_work import DatabaseRequestedWorkSource, RequestedWorkSource
+from airflow.dag_processing.requested_work import RequestedWorkSource
 
 from unit.dag_processing.requested_work_helpers import create_manager, get_api_work_source, make_work
 
@@ -203,23 +203,3 @@ def test_manager_fences_callback_starts_before_child_signals(shutdown):
         manager._kill_timed_out_processors()
     for processor in processors:
         processor.kill.assert_called_once()
-
-
-@mock.patch.object(DagFileProcessorManager, "_claim_priority_files", autospec=True)
-@mock.patch.object(DagFileProcessorManager, "_fetch_callbacks_from_db", autospec=True)
-def test_manager_defaults_to_database_source(fetch_callbacks, claim_priority):
-    manager = DagFileProcessorManager(max_runs=1)
-
-    assert isinstance(manager.work_source, DatabaseRequestedWorkSource)
-    assert manager.claim_priority_files() is claim_priority.return_value
-    assert manager.fetch_callbacks() is fetch_callbacks.return_value
-
-    claim_priority.assert_called_once_with(manager)
-    fetch_callbacks.assert_called_once_with(manager)
-
-
-def test_manager_with_an_api_client_needs_a_work_source():
-    with pytest.raises(ValueError, match="needs a work_source that claims work through it"):
-        DagFileProcessorManager(
-            max_runs=1, api_client=mock.create_autospec(DagProcessorAPIClient, instance=True)
-        )

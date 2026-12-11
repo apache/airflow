@@ -141,6 +141,26 @@ https://airflow.apache.org/docs/helm-chart/stable/production-guide.html#api-secr
 
 {{- end }}
 
+{{- if and .Values.dagProcessor.enabled (semverCompare ">=3.5.0-0" .Values.airflowVersion) }}
+{{- $processorEnv := list "AIRFLOW__CORE__LOAD_EXAMPLES" }}
+{{- range .Values.dagProcessor.env }}
+{{- $processorEnv = append $processorEnv .name }}
+{{- end }}
+{{- $unreceived := include "unreceived_global_env_names" (list . $processorEnv "^AIRFLOW__" (include "dag_processor_withheld_config_pattern" .)) }}
+{{- if or $unreceived .Values.extraEnvFrom .Values.volumeMounts }}
+
+WARNING:
+    With Airflow 3.5 and later, the Dag processor does not receive the global env, secret,
+    extraEnv, extraEnvFrom or volumeMounts values.
+{{- with $unreceived }}
+    Settings it does not receive: {{ . }}
+{{- end }}
+    Set the ones it needs in dagProcessor.env, dagProcessor.extraVolumes and dagProcessor.extraVolumeMounts.
+    https://airflow.apache.org/docs/helm-chart/stable/airflow-configuration.html#dag-processor-sessions
+
+{{- end }}
+{{- end }}
+
 {{- if or .Values.postgresql.postgresqlUsername .Values.postgresql.postgresqlPassword }}
 
    {{ fail "postgresql.postgresqlUsername and postgresql.postgresqlPassword are no longer supported. If you wish to use the 'postgres' user, set its password with postgresql.auth.postgresPassword. If you wish to create a different user, do so with postgresql.auth.username and postgresql.auth.password." }}

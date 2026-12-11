@@ -32,22 +32,18 @@ import signal
 import sys
 import time
 from collections import Counter, OrderedDict, defaultdict, deque
-from contextlib import AbstractContextManager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from operator import attrgetter, itemgetter
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 from uuid import UUID
 
 import attrs
 import httpx2
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import select, update
-from sqlalchemy.exc import OperationalError
-from sqlalchemy.orm import load_only
 from tabulate import tabulate
 from uuid6 import uuid7
 
@@ -62,17 +58,21 @@ from airflow.api_fastapi.execution_api.datamodels.dag_parsing import (
     ParseWarning,
 )
 from airflow.api_fastapi.execution_api.datamodels.job import FILELOC_MAX_LENGTH, DagParseTokenBody
-from airflow.api_fastapi.execution_api.in_process import InProcessExecutionAPI
 from airflow.configuration import conf
 from airflow.dag_processing import DagProcessorRegistrationRetired
+from airflow.dag_processing.api_client import (
+    DagProcessorSecretsComms,
+    get_error_reason,
+    get_status_code,
+    is_transient_api_error,
+)
+from airflow.dag_processing.api_requested_work import ExecutionAPIWorkSource
 from airflow.dag_processing.bundles.base import (
     BundleUsageTrackingManager,
     DagBundleRefreshError,
     unpack_bundle_version,
 )
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.dag_processing.claims import get_available_work_filter
-from airflow.dag_processing.collection import is_source_discovery_failed, update_dag_parsing_results_in_db
 from airflow.dag_processing.importer_routing import get_claiming_importer
 from airflow.dag_processing.lang_sdk_processor import LangSDKDagFileProcessorProcess
 from airflow.dag_processing.processor import (
@@ -82,18 +82,10 @@ from airflow.dag_processing.processor import (
     DagParseSource,
 )
 from airflow.dag_processing.requested_work import (
-    DatabaseRequestedWorkSource,
     RequestedWorkSource,
     get_callback_target,
 )
 from airflow.dag_processing.timeouts import API_SEND_BUDGET_SECONDS, get_job_heartbeat_timeout
-from airflow.models.asset import remove_references_to_deleted_dags
-from airflow.models.dag import DagModel
-from airflow.models.dagbag import DagPriorityParsingRequest
-from airflow.models.dagbundle import DagBundleModel
-from airflow.models.dagwarning import DagWarning
-from airflow.models.db_callback_request import DbCallbackRequest
-from airflow.models.errors import ParseImportError
 from airflow.observability.metrics import stats_utils
 from airflow.sdk import SecretCache
 from airflow.sdk.execution_time import task_runner
@@ -107,26 +99,14 @@ from airflow.utils.net import get_hostname
 from airflow.utils.process_utils import (
     kill_child_processes_by_pids,
 )
-from airflow.utils.retries import retry_db_transaction
-from airflow.utils.session import NEW_SESSION, create_session, provide_session
-from airflow.utils.sqlalchemy import (
-    is_lock_not_available_error,
-    prohibit_commit,
-    with_db_lock_timeout,
-    with_row_locks,
-)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Iterable, Sequence
     from socket import socket
 
-    from sqlalchemy.orm import Session
-
     from airflow.callbacks.callback_requests import CallbackRequest
     from airflow.dag_processing.api_client import DagProcessorAPIClient
     from airflow.dag_processing.bundles.base import BaseDagBundle
-    from airflow.sdk.api.client import Client
-    from airflow.utils.sqlalchemy import Select
 
 _MAX_REJECTION_REASON_LENGTH = 1024
 _REJECTED_CONTENT_REASONS = frozenset({"dag_owned_by_another_bundle", "plugin_not_granted"})
@@ -163,7 +143,7 @@ def _get_api_path_error(path: str) -> str | None:
 
 
 class BundleState(NamedTuple):
-    """Persisted refresh state for a DAG bundle."""
+    """Refresh state of a Dag bundle in the API catalog."""
 
     last_refreshed: datetime | None
     version: str | None
@@ -290,17 +270,15 @@ class _StubSelector(selectors.BaseSelector):
 @attrs.define(kw_only=True)
 class DagFileProcessorManager(LoggingMixin):
     """
-    Manage processes responsible for parsing DAGs.
+    Schedule Dag files for parsing and publish their results through the Execution API.
 
-    Given a list of DAG definition files, this kicks off several processors
-    in parallel to process them and put the results to a multiprocessing.Queue
-    for DagFileProcessorAgent to harvest. The parallelism is limited and as the
-    processors finish, more are launched. The files are processed over and
-    over again, but no more often than the specified interval.
+    Each child handles one file. Parallelism and the minimum processing interval limit
+    how many imports can run and how often each file is parsed.
 
     :param max_runs: The number of times to parse each file. -1 for unlimited.
     :param bundle_names_to_parse: List of bundle names to parse. If None, all bundles are parsed.
-    :param processor_timeout: How long to wait before timing out a DAG file processor
+    :param processor_timeout: How long to wait before timing out a Dag file processor.
+    :param api_client: Authenticated client for this processor session.
     """
 
     max_runs: int
@@ -312,20 +290,12 @@ class DagFileProcessorManager(LoggingMixin):
 
     _parallelism: int = attrs.field(factory=_config_int_factory("dag_processor", "parsing_processes"))
 
-    parsing_cleanup_interval: float = attrs.field(
-        factory=_config_int_factory("scheduler", "parsing_cleanup_interval")
-    )
     stale_bundle_cleanup_interval: float = attrs.field(
         factory=_config_int_factory("dag_processor", "stale_bundle_cleanup_interval")
     )
     _file_process_interval: float = attrs.field(
         factory=_config_int_factory("dag_processor", "min_file_process_interval")
     )
-    stale_dag_threshold: float = attrs.field(
-        factory=_config_int_factory("dag_processor", "stale_dag_threshold")
-    )
-
-    _last_deactivate_stale_dags_time: float = attrs.field(default=0, init=False)
     _last_stale_bundle_cleanup_time: float = attrs.field(default=0, init=False)
     print_stats_interval: float = attrs.field(
         factory=_config_int_factory("dag_processor", "print_stats_interval")
@@ -362,7 +332,6 @@ class DagFileProcessorManager(LoggingMixin):
     _bundles_needing_refresh: set[str] = attrs.field(factory=set, init=False)
     _bundle_refresh_retry_at: dict[str, float] = attrs.field(factory=dict, init=False)
     """Monotonic retry deadlines for bundles whose failed refresh or listing left a usable source."""
-    _bundle_failed_sources: dict[str, frozenset[str]] = attrs.field(factory=dict, init=False)
     _multi_team: bool = attrs.field(factory=lambda: conf.getboolean("core", "multi_team"), init=False)
     _bundle_name_to_team_name: dict[str, str | None] = attrs.field(factory=dict, init=False)
 
@@ -410,19 +379,10 @@ class DagFileProcessorManager(LoggingMixin):
     )
     """Resolved once per process so file discovery and the deactivation scan use the same value."""
 
-    api_client: DagProcessorAPIClient | None = None
-    """
-    Registered HTTP client for this manager's API requests, used instead of the in-process API.
-
-    Bundle credentials and parse-time requests then go through it, on behalf of the bundle they are for.
-    """
-
+    api_client: DagProcessorAPIClient
     work_source: RequestedWorkSource = attrs.field(
-        default=attrs.Factory(lambda self: self._create_database_work_source(), takes_self=True)
+        default=attrs.Factory(lambda self: ExecutionAPIWorkSource(self.api_client), takes_self=True)
     )
-
-    _api_server: InProcessExecutionAPI | None = attrs.field(init=False, default=None)
-    """In-process API server, created only when there is no :attr:`api_client`."""
 
     def register_exit_signals(self):
         """Register signals that stop child processes."""
@@ -437,10 +397,7 @@ class DagFileProcessorManager(LoggingMixin):
         missing = [name for name in bundle_names if name not in self._bundle_name_to_team_name]
         if missing:
             try:
-                if self.api_client is not None:
-                    queried = {bundle.name: bundle.team_name for bundle in self.api_client.get_bundles()}
-                else:
-                    queried = DagBundleModel.get_team_names(missing)
+                queried = {bundle.name: bundle.team_name for bundle in self.api_client.get_bundles()}
             except httpx2.HTTPError:
                 # Team names only tag metrics, so parsing continues and the lookup is retried later.
                 self.log.warning("Unable to look up the teams of bundles %s; retrying later", missing)
@@ -460,79 +417,41 @@ class DagFileProcessorManager(LoggingMixin):
         # from here would carry that credential, be refused, and the callbacks would be delivered again.
         sys.exit(os.EX_OK)
 
-    def _create_database_work_source(self) -> RequestedWorkSource:
-        if self.api_client is not None:
-            raise ValueError("A manager with an api_client needs a work_source that claims work through it")
-        return DatabaseRequestedWorkSource(self._claim_priority_files, self._fetch_callbacks_from_db)
-
     def _create_bundle_manager(self) -> DagBundlesManager:
-        if self.api_client is None:
-            return DagBundlesManager()
         return DagBundlesManager(
             bundle_names=self.bundle_names_to_parse,
             bundle_context=self.api_client.use_bundle,
         )
 
-    def sync_bundles(self, *, deactivate_missing: bool | None = None) -> None:
-        """
-        Sync configured DAG bundles to the metadata database.
-
-        :param deactivate_missing: Whether to deactivate catalog entries for bundles missing from this
-            configuration. By default, only a processor that parses every configured bundle deactivates them.
-        """
-        if self.api_client is not None:
-            provisioned = {bundle.name for bundle in self.api_client.get_bundles(retry=True)}
-            configured = set(
-                self.bundle_names_to_parse or self._create_bundle_manager().get_all_bundle_names()
-            )
-            if missing := configured - provisioned:
-                raise ValueError(
-                    f"Bundles must be provisioned before starting the processor: {sorted(missing)}"
-                )
-            return
-        # When this processor only parses a subset of bundles, it does not see the full
-        # bundle configuration and must not deactivate bundles owned by other processors.
-        if deactivate_missing is None:
-            deactivate_missing = not self.bundle_names_to_parse
-        dag_bundle_manager = self._create_bundle_manager()
-        dag_bundle_manager.sync_bundles_to_db(deactivate_missing=deactivate_missing)
-        # Best-effort legacy repair: a failure here must not crash DFP startup.
-        # Affected Dags self-heal on the next successful parse.
-        try:
-            dag_bundle_manager.reassign_dags_with_unconfigured_bundles()
-        except Exception:
-            self.log.exception("Failed to reassign Dags with unconfigured bundles during startup")
+    def validate_bundle_catalog(self) -> None:
+        """Check the assigned bundle names against the provisioned catalog."""
+        provisioned = {bundle.name for bundle in self.api_client.get_bundles(retry=True)}
+        configured = set(self.bundle_names_to_parse or self._create_bundle_manager().get_all_bundle_names())
+        if missing := configured - provisioned:
+            raise ValueError(f"Bundles must be provisioned before starting the processor: {sorted(missing)}")
 
     def get_all_bundles(self) -> list[BaseDagBundle]:
-        """Return configured DAG bundles filtered by ``bundle_names_to_parse`` if provided."""
+        """Return configured Dag bundles filtered by ``bundle_names_to_parse`` if provided."""
         return list(self._create_bundle_manager().get_all_dag_bundles())
 
     def run(self):
-        """
-        Use multiple processes to parse and generate tasks for the DAGs in parallel.
-
-        By processing them in separate processes, we can get parallelism and isolation
-        from potentially harmful user code.
-        """
+        """Parse Dag files in parallel and publish the results."""
         try:
             self.before_run()
             # Startup may wait for the API to come back; the parsing loop must not sleep between retries.
-            with nullcontext() if self.api_client is None else self.api_client.use_immediate_retries():
+            with self.api_client.use_immediate_retries():
                 return self._run_parsing_loop()
         finally:
             self.after_run()
 
     def before_run(self) -> None:
         """Set up state required before the parsing loop starts. Default implementation; override to customize."""
-        if self.api_client is None:
-            self.prepare_server_process_context()
-        else:
-            self.prepare_api_secrets_context(self.api_client)
+        self.prepare_api_secrets_context(self.api_client)
         self.prepare_process_context()
         self.register_exit_signals()
         self.log.info("Processing files using up to %s processes at a time ", self._parallelism)
         self.log.info("Process each file at most once every %s seconds", self._file_process_interval)
-        # An API-mode Job ends after job_heartbeat_timeout, and its health file is first written here.
+        # Confirm liveness before bundle initialization, which may take longer than a heartbeat interval.
         self.heartbeat()
         self.prepare_bundles()
         self._symlink_latest_log_directory()
@@ -542,11 +461,6 @@ class DagFileProcessorManager(LoggingMixin):
 
     def after_run(self) -> None:
         """Tear down state after the parsing loop exits. Default implementation; override to customize."""
-        if self.api_client is None:
-            return
-        # Runtime API-client imports stay local so managers using the in-process API do not load it.
-        from airflow.dag_processing.api_client import DagProcessorSecretsComms
-
         if isinstance(getattr(task_runner, "SUPERVISOR_COMMS", None), DagProcessorSecretsComms):
             del task_runner.SUPERVISOR_COMMS
 
@@ -555,27 +469,11 @@ class DagFileProcessorManager(LoggingMixin):
         for bundle in self._dag_bundles:
             self.heartbeat()
             try:
-                with self._use_bundle(bundle.name):
+                with self.api_client.use_bundle(bundle.name):
                     get_importer_registry(bundle.name).warm_importers()
             except Exception:
                 # The importer fails again when the bundle is listed, which reports it per refresh.
                 self.log.exception("Error loading Dag importers for bundle %s", bundle.name)
-
-    def prepare_server_process_context(self) -> None:
-        """
-        Mark this process as running in "server" context so MetastoreBackend is available.
-
-        Called only without an HTTP client; API mode uses ``prepare_api_secrets_context`` instead.
-        """
-        # TODO: Temporary until AIP-92 removes DB access from DagProcessorManager.
-        # The manager needs MetastoreBackend to retrieve connections from the database
-        # during bundle initialization (e.g., GitDagBundle.__init__ → GitHook needs git credentials).
-        # This marks the manager as "server" context so ensure_secrets_backend_loaded() provides
-        # MetastoreBackend instead of falling back to EnvironmentVariablesBackend only.
-        # Child parser processes explicitly override this by setting _AIRFLOW_PROCESS_CONTEXT=client
-        # in _parse_file_entrypoint() to prevent inheriting server privileges.
-        # Related: https://github.com/apache/airflow/pull/57459
-        os.environ["_AIRFLOW_PROCESS_CONTEXT"] = "server"
 
     def prepare_api_secrets_context(self, api_client: DagProcessorAPIClient) -> None:
         """
@@ -585,22 +483,13 @@ class DagFileProcessorManager(LoggingMixin):
         lookups use the API. Python parse processes replace
         ``SUPERVISOR_COMMS`` with their own channel before running any Dag code.
         """
-        # Runtime API-client imports stay local so managers using the in-process API do not load it.
-        from airflow.dag_processing.api_client import DagProcessorSecretsComms
-
         # SDK cache keys do not carry the bundle identity used to authorize these requests.
         SecretCache.reset()
         os.environ["_AIRFLOW_PROCESS_CONTEXT"] = "client"
         task_runner.SUPERVISOR_COMMS = DagProcessorSecretsComms(api_client)  # type: ignore[assignment]
 
-    def _use_bundle(self, bundle_name: str) -> AbstractContextManager[object]:
-        """Make API requests on behalf of the bundle; a no-op with the in-process API."""
-        if self.api_client is None:
-            return nullcontext()
-        return self.api_client.use_bundle(bundle_name)
-
     def prepare_process_context(self) -> None:
-        """Initialize transport-neutral process state (selector, stats) before the parsing loop starts."""
+        """Initialize the selector and stats before the parsing loop starts."""
         # Initialization is delayed until here to avoid fork issues in some
         # selector implementations. Also see _StubSelector documentation.
         self.selector = selectors.DefaultSelector()
@@ -611,22 +500,19 @@ class DagFileProcessorManager(LoggingMixin):
         )
 
     def prepare_bundles(self) -> None:
-        """Sync bundle configuration to the DB and load bundles for parsing."""
-        self.sync_bundles()
+        """Validate the provisioned catalog and load the assigned bundles."""
+        self.validate_bundle_catalog()
         self.load_dag_bundles()
 
     def load_dag_bundles(self) -> None:
         """Populate ``self._dag_bundles`` via ``get_all_bundles()`` (may hit the DB), filtered by ``bundle_names_to_parse``."""
         dag_bundles = self.get_all_bundles()
         requested: set[str] = set(self.bundle_names_to_parse or ())
-        if self.api_client is not None:
-            # The API Job registers every requested or configured bundle, so one that fails to build would go
-            # unparsed. Without the API, the processor parses the bundles that loaded and logs the others.
-            requested = requested or set(self._create_bundle_manager().get_all_bundle_names())
-            if missing := requested.difference(bundle.name for bundle in dag_bundles):
-                raise DagBundleLoadError(
-                    f"Could not load requested Dag bundles: {', '.join(sorted(missing))}"
-                )
+        if not requested:
+            # The API Job registers every configured bundle, so one that fails to build would go unparsed.
+            requested = set(self._create_bundle_manager().get_all_bundle_names())
+        if missing := requested.difference(bundle.name for bundle in dag_bundles):
+            raise DagBundleLoadError(f"Could not load requested Dag bundles: {', '.join(sorted(missing))}")
         if self.bundle_names_to_parse:
             dag_bundles = [bundle for bundle in dag_bundles if bundle.name in requested]
         self._dag_bundles = dag_bundles
@@ -635,21 +521,6 @@ class DagFileProcessorManager(LoggingMixin):
             self.log.info(
                 "Checking for new files in bundle %s every %s seconds", bundle.name, bundle.refresh_interval
             )
-
-    def _scan_stale_dags(self):
-        """Scan and deactivate DAGs which are no longer present in files."""
-        if self.api_client is not None:
-            return
-        now = time.monotonic()
-        elapsed_time_since_refresh = now - self._last_deactivate_stale_dags_time
-        if elapsed_time_since_refresh > self.parsing_cleanup_interval:
-            last_parsed = {
-                file_info: stat.last_finish_time
-                for file_info, stat in self._file_stats.items()
-                if stat.last_finish_time
-            }
-            self.deactivate_stale_dags(last_parsed=last_parsed)
-            self._last_deactivate_stale_dags_time = time.monotonic()
 
     def _cleanup_stale_bundle_versions(self):
         if self.stale_bundle_cleanup_interval <= 0:
@@ -666,111 +537,13 @@ class DagFileProcessorManager(LoggingMixin):
             self._last_stale_bundle_cleanup_time = now
 
     def cleanup_stale_bundle_versions(self) -> None:
-        """Clean up stale DAG bundle version usage records."""
-        if self.api_client is not None:
-            manager = BundleUsageTrackingManager()
-            for bundle in self._dag_bundles:
-                if bundle.supports_versioning:
-                    manager.remove_stale_bundle_versions_for_bundle(bundle.name)
-            return
-        BundleUsageTrackingManager().remove_stale_bundle_versions()
-
-    @provide_session
-    def deactivate_stale_dags(
-        self,
-        last_parsed: dict[DagFileInfo, datetime | None],
-        *,
-        session: Session = NEW_SESSION,
-    ):
-        """Detect and deactivate DAGs which are no longer present in files."""
-        to_deactivate = set()
-        inactive_bundles = set(
-            session.scalars(select(DagBundleModel.name).where(DagBundleModel.active.is_(False))).all()
-        )
-        query = select(
-            DagModel.dag_id,
-            DagModel.bundle_name,
-            DagModel.fileloc,
-            DagModel.last_parsed_time,
-            DagModel.relative_fileloc,
-        ).where(~DagModel.is_stale)
-        dags_parsed = session.execute(query)
-
-        stuck_legacy_rows = 0
-        for dag in dags_parsed:
-            if dag.bundle_name in inactive_bundles:
-                continue
-            # A Dag upgraded from Airflow 2.x can still have a NULL relative_fileloc:
-            # the 0082 migration adds the column as nullable, and the startup repair
-            # in DagBundlesManager only backfills it when the Dag's fileloc resolves to
-            # a configured bundle. Rows whose fileloc matches no bundle stay NULL, so
-            # the time-based stale check below would build Path(None) and crash. Skip
-            # them here and count them so the total is surfaced after the loop.
-            # See https://github.com/apache/airflow/issues/63323.
-            if dag.relative_fileloc is None:
-                stuck_legacy_rows += 1
-                continue
-            # When the Dag's last_parsed_time is more than the stale_dag_threshold older than the
-            # Dag file's last_finish_time, the Dag is considered stale as has apparently been removed from the file,
-            # This is especially relevant for Dag files that generate Dags in a dynamic manner.
-            rel_path = Path(dag.relative_fileloc)
-            # A Dag nested in a container (``archive.zip/sub/dag.py``) is parsed under the container.
-            last_finish_time = next(
-                (
-                    last_parsed[file_info]
-                    for candidate in (rel_path, *rel_path.parents)
-                    if (file_info := DagFileInfo(rel_path=candidate, bundle_name=dag.bundle_name))
-                    in last_parsed
-                ),
-                None,
-            )
-            if last_finish_time:
-                if dag.last_parsed_time + timedelta(seconds=self.stale_dag_threshold) < last_finish_time:
-                    self.log.info(
-                        "Deactivating stale DAG %s. Not parsed for %s seconds (last parsed: %s).",
-                        dag.dag_id,
-                        int((last_finish_time - dag.last_parsed_time).total_seconds()),
-                        dag.last_parsed_time,
-                    )
-                    to_deactivate.add(dag.dag_id)
-
-        if to_deactivate:
-            try:
-                with with_db_lock_timeout(session=session, lock_timeout=30):
-                    deactivated_dagmodel = session.execute(
-                        update(DagModel)
-                        .where(DagModel.dag_id.in_(to_deactivate))
-                        .values(is_stale=True)
-                        .execution_options(synchronize_session="fetch")
-                    )
-                    deactivated = getattr(deactivated_dagmodel, "rowcount", 0)
-                    if deactivated:
-                        self.log.info("Deactivated %i DAGs which are no longer present in file.", deactivated)
-            except OperationalError as e:
-                if is_lock_not_available_error(e):
-                    self.log.warning(
-                        "Lock not available when deactivating stale DAGs. "
-                        "Skipping this iteration to prevent processor hang."
-                    )
-                    session.rollback()
-                else:
-                    raise
-
-        if stuck_legacy_rows:
-            # Surface how many legacy rows the startup repair could not route;
-            # each one keeps raising "Requested bundle is not configured." until
-            # a matching bundle is added to dag_bundle_config_list.
-            self.log.info(
-                "Skipped stale check for %d legacy Dag(s) with NULL relative_fileloc.",
-                stuck_legacy_rows,
-            )
+        """Clean up locally cached versions of assigned bundles."""
+        manager = BundleUsageTrackingManager()
+        for bundle in self._dag_bundles:
+            if bundle.supports_versioning:
+                manager.remove_stale_bundle_versions_for_bundle(bundle.name)
 
     def _run_parsing_loop(self):
-        # initialize cache to mutualize calls to Variable.get in DAGs
-        # needs to be done before this process is forked to create the DAG parsing processes.
-        if self.api_client is None:
-            SecretCache.init()
-
         poll_time = 0.0
 
         known_files: dict[str, set[DagFileInfo]] = {}
@@ -799,7 +572,6 @@ class DagFileProcessorManager(LoggingMixin):
             self._publish_pending_results()
             self.work_source.flush()
             self._add_callbacks_to_queue(self.fetch_callbacks())
-            self._scan_stale_dags()
             self._cleanup_stale_bundle_versions()
 
             # Update number of loop iteration.
@@ -906,26 +678,6 @@ class DagFileProcessorManager(LoggingMixin):
             and bundle.name not in self._force_refresh_bundles
         )
 
-    @provide_session
-    def _claim_priority_files(self, *, session: Session = NEW_SESSION) -> list[DagFileInfo]:
-        """Fetch priority parsing requests from the metadata database."""
-        files: list[DagFileInfo] = []
-        bundles = {b.name: b for b in self._dag_bundles}
-        query = select(DagPriorityParsingRequest).where(
-            DagPriorityParsingRequest.bundle_name.in_(bundles.keys()),
-            get_available_work_filter(DagPriorityParsingRequest.processor_job_id),
-        )
-        requests = session.scalars(with_row_locks(query, session=session, skip_locked=True))
-        for request in requests:
-            bundle = bundles[request.bundle_name]
-            files.append(
-                DagFileInfo(
-                    rel_path=Path(request.relative_fileloc), bundle_name=bundle.name, bundle_path=bundle.path
-                )
-            )
-            session.delete(request)
-        return files
-
     def fetch_callbacks(self) -> list[CallbackRequest]:
         """Claim callbacks only for bundles whose live source can run them."""
         limit = 0 if self._is_draining() else self.max_callbacks_per_loop
@@ -935,48 +687,6 @@ class DagFileProcessorManager(LoggingMixin):
             if bundle.is_initialized and self._is_live_callback_source_ready(bundle.name)
         ]
         return self.work_source.fetch_callbacks(bundles, limit=limit)
-
-    @provide_session
-    @retry_db_transaction
-    def _fetch_callbacks_from_db(
-        self,
-        *,
-        session: Session = NEW_SESSION,
-    ) -> list[CallbackRequest]:
-        """Claim callbacks for ready bundles, leaving the rest pending."""
-        self.log.debug("Fetching callbacks from the database.")
-
-        callback_queue: list[CallbackRequest] = []
-        with prohibit_commit(session) as guard:
-            # Claiming deletes rows, and preparation skips callbacks of uninitialized bundles, so defer
-            # those bundles before applying the limit.
-            bundle_names = [bundle.name for bundle in self._dag_bundles if bundle.is_initialized]
-            if unready_bundles := [bundle.name for bundle in self._dag_bundles if not bundle.is_initialized]:
-                self.log.debug("Skipping callback fetch for uninitialized bundles: %s", unready_bundles)
-            query: Select[DbCallbackRequest] = with_row_locks(
-                select(DbCallbackRequest)
-                .where(
-                    DbCallbackRequest.bundle_name.in_(bundle_names),
-                    get_available_work_filter(DbCallbackRequest.processor_job_id),
-                )
-                .order_by(DbCallbackRequest.priority_weight.desc())
-                .limit(self.max_callbacks_per_loop),
-                of=DbCallbackRequest,
-                session=session,
-                skip_locked=True,
-            )
-            callbacks: Sequence[DbCallbackRequest] = [
-                cb[0] if isinstance(cb, tuple) else cb for cb in session.scalars(query)
-            ]
-            for callback in callbacks:
-                req = callback.get_callback_request()
-                try:
-                    callback_queue.append(req)
-                    session.delete(callback)
-                except Exception as e:
-                    self.log.warning("Error adding callback for execution: %s, %s", callback, e)
-            guard.commit()
-        return callback_queue
 
     def prepare_callback_bundle(self, request: CallbackRequest) -> BaseDagBundle | None:
         """
@@ -997,7 +707,7 @@ class DagFileProcessorManager(LoggingMixin):
                 return None
             return loaded
         try:
-            with self._use_bundle(request.bundle_name):
+            with self.api_client.use_bundle(request.bundle_name):
                 bundle = self._create_bundle_manager().get_bundle(
                     name=request.bundle_name,
                     version=request.bundle_version,
@@ -1080,46 +790,7 @@ class DagFileProcessorManager(LoggingMixin):
             get_callback_target(request),
         )
 
-    @provide_session
-    def get_bundle_state(self, bundle_name: str, *, session: Session = NEW_SESSION) -> BundleState | None:
-        """
-        Return the persisted refresh state for a bundle.
-
-        Returns ``None`` if the bundle has no database record.
-        """
-        row = session.execute(
-            select(DagBundleModel.last_refreshed, DagBundleModel.version).where(
-                DagBundleModel.name == bundle_name
-            )
-        ).one_or_none()
-        if row is None:
-            return None
-        return BundleState(last_refreshed=row.last_refreshed, version=row.version)
-
-    @provide_session
-    def update_bundle_state(
-        self,
-        bundle_name: str,
-        *,
-        last_refreshed: datetime,
-        version: str | None,
-        session: Session = NEW_SESSION,
-    ) -> None:
-        """
-        Persist the post-refresh state for a bundle.
-
-        Always updates ``last_refreshed``. Updates ``version`` only when ``version`` is not
-        ``None`` — pass ``None`` to leave the stored version unchanged (e.g. for non-versioned
-        bundles or when the version did not change after a refresh).
-        """
-        values: dict[str, Any] = {"last_refreshed": last_refreshed}
-        if version is not None:
-            values["version"] = version
-        session.execute(update(DagBundleModel).where(DagBundleModel.name == bundle_name).values(**values))
-
     def _publish_bundle_inventory(self, bundle_name: str, known_files: dict[str, set[DagFileInfo]]) -> None:
-        if self.api_client is None:
-            raise ValueError("Inventory publication requires an API client")
         pending = self._pending_inventories[bundle_name]
         if len(pending.body.model_dump_json().encode()) > MAX_PUBLICATION_BYTES:
             self.log.error(
@@ -1129,9 +800,6 @@ class DagFileProcessorManager(LoggingMixin):
             )
             self._defer_unusable_bundle_inventory(bundle_name)
             return
-        # Runtime API-client imports stay local so managers using the in-process API do not load it.
-        from airflow.dag_processing.api_client import get_status_code, is_transient_api_error
-
         try:
             receipt = self.api_client.publish_inventory(bundle_name, pending.body)
         except httpx2.HTTPError as error:
@@ -1165,7 +833,6 @@ class DagFileProcessorManager(LoggingMixin):
             inventory_sequence=pending.body.dispatch_sequence,
         )
         self._bundle_versions[bundle_name] = pending.source.bundle_version
-        self._bundle_failed_sources[bundle_name] = frozenset(pending.body.failed_sources)
         known_files[bundle_name] = pending.found_files
         priority_files = self.work_source.inventory_published(
             bundle_name,
@@ -1294,7 +961,7 @@ class DagFileProcessorManager(LoggingMixin):
                 break
             if now < self._pending_inventories[bundle_name].next_attempt_time:
                 continue
-            with self._use_bundle(bundle_name):
+            with self.api_client.use_bundle(bundle_name):
                 self._publish_bundle_inventory(bundle_name, known_files)
             attempted = True
             if bundle_name in self._pending_inventories:
@@ -1306,16 +973,8 @@ class DagFileProcessorManager(LoggingMixin):
         self._bundle_refresh_generations[bundle_name] += 1
         self._bundle_parse_sources.pop(bundle_name, None)
 
-    def _delay_draining_refresh_retry(
-        self, bundle: BaseDagBundle, listed_files: Collection[DagFileInfo]
-    ) -> None:
-        # Retrying at every check would drain the bundle's active parses each time. Without listed
-        # files nothing is parsed, so a failed first listing is still retried at the next check.
-        if bundle.refresh_changes_source and listed_files:
-            self._bundle_refresh_retry_at[bundle.name] = time.monotonic() + bundle.refresh_interval
-
     def _refresh_dag_bundles(self, known_files: dict[str, set[DagFileInfo]]):
-        """Refresh DAG bundles, if required."""
+        """Refresh Dag bundles when due."""
         now = timezone.utcnow()
 
         # we don't need to check if it's time to refresh every loop - that is way too often
@@ -1346,7 +1005,7 @@ class DagFileProcessorManager(LoggingMixin):
             self._bundles_last_refreshed = now_seconds
 
         catalog: dict[str, BundleState] | None = None
-        if self.api_client is not None and self._dag_bundles:
+        if self._dag_bundles:
             try:
                 bundles = self.api_client.get_bundles()
                 catalog = {
@@ -1375,18 +1034,18 @@ class DagFileProcessorManager(LoggingMixin):
         for bundle in self._dag_bundles:
             if not periodic_check_due and bundle.name not in urgent_bundles:
                 continue
-            # Bundle operations can block for minutes; an API-mode Job ends after job_heartbeat_timeout.
+            # Bundle operations can block for minutes; the Job ends after job_heartbeat_timeout.
             self.heartbeat()
-            with self._use_bundle(bundle.name):
-                if catalog is not None and bundle.name not in catalog:
+            with self.api_client.use_bundle(bundle.name):
+                if catalog is None:
+                    continue
+                if bundle.name not in catalog:
                     self._discard_unusable_bundle_source(bundle.name)
                     continue
                 if now_seconds < self._bundle_inventory_retry_times.get(bundle.name, 0):
                     continue
                 if bundle.name in self._pending_inventories:
                     # A listing still waiting for the API must be published before the bundle is listed again.
-                    continue
-                if self.api_client is not None and catalog is None:
                     continue
                 if bundle.name not in urgent_bundles and now_seconds < self._bundle_refresh_retry_at.get(
                     bundle.name, 0
@@ -1404,18 +1063,7 @@ class DagFileProcessorManager(LoggingMixin):
                         self._bundles_needing_refresh.add(bundle.name)
                         continue
                     self.heartbeat()
-                try:
-                    bundle_state = (
-                        catalog.get(bundle.name)
-                        if catalog is not None
-                        else self.get_bundle_state(bundle.name)
-                    )
-                except Exception:
-                    self.log.exception("Error fetching state for bundle %s", bundle.name)
-                    continue
-                if bundle_state is None:
-                    self.log.warning("Bundle model not found for %s", bundle.name)
-                    continue
+                bundle_state = catalog[bundle.name]
                 elapsed_time_since_refresh = (
                     now - (bundle_state.last_refreshed or utc_epoch())
                 ).total_seconds()
@@ -1507,30 +1155,6 @@ class DagFileProcessorManager(LoggingMixin):
                     refresh_generation=self._bundle_refresh_generations[bundle.name],
                 )
 
-                if bundle.supports_versioning:
-                    # We can short-circuit the rest of this if (1) bundle was seen before by
-                    # this dag processor and (2) the version of the bundle did not change
-                    # after refreshing it
-                    if (
-                        self.api_client is None
-                        and previously_seen
-                        and pre_refresh_version == version_after_refresh
-                    ):
-                        self.log.debug(
-                            "Bundle %s version not changed after refresh: %s",
-                            bundle.name,
-                            version_after_refresh,
-                        )
-                        try:
-                            self.update_bundle_state(bundle.name, last_refreshed=now, version=None)
-                        except Exception:
-                            self.log.exception("Error persisting state for bundle %s", bundle.name)
-                            self._delay_draining_refresh_retry(bundle, known_files.get(bundle.name, ()))
-                        continue
-
-                    self.log.info(
-                        "Version changed for %s, new version: %s", bundle.name, version_after_refresh
-                    )
                 self.heartbeat()
                 try:
                     discovery = self._find_files_in_bundle(bundle)
@@ -1538,71 +1162,38 @@ class DagFileProcessorManager(LoggingMixin):
                     # Keep the bundle's known files and Dags, and leave its version unadvanced so the
                     # next refresh lists it again.
                     self.log.exception("Error listing Dag definitions in bundle %s", bundle.name)
-                    if self.api_client is not None:
-                        # Unlike an inventory the API refuses, a failed listing can succeed on retry,
-                        # so the bundle keeps its claimed work while it waits.
-                        self._bundle_parse_sources.pop(bundle.name, None)
-                        self._bundles_needing_refresh.add(bundle.name)
-                        self._delay_bundle_listing_retry(bundle.name, check_started_at=now_seconds)
-                    else:
-                        self._delay_draining_refresh_retry(bundle, known_files.get(bundle.name, ()))
+                    self._bundle_parse_sources.pop(bundle.name, None)
+                    self._bundles_needing_refresh.add(bundle.name)
+                    self._delay_bundle_listing_retry(bundle.name, check_started_at=now_seconds)
                     continue
                 self._bundle_listing_retry_delays.pop(bundle.name, None)
 
-                if self.api_client is not None:
-                    discovery = self._filter_api_discovery_result(bundle.name, discovery)
+                discovery = self._filter_api_discovery_result(bundle.name, discovery)
                 found_files = discovery.files
-                if self.api_client is not None:
-                    self._dispatch_sequence += 1
-                    try:
-                        inventory = DagBundleInventoryBody(
-                            attempt_id=uuid7(),
-                            dispatch_sequence=self._dispatch_sequence,
-                            expected_revision=bundle_state.revision,
-                            version=version_after_refresh,
-                            files=sorted(self._get_observed_filelocs(found_files)),
-                            failed_sources=sorted(discovery.failed_sources),
-                        )
-                    except ValidationError:
-                        # Unlike a failed listing, a retry cannot fix an inventory the API cannot accept, so
-                        # the bundle releases its claimed work. Dropping the invalid entries would publish a
-                        # partial inventory.
-                        self.log.exception("Bundle %s has a listing the API cannot accept", bundle.name)
-                        self._defer_unusable_bundle_inventory(bundle.name)
-                        continue
-                    self._pending_inventories[bundle.name] = PendingBundleInventory(
-                        body=inventory,
-                        found_files=found_files,
-                        source=self._bundle_parse_sources.pop(bundle.name),
-                    )
-                    continue
-
-                # Persistence failure must not skip file scanning (bundle is already refreshed locally).
-                # _bundle_versions is only advanced on success to stay consistent with the DB.
+                self._dispatch_sequence += 1
                 try:
-                    self.update_bundle_state(bundle.name, last_refreshed=now, version=version_after_refresh)
-                except Exception:
-                    self.log.exception("Error persisting state for bundle %s", bundle.name)
-                    self._delay_draining_refresh_retry(bundle, discovery.files)
-                else:
-                    self._bundle_versions[bundle.name] = version_after_refresh
-
-                self._bundle_failed_sources[bundle.name] = discovery.failed_sources
-                known_files[bundle.name] = found_files
-
-                # Subclass overrides may keep the original signatures, so failed sources go through instance state.
-                self.deactivate_deleted_dags(bundle_name=bundle.name, present=found_files)
-                self.clear_orphaned_import_errors(
-                    bundle_name=bundle.name,
-                    observed_filelocs=self._get_observed_filelocs(found_files),
+                    inventory = DagBundleInventoryBody(
+                        attempt_id=uuid7(),
+                        dispatch_sequence=self._dispatch_sequence,
+                        expected_revision=bundle_state.revision,
+                        version=version_after_refresh,
+                        files=sorted(self._get_observed_filelocs(found_files)),
+                        failed_sources=sorted(discovery.failed_sources),
+                    )
+                except ValidationError:
+                    # Unlike a failed listing, a retry cannot fix an inventory the API cannot accept, so
+                    # the bundle releases its claimed work. Dropping the invalid entries would publish a
+                    # partial inventory.
+                    self.log.exception("Bundle %s has a listing the API cannot accept", bundle.name)
+                    self._defer_unusable_bundle_inventory(bundle.name)
+                    continue
+                self._pending_inventories[bundle.name] = PendingBundleInventory(
+                    body=inventory,
+                    found_files=found_files,
+                    source=self._bundle_parse_sources.pop(bundle.name),
                 )
 
-        if self.api_client is not None:
-            any_refreshed = self._publish_pending_inventories(known_files) or any_refreshed
-        if any_refreshed:
-            # Bundle-to-team assignments can only change on bundle refresh, so clear the cache.
-            if self.api_client is None:
-                self._bundle_name_to_team_name = {}
+        if self._publish_pending_inventories(known_files) or any_refreshed:
             self.handle_removed_files(known_files=known_files)
             self._resort_file_queue()
             self._add_new_files_to_queue(known_files=known_files)
@@ -1679,81 +1270,12 @@ class DagFileProcessorManager(LoggingMixin):
         """Return the bundle-relative locations of the files and of the definitions found in them."""
         return {loc for file in present for loc in (str(file.rel_path), *file.definition_locs)}
 
-    def deactivate_deleted_dags(self, bundle_name: str, present: set[DagFileInfo]) -> None:
-        """
-        Deactivate Dags whose files are no longer present in the bundle.
-
-        Failed discovery does not prove deletion; later import failures and stale-Dag checks still apply.
-        """
-        observed_filelocs = self._get_observed_filelocs(present)
-        failed_sources = self._bundle_failed_sources.get(bundle_name, frozenset())
-        with create_session() as session:
-            try:
-                with with_db_lock_timeout(session=session, lock_timeout=30):
-                    if failed_sources:
-                        observed_filelocs.update(
-                            loc
-                            for loc in session.scalars(
-                                select(DagModel.relative_fileloc).where(
-                                    DagModel.bundle_name == bundle_name,
-                                )
-                            )
-                            if loc is not None and is_source_discovery_failed(loc, failed_sources)
-                        )
-                    any_deactivated = DagModel.deactivate_deleted_dags(
-                        bundle_name=bundle_name,
-                        rel_filelocs=observed_filelocs,
-                        session=session,
-                    )
-                    # Only run cleanup if we actually deactivated any DAGs
-                    # This avoids unnecessary DELETE queries in the common case where no DAGs were deleted
-                    if any_deactivated:
-                        remove_references_to_deleted_dags(session=session)
-                    session.flush()
-            except OperationalError as e:
-                if is_lock_not_available_error(e):
-                    self.log.warning(
-                        "Lock not available when deactivating deleted DAGs for bundle %s. "
-                        "Skipping this iteration to prevent processor hang.",
-                        bundle_name,
-                    )
-                    session.rollback()
-                else:
-                    raise
-
     def print_stats(self, known_files: dict[str, set[DagFileInfo]]):
         """Occasionally print out stats about how fast the files are getting processed."""
         if 0 < self.print_stats_interval < time.monotonic() - self.last_stat_print_time:
             if known_files:
                 self._log_file_processing_stats(known_files=known_files)
             self.last_stat_print_time = time.monotonic()
-
-    @provide_session
-    def clear_orphaned_import_errors(
-        self, bundle_name: str, observed_filelocs: set[str], *, session: Session = NEW_SESSION
-    ):
-        """
-        Clear import errors for files that no longer exist.
-
-        Errors under a source whose discovery failed in the bundle's latest listing are kept.
-
-        :param session: session for ORM operations
-        """
-        failed_sources = self._bundle_failed_sources.get(bundle_name, frozenset())
-        self.log.debug("Removing old import errors")
-        try:
-            errors = session.scalars(
-                select(ParseImportError)
-                .where(ParseImportError.bundle_name == bundle_name)
-                .options(load_only(ParseImportError.filename))
-            )
-            for error in errors:
-                if error.filename not in observed_filelocs and not is_source_discovery_failed(
-                    error.filename, failed_sources
-                ):
-                    session.delete(error)
-        except Exception:
-            self.log.exception("Error removing old import errors")
 
     def _log_file_processing_stats(self, known_files: dict[str, set[DagFileInfo]]):
         """
@@ -1965,25 +1487,8 @@ class DagFileProcessorManager(LoggingMixin):
         self,
         file: DagFileInfo,
         proc: BaseDagFileProcessorProcess,
-        *,
-        session: Session | None = None,
     ) -> None:
-        """
-        Post-process a single finished parse result.
-
-        Detects callback-only processing, updates file stats, emits metrics,
-        and persists DAGs/import-errors via :meth:`persist_parsing_result`.
-        Extracted from ``_collect_results`` to keep result handling and
-        persistence separate.
-
-        API mode queues results without opening a database session. DB mode
-        creates a session only for persistence unless the caller supplies one.
-
-        If persistence fails, the error is logged and the previous persisted
-        DAG/import-error counts are preserved while a minimal timestamp update
-        throttles immediate retries, so other files in the same
-        ``_collect_results`` cycle still run.
-        """
+        """Queue completed parses for publication and record callback-only attempts."""
         is_callback_only = proc.had_callbacks and proc.parsing_result is None
         if is_callback_only:
             self.log.debug("Detected callback-only processing for %s", file)
@@ -2018,7 +1523,7 @@ class DagFileProcessorManager(LoggingMixin):
         )
 
         try:
-            if self.api_client is not None and not is_callback_only:
+            if not is_callback_only:
                 if proc.parsing_result is not None and proc.api_request_error is None:
                     self._pending_publications[file] = self._build_pending_publication(
                         file, proc, run_duration, next_stat
@@ -2032,21 +1537,6 @@ class DagFileProcessorManager(LoggingMixin):
                         reason="the parsing process exited without a result",
                     )
                 return
-            if proc.parsing_result is not None:
-                with create_session() if session is None else nullcontext(session) as session:
-                    self.persist_parsing_result(
-                        bundle_name=file.bundle_name,
-                        bundle_version=proc.parse_source.bundle_version,
-                        version_data=(
-                            dict(proc.parse_source.version_data)
-                            if proc.parse_source.version_data is not None
-                            else None
-                        ),
-                        parsing_result=proc.parsing_result,
-                        run_duration=run_duration,
-                        relative_fileloc=str(file.rel_path),
-                        session=session,
-                    )
         except Exception:
             self.log.exception(
                 "Failed to persist parsing result for %s in bundle %s; "
@@ -2059,14 +1549,8 @@ class DagFileProcessorManager(LoggingMixin):
             self.work_source.attempt_finished(proc.id)
             return
 
-        if proc.parsing_result is None and not is_callback_only:
-            self.work_source.attempt_finished(proc.id)
-        if self._pop_orphaned_callback_attempt(proc):
-            return
-        if is_callback_only:
+        if not self._pop_orphaned_callback_attempt(proc):
             self._record_callback_attempt(file, next_stat)
-        else:
-            self._file_stats[file] = next_stat
 
     def _record_callback_attempt(self, file: DagFileInfo, stat: DagFileStat) -> None:
         # A callback parses nothing, but an unversioned one shares the stat entry of the file's last parse;
@@ -2116,14 +1600,6 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _publish_pending_results(self, *, deadline: float | None = None) -> None:
         """Publish queued results until the deadline, stopping early while the API is unavailable."""
-        if self.api_client is None:
-            return
-        # Runtime API-client imports stay local so managers using the in-process API do not load it.
-        from airflow.dag_processing.api_client import (
-            get_error_reason,
-            is_transient_api_error,
-        )
-
         if deadline is None:
             deadline = time.monotonic() + API_SEND_BUDGET_SECONDS
         files = deque(self._pending_publications)
@@ -2276,8 +1752,8 @@ class DagFileProcessorManager(LoggingMixin):
         self, file: DagFileInfo, proc: BaseDagFileProcessorProcess, run_duration: float
     ) -> DagParseResultBody:
         result = proc.parsing_result
-        if result is None or self.api_client is None:
-            raise ValueError("API publication requires a client and completed parse result")
+        if result is None:
+            raise ValueError("Publication requires a completed parse result")
         import_errors = result.import_errors or {}
         # The inventory skipped these container members, and the API refuses a result that names them.
         dropped_paths = {
@@ -2335,49 +1811,6 @@ class DagFileProcessorManager(LoggingMixin):
             warnings=warnings,
             source_codes=source_codes,
             dag_source_indexes=dag_source_indexes,
-        )
-
-    def persist_parsing_result(
-        self,
-        *,
-        bundle_name: str,
-        bundle_version: str | None,
-        version_data: dict | None,
-        parsing_result: DagFileParsingResult,
-        run_duration: float,
-        relative_fileloc: str | None,
-        session: Session,
-    ) -> None:
-        """Persist parsed DAG data to the metadata database."""
-        import_errors: dict[tuple[str, str], str] = {}
-        if parsing_result.import_errors:
-            import_errors = {
-                (bundle_name, rel_path): error for rel_path, error in parsing_result.import_errors.items()
-            }
-
-        # Build the set of files that were parsed. This includes the file that was parsed,
-        # even if it no longer contains DAGs, so we can clear old import errors.
-        files_parsed: set[tuple[str, str]] | None = None
-        if relative_fileloc is not None:
-            files_parsed = {(bundle_name, relative_fileloc)}
-            files_parsed.update((bundle_name, rel_path) for rel_path in parsing_result.parsed_definitions)
-            files_parsed.update(import_errors.keys())
-
-        warnings = parsing_result.warnings or []
-        if warnings and isinstance(warnings[0], dict):
-            warnings = [DagWarning(**warn) for warn in warnings]
-
-        update_dag_parsing_results_in_db(
-            bundle_name=bundle_name,
-            bundle_version=bundle_version,
-            version_data=version_data,
-            dags=parsing_result.serialized_dags,
-            import_errors=import_errors,
-            parse_duration=run_duration,
-            warnings=set(warnings),
-            session=session,
-            files_parsed=files_parsed,
-            dag_source_codes=parsing_result.dag_source_codes,
         )
 
     def _collect_results(self):
@@ -2485,19 +1918,6 @@ class DagFileProcessorManager(LoggingMixin):
             underlying_logger, processors=processors, logger_name="processor"
         ).bind(), logger_filehandle
 
-    @functools.cached_property
-    def client(self) -> Client:
-        if self.api_client is not None:
-            return self.api_client
-
-        from airflow.sdk.api.client import Client
-
-        self._api_server = InProcessExecutionAPI()
-        client = Client(base_url=None, token="", dry_run=True, transport=self._api_server.transport)
-        # Mypy is wrong -- the setter accepts a string on the property setter! `URLType = URL | str`
-        client.base_url = "http://in-process.invalid./"
-        return client
-
     def _create_process(
         self, dag_file: DagFileInfo, *, source: DagParseSource, team_name: str | None
     ) -> BaseDagFileProcessorProcess:
@@ -2519,7 +1939,7 @@ class DagFileProcessorManager(LoggingMixin):
                 logger=logger,
                 logger_filehandle=logger_filehandle,
                 subprocess_logs_to_stdout=subprocess_logs_to_stdout,
-                client=self.client,
+                client=self.api_client,
                 parse_source=source,
             )
 
@@ -2530,19 +1950,19 @@ class DagFileProcessorManager(LoggingMixin):
             bundle_name=dag_file.bundle_name,
             dag_file_rel_path=str(dag_file.rel_path),
             callbacks=callback_to_execute_for_file,
-            callbacks_require_ack=self.work_source.has_callback_attempt(process_id),
+            callbacks_require_ack=bool(callback_to_execute_for_file),
             team_name=team_name,
             selector=self.selector,
             logger=logger,
             logger_filehandle=logger_filehandle,
             subprocess_logs_to_stdout=subprocess_logs_to_stdout,
-            client=self.client,
+            client=self.api_client,
             parse_source=source,
         )
 
     def _get_dispatch_source(self, file: DagFileInfo) -> DagParseSource | None:
         if file in self._callback_to_execute and (
-            file.bundle_version is not None or self._can_run_on_live_callback_source(file)
+            file.bundle_version is not None or self._is_live_callback_source_ready(file.bundle_name)
         ):
             return DagParseSource.for_callback(file.bundle_version)
         if (
@@ -2557,25 +1977,9 @@ class DagFileProcessorManager(LoggingMixin):
         return source
 
     def _is_live_callback_source_ready(self, bundle_name: str) -> bool:
-        """
-        Whether unversioned callbacks can run against the bundle's live source.
-
-        A pending refresh must drain first, and a failed refresh that may have changed the source must
-        succeed, or the child could find no Dag.
-        """
-        if bundle_name in self._bundles_waiting_for_refresh:
-            return False
-        return bundle_name not in self._bundles_needing_refresh or bundle_name in self._bundle_parse_sources
-
-    def _can_run_on_live_callback_source(self, file: DagFileInfo) -> bool:
-        if self._is_live_callback_source_ready(file.bundle_name):
-            return True
-        if file.bundle_name in self._bundles_waiting_for_refresh:
-            return False
-        # Only a claim keeps a callback while it waits for a failed refresh to succeed. Callbacks the source
-        # no longer holds run against the existing checkout, as a restart would lose them while they wait.
-        return not any(
-            self.work_source.has_callback_claim(request) for request in self._callback_to_execute[file]
+        """Wait for a pending refresh to drain or for a damaged live source to recover."""
+        return bundle_name not in self._bundles_waiting_for_refresh and (
+            bundle_name not in self._bundles_needing_refresh or bundle_name in self._bundle_parse_sources
         )
 
     def _has_priority_request(self, file: DagFileInfo) -> bool:
@@ -2940,17 +2344,13 @@ class DagFileProcessorManager(LoggingMixin):
                     run_count=self._file_stats.get(file, DagFileStat()).run_count + 1,
                     last_num_of_db_queries=0,
                 )
-                if self.api_client is not None:
-                    self._queue_failed_parse_result(
-                        file,
-                        processor,
-                        duration,
-                        stat,
-                        reason=f"the parsing process exceeded its timeout of {self.processor_timeout} seconds",
-                    )
-                else:
-                    self._file_stats[file] = stat
-                    self.work_source.attempt_finished(processor.id)
+                self._queue_failed_parse_result(
+                    file,
+                    processor,
+                    duration,
+                    stat,
+                    reason=f"the parsing process exceeded its timeout of {self.processor_timeout} seconds",
+                )
 
         # Clean up `self._processors` after iterating over it
         for proc, started_before_kill in processors_to_remove:
@@ -3009,9 +2409,8 @@ class DagFileProcessorManager(LoggingMixin):
         """
         Whether a finite run has finished parsing and only finishes requested work it already claimed.
 
-        It then claims no new callbacks or priority parses, so requests that keep arriving cannot hold
-        it open. Once set it stays set: a request claimed earlier and parsed afterwards must not reopen
-        claiming. The database source ignores these claim limits, so only API mode stops claiming.
+        New callbacks and API priority requests wait for a later run. Finishing a request that
+        was already queued keeps the manager in draining mode.
         """
         if not self._draining and self._has_met_parse_quotas():
             self._draining = True
@@ -3051,8 +2450,7 @@ class DagFileProcessorManager(LoggingMixin):
         """
         Whether every file has been parsed *max_runs* times and no requested work is outstanding.
 
-        Callbacks do not count as parses, but API mode waits for claimed callback
-        work and its pending acknowledgments before exiting.
+        Finish runnable callbacks and send outstanding acknowledgments before exiting.
         """
         return (
             self._has_met_parse_quotas()
@@ -3108,7 +2506,7 @@ class DagFileProcessorManager(LoggingMixin):
         self._acknowledge_observed_callbacks_on_shutdown()
         # Claims the server releases after this Job ends are delivered again, repeating their callbacks.
         try:
-            deadline = time.monotonic() + get_job_heartbeat_timeout() if self.api_client is not None else None
+            deadline = time.monotonic() + get_job_heartbeat_timeout()
             self.work_source.flush(deadline=deadline)
         except DagProcessorRegistrationRetired as error:
             cause = error.__cause__ or error
@@ -3144,12 +2542,7 @@ def process_parse_results(
     relative_fileloc: str | None = None,
     team_name: str | None = None,
 ) -> DagFileStat:
-    """
-    Create a DagFileStat from parsing results and emit metrics.
-
-    This function handles stat creation and metrics only — database persistence
-    is handled separately by ``DagFileProcessorManager.persist_parsing_result``.
-    """
+    """Create a DagFileStat from parsing results and emit metrics."""
     if is_callback_only:
         # Callback-only processing - don't update timestamps to avoid stale DAG detection issues
         stat = DagFileStat(

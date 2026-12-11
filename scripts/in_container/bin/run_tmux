@@ -153,6 +153,10 @@ if [[ ${AIRFLOW__CORE__EXECUTOR} == "airflow.providers.edge3.executors.edge_exec
 fi
 fi
 
+if [[ ${BREEZE_ROTATE_DAG_PROCESSOR_TOKEN:-false} == "true" ]]; then
+    tmux new-window -d -n processor-token 'airflow dag-processor-token --token-file "$AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE" --rotate'
+fi
+
 if [[ ${STANDALONE_DAG_PROCESSOR} == "true" ]]; then
     tmux select-pane -t 3
     tmux split-window -h
