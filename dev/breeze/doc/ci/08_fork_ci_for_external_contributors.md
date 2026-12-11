@@ -122,10 +122,11 @@ and exempted organisations are not gated and follow the usual project CI flow.
   maintainer to review the CI change and add `use project ci`
   ([Trusting a green fork run](#trusting-a-green-fork-run)).
 - **`use project ci`** moves a single pull request to project CI at any point; `use fork ci` moves
-  it back ([Override labels](#override-labels)). When a user with write permission or higher adds the label, the reconciler
-  can request a rerun of the eligible original gated workflow. If no eligible run
-  is available, project CI starts on the next push or when a maintainer closes
-  and reopens the pull request. Repository workflow approval requirements still apply.
+  it back ([Override labels](#override-labels)). A label added by someone with write permission
+  or higher explicitly authorizes project CI: the monitor approves an original held
+  `action_required` run, or reruns an eligible completed gate-only run. Unauthorized
+  labels are removed with an explanatory comment. If no eligible run is available,
+  project CI starts on the next push through the ordinary workflow approval path.
 
 
 ## Configuration
@@ -247,11 +248,10 @@ gate, the fork run, the reconciler and the commit status all operate for those o
 
 Consequences for the other components:
 
-- The gate job reads the pull request's labels live from the API (one read-only call) rather
-  than from the event payload, so labelling a pull request and pressing "Re-run all jobs"
-  switches it without a new push. The reconciler deletes gated runs (see "Gated project CI runs
-  are deleted"), so for a gated pull request closing and reopening it takes the place of the
-  re-run.
+- The gate job reads the pull request's labels live from the API (one read-only call)
+  rather than from the event payload. A committer adding `use project ci` authorizes
+  the monitor to approve a held original run or rerun its original gate-only run;
+  contributors no longer need to close and reopen the pull request for this purpose.
 - Discovery in the reconciler also picks up open pull requests carrying `use fork ci`
   without `fork ci required`, regardless of `enabled`.
 - A pull request carrying both `fork ci required` and `use project ci` is *released*: the
@@ -259,9 +259,9 @@ Consequences for the other components:
   comment to say project CI is in use, and posts a `success` status with the description
   "No action needed: moved to project CI". When an eligible gated workflow run exists,
   the reconciler can rerun project CI for the current head without requiring another push.
-  Automatic reruns require the latest `use project ci` label actor to have repository
+  Approval or rerun requires the latest `use project ci` label actor to have repository
   write permission or higher. A label applied by a user with triage or read permission
-  does not authorize an automatic rerun.
+  is removed by the monitor, which comments that a committer must apply the label.
   If no eligible run is available, project CI requires a new run.
   Reruns use the original workflow event payload, so labels controlling selective checks
   may require a new workflow run to take effect.

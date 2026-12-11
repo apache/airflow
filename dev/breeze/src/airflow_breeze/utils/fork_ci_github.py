@@ -80,9 +80,7 @@ class GitHubError(RuntimeError):
     @property
     def is_permanent_rerun_refusal(self) -> bool:
         """Whether a refused rerun should fall back to a new workflow run."""
-        if self.is_transient:
-            return False
-        return self.http_status in (400, 401, 403, 404, 410, 422)
+        return not self.is_transient
 
 
 class GitHubClient:
@@ -288,6 +286,15 @@ class GitHubClient:
         self._mutate(
             f"#{pr}: rerun workflow run {run_id}",
             ["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{run_id}/rerun"],
+            None,
+            retry_server_errors=False,
+        )
+
+    def approve_run(self, pr: int, run_id: int) -> None:
+        """Approve a held project CI workflow after write-authorized labeling."""
+        self._mutate(
+            f"#{pr}: approve held workflow run {run_id}",
+            ["api", "-X", "POST", f"repos/{self.repo}/actions/runs/{run_id}/approve"],
             None,
             retry_server_errors=False,
         )
