@@ -339,69 +339,35 @@ def test_pull_rejects_invalid_reference_before_invoking_oras(
         hook.pull("bad:tag", tmp_path)
 
 
+@pytest.mark.parametrize(
+    ("reference", "target_suffix", "plain_http"),
+    [
+        (DIGEST, f"@{DIGEST}", True),
+        (SHA512_DIGEST, f"@{SHA512_DIGEST}", False),
+        (TAGGED_DIGEST, f":{TAGGED_DIGEST}", False),
+        (TAGGED_SHA512_DIGEST, f":{TAGGED_SHA512_DIGEST}", False),
+    ],
+)
 @pytest.mark.usefixtures("mock_oras_executable")
-def test_pull_builds_digest_target_and_plain_http_flag(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    use_connection(monkeypatch, build_connection())
-    captured: dict[str, Any] = {}
-
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["command"] = command
-        captured.update(kwargs)
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    hook = OrasHook(repository="registry.test/example/dags", plain_http=True)
-    destination = tmp_path / "artifact"
-
-    hook.pull(DIGEST, destination)
-
-    command = captured["command"]
-    assert command[:5] == ["oras", "pull", "--no-tty", "--output", str(destination)]
-    assert "--plain-http" in command
-    assert command[-1] == f"registry.test/example/dags@{DIGEST}"
-
-
-@pytest.mark.usefixtures("mock_oras_executable")
-def test_pull_builds_sha512_digest_target(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    captured: dict[str, Any] = {}
-
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["command"] = command
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", run)
-    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
-
-    hook.pull(SHA512_DIGEST, tmp_path / "artifact")
-
-    assert captured["command"][-1] == f"registry.test/example/dags@{SHA512_DIGEST}"
-
-
-@pytest.mark.parametrize("reference", [TAGGED_DIGEST, TAGGED_SHA512_DIGEST])
-@pytest.mark.usefixtures("mock_oras_executable")
-def test_pull_builds_tagged_digest_target(
-    monkeypatch: pytest.MonkeyPatch,
+@mock.patch.object(subprocess, "run", autospec=True, return_value=subprocess.CompletedProcess([], 0, "", ""))
+def test_pull_builds_command(
+    run: mock.Mock,
     tmp_path: Path,
     reference: str,
+    target_suffix: str,
+    plain_http: bool,
 ) -> None:
-    captured: dict[str, Any] = {}
+    repository = "registry.test/example/dags"
+    hook = OrasHook(repository=repository, oras_conn_id=None, plain_http=plain_http)
+    destination = tmp_path / "artifact"
 
-    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        captured["command"] = command
-        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+    hook.pull(reference, destination)
 
-    monkeypatch.setattr(subprocess, "run", run)
-    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
-
-    hook.pull(reference, tmp_path / "artifact")
-
-    assert captured["command"][-1] == f"registry.test/example/dags:{reference}"
+    run.assert_called_once()
+    command = run.call_args.args[0]
+    assert command[:5] == ["oras", "pull", "--no-tty", "--output", str(destination)]
+    assert ("--plain-http" in command) is plain_http
+    assert command[-1] == f"{repository}{target_suffix}"
 
 
 @pytest.mark.parametrize(

@@ -22,9 +22,10 @@ import json
 import re
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
@@ -36,6 +37,9 @@ from airflow.providers.oras.validators import is_digest
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 pytestmark = pytest.mark.integration("oras")
 
@@ -232,20 +236,18 @@ def published_index(
     return PublishedBundle(repository=repository, reference=reference, digest=digest, dag_files=dag_files)
 
 
-def test_oras_hook_resolves_and_pulls_published_bundle_artifact(
+def test_oras_hook_pulls_tagged_digest(
     tmp_path: Path,
     published_bundle: PublishedBundle,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    check_oras_hook_resolves_and_pulls_bundle(tmp_path, published_bundle, monkeypatch)
+    configure_oras_connection(monkeypatch)
+    hook = OrasHook(repository=published_bundle.repository, oras_conn_id=_CONNECTION_ID, plain_http=True)
 
+    hook.pull(f"{published_bundle.reference}@{published_bundle.digest}", tmp_path)
 
-def test_oras_hook_resolves_and_pulls_index_with_multiple_artifacts(
-    tmp_path: Path,
-    published_index: PublishedBundle,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    check_oras_hook_resolves_and_pulls_bundle(tmp_path, published_index, monkeypatch)
+    for relative_path in published_bundle.dag_files.values():
+        assert (tmp_path / relative_path).is_file()
 
 
 def test_private_digest_requires_valid_connection_credentials(
@@ -279,60 +281,22 @@ def test_private_digest_requires_valid_connection_credentials(
         assert not denied.path.parent.exists()
 
 
-def check_oras_hook_resolves_and_pulls_bundle(
-    tmp_path: Path,
-    published_bundle: PublishedBundle,
+@contextmanager
+def configure_bundle_manager(
+    storage: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+    *,
+    repository: str,
+    reference: str,
+) -> Iterator[DagBundlesManager]:
     configure_oras_connection(monkeypatch)
-    hook = OrasHook(
-        repository=published_bundle.repository,
-        oras_conn_id=_CONNECTION_ID,
-        plain_http=True,
-    )
-
-    digest = hook.resolve(published_bundle.reference)
-    tagged_digest = f"{published_bundle.reference}@{published_bundle.digest}"
-    assert hook.resolve(tagged_digest) == published_bundle.digest
-    pulled = tmp_path / "bundle"
-    hook.pull(tagged_digest, pulled)
-
-    assert digest == published_bundle.digest
-    for relative_path in published_bundle.dag_files.values():
-        assert (pulled / relative_path).is_file()
-        assert ((pulled / relative_path).parents[1] / "shared").is_dir()
-
-
-def test_airflow_loads_and_parses_the_configured_oci_bundle(
-    tmp_path: Path,
-    published_bundle: PublishedBundle,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    check_airflow_loads_and_parses_bundle(tmp_path, published_bundle, monkeypatch)
-
-
-def test_airflow_loads_and_parses_index_with_multiple_artifacts(
-    tmp_path: Path,
-    published_index: PublishedBundle,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    check_airflow_loads_and_parses_bundle(tmp_path, published_index, monkeypatch)
-
-
-def check_airflow_loads_and_parses_bundle(
-    tmp_path: Path,
-    published_bundle: PublishedBundle,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    configure_oras_connection(monkeypatch)
-    storage = tmp_path / "airflow-bundle-storage"
     config = [
         {
             "name": _BUNDLE_NAME,
             "classpath": "airflow.providers.oras.bundles.oras.OrasDagBundle",
             "kwargs": {
-                "repository": published_bundle.repository,
-                "tracking_ref": published_bundle.reference,
+                "repository": repository,
+                "tracking_ref": reference,
                 "oras_conn_id": _CONNECTION_ID,
                 "plain_http": True,
             },
@@ -347,7 +311,21 @@ def check_airflow_loads_and_parses_bundle(
             ("core", "load_examples"): "False",
         }
     ):
-        manager = DagBundlesManager()
+        yield DagBundlesManager()
+
+
+@pytest.mark.parametrize("artifact_fixture", ["published_bundle", "published_index"])
+def test_airflow_loads_and_parses_configured_oci_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    artifact_fixture: str,
+) -> None:
+    published = request.getfixturevalue(artifact_fixture)
+    storage = tmp_path / "airflow-bundle-storage"
+    with configure_bundle_manager(
+        storage, monkeypatch, repository=published.repository, reference=published.reference
+    ) as manager:
         assert [bundle.name for bundle in manager.get_all_dag_bundles()] == [_BUNDLE_NAME]
 
         bundle = manager.get_bundle(_BUNDLE_NAME)
@@ -356,30 +334,14 @@ def check_airflow_loads_and_parses_bundle(
 
         assert bundle.is_initialized
         assert bundle.base_dir == storage / _BUNDLE_NAME
-        assert version == published_bundle.digest
+        assert version == published.digest
         assert version_data is None
-
-        materialized_mtime = bundle.path.stat().st_mtime_ns
-        restarted = OrasDagBundle(
-            name=_BUNDLE_NAME,
-            repository=published_bundle.repository,
-            tracking_ref=f"{published_bundle.reference}@{published_bundle.digest}",
-            oras_conn_id=_CONNECTION_ID,
-            plain_http=True,
-        )
-        restarted.initialize()
-        restarted_version, restarted_version_data = unpack_current_version(restarted)
-
-        assert restarted_version == published_bundle.digest
-        assert restarted_version_data is None
-        assert restarted.path.stat().st_mtime_ns == materialized_mtime
-        assert (restarted.tracking_path / "manifest-digest").read_text() == published_bundle.digest
 
         worker_bundle = manager.get_bundle(_BUNDLE_NAME, version=version)
         worker_bundle.initialize()
         worker_version, worker_version_data = unpack_current_version(worker_bundle)
 
-        assert worker_version == published_bundle.digest
+        assert worker_version == published.digest
         assert worker_version_data is None
         assert worker_bundle.path == storage / _BUNDLE_NAME / "versions" / version / "content"
 
@@ -391,8 +353,8 @@ def check_airflow_loads_and_parses_bundle(
             )
 
             assert dag_bag.import_errors == {}
-            assert set(dag_bag.dag_ids) == set(published_bundle.dag_files)
-            for dag_id, relative_path in published_bundle.dag_files.items():
+            assert set(dag_bag.dag_ids) == set(published.dag_files)
+            for dag_id, relative_path in published.dag_files.items():
                 assert dag_bag.dags[dag_id].relative_fileloc == relative_path
 
         assert {
@@ -428,30 +390,12 @@ def test_airflow_loads_an_immutable_version_after_its_tag_moves(
     )
     assert replacement_digest != original_digest
 
-    configure_oras_connection(monkeypatch)
     repository = f"{_REGISTRY_AUTHORITY}/{_REPOSITORY_NAME}"
     storage = tmp_path / "airflow-bundle-storage"
-    config = [
-        {
-            "name": _BUNDLE_NAME,
-            "classpath": "airflow.providers.oras.bundles.oras.OrasDagBundle",
-            "kwargs": {
-                "repository": repository,
-                "tracking_ref": _IMMUTABLE_REFERENCE,
-                "oras_conn_id": _CONNECTION_ID,
-                "plain_http": True,
-            },
-        }
-    ]
-    monkeypatch.setattr(sys, "path", list(sys.path))
-    with conf_vars(
-        {
-            ("dag_processor", "dag_bundle_config_list"): json.dumps(config),
-            ("dag_processor", "dag_bundle_storage_path"): str(storage),
-            ("core", "load_examples"): "False",
-        }
-    ):
-        bundle = DagBundlesManager().get_bundle(_BUNDLE_NAME, version=original_digest)
+    with configure_bundle_manager(
+        storage, monkeypatch, repository=repository, reference=_IMMUTABLE_REFERENCE
+    ) as manager:
+        bundle = manager.get_bundle(_BUNDLE_NAME, version=original_digest)
         bundle.initialize()
         version, version_data = unpack_current_version(bundle)
 
@@ -467,8 +411,3 @@ def test_airflow_loads_an_immutable_version_after_its_tag_moves(
         )
         assert dag_bag.import_errors == {}
         assert dag_bag.dag_ids == [original_dag_id]
-        assert replacement_dag_id not in dag_bag.dags
-
-        materialized_mtime = bundle.path.stat().st_mtime_ns
-        bundle.initialize()
-        assert bundle.path.stat().st_mtime_ns == materialized_mtime

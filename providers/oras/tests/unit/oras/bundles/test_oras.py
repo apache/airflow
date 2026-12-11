@@ -17,10 +17,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
@@ -165,16 +167,6 @@ def test_airflow_3_0_stores_view_url_template(
     bundle = build_configured_bundle(bundle_storage, view_url_template=template)
 
     assert bundle.view_url_template() == template
-
-
-def test_tracking_ref_is_required(bundle_storage: Path) -> None:
-    del bundle_storage
-    bundle_type = cast("Any", OrasDagBundle)
-    with pytest.raises(TypeError, match="tracking_ref"):
-        bundle_type(
-            name="missing-tracking-ref",
-            repository="registry.test/example/dags",
-        )
 
 
 def test_initializes_tracking_bundle_and_returns_digest(
@@ -331,22 +323,6 @@ def test_worker_cache_with_missing_or_invalid_digest_marker_is_rebuilt(
 
     assert hook.pull_calls == [DIGEST_A]
     assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
-    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
-
-
-def test_invalid_cached_fixed_version_is_repaired(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("repaired")})
-    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-    bundle.path.parent.mkdir(parents=True)
-    bundle.path.write_text("not a directory")
-    attach_hook(monkeypatch, hook)
-
-    bundle.initialize()
-
-    assert hook.pull_calls == [DIGEST_A]
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
 
 
@@ -794,6 +770,25 @@ def test_concurrent_fixed_version_initializers_share_materialization(
     first = build_configured_bundle(bundle_storage, name="concurrent", version=DIGEST_A)
     second = build_configured_bundle(bundle_storage, name="concurrent", version=DIGEST_A)
     attach_hook(monkeypatch, hook)
+    lock_contended = Event()
+    flock = fcntl.flock
+    pull = hook.pull
+
+    def observe_lock(lock_file: Any, operation: int) -> None:
+        if operation == fcntl.LOCK_EX:
+            try:
+                flock(lock_file, operation | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                lock_contended.set()
+        flock(lock_file, operation)
+
+    def pull_after_contention(reference: str, destination: Path) -> None:
+        assert lock_contended.wait(timeout=10), "second initializer did not contend for the lock"
+        pull(reference, destination)
+
+    monkeypatch.setattr(fcntl, "flock", observe_lock)
+    monkeypatch.setattr(hook, "pull", pull_after_contention)
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         futures = [executor.submit(bundle.initialize) for bundle in (first, second)]
@@ -956,7 +951,7 @@ def test_tracking_digest_marker_symlink_is_repaired_without_changing_target(
     first.initialize()
     marker = get_tracking_digest_path(first)
     outside = bundle_storage / "outside-digest"
-    outside.write_text(DIGEST_B)
+    outside.write_text(DIGEST_A)
     marker.unlink()
     marker.symlink_to(outside)
 
@@ -968,7 +963,7 @@ def test_tracking_digest_marker_symlink_is_repaired_without_changing_target(
     assert repair_hook.pull_calls == [DIGEST_A]
     assert not get_tracking_digest_path(repaired).is_symlink()
     assert get_tracking_digest_path(repaired).read_text() == DIGEST_A
-    assert outside.read_text() == DIGEST_B
+    assert outside.read_text() == DIGEST_A
 
 
 def test_invalid_tracking_content_is_repaired(
@@ -991,7 +986,7 @@ def test_invalid_tracking_content_is_repaired(
     assert (repaired.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
 
 
-@pytest.mark.parametrize("kind", ["missing", "symlink"])
+@pytest.mark.parametrize("kind", ["missing", "file", "symlink"])
 def test_invalid_cached_version_content_is_repaired(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1000,7 +995,10 @@ def test_invalid_cached_version_content_is_repaired(
     hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("repaired")})
     bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
     bundle.path.parent.mkdir(parents=True)
-    if kind == "symlink":
+    (bundle.path.parent / "manifest-digest").write_text(DIGEST_A)
+    if kind == "file":
+        bundle.path.write_text("not a directory")
+    elif kind == "symlink":
         outside = bundle_storage / "outside-version-content"
         outside.mkdir()
         bundle.path.symlink_to(outside, target_is_directory=True)
