@@ -1322,7 +1322,7 @@ task-sdk/tests/task_sdk/bases/test_operator.py::1
 task-sdk/tests/task_sdk/bases/test_resumablejobmixin.py::8
 task-sdk/tests/task_sdk/bases/test_sensor.py::7
 task-sdk/tests/task_sdk/bases/test_skipmixin.py::1
-task-sdk/tests/task_sdk/bases/test_xcom.py::19
+task-sdk/tests/task_sdk/bases/test_xcom.py::18
 task-sdk/tests/task_sdk/coordinators/executable/test_coordinator.py::24
 task-sdk/tests/task_sdk/coordinators/executable/test_dag_importer.py::1
 task-sdk/tests/task_sdk/coordinators/java/test_coordinator.py::22
