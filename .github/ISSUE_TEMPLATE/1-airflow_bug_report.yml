@@ -150,6 +150,7 @@ body:
         - common-sql
         - databricks
         - datadog
+        - datalab
         - dbt-cloud
         - dingding
         - discord
