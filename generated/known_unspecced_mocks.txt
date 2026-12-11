@@ -100,7 +100,7 @@ airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
 airflow-core/tests/unit/jobs/test_scheduler_job.py::188
-airflow-core/tests/unit/jobs/test_triggerer_job.py::213
+airflow-core/tests/unit/jobs/test_triggerer_job.py::211
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
 airflow-core/tests/unit/models/test_connection.py::15
@@ -561,9 +561,9 @@ providers/atlassian/jira/tests/unit/atlassian/jira/hooks/test_jira.py::3
 providers/atlassian/jira/tests/unit/atlassian/jira/notifications/test_jira.py::4
 providers/atlassian/jira/tests/unit/atlassian/jira/operators/test_jira.py::3
 providers/atlassian/jira/tests/unit/atlassian/jira/sensors/test_jira.py::1
-providers/celery/tests/integration/celery/test_celery_executor.py::13
+providers/celery/tests/integration/celery/test_celery_executor.py::11
 providers/celery/tests/unit/celery/cli/test_celery_command.py::86
-providers/celery/tests/unit/celery/executors/test_celery_executor.py::56
+providers/celery/tests/unit/celery/executors/test_celery_executor.py::55
 providers/celery/tests/unit/celery/executors/test_celery_kubernetes_executor.py::33
 providers/celery/tests/unit/celery/log_handlers/test_log_handlers.py::1
 providers/celery/tests/unit/celery/sensors/test_celery_queue.py::4
@@ -618,7 +618,7 @@ providers/common/ai/tests/unit/common/ai/mixins/test_cancellable_run.py::2
 providers/common/ai/tests/unit/common/ai/mixins/test_hitl_review.py::9
 providers/common/ai/tests/unit/common/ai/mixins/test_usage_budget.py::14
 providers/common/ai/tests/unit/common/ai/operators/test_agent.py::35
-providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::69
+providers/common/ai/tests/unit/common/ai/operators/test_document_loader.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_embedding.py::22
 providers/common/ai/tests/unit/common/ai/operators/test_llamaindex_retrieval.py::23
 providers/common/ai/tests/unit/common/ai/operators/test_llm.py::30
@@ -1295,7 +1295,6 @@ providers/zendesk/tests/unit/zendesk/hooks/test_zendesk.py::5
 scripts/tests/ci/prek/test_check_go_example_mod_tidy.py::1
 scripts/tests/ci/prek/test_newsfragments.py::2
 scripts/tests/ci/prek/test_upgrade_important_versions.py::8
-scripts/tests/ci/test_analyze_ci_job_durations.py::10
 scripts/tests/ci/test_analyze_e2e_flaky_tests.py::1
 scripts/tests/ci/test_notify_uv_lock_conflicts.py::9
 scripts/tests/ci/test_slack_notification_state.py::1
@@ -1329,14 +1328,13 @@ task-sdk/tests/task_sdk/coordinators/java/test_coordinator.py::22
 task-sdk/tests/task_sdk/coordinators/java/test_dag_importer.py::1
 task-sdk/tests/task_sdk/coordinators/node/test_coordinator.py::5
 task-sdk/tests/task_sdk/coordinators/test_subprocess.py::58
-task-sdk/tests/task_sdk/coordinators/test_xcom_backend.py::4
 task-sdk/tests/task_sdk/definitions/test_asset.py::2
 task-sdk/tests/task_sdk/definitions/test_asset_decorators.py::8
 task-sdk/tests/task_sdk/definitions/test_connection.py::12
 task-sdk/tests/task_sdk/definitions/test_deadline.py::4
 task-sdk/tests/task_sdk/definitions/test_retry_policy.py::2
 task-sdk/tests/task_sdk/definitions/test_variables.py::5
-task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::5
+task-sdk/tests/task_sdk/definitions/test_xcom_arg.py::4
 task-sdk/tests/task_sdk/execution_time/schema/test_integration.py::3
 task-sdk/tests/task_sdk/execution_time/test_bundles.py::6
 task-sdk/tests/task_sdk/execution_time/test_callback_supervisor.py::61
@@ -1347,8 +1345,8 @@ task-sdk/tests/task_sdk/execution_time/test_coordinator.py::5
 task-sdk/tests/task_sdk/execution_time/test_run_task_handler.py::2
 task-sdk/tests/task_sdk/execution_time/test_secrets.py::8
 task-sdk/tests/task_sdk/execution_time/test_sentry.py::9
-task-sdk/tests/task_sdk/execution_time/test_supervisor.py::163
-task-sdk/tests/task_sdk/execution_time/test_task_runner.py::202
+task-sdk/tests/task_sdk/execution_time/test_supervisor.py::162
+task-sdk/tests/task_sdk/execution_time/test_task_runner.py::200
 task-sdk/tests/task_sdk/execution_time/test_timeout.py::4
 task-sdk/tests/task_sdk/execution_time/test_tracing.py::1
 task-sdk/tests/task_sdk/importers/test_python_importer.py::6
