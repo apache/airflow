@@ -159,7 +159,7 @@ class LocalFilesystemToGCSOperator(BaseOperator):
             if WILDCARD in original_src or absolute_src != resolved_src:
                 # We attach a symlink with unmodified path.
                 source_facets = {
-                    "symlink": SymlinksDatasetFacet(
+                    "symlinks": SymlinksDatasetFacet(
                         identifiers=[Identifier(namespace="file", name=original_src, type="file")]
                     ),
                 }
