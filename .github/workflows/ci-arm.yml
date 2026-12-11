@@ -95,9 +95,10 @@ jobs:
           set -euo pipefail
           # Draft pull requests get CI on `opened` and `synchronize`, so marking one ready usually
           # repeats a run that already passed. Only a job that ran as `CI passed` counts: a gate-only
-          # run, a run skipped here and a cancelled run all succeed under another name of the job,
-          # and they did not test the head. A head whose runs failed, were cancelled or wait for
-          # approval, such as a scheduled CI upgrade pull request's, is tested in full.
+          # run and a cancelled run succeed under another name of the job and did not test the head,
+          # while a run skipped here reports `CI passed` only when an earlier run already did. A head
+          # whose runs failed, were cancelled or wait for approval, such as a scheduled CI upgrade
+          # pull request's, is tested in full.
           if ! passed="$(gh api "repos/${REPOSITORY}/commits/${HEAD_SHA}/check-runs" -X GET \
             -f check_name="CI passed" -f filter=latest -F per_page=100 \
             --jq '[.check_runs[] | select(.conclusion == "success")][0].html_url // ""')"; then
@@ -1752,10 +1753,13 @@ jobs:
           exit 1
 
   ci-passed:
-    # A skipped build-info means project CI did not run at all: the fork CI gate (AIP-120) left the
-    # pull request to CI in the contributor's fork, and every job here is skipped. Reporting
+    # A skipped build-info usually means project CI did not run at all: the fork CI gate (AIP-120)
+    # left the pull request to CI in the contributor's fork, and every job here is skipped. Reporting
     # "CI passed" then would let it merge on no CI, so the job reports under another name and
-    # the fork CI reconciler posts "CI passed" from the fork run instead.
+    # the fork CI reconciler posts "CI passed" from the fork run instead. When a pull request is
+    # marked ready for review after its head already passed `CI passed` (`run-needed` is `false`)
+    # and the gate allowed project CI, project CI already passed on the head commit, so the job
+    # still reports "CI passed" for GitHub's ruleset merge box (which checks only the newest run).
     # A run with cancelled jobs and no failed one -- usually a duplicate run of the same commit that
     # concurrency cancelled, such as the two `synchronize` events GitHub sends when a stacked pull
     # request's base and head are force-pushed together -- reports under another name too, so it
@@ -1870,6 +1874,7 @@ jobs:
 
   notify-slack:
     name: "Notify Slack"
+    environment: slack-notify
     needs:
       - build-info
       - check-run-needed

@@ -33,6 +33,7 @@ jobs:
 
   monitor-ci-durations:
     name: "Monitor CI durations on main"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ubuntu-slim
     steps:
