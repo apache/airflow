@@ -1107,8 +1107,8 @@ paths:
       tags:
       - DAG
       summary: Get Dag Folders
-      description: 'Get the distinct folders the readable Dags live in, scoped to
-        their bundle.
+      description: 'Get the distinct folders the readable Dags and import errors live
+        in, scoped to their bundle.
 
 
         A folder is the directory part of a Dag''s ``relative_fileloc`` (relative
@@ -1138,7 +1138,14 @@ paths:
         them would surface folders (or whole bundles, once they stop being parsed)
         that
 
-        select down to an empty list.'
+        select down to an empty list.
+
+
+        Folders of import errors the caller may read through ``GET /importErrors``
+        are included
+
+        too, so a folder whose files all fail to parse can still be selected to see
+        its errors.'
       operationId: get_dag_folders
       responses:
         '200':

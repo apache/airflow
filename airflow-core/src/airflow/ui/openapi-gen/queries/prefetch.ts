@@ -1048,7 +1048,7 @@ export const prefetchUseDagServiceGetDagTimetableTypesUi = (queryClient: QueryCl
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, offset, timetableTypePrefixPattern }), queryFn: () => DagService.getDagTimetableTypesUi({ limit, offset, timetableTypePrefixPattern }) });
 /**
 * Get Dag Folders
-* Get the distinct folders the readable Dags live in, scoped to their bundle.
+* Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
 *
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
@@ -1063,6 +1063,9 @@ export const prefetchUseDagServiceGetDagTimetableTypesUi = (queryClient: QueryCl
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
 * select down to an empty list.
+*
+* Folders of import errors the caller may read through ``GET /importErrors`` are included
+* too, so a folder whose files all fail to parse can still be selected to see its errors.
 * @returns DagFolderCollectionResponse Successful Response
 * @throws ApiError
 */
