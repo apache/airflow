@@ -47,6 +47,9 @@ from airflow.providers.anthropic.hooks.anthropic import (
 pytest.importorskip("anthropic")
 
 from anthropic import APIStatusError, AsyncAnthropic, BadRequestError, WorkloadIdentityCredentials
+from anthropic.resources.beta import AsyncBeta
+from anthropic.resources.beta.sessions import AsyncSessions
+from anthropic.resources.beta.sessions.events import AsyncEvents
 from anthropic.types import BetaMonetaryAmount
 from anthropic.types.beta import BetaManagedAgentsServerToolUsage, BetaManagedAgentsSessionUsage
 from anthropic.types.beta.beta_managed_agents_cache_creation_usage import (
@@ -178,8 +181,8 @@ class _SessionHarness:
     """
     One hook plus mocked client, driving either the sync or the async path.
 
-    The scenario tests below run against both paths with identical expectations; that is
-    the evidence that the two paths cannot drift apart.
+    The scenario tests below run against both paths with identical expectations, which is
+    how the twins are kept in step.
     """
 
     def __init__(self, is_async: bool):
@@ -187,13 +190,16 @@ class _SessionHarness:
         self.hook, self.client = _make_hook()
         if is_async:
             # ``async with`` must hand back the same client, and closing must be observable.
-            self.client = mock.MagicMock()
+            # ``beta``, ``sessions`` and ``events`` are cached properties, which autospec does not
+            # follow, so each level is specced on its own resource class.
+            self.client = mock.create_autospec(AsyncAnthropic, instance=True)
             self.client.__aenter__.return_value = self.client
-            self.hook.get_async_conn = mock.AsyncMock(return_value=self.client)
-            sessions = self.client.beta.sessions
-            sessions.retrieve = mock.AsyncMock()
-            sessions.archive = mock.AsyncMock()
-            sessions.events.send = mock.AsyncMock()
+            self.client.beta = mock.create_autospec(AsyncBeta, instance=True)
+            self.client.beta.sessions = mock.create_autospec(AsyncSessions, instance=True)
+            self.client.beta.sessions.events = mock.create_autospec(AsyncEvents, instance=True)
+            self.hook.get_async_conn = mock.create_autospec(
+                self.hook.get_async_conn, return_value=self.client
+            )
 
     def set_session(self, session):
         self.client.beta.sessions.retrieve.return_value = session
@@ -290,7 +296,7 @@ class TestPollSessionCompletion:
     async def test_event_walk_gives_up_after_the_scan_limit(self, harness):
         # An idle event beyond the 100th event is not looked for, so one poll stays bounded.
         harness.set_session(_session("idle"))
-        filler = [mock.MagicMock(type="agent.message", id=f"evt_{i}") for i in range(100)]  # noqa: spec
+        filler = [SimpleNamespace(type="agent.message", id=f"evt_{i}") for i in range(100)]
         harness.set_events([*filler, _idle_event("end_turn")])
         assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
             done=False, error_message=None, stop_reason=None
@@ -299,7 +305,7 @@ class TestPollSessionCompletion:
     async def test_event_walk_finds_an_idle_event_at_the_scan_limit(self, harness):
         # The 100th event is the last one examined, so an idle event there is still found.
         harness.set_session(_session("idle"))
-        filler = [mock.MagicMock(type="agent.message", id=f"evt_{i}") for i in range(99)]  # noqa: spec
+        filler = [SimpleNamespace(type="agent.message", id=f"evt_{i}") for i in range(99)]
         harness.set_events([*filler, _idle_event("end_turn")])
         assert await harness.poll(kickoff_event_id="evt_kick") == SessionPollResult(
             done=True, error_message=None, stop_reason="end_turn"
@@ -313,55 +319,33 @@ class TestPollSessionCompletion:
         harness.client.beta.sessions.retrieve.assert_called_once_with(SESSION_ID)
         harness.assert_left_open()
 
-    async def test_connection_is_loaded_asynchronously_when_not_cached(self):
+    @pytest.mark.parametrize("supplied", [False, True], ids=["owned", "supplied"])
+    @mock.patch.object(
+        AnthropicHook,
+        "get_connection",
+        new=staticmethod(
+            mock.create_autospec(AnthropicHook.get_connection, side_effect=AssertionError("sync lookup"))
+        ),
+    )
+    @mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True)
+    async def test_connection_is_loaded_asynchronously(self, mock_get_async_connection, supplied):
         # An uncached connection must go through get_async_connection: the sync lookup would
         # block the triggerer's event loop when ``platform`` is read.
         harness = _SessionHarness(is_async=True)
         del harness.hook.__dict__["_connection"]
         del harness.hook.__dict__["platform"]
         harness.set_session(_session("terminated"))
-        with (
-            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
-            mock.patch.object(
-                AnthropicHook,
-                "get_connection",
-                new=staticmethod(
-                    mock.create_autospec(
-                        AnthropicHook.get_connection, side_effect=AssertionError("sync lookup")
-                    )
-                ),
-            ),
-        ):
-            mock_get_async_connection.return_value = _conn()
-            await harness.poll()
+        mock_get_async_connection.return_value = _conn()
+        await harness.poll(**({"client": harness.client} if supplied else {}))
         mock_get_async_connection.assert_awaited_once_with(harness.hook.conn_id, hook=harness.hook)
 
-    async def test_connection_is_loaded_asynchronously_even_with_a_supplied_client(self):
-        harness = _SessionHarness(is_async=True)
-        del harness.hook.__dict__["_connection"]
-        del harness.hook.__dict__["platform"]
-        harness.set_session(_session("terminated"))
-        with (
-            mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
-            mock.patch.object(
-                AnthropicHook,
-                "get_connection",
-                new=staticmethod(
-                    mock.create_autospec(
-                        AnthropicHook.get_connection, side_effect=AssertionError("sync lookup")
-                    )
-                ),
-            ),
-        ):
-            mock_get_async_connection.return_value = _conn()
-            await harness.poll(client=harness.client)
-        mock_get_async_connection.assert_awaited_once_with(harness.hook.conn_id, hook=harness.hook)
-
-    async def test_unsupported_platform_is_rejected_before_any_client_is_built(self):
+    @pytest.mark.parametrize("supplied", [False, True], ids=["owned", "supplied"])
+    async def test_unsupported_platform_is_rejected_before_any_client_is_built(self, supplied):
         harness = _SessionHarness(is_async=True)
         harness.hook.__dict__["platform"] = "bedrock"
         with pytest.raises(AnthropicError, match="Managed Agents"):
-            await harness.poll()
+            await harness.poll(**({"client": harness.client} if supplied else {}))
+        harness.client.beta.sessions.retrieve.assert_not_awaited()
         harness.hook.get_async_conn.assert_not_awaited()
 
 
@@ -449,6 +433,15 @@ class TestArchiveSession:
         await harness.archive(client=harness.client)
         harness.client.beta.sessions.archive.assert_called_once_with("sess_1")
         harness.assert_left_open()
+
+    @pytest.mark.parametrize("supplied", [False, True], ids=["owned", "supplied"])
+    async def test_unsupported_platform_is_rejected(self, supplied):
+        harness = _SessionHarness(is_async=True)
+        harness.hook.__dict__["platform"] = "bedrock"
+        with pytest.raises(AnthropicError, match="Managed Agents"):
+            await harness.archive(**({"client": harness.client} if supplied else {}))
+        harness.client.beta.sessions.archive.assert_not_awaited()
+        harness.hook.get_async_conn.assert_not_awaited()
 
     @mock.patch(f"{HOOK_PATH}.asyncio.sleep", autospec=True)
     @mock.patch(f"{HOOK_PATH}.time.sleep", autospec=True)

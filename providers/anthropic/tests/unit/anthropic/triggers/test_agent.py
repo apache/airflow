@@ -28,6 +28,8 @@ from airflow.triggers.base import TriggerEvent
 
 pytest.importorskip("anthropic")
 
+from anthropic import AsyncAnthropic
+
 TRIGGER_PATH = "airflow.providers.anthropic.triggers.agent"
 POLL = "airflow.providers.anthropic.hooks.anthropic.AnthropicHook.apoll_session_completion"
 
@@ -38,8 +40,7 @@ COMPLETED = SessionPollResult(done=True, error_message=None, stop_reason="end_tu
 @pytest.fixture(autouse=True)
 def mock_get_async_conn():
     """Stand in for the async client the trigger opens once per run; never touch the network."""
-    client = mock.MagicMock()
-    client.close = mock.AsyncMock()
+    client = mock.create_autospec(AsyncAnthropic, instance=True)
     with mock.patch.object(AnthropicHook, "get_async_conn", autospec=True, return_value=client) as patched:
         patched.client = client
         yield patched
@@ -79,6 +80,14 @@ async def test_on_kill_archives_session(mock_hook_cls):
 
 
 @pytest.mark.asyncio
+@mock.patch(f"{TRIGGER_PATH}.AnthropicHook", autospec=True)
+async def test_on_kill_swallows_archive_failure(mock_hook_cls):
+    mock_hook_cls.return_value.aarchive_session.side_effect = RuntimeError("archive 500")
+    await _trigger().on_kill()
+    mock_hook_cls.return_value.aarchive_session.assert_awaited_once_with("sess_1")
+
+
+@pytest.mark.asyncio
 @mock.patch(POLL)
 async def test_done_success_yields_success(mock_poll):
     mock_poll.return_value = COMPLETED
@@ -100,10 +109,11 @@ async def test_done_error_yields_error(mock_poll):
 
 @pytest.mark.asyncio
 @mock.patch(POLL)
-async def test_timeout_yields_timeout(mock_poll):
+async def test_timeout_yields_timeout(mock_poll, mock_get_async_conn):
     mock_poll.return_value = STILL_RUNNING
     event = await _trigger(end_time=time.time() - 1).run().__anext__()
     assert event.payload["status"] == "timeout"
+    mock_get_async_conn.client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -120,11 +130,12 @@ async def test_polls_until_done(mock_poll, mock_sleep):
 @pytest.mark.asyncio
 @mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
 @mock.patch(POLL)
-async def test_persistent_error_yields_error_after_retries(mock_poll, mock_sleep):
+async def test_persistent_error_yields_error_after_retries(mock_poll, mock_sleep, mock_get_async_conn):
     mock_poll.side_effect = RuntimeError("kaboom")
     event = await _trigger().run().__anext__()
     assert event == TriggerEvent({"status": "error", "session_id": "sess_1", "message": "kaboom"})
     assert mock_poll.call_count == 5
+    mock_get_async_conn.client.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -178,8 +189,8 @@ async def test_run_and_on_kill_do_not_use_a_worker_thread(mock_hook_cls, mock_to
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+@mock.patch(POLL, autospec=True)
 async def test_one_client_is_shared_across_polls_and_closed(mock_poll, mock_sleep, mock_get_async_conn):
     # Rebuilding the client every poll would redo TLS and credential exchange each time.
     mock_poll.side_effect = [STILL_RUNNING, STILL_RUNNING, COMPLETED]
@@ -191,8 +202,8 @@ async def test_one_client_is_shared_across_polls_and_closed(mock_poll, mock_slee
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", side_effect=asyncio.CancelledError)
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True, side_effect=asyncio.CancelledError)
+@mock.patch(POLL, autospec=True)
 async def test_client_is_closed_when_the_trigger_is_cancelled(mock_poll, mock_sleep, mock_get_async_conn):
     mock_poll.return_value = STILL_RUNNING
     with pytest.raises(asyncio.CancelledError):
@@ -201,8 +212,8 @@ async def test_client_is_closed_when_the_trigger_is_cancelled(mock_poll, mock_sl
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
+@mock.patch(POLL, autospec=True)
 async def test_client_creation_failure_counts_as_a_failed_poll(mock_poll, mock_sleep, mock_get_async_conn):
     mock_get_async_conn.side_effect = [RuntimeError("no credentials yet"), mock_get_async_conn.client]
     mock_poll.return_value = COMPLETED
@@ -213,7 +224,7 @@ async def test_client_creation_failure_counts_as_a_failed_poll(mock_poll, mock_s
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep")
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True)
 async def test_persistent_client_creation_failure_yields_error(mock_sleep, mock_get_async_conn):
     mock_get_async_conn.side_effect = RuntimeError("no credentials")
     event = await _trigger().run().__anext__()
@@ -222,7 +233,7 @@ async def test_persistent_client_creation_failure_yields_error(mock_sleep, mock_
 
 
 @pytest.mark.asyncio
-@mock.patch(POLL)
+@mock.patch(POLL, autospec=True)
 async def test_close_failure_does_not_replace_the_terminal_event(mock_poll, mock_get_async_conn):
     mock_poll.return_value = COMPLETED
     mock_get_async_conn.client.close.side_effect = RuntimeError("close failed")
@@ -232,8 +243,8 @@ async def test_close_failure_does_not_replace_the_terminal_event(mock_poll, mock
 
 
 @pytest.mark.asyncio
-@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", side_effect=asyncio.CancelledError)
-@mock.patch(POLL)
+@mock.patch(f"{TRIGGER_PATH}.asyncio.sleep", autospec=True, side_effect=asyncio.CancelledError)
+@mock.patch(POLL, autospec=True)
 async def test_close_failure_does_not_swallow_cancellation(mock_poll, mock_sleep, mock_get_async_conn):
     mock_poll.return_value = STILL_RUNNING
     mock_get_async_conn.client.close.side_effect = RuntimeError("close failed")

@@ -285,8 +285,11 @@ def evaluate_session_state(
 #: Cap on how many events one poll walks, so a long event log can't make a poll unbounded.
 _IDLE_EVENT_SCAN_LIMIT = 100
 
+#: How many events the SDK cursor fetches per page while a poll walks the event log.
+_IDLE_EVENT_PAGE_SIZE = 20
 
-def _idle_reason_from_event(event: Any, kickoff_event_id: str | None) -> tuple[bool, str | None]:
+
+def _check_event_for_idle_reason(event: Any, kickoff_event_id: str | None) -> tuple[bool, str | None]:
     """
     Judge one event of the log, walked newest-first, when looking for the latest idle reason.
 
@@ -294,7 +297,7 @@ def _idle_reason_from_event(event: Any, kickoff_event_id: str | None) -> tuple[b
     ``stop=True`` ends the walk with ``reason``, which is ``None`` when the kickoff event is
     reached first (the agent has not responded yet -- defeats the start race).
 
-    Shared by the synchronous and asynchronous event walks so they cannot disagree.
+    Shared by the synchronous and asynchronous event walks, so each event is judged identically.
     """
     if kickoff_event_id is not None and event.id == kickoff_event_id:
         return True, None
@@ -303,7 +306,7 @@ def _idle_reason_from_event(event: Any, kickoff_event_id: str | None) -> tuple[b
     return False, None
 
 
-def _session_poll_result(
+def _build_session_poll_result(
     session_id: str,
     *,
     done: bool,
@@ -643,7 +646,7 @@ class AnthropicHook(BaseHook):
         return cast("AsyncAnthropic", await self.get_async_conn())
 
     @asynccontextmanager
-    async def _aclient_scope(
+    async def _open_first_party_client_scope(
         self, client: AsyncAnthropicClient | None, feature: str
     ) -> AsyncIterator[AsyncAnthropic]:
         """
@@ -1011,7 +1014,7 @@ class AnthropicHook(BaseHook):
         :param client: An open async client to reuse; not closed here. Without one, a client
             is opened and closed for this call.
         """
-        async with self._aclient_scope(client, "Managed Agents") as active:
+        async with self._open_first_party_client_scope(client, "Managed Agents") as active:
             try:
                 return await active.beta.sessions.archive(session_id)
             except BadRequestError as e:
@@ -1045,11 +1048,13 @@ class AnthropicHook(BaseHook):
         recent event (the agent has not responded yet — defeats the start race) or no idle
         event is found in the scan window.
         """
-        # The SDK cursor auto-paginates (page size 20); the walk is capped so a long event
+        # The SDK cursor auto-paginates; the walk is capped so a long event
         # log can't make one poll iterate unboundedly.
         examined = 0
-        for event in self._first_party_conn.beta.sessions.events.list(session_id, order="desc", limit=20):
-            stop, reason = _idle_reason_from_event(event, kickoff_event_id)
+        for event in self._first_party_conn.beta.sessions.events.list(
+            session_id, order="desc", limit=_IDLE_EVENT_PAGE_SIZE
+        ):
+            stop, reason = _check_event_for_idle_reason(event, kickoff_event_id)
             if stop:
                 return reason
             examined += 1
@@ -1090,7 +1095,7 @@ class AnthropicHook(BaseHook):
             needs_event_check,
         )
         idle_reason = self._latest_idle_reason(session_id, kickoff_event_id) if needs_event_check else None
-        return _session_poll_result(
+        return _build_session_poll_result(
             session_id,
             done=done,
             error_message=error_message,
@@ -1103,8 +1108,10 @@ class AnthropicHook(BaseHook):
     ) -> str | None:
         """Async twin of :meth:`_latest_idle_reason`, reading through ``client``."""
         examined = 0
-        async for event in client.beta.sessions.events.list(session_id, order="desc", limit=20):
-            stop, reason = _idle_reason_from_event(event, kickoff_event_id)
+        async for event in client.beta.sessions.events.list(
+            session_id, order="desc", limit=_IDLE_EVENT_PAGE_SIZE
+        ):
+            stop, reason = _check_event_for_idle_reason(event, kickoff_event_id)
             if stop:
                 return reason
             examined += 1
@@ -1123,13 +1130,12 @@ class AnthropicHook(BaseHook):
         """
         Async twin of :meth:`poll_session_completion`, safe to await on the event loop.
 
-        Does the same I/O through the async client and defers every judgment to the same
-        pure functions, so both paths return the same result for the same session state.
+        Does the same I/O through the async client and defers the verdict to the same pure functions.
 
         :param client: An open async client from :meth:`get_async_conn` to reuse across polls.
             It is not closed here. Without one, a client is opened and closed for this call.
         """
-        async with self._aclient_scope(client, "Managed Agents") as active:
+        async with self._open_first_party_client_scope(client, "Managed Agents") as active:
             session = await active.beta.sessions.retrieve(session_id)
             done, error_message, needs_event_check = evaluate_session_state(
                 session, expect_outcome=expect_outcome
@@ -1146,7 +1152,7 @@ class AnthropicHook(BaseHook):
                 if needs_event_check
                 else None
             )
-        return _session_poll_result(
+        return _build_session_poll_result(
             session_id,
             done=done,
             error_message=error_message,
