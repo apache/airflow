@@ -1076,8 +1076,8 @@ class TestDataprocAsyncHook:
         )
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=AsyncMock)
-    @mock.patch(DATAPROC_STRING.format("DataprocAsyncHook.get_batch_client"))
+    @mock.patch("asyncio.sleep", new_callable=AsyncMock, spec=True)
+    @mock.patch(DATAPROC_STRING.format("DataprocAsyncHook.get_batch_client"), autospec=True)
     async def test_get_batch_retries_on_service_unavailable(self, mock_client, mock_sleep):
         mock_batch_client = AsyncMock(BatchControllerAsyncClient)
         mock_client.return_value = mock_batch_client
@@ -1090,8 +1090,8 @@ class TestDataprocAsyncHook:
         assert mock_batch_client.get_batch.await_count == 2
 
     @pytest.mark.asyncio
-    @mock.patch("asyncio.sleep", new_callable=AsyncMock)
-    @mock.patch(DATAPROC_STRING.format("DataprocAsyncHook.get_batch_client"))
+    @mock.patch("asyncio.sleep", new_callable=AsyncMock, spec=True)
+    @mock.patch(DATAPROC_STRING.format("DataprocAsyncHook.get_batch_client"), autospec=True)
     async def test_get_batch_does_not_retry_permission_denied(self, mock_client, mock_sleep):
         mock_batch_client = AsyncMock(BatchControllerAsyncClient)
         mock_client.return_value = mock_batch_client
