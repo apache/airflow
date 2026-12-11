@@ -19,7 +19,7 @@ from __future__ import annotations
 from packaging.version import InvalidVersion, Version
 
 # START automatically generated latest published version by supported_versions prek hook
-LATEST_PUBLISHED_AIRFLOW_VERSION = "3.4.0"
+LATEST_PUBLISHED_AIRFLOW_VERSION = "3.4.1"
 # END automatically generated latest published version by supported_versions prek hook
 
 _DOCS_BASE_URL = "https://airflow.apache.org/docs/apache-airflow/"
