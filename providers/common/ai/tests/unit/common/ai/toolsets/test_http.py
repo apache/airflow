@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
+import sys
 from typing import Any
 from unittest.mock import patch
 
 import pytest
+import requests
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart
@@ -32,8 +35,9 @@ from pydantic_ai.usage import RunUsage
 from pydantic_core import ValidationError
 from requests import Response
 
+from airflow.providers.common.ai import toolsets
 from airflow.providers.common.ai.toolsets.http import HttpToolset
-from airflow.providers.common.compat.sdk import Connection
+from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, Connection
 from airflow.providers.http.hooks.http import HttpHook
 
 HTTP_HOOK = "airflow.providers.common.ai.toolsets.http.HttpHook"
@@ -434,6 +438,24 @@ class TestResponse:
 
         assert result == "all good"
 
+    @pytest.mark.parametrize(
+        "content_type",
+        ["application/xml", "application/rss+xml", "application/yaml", "application/x-yaml"],
+    )
+    def test_xml_and_yaml_are_returned_as_text(self, content_type):
+        result, _ = _call(_build_toolset(), _build_response(b"<a>1</a>", content_type=content_type))
+
+        assert result == "<a>1</a>"
+
+    @patch(HTTP_HOOK, autospec=True)
+    def test_a_failure_to_reach_the_server_is_not_handed_to_the_model(self, hook_cls):
+        hook_cls.return_value.run.side_effect = requests.ConnectionError("boom")
+        toolset = _build_toolset()
+        ((tool_name, tool),) = _get_tools(toolset).items()
+
+        with pytest.raises(requests.ConnectionError, match="boom"):
+            asyncio.run(toolset.call_tool(tool_name, {}, _build_ctx(), tool))
+
     def test_invalid_json_falls_back_to_text(self):
         result, _ = _call(_build_toolset(), _build_response(b"not json"))
 
@@ -686,3 +708,19 @@ class TestConstruction:
 
     def test_id_names_the_connection_and_tool(self):
         assert _build_toolset().id == "http-status_api-get_status"
+
+
+class TestWithoutTheHttpProvider:
+    def test_importing_the_module_raises_the_optional_feature_exception(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "airflow.providers.http.hooks.http", None)
+        monkeypatch.delitem(sys.modules, "airflow.providers.common.ai.toolsets.http", raising=False)
+
+        with pytest.raises(AirflowOptionalProviderFeatureException):
+            importlib.import_module("airflow.providers.common.ai.toolsets.http")
+
+    def test_the_name_on_the_toolsets_package_raises_the_optional_feature_exception(self, monkeypatch):
+        monkeypatch.setitem(sys.modules, "airflow.providers.http.hooks.http", None)
+        monkeypatch.delitem(sys.modules, "airflow.providers.common.ai.toolsets.http", raising=False)
+
+        with pytest.raises(AirflowOptionalProviderFeatureException):
+            toolsets.HttpToolset
