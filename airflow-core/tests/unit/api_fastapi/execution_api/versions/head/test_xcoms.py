@@ -1625,6 +1625,24 @@ class TestXComsSetEndpoint:
         assert xcom.value == expected_value
         assert xcom.mapped_length is None, "Should not be mapped"
 
+    def test_xcom_set_rejects_non_json_body(self, client, create_task_instance, authenticate_as, session):
+        """
+        A body that is not JSON must be rejected with 422, as it was before the XCom value
+        stopped being re-validated. A ``text/plain`` body reaches the endpoint as raw bytes,
+        which are not a JSON value and must never reach the database.
+        """
+        ti = create_task_instance()
+        session.commit()
+        authenticate_as(ti)
+
+        response = client.post(
+            f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1",
+            content=b"hello",
+            headers={"Content-Type": "text/plain"},
+        )
+
+        assert response.status_code == 422
+
     @pytest.mark.parametrize(
         ("orig_value", "ser_value", "deser_value"),
         [
