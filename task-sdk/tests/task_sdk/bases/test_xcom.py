@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import hashlib
 import threading
 import uuid
@@ -486,9 +488,9 @@ class TestXComIterable:
     @pytest.mark.parametrize("in_a_loop", [False, True])
     @pytest.mark.asyncio
     @patch.object(XCom, "get_one", autospec=True)
-    @patch.object(XCom, "aget_one", autospec=True)
+    @patch.object(XCom, "aget_by_keys", autospec=True, return_value=["a", "b"])
     async def test_item_reads_name_the_pass_the_items_were_pushed_in(
-        self, mock_aget_one, mock_get_one, in_a_loop
+        self, mock_aget_by_keys, mock_get_one, in_a_loop
     ):
         """Only an iterable pushed in a loop scopes its reads, so a backend outside one gets the old arguments."""
         region = {"region_id": uuid.UUID(int=3), "region_index": 1} if in_a_loop else {}
@@ -506,7 +508,14 @@ class TestXComIterable:
             "map_index": None,
             **scope,
         }
-        assert mock_aget_one.call_args.kwargs == {**mock_get_one.call_args.kwargs, "key": "return_value_1"}
+        assert mock_aget_by_keys.call_args.kwargs == {
+            "keys": ["return_value_0", "return_value_1"],
+            "dag_id": "dag",
+            "task_id": "task",
+            "run_id": "run",
+            "map_index": None,
+            **scope,
+        }
 
     def test_a_value_written_by_a_newer_version_is_refused_by_name(self):
         """A later release may change what the stored value means: misreading it gives wrong items."""
@@ -574,56 +583,164 @@ class TestXComIterable:
         assert list(restored.skipped) == [1, 3]
         assert len(restored) == 2
 
+    @staticmethod
+    def _answer_by_index(values: dict[int, Any]) -> object:
+        """An aget_by_keys side_effect that answers each index-suffixed key with its value, None when it has none."""
+        return lambda *args, keys, **kwargs: [values.get(int(key.rpartition("_")[2])) for key in keys]
+
+    @staticmethod
+    def _awaited_indices(mock_aget_by_keys) -> list[list[int]]:
+        """The input indices each async request asked for, one list per request."""
+        return [
+            [int(key.rpartition("_")[2]) for key in call.kwargs["keys"]]
+            for call in mock_aget_by_keys.await_args_list
+        ]
+
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True, return_value="value-1")
-    async def test_aget_calls_xcom_aget_one_with_indexed_key(self, mock_aget_one):
-        iterable = self.make_iterable(length=2, map_index=3)
-        assert await iterable.aget(1) == "value-1"
-        mock_aget_one.assert_awaited_once_with(
-            key=f"{BaseXCom.XCOM_RETURN_KEY}_1",
-            dag_id="dag",
-            task_id="task",
-            run_id="run",
-            map_index=3,
-        )
+    @patch.object(XCom, "aget_by_keys", autospec=True, return_value=["value-2", "value-3"])
+    async def test_aget_fetches_the_chunk_the_value_is_in(self, mock_aget_by_keys):
+        """Chunks start at multiples of the chunk size, so the readers of one chunk ask for the same read."""
+        with conf_vars({("core", "xcom_sequence_chunk_size"): "2"}):
+            iterable = self.make_iterable(length=5, map_index=3)
+
+            assert await iterable.aget(3) == "value-3"
+
+            mock_aget_by_keys.assert_awaited_once_with(
+                keys=[f"{BaseXCom.XCOM_RETURN_KEY}_2", f"{BaseXCom.XCOM_RETURN_KEY}_3"],
+                dag_id="dag",
+                task_id="task",
+                run_id="run",
+                map_index=3,
+            )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("index", [-3, 2])
-    @patch.object(XCom, "aget_one", autospec=True)
-    async def test_aget_out_of_range_raises_index_error_without_fetching(self, mock_aget_one, index):
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_aget_out_of_range_raises_index_error_without_fetching(self, mock_aget_by_keys, index):
         iterable = self.make_iterable(length=2)
         with pytest.raises(IndexError):
             await iterable.aget(index)
-        mock_aget_one.assert_not_awaited()
+        mock_aget_by_keys.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True, return_value="last")
-    async def test_aget_negative_index_counts_from_the_end(self, mock_aget_one):
-        iterable = self.make_iterable(length=3)
-        assert await iterable.aget(-1) == "last"
-        assert mock_aget_one.await_args.kwargs["key"] == f"{BaseXCom.XCOM_RETURN_KEY}_2"
+    @patch.object(XCom, "aget_by_keys", autospec=True, return_value=["last"])
+    async def test_aget_negative_index_counts_from_the_end(self, mock_aget_by_keys):
+        with conf_vars({("core", "xcom_sequence_chunk_size"): "2"}):
+            iterable = self.make_iterable(length=3)
+
+            assert await iterable.aget(-1) == "last"
+            assert self._awaited_indices(mock_aget_by_keys) == [[2]]
 
     @pytest.mark.asyncio
+    @patch.object(XCom, "get_by_keys", autospec=True)
     @patch.object(XCom, "get_one", autospec=True)
-    @patch.object(XCom, "aget_one", autospec=True)
-    async def test_async_iteration_reads_every_item_in_order_through_aget_one(
-        self, mock_aget_one, mock_get_one
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_async_iteration_reads_every_item_in_order_a_chunk_at_a_time(
+        self, mock_aget_by_keys, mock_get_one, mock_get_by_keys
     ):
-        """``async for`` never touches the synchronous ``get_one``, so it is safe on the task's event loop."""
-        mock_aget_one.side_effect = self._pages_by_key(["a", "b", "c"])
-        iterable = self.make_iterable(length=3)
-        assert [item async for item in iterable] == ["a", "b", "c"]
-        assert [call.kwargs["key"] for call in mock_aget_one.await_args_list] == [
-            f"{BaseXCom.XCOM_RETURN_KEY}_{index}" for index in range(3)
-        ]
-        mock_get_one.assert_not_called()
+        """``async for`` never touches a synchronous read, so it is safe on the task's event loop."""
+        with conf_vars({("core", "xcom_sequence_chunk_size"): "2"}):
+            mock_aget_by_keys.side_effect = self._answer_by_index({0: "a", 1: "b", 2: "c"})
+            iterable = self.make_iterable(length=3)
+
+            assert [item async for item in iterable] == ["a", "b", "c"]
+            assert self._awaited_indices(mock_aget_by_keys) == [[0, 1], [2]]
+            mock_get_one.assert_not_called()
+            mock_get_by_keys.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True)
-    async def test_async_iteration_on_empty_iterable_yields_nothing(self, mock_aget_one):
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_async_iteration_on_empty_iterable_yields_nothing(self, mock_aget_by_keys):
         iterable = self.make_iterable(length=0)
         assert [item async for item in iterable] == []
-        mock_aget_one.assert_not_awaited()
+        mock_aget_by_keys.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_readers_of_the_same_chunk_at_the_same_time_share_one_request(self, mock_aget_by_keys):
+        """The indexed tasks of an iterated task read one position each: a request per chunk, not per task."""
+        with conf_vars({("core", "xcom_sequence_chunk_size"): "2"}):
+            mock_aget_by_keys.side_effect = self._answer_by_index({0: "a", 1: "b", 2: "c", 3: "d"})
+            iterable = self.make_iterable(length=4)
+
+            assert await asyncio.gather(*(iterable.aget(index) for index in range(4))) == ["a", "b", "c", "d"]
+            assert self._awaited_indices(mock_aget_by_keys) == [[0, 1], [2, 3]]
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_the_last_two_chunks_are_kept_and_an_older_one_is_read_again(self, mock_aget_by_keys):
+        with conf_vars({("core", "xcom_sequence_chunk_size"): "1"}):
+            mock_aget_by_keys.side_effect = self._answer_by_index({0: "a", 1: "b", 2: "c"})
+            iterable = self.make_iterable(length=3)
+
+            for index in (0, 1, 2, 1, 2):
+                await iterable.aget(index)
+            assert self._awaited_indices(mock_aget_by_keys) == [[0], [1], [2]]
+
+            await iterable.aget(0)
+            assert self._awaited_indices(mock_aget_by_keys) == [[0], [1], [2], [0]]
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_a_chunk_read_that_failed_is_started_again_by_the_next_reader(self, mock_aget_by_keys):
+        mock_aget_by_keys.side_effect = [RuntimeError("supervisor gone"), ["a", "b"]]
+        iterable = self.make_iterable(length=2)
+
+        with pytest.raises(RuntimeError, match="supervisor gone"):
+            await iterable.aget(0)
+
+        assert await iterable.aget(1) == "b"
+        assert mock_aget_by_keys.await_count == 2
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_a_cancelled_reader_does_not_cancel_the_read_the_others_wait_for(self, mock_aget_by_keys):
+        answer = asyncio.Event()
+
+        async def answer_when_told(*args, keys, **kwargs):
+            await answer.wait()
+            return ["a", "b"]
+
+        mock_aget_by_keys.side_effect = answer_when_told
+        iterable = self.make_iterable(length=2)
+        cancelled = asyncio.ensure_future(iterable.aget(0))
+        waiting = asyncio.ensure_future(iterable.aget(1))
+        await asyncio.sleep(0)
+
+        cancelled.cancel()
+        answer.set()
+
+        assert await waiting == "b"
+        assert cancelled.cancelled()
+        mock_aget_by_keys.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", [[1, 2], {"a": 1}, {1, 2}], ids=["list", "dict", "set"])
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_each_reader_of_a_shared_chunk_gets_its_own_copy_of_a_container(
+        self, mock_aget_by_keys, value
+    ):
+        """A change a reader makes in place stays its own, as when it had read the value itself."""
+        mock_aget_by_keys.return_value = [value]
+        iterable = self.make_iterable(length=1)
+
+        first, second = await iterable.aget(0), await iterable.aget(0)
+
+        assert first == second == value
+        assert first is not second
+        mock_aget_by_keys.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @patch.object(XCom, "aget_by_keys", autospec=True, return_value=["a"])
+    async def test_a_copy_made_after_an_async_read_starts_its_own_reads(self, mock_aget_by_keys):
+        """Reads in flight belong to an event loop: a copy that took them along could not be made."""
+        iterable = self.make_iterable(length=1)
+        await iterable.aget(0)
+
+        copied = copy.deepcopy(iterable)
+
+        assert await copied.aget(0) == "a"
+        assert mock_aget_by_keys.await_count == 2
 
     @staticmethod
     def _pages_by_key(pages: list) -> object:
@@ -724,14 +841,15 @@ class TestXComIterable:
                 assert "_region_index" not in call.kwargs
 
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True)
-    async def test_skipped_indices_are_left_out_when_read_asynchronously(self, mock_aget_one):
-        mock_aget_one.side_effect = self._values_by_index({1: "one", 4: "four"})
+    @patch.object(XCom, "aget_by_keys", autospec=True)
+    async def test_skipped_indices_are_left_out_when_read_asynchronously(self, mock_aget_by_keys):
+        mock_aget_by_keys.side_effect = self._answer_by_index({1: "one", 4: "four"})
         iterable = self.make_skipping_iterable()
 
         assert await iterable.alen() == 2
         assert [item async for item in iterable] == ["one", "four"]
         assert await iterable.aget(-1) == "four"
+        assert self._awaited_indices(mock_aget_by_keys) == [[1, 4]]
 
     def test_every_index_skipped_is_empty(self):
         iterable = XComIterable(task_id="task", dag_id="dag", run_id="run", length=2, skipped=[0, 1])
@@ -781,18 +899,17 @@ class TestXComIterable:
             list(iterable)
 
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True)
+    @patch.object(XCom, "aget_by_keys", autospec=True)
     async def test_an_iteration_that_returned_none_reads_none_without_a_fetch_asynchronously(
-        self, mock_aget_one
+        self, mock_aget_by_keys
     ):
-        mock_aget_one.side_effect = self._values_by_index({0: "zero", 3: "three"})
+        mock_aget_by_keys.side_effect = self._answer_by_index({0: "zero", 3: "three"})
         iterable = self.make_iterable_with_a_none()
 
+        assert await iterable.aget(1) is None
+        mock_aget_by_keys.assert_not_awaited()
         assert [item async for item in iterable] == ["zero", None, "three"]
-        assert [call.kwargs["key"] for call in mock_aget_one.await_args_list] == [
-            f"{BaseXCom.XCOM_RETURN_KEY}_0",
-            f"{BaseXCom.XCOM_RETURN_KEY}_3",
-        ]
+        assert self._awaited_indices(mock_aget_by_keys) == [[0, 3]]
 
     @patch.object(XCom, "get_one", autospec=True, return_value=None)
     def test_a_missing_value_of_an_iteration_that_pushed_one_raises(self, mock_get_one):
@@ -803,12 +920,16 @@ class TestXComIterable:
             iterable[2]
 
     @pytest.mark.asyncio
-    @patch.object(XCom, "aget_one", autospec=True, return_value=None)
-    async def test_a_missing_value_of_an_iteration_that_pushed_one_raises_asynchronously(self, mock_aget_one):
+    @patch.object(XCom, "aget_by_keys", autospec=True, return_value=[None, "three"])
+    async def test_a_missing_value_of_an_iteration_that_pushed_one_raises_asynchronously(
+        self, mock_aget_by_keys
+    ):
+        """For the reader of its position only: the values the same request did find are still read."""
         iterable = self.make_iterable_with_a_none()
 
         with pytest.raises(XComNotFound, match=f"{BaseXCom.XCOM_RETURN_KEY}_0"):
             await iterable.aget(0)
+        assert await iterable.aget(2) == "three"
 
     def test_the_attempt_that_pushed_the_items_round_trips(self):
         """Only an iterable that records it stores it, so one that does not keeps its stored form."""
@@ -1059,7 +1180,7 @@ class TestStoreAndLoadValue:
         sent = (mock_supervisor_comms.asend if use_async else mock_supervisor_comms.send).call_args.args[0]
         assert sent.map_index == 2
 
-    @pytest.mark.parametrize("operation", ["aset", "apush", "aget_one", "aget_all"])
+    @pytest.mark.parametrize("operation", ["aset", "apush", "aget_one", "aget_all", "aget_by_keys"])
     @pytest.mark.asyncio
     async def test_async_paths_call_the_backend_hooks_off_the_calling_thread(
         self, operation, create_runtime_ti, mock_supervisor_comms
@@ -1081,10 +1202,10 @@ class TestStoreAndLoadValue:
         coordinates = {"key": "key", "dag_id": "dag", "task_id": "task", "run_id": "run"}
         reply = (
             XComSequenceSliceResult(root=["ref"])
-            if operation == "aget_all"
+            if operation in ("aget_all", "aget_by_keys")
             else XComResult(key="key", value="ref")
         )
-        mock_supervisor_comms.asend = mock.AsyncMock(return_value=reply)
+        mock_supervisor_comms.asend.return_value = reply
 
         match operation:
             case "aset":
@@ -1095,6 +1216,8 @@ class TestStoreAndLoadValue:
                 await RecordingXCom.aget_one(**coordinates)
             case "aget_all":
                 await RecordingXCom.aget_all(**coordinates)
+            case "aget_by_keys":
+                await RecordingXCom.aget_by_keys(keys=["key"], dag_id="dag", task_id="task", run_id="run")
 
         assert threads
         assert threading.get_ident() not in threads
@@ -1224,24 +1347,55 @@ class TestStoreAndLoadValue:
             pytest.param(SubclassOverridingOldHooks, "deserialized", id="deserialize-overridden-below-load"),
         ],
     )
-    def test_get_by_keys_loads_each_stored_value(self, backend, prefix, mock_supervisor_comms):
-        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=["a", "b"])
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.asyncio
+    async def test_get_by_keys_loads_each_stored_value(
+        self, backend, prefix, use_async, mock_supervisor_comms
+    ):
+        reply = XComSequenceSliceResult(root=["a", "b"])
+        coordinates = {"keys": ["k0", "k1"], "dag_id": "dag", "task_id": "task", "run_id": "run"}
 
-        result = backend.get_by_keys(keys=["k0", "k1"], dag_id="dag", task_id="task", run_id="run")
+        if use_async:
+            mock_supervisor_comms.asend.return_value = reply
+            result = await backend.aget_by_keys(**coordinates)
+        else:
+            mock_supervisor_comms.send.return_value = reply
+            result = backend.get_by_keys(**coordinates)
 
         assert result == [f"{prefix} a", f"{prefix} b"]
 
-    def test_get_by_keys_sends_the_producers_region_and_pass(self, mock_supervisor_comms):
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.asyncio
+    async def test_get_by_keys_sends_the_producers_region_and_pass(self, use_async, mock_supervisor_comms):
         region_id = uuid.UUID(int=3)
-        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=["a"])
+        reply = XComSequenceSliceResult(root=["a"])
+        coordinates = {"keys": ["k0"], "dag_id": "dag", "task_id": "task", "run_id": "run"}
 
-        XCom.get_by_keys(
-            keys=["k0"], dag_id="dag", task_id="task", run_id="run", _region_id=region_id, _region_index=1
+        if use_async:
+            mock_supervisor_comms.asend.return_value = reply
+            await XCom.aget_by_keys(**coordinates, _region_id=region_id, _region_index=1)
+            (request,) = mock_supervisor_comms.asend.await_args.args
+        else:
+            mock_supervisor_comms.send.return_value = reply
+            XCom.get_by_keys(**coordinates, _region_id=region_id, _region_index=1)
+            (request,) = mock_supervisor_comms.send.call_args.args
+
+        assert request == GetXComByKeys(
+            keys=["k0"],
+            dag_id="dag",
+            task_id="task",
+            run_id="run",
+            map_index=-1,
+            region_id=region_id,
+            region_index=1,
         )
 
-        (request,) = mock_supervisor_comms.send.call_args.args
-        assert isinstance(request, GetXComByKeys)
-        assert (request.region_id, request.region_index) == (region_id, 1)
+    @pytest.mark.asyncio
+    async def test_aget_by_keys_refuses_an_answer_that_is_not_a_list_of_values(self, mock_supervisor_comms):
+        mock_supervisor_comms.asend.return_value = XComResult(key="k0", value="a")
+
+        with pytest.raises(TypeError, match="Expected XComSequenceSliceResult"):
+            await XCom.aget_by_keys(keys=["k0"], dag_id="dag", task_id="task", run_id="run")
 
 
 class TestXComCoordinate:
