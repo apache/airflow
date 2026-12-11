@@ -577,3 +577,92 @@ def test_release_prod_images_constraints_mode(
     build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
     assert build_args.get("AIRFLOW_CONSTRAINTS_MODE") == expected_constraints_mode
     assert "AIRFLOW_CONSTRAINTS" not in build_args
+
+
+STABLE_GLOBAL_CONSTANTS = """
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION = ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[0]
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = (
+    "3.13"  # "highest complete" python version (where all providers are included)
+)
+"""
+
+
+@pytest.fixture
+def clear_default_python_for_images_cache():
+    release_management_commands.get_default_python_for_images.cache_clear()
+    yield
+    release_management_commands.get_default_python_for_images.cache_clear()
+
+
+def test_default_python_for_images_pattern_reads_this_branch_constant():
+    # The stable branches are read with this pattern, so it must keep matching the constant's layout.
+    text = Path(global_constants.__file__).read_text()
+    match = release_management_commands.DEFAULT_PYTHON_FOR_IMAGES_PATTERN.search(text)
+    assert match
+    assert match[1] == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_this_branch_line_is_its_own(mock_airflow_version, mock_get):
+    assert (
+        release_management_commands.get_default_python_for_images("3.5.1rc1")
+        == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+    )
+    mock_get.assert_not_called()
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_another_line_comes_from_its_stable_branch(
+    mock_airflow_version, mock_get, mock_console_print
+):
+    mock_get.return_value = SimpleNamespace(status_code=200, text=STABLE_GLOBAL_CONSTANTS)
+
+    assert release_management_commands.get_default_python_for_images("3.4.2") == "3.13"
+    mock_get.assert_called_once_with(
+        "https://raw.githubusercontent.com/apache/airflow/v3-4-stable"
+        "/dev/breeze/src/airflow_breeze/global_constants.py",
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(SimpleNamespace(status_code=404, text="404: Not Found"), id="no-stable-branch"),
+        pytest.param(SimpleNamespace(status_code=200, text="X = 1\n"), id="constant-missing"),
+    ],
+)
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_fails_when_the_stable_branch_cannot_be_read(
+    mock_airflow_version, mock_get, mock_console_print, response
+):
+    mock_get.return_value = response
+
+    with pytest.raises(SystemExit):
+        release_management_commands.get_default_python_for_images("3.4.2")
+
+
+@mock.patch.object(release_management_commands, "time", autospec=True)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(
+    release_management_commands, "get_default_python_for_images", autospec=True, return_value="3.13"
+)
+def test_alias_images_point_plain_and_latest_tags_to_the_line_default_python(
+    mock_default_python, mock_alias_image, mock_console_print, mock_time
+):
+    release_management_commands.alias_images("3.4.1", "apache/airflow", ["3.13", "3.14"], image_prefix="")
+
+    aliases = [call.args for call in mock_alias_image.call_args_list]
+    assert ("apache/airflow:3.4.1-python3.13", "apache/airflow:3.4.1") in aliases
+    assert ("apache/airflow:3.4.1", "apache/airflow:latest") in aliases
+    assert ("apache/airflow:3.4.1-python3.14", "apache/airflow:3.4.1") not in aliases
+    mock_default_python.assert_called_once_with("3.4.1")
