@@ -37,6 +37,30 @@ arguments are exactly the properties of ``query_schema``, sent as query paramete
 ``query_schema=None`` the tool takes no arguments. Any other argument, such as ``headers``,
 ``proxies``, ``verify`` or ``endpoint``, is rejected as invalid.
 
+Every keyword you put in ``query_schema`` is enforced before the request is sent. A call that
+breaks a limit, for example a ``region`` outside its ``enum``, goes back to the model as a
+retry that names the parameter and says what is allowed, and counts against ``max_retries``;
+no request is made. ``HttpToolset`` supports this subset of JSON Schema:
+
+- ``type`` of each property: ``string``, ``integer`` or ``number``.
+- ``enum`` and ``const`` on any property.
+- On a string: ``pattern``, ``minLength`` and ``maxLength``. A ``pattern`` matches anywhere in
+  the value, as in JSON Schema, so anchor it with ``^`` and ``$`` to match the whole value. It
+  uses the syntax of the Rust ``regex`` crate, which runs in linear time on input the model
+  controls but has no look-around and no backreferences.
+- On an integer or a number: ``minimum``, ``maximum``, ``exclusiveMinimum`` and
+  ``exclusiveMaximum``.
+- ``description``, ``title`` and ``examples`` on a property, shown to the model.
+- ``required`` at the top level.
+
+Any other keyword raises ``ValueError`` when the toolset is created, so a limit that would not be
+enforced is never silently dropped. That includes ``format``, ``default``, ``$ref``,
+``anyOf``, ``oneOf``, ``allOf``, ``not``, nested objects, and the ``boolean`` and ``array`` types.
+Query parameters are flat, and the encoding of a boolean or a list differs between APIs: declare
+a ``string`` with an ``enum`` (for example ``["true", "false"]``) in the spelling the API reads.
+``default`` is refused because the toolset does not fill in values the model leaves out; put a
+value you always want sent in the query string of ``endpoint``.
+
 The model cannot change the method (always ``GET``), the endpoint, the request headers
 or any request option. ``headers`` are set in the Dag and are not part of the tool schema.
 Settings on the connection, such as its authentication, ``timeout`` and ``proxies``, apply
@@ -88,8 +112,8 @@ Parameters
 ``description``
     What the tool returns, as the model reads it.
 ``query_schema``
-    A JSON Schema ``object`` for the query parameters the model may pass. Default ``None``:
-    no arguments.
+    A JSON Schema ``object`` for the query parameters the model may pass, limited to the subset
+    above. Default ``None``: no arguments.
 ``headers``
     Request headers set by the Dag author, never shown to the model.
 ``max_response_bytes``

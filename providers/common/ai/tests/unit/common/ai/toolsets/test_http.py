@@ -18,12 +18,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from typing import Any
 from unittest.mock import patch
 
 import pytest
-from pydantic_ai import RunContext
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import ModelRetry
+from pydantic_ai.messages import ModelMessage, ModelResponse, RetryPromptPart, TextPart, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from pydantic_core import ValidationError
@@ -38,6 +41,16 @@ HTTP_HOOK = "airflow.providers.common.ai.toolsets.http.HttpHook"
 QUERY_SCHEMA = {
     "type": "object",
     "properties": {"service": {"type": "string"}, "limit": {"type": "integer"}},
+    "required": ["service"],
+}
+
+# The schema the example Dag passes: ``region`` may only be one of two values.
+REGION_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "service": {"type": "string", "description": "Service name, e.g. orders"},
+        "region": {"type": "string", "enum": ["eu-west", "us-east"]},
+    },
     "required": ["service"],
 }
 
@@ -77,6 +90,15 @@ def _call(toolset: HttpToolset, response: Response, args: dict[str, Any] | None 
         hook_cls.return_value.run.return_value = response
         result = asyncio.run(toolset.call_tool(tool_name, args or {}, _build_ctx(), tool))
     return result, hook_cls
+
+
+def _is_retry(part: Any) -> bool:
+    # Newer pydantic-ai reports a retry as a ToolReturnPart with outcome "retried".
+    return isinstance(part, RetryPromptPart) or getattr(part, "outcome", None) == "retried"
+
+
+def _is_successful_tool_return(part: Any) -> bool:
+    return part.part_kind == "tool-return" and not _is_retry(part)
 
 
 class TestToolSchema:
@@ -153,6 +175,178 @@ class TestToolSchema:
     def test_rejects_a_non_object_query_schema(self):
         with pytest.raises(ValueError, match="object"):
             _build_toolset(query_schema={"type": "array"})
+
+    def test_enum_is_enforced(self):
+        ((_, tool),) = _get_tools(_build_toolset(query_schema=REGION_SCHEMA)).items()
+
+        assert tool.args_validator.validate_python({"service": "orders", "region": "eu-west"}) == {
+            "service": "orders",
+            "region": "eu-west",
+        }
+        with pytest.raises(ValidationError, match="'eu-west' or 'us-east'"):
+            tool.args_validator.validate_python({"service": "orders", "region": "mars"})
+
+    @pytest.mark.parametrize(
+        ("prop", "accepted", "rejected"),
+        [
+            pytest.param({"type": "string", "const": "orders"}, "orders", "billing", id="const"),
+            pytest.param({"type": "string", "minLength": 3}, "abc", "ab", id="minLength"),
+            pytest.param({"type": "string", "maxLength": 3}, "abc", "abcd", id="maxLength"),
+            pytest.param({"type": "integer", "minimum": 1}, 1, 0, id="minimum"),
+            pytest.param({"type": "integer", "maximum": 50}, 50, 51, id="maximum"),
+            pytest.param({"type": "integer", "exclusiveMinimum": 1}, 2, 1, id="exclusiveMinimum"),
+            pytest.param({"type": "integer", "exclusiveMaximum": 50}, 49, 50, id="exclusiveMaximum"),
+            pytest.param({"type": "number", "minimum": 0.5}, 0.5, 0.4, id="number-minimum"),
+            pytest.param({"type": "number", "enum": [1, 2.5]}, 2.5, 3, id="number-enum"),
+            pytest.param({"type": "integer", "enum": [1, 2]}, 2, 3, id="integer-enum"),
+            pytest.param({"type": "string", "pattern": "^[a-z]+$"}, "abc", "abc1", id="pattern"),
+        ],
+    )
+    def test_each_supported_limit_is_enforced(self, prop, accepted, rejected):
+        ((_, tool),) = _get_tools(
+            _build_toolset(query_schema={"type": "object", "properties": {"p": prop}})
+        ).items()
+
+        assert tool.args_validator.validate_python({"p": accepted}) == {"p": accepted}
+        with pytest.raises(ValidationError):
+            tool.args_validator.validate_python({"p": rejected})
+
+    def test_a_pattern_matches_anywhere_in_the_value(self):
+        ((_, tool),) = _get_tools(
+            _build_toolset(
+                query_schema={"type": "object", "properties": {"p": {"type": "string", "pattern": "abc"}}}
+            )
+        ).items()
+
+        assert tool.args_validator.validate_python({"p": "xxabcxx"}) == {"p": "xxabcxx"}
+        with pytest.raises(ValidationError):
+            tool.args_validator.validate_python({"p": "xyz"})
+
+    @pytest.mark.parametrize(
+        ("prop", "keyword"),
+        [
+            pytest.param({"$ref": "#/$defs/x"}, "$ref", id="ref"),
+            pytest.param({"anyOf": [{"type": "string"}]}, "anyOf", id="anyOf"),
+            pytest.param({"oneOf": [{"type": "string"}]}, "oneOf", id="oneOf"),
+            pytest.param({"allOf": [{"type": "string"}]}, "allOf", id="allOf"),
+            pytest.param({"not": {"type": "string"}}, "not", id="not"),
+            pytest.param({"type": "string", "format": "date-time"}, "format", id="format"),
+            pytest.param({"type": "string", "default": "x"}, "default", id="default"),
+            pytest.param({"type": "array", "items": {"type": "string"}}, "items", id="items"),
+            pytest.param(
+                {"type": "string", "patternProperties": {}}, "patternProperties", id="patternProperties"
+            ),
+            pytest.param({"type": ["string", "null"]}, "type", id="type-list"),
+            pytest.param({"type": "boolean"}, "boolean", id="boolean"),
+            pytest.param({"type": "array"}, "array", id="array"),
+            pytest.param(
+                {"type": "object", "properties": {"x": {"type": "string"}}}, "properties", id="nested-object"
+            ),
+            pytest.param({"enum": ["a"]}, "type", id="no-type"),
+            pytest.param({"type": "integer", "minLength": 1}, "minLength", id="keyword-for-the-wrong-type"),
+        ],
+    )
+    def test_rejects_a_keyword_it_cannot_enforce(self, prop, keyword):
+        with pytest.raises(ValueError, match=re.escape(keyword)) as exc:
+            _build_toolset(query_schema={"type": "object", "properties": {"region": prop}})
+
+        assert "'region'" in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("prop", "advice"),
+        [
+            ({"type": "string", "format": "date-time"}, "'pattern'"),
+            ({"type": "boolean"}, "'enum': ['true', 'false']"),
+            ({"type": "array", "items": {"type": "string"}}, "one scalar property per value"),
+        ],
+    )
+    def test_the_rejection_says_what_to_write_instead(self, prop, advice):
+        with pytest.raises(ValueError, match=re.escape(advice)):
+            _build_toolset(query_schema={"type": "object", "properties": {"p": prop}})
+
+    def test_rejects_a_top_level_keyword_it_cannot_enforce(self):
+        with pytest.raises(ValueError, match="anyOf"):
+            _build_toolset(query_schema={"type": "object", "anyOf": []})
+
+    def test_rejects_a_pattern_the_regex_engine_cannot_compile(self):
+        with pytest.raises(ValueError, match="'p'.*look-around"):
+            _build_toolset(
+                query_schema={"type": "object", "properties": {"p": {"type": "string", "pattern": "(?=a)"}}}
+            )
+
+    @pytest.mark.parametrize(
+        ("query_schema", "match"),
+        [
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "integer", "enum": ["a"]}}},
+                "'n'.*'integer'",
+                id="enum-does-not-match-type",
+            ),
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "string", "const": 1}}},
+                "'n'.*'string'",
+                id="const-does-not-match-type",
+            ),
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "string", "enum": []}}},
+                "non-empty",
+                id="empty-enum",
+            ),
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "string"}}, "required": ["m"]},
+                "'m'",
+                id="required-but-undeclared",
+            ),
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "string", "minLength": -1}}},
+                "minLength",
+                id="negative-length",
+            ),
+            pytest.param(
+                {"type": "object", "properties": {"n": {"type": "integer", "minimum": 0.5}}},
+                "minimum",
+                id="fractional-bound-on-an-integer",
+            ),
+        ],
+    )
+    def test_rejects_a_schema_that_contradicts_itself(self, query_schema, match):
+        with pytest.raises(ValueError, match=match):
+            _build_toolset(query_schema=query_schema)
+
+    def test_an_empty_query_schema_takes_no_arguments(self):
+        ((_, tool),) = _get_tools(_build_toolset(query_schema={})).items()
+
+        tool.args_validator.validate_python({})
+        with pytest.raises(ValidationError):
+            tool.args_validator.validate_python({"anything": "x"})
+
+    @patch(HTTP_HOOK, autospec=True)
+    def test_an_argument_outside_the_schema_is_corrected_before_any_request(self, hook_cls):
+        hook_cls.return_value.run.return_value = _build_response(b'{"status": "ok"}')
+        last_seen: list[ModelMessage] = []
+        regions = iter(["mars", "eu-west"])
+
+        def pick_region(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            last_seen[:] = messages
+            if _is_successful_tool_return(messages[-1].parts[-1]):
+                return ModelResponse(parts=[TextPart("done")])
+            args = {"service": "orders", "region": next(regions)}
+            return ModelResponse(parts=[ToolCallPart("get_status", args)])
+
+        agent = Agent(FunctionModel(pick_region), toolsets=[_build_toolset(query_schema=REGION_SCHEMA)])
+
+        agent.run_sync("Is orders healthy?")
+
+        hook_cls.return_value.run.assert_called_once()
+        assert hook_cls.return_value.run.call_args.kwargs["data"] == {
+            "service": "orders",
+            "region": "eu-west",
+        }
+        retry_prompts = [part for message in last_seen for part in message.parts if _is_retry(part)]
+        assert len(retry_prompts) == 1
+        retry_text = str(retry_prompts[0].content)
+        assert "region" in retry_text
+        assert "'eu-west' or 'us-east'" in retry_text
 
 
 class TestRequest:
