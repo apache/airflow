@@ -45,7 +45,9 @@ type Props = {
  * Evaluate the All/Any gates that schedule one Dag.
  *
  * Returns each gate's met/total input count and the edges that satisfied a gate, keyed as
- * "source-target". Gates of other Dags in the same dependency graph are left out. Returns
+ * "source-target", including the paths leading up to each met input. The nodes and edges upstream
+ * of the conditions that met nothing come back as faded; nothing fades while no input is met.
+ * Gates of other Dags in the same dependency graph are left out. Returns
  * undefined when a condition takes an asset alias: events don't say which alias they came
  * through, so its count would be wrong.
  */
@@ -88,6 +90,8 @@ export const evaluateAssetConditions = ({ dagNodeId, edges, isMet, nodes }: Prop
   const conditions = new Map<string, AssetConditionStatus>();
   const usedEdgeIds = new Set<string>();
 
+  const conditionInputIds = new Set<string>();
+
   const visitGate = (gateId: string, targetId: string) => {
     if (isSatisfied(gateId)) {
       usedEdgeIds.add(`${gateId}-${targetId}`);
@@ -103,6 +107,8 @@ export const evaluateAssetConditions = ({ dagNodeId, edges, isMet, nodes }: Prop
       }
       if (gates.has(input)) {
         visitGate(input, gateId);
+      } else {
+        conditionInputIds.add(input);
       }
     });
 
@@ -117,5 +123,52 @@ export const evaluateAssetConditions = ({ dagNodeId, edges, isMet, nodes }: Prop
     (inputsByTarget.get(gateId) ?? []).some((input) => nodeTypes.get(input) === "asset-alias"),
   );
 
-  return hasAliasInput ? undefined : { conditions, usedEdgeIds };
+  if (hasAliasInput) {
+    return undefined;
+  }
+
+  const collectWithAncestors = (startIds: Iterable<string>) => {
+    const found = new Set<string>();
+    const pending = [...startIds];
+
+    for (let nodeId = pending.pop(); nodeId !== undefined; nodeId = pending.pop()) {
+      if (nodeId !== dagNodeId && !found.has(nodeId)) {
+        found.add(nodeId);
+        pending.push(...(inputsByTarget.get(nodeId) ?? []));
+      }
+    }
+
+    return found;
+  };
+
+  const metInputIds = [...conditionInputIds].filter(isSatisfied);
+  const fadedEdgeIds = new Set<string>();
+  const fadedNodeIds = new Set<string>();
+
+  if (metInputIds.length > 0) {
+    const usedNodeIds = collectWithAncestors(metInputIds);
+    const upstreamNodeIds = collectWithAncestors(conditionInputIds);
+
+    edges.forEach(({ source_id: sourceId, target_id: targetId }) => {
+      const edgeId = `${sourceId}-${targetId}`;
+      const isConditionEdge =
+        conditions.has(targetId) || (targetId === dagNodeId && conditions.has(sourceId));
+
+      if (!isConditionEdge && !upstreamNodeIds.has(targetId)) {
+        return;
+      }
+      if (usedNodeIds.has(sourceId) && usedNodeIds.has(targetId)) {
+        usedEdgeIds.add(edgeId);
+      } else if (!usedEdgeIds.has(edgeId)) {
+        fadedEdgeIds.add(edgeId);
+      }
+    });
+    upstreamNodeIds.forEach((nodeId) => {
+      if (!usedNodeIds.has(nodeId)) {
+        fadedNodeIds.add(nodeId);
+      }
+    });
+  }
+
+  return { conditions, fadedEdgeIds, fadedNodeIds, usedEdgeIds };
 };

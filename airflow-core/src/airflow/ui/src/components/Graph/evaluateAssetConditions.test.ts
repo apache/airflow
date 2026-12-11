@@ -118,6 +118,39 @@ describe("evaluateAssetConditions", () => {
     expect(result?.usedEdgeIds.has(`asset:1-${OTHER_GATE}`)).toBe(false);
   });
 
+  it("fades the paths upstream of the inputs that met nothing", () => {
+    const result = evaluateAssetConditions({
+      dagNodeId: "dag:consumer",
+      edges: [
+        ...edges,
+        { source_id: "dag:make_a", target_id: "asset:1" },
+        { source_id: "dag:make_bc", target_id: "asset:2" },
+        { source_id: "dag:make_bc", target_id: "asset:3" },
+      ],
+      isMet: (nodeId) => nodeId === "asset:3",
+      nodes: [...nodes, { id: "dag:make_a", type: "dag" }, { id: "dag:make_bc", type: "dag" }],
+    });
+
+    expect([...(result?.fadedNodeIds ?? [])].sort()).toEqual(["asset:1", "asset:2", "dag:make_a"]);
+    expect([...(result?.fadedEdgeIds ?? [])].sort()).toEqual(
+      [
+        `asset:1-${AND_GATE}`,
+        `asset:2-${AND_GATE}`,
+        `${AND_GATE}-${OR_GATE}`,
+        "dag:make_a-asset:1",
+        "dag:make_bc-asset:2",
+      ].sort(),
+    );
+    expect(result?.usedEdgeIds.has("dag:make_bc-asset:3")).toBe(true);
+  });
+
+  it("fades nothing while no input is met", () => {
+    const result = evaluate([]);
+
+    expect(result?.fadedNodeIds.size).toBe(0);
+    expect(result?.fadedEdgeIds.size).toBe(0);
+  });
+
   it("gives no status when a condition takes an asset alias", () => {
     const result = evaluateAssetConditions({
       dagNodeId: "dag:consumer",
