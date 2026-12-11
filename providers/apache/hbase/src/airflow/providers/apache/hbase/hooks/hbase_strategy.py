@@ -60,6 +60,12 @@ class HBaseStrategy(ABC):
             return {}
         return {col: data["value"] for col, data in result["columns"].items()}
 
+    @classmethod
+    def _convert_batch_get_results(
+        cls, results: list[tuple[str, dict[str, Any] | None]]
+    ) -> list[tuple[str, dict[str, Any] | None]]:
+        return [(key, cls._convert_get_result(result) if result is not None else None) for key, result in results]
+
     @staticmethod
     def _parse_row(row: Any) -> tuple[str, dict[str, Any]] | None:
         """Parse a row in either tuple or dict format into (row_key, data)."""
@@ -96,8 +102,8 @@ class HBaseStrategy(ABC):
     @abstractmethod
     def batch_get_rows(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[dict[str, Any]]:
-        """Get multiple rows in batch."""
+    ) -> list[tuple[str, dict[str, Any] | None]]:
+        """Get one (row key, column data or None) tuple per requested key, in order."""
 
     @abstractmethod
     def batch_put_rows(
@@ -205,10 +211,9 @@ class Thrift2Strategy(HBaseStrategy):
 
     def batch_get_rows(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> list[tuple[str, dict[str, Any] | None]]:
         """Get multiple rows via Thrift2 using batch API."""
-        results = self.client.get_multiple(table_name, row_keys, columns)
-        return [self._convert_get_result(result) for result in results if result]
+        return self._convert_batch_get_results(self.client.get_multiple(table_name, row_keys, columns))
 
     def batch_put_rows(
         self,
@@ -384,11 +389,10 @@ class PooledThrift2Strategy(HBaseStrategy):
 
     def batch_get_rows(
         self, table_name: str, row_keys: list[str], columns: list[str] | None = None
-    ) -> list[dict[str, Any]]:
+    ) -> list[tuple[str, dict[str, Any] | None]]:
         """Get multiple rows via pooled Thrift2."""
         with self.pool.connection() as client:
-            results = client.get_multiple(table_name, row_keys, columns)
-            return [self._convert_get_result(result) for result in results if result]
+            return self._convert_batch_get_results(client.get_multiple(table_name, row_keys, columns))
 
     def batch_put_rows(
         self,

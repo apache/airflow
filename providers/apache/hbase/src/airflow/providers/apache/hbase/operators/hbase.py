@@ -264,6 +264,9 @@ class HBaseBatchGetOperator(BaseOperator):
     """
     Operator to get multiple rows from HBase table in batch.
 
+    Returns one dict with ``row_key`` and ``data`` per requested key, in order.
+    ``data`` is None when no columns are visible for that key.
+
     :param table_name: Name of the table.
     :param row_keys: List of row keys to retrieve.
     :param columns: List of columns to retrieve.
@@ -289,7 +292,7 @@ class HBaseBatchGetOperator(BaseOperator):
         self.encoding = encoding
         self.hbase_conn_id = hbase_conn_id
 
-    def execute(self, context: Context | None = None) -> list:
+    def execute(self, context: Context | None = None) -> list[dict[str, Any]]:
         """Execute the operator."""
         if not self.table_name:
             raise ValueError("table_name cannot be empty")

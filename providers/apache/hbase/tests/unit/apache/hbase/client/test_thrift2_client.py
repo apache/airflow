@@ -20,7 +20,10 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from airflow.providers.apache.hbase.client.thrift2_client import HBaseThrift2Client
+from airflow.providers.apache.hbase.hbase_thrift2_generated import ttypes
 
 
 class TestHBaseThrift2Client:
@@ -178,3 +181,49 @@ class TestResolveTableName:
         client.scan("users")
         table_arg = client._client.openScanner.call_args[0][0]
         assert table_arg == b"production:users"
+
+
+class TestGetMultiple:
+    def test_preserves_positions_keys_and_raw_values(self):
+        client = HBaseThrift2Client(host="localhost", namespace="production")
+        client._client = MagicMock()
+        row = ttypes.TResult(
+            row=b"b",
+            columnValues=[ttypes.TColumnValue(family=b"cf", qualifier=b"col", value=b"value", timestamp=42)],
+        )
+        client._client.getMultiple.return_value = [row, ttypes.TResult(columnValues=[]), row]
+
+        result = client.get_multiple("table", ["b", "missing", "b"], ["cf:col"])
+
+        parsed = {"row": "b", "columns": {"cf:col": {"value": b"value", "timestamp": 42}}}
+        assert result == [("b", parsed), ("missing", None), ("b", parsed)]
+        table, gets = client._client.getMultiple.call_args.args
+        assert table == b"production:table"
+        assert [get.row for get in gets] == [b"b", b"missing", b"b"]
+        assert all(get.columns[0].family == b"cf" and get.columns[0].qualifier == b"col" for get in gets)
+
+    def test_null_result_and_empty_request(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = MagicMock()
+        client._client.getMultiple.side_effect = [[None], []]
+        assert client.get_multiple("table", ["missing"]) == [("missing", None)]
+        assert client.get_multiple("table", []) == []
+
+    def test_rejects_mismatched_response_length(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = MagicMock()
+        client._client.getMultiple.return_value = []
+        with pytest.raises(RuntimeError, match="different number"):
+            client.get_multiple("table", ["row"])
+
+    def test_rejects_mismatched_response_key(self):
+        client = HBaseThrift2Client(host="localhost")
+        client._client = MagicMock()
+        client._client.getMultiple.return_value = [
+            ttypes.TResult(
+                row=b"other",
+                columnValues=[ttypes.TColumnValue(family=b"cf", qualifier=b"col", value=b"value")],
+            )
+        ]
+        with pytest.raises(RuntimeError, match="does not match"):
+            client.get_multiple("table", ["row"])

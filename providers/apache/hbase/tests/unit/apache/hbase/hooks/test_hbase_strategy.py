@@ -22,6 +22,8 @@ import logging
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from airflow.providers.apache.hbase.hooks.hbase_strategy import (
     HBaseStrategy,
     PooledThrift2Strategy,
@@ -48,6 +50,33 @@ class TestParseRow:
         assert HBaseStrategy._parse_row("bad") is None
         assert HBaseStrategy._parse_row({"no_row_key": "x"}) is None
         assert HBaseStrategy._parse_row(("only_one",)) is None
+
+
+@pytest.mark.parametrize("pooled", [False, True])
+def test_batch_get_preserves_keys_order_and_values(pooled):
+    client = MagicMock()
+    parsed = {"row": "b", "columns": {"cf:col": {"value": b"value", "timestamp": 42}}}
+    client.get_multiple.return_value = [("b", parsed), ("missing", None), ("b", parsed)]
+
+    strategy: HBaseStrategy
+    if pooled:
+        pool = MagicMock()
+
+        @contextmanager
+        def connection():
+            yield client
+
+        pool.connection = connection
+        strategy = PooledThrift2Strategy(pool, logging.getLogger("test"))
+    else:
+        strategy = Thrift2Strategy(client, logging.getLogger("test"))
+
+    assert strategy.batch_get_rows("table", ["b", "missing", "b"], ["cf:col"]) == [
+        ("b", {"cf:col": b"value"}),
+        ("missing", None),
+        ("b", {"cf:col": b"value"}),
+    ]
+    client.get_multiple.assert_called_once_with("table", ["b", "missing", "b"], ["cf:col"])
 
 
 class TestThrift2StrategyBatchPutRows:

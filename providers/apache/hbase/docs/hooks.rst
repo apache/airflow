@@ -40,6 +40,11 @@ Uses the Apache Thrift2 binary protocol to communicate with a running
 * **Connectivity check**: ``test_connection``, used by the Airflow *Test connection* UI and
   ``airflow connections test`` CLI command
 
+``batch_get_rows`` returns one ``(row_key, data)`` tuple per requested key, in
+request order, including repeated keys. ``data`` maps column names to
+values, or is ``None`` if no columns are visible (for example, the row is
+missing or the column filter matches nothing).
+
 **Connection strategy**
 
 The hook uses a :class:`~airflow.providers.apache.hbase.hooks.hbase_strategy.HBaseStrategy`
