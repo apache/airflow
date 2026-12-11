@@ -712,6 +712,8 @@ class DbApiHook(BaseHook):
 
         :param sql: the sql statement to be executed (str) or a list of sql statements to execute
         :param parameters: The parameters to render the SQL query with.
+        :return: the rows as a list of tuples, or ``None`` for a statement that returns no rows, such as
+            an ``INSERT``. A list of those, one per statement, when ``sql`` is a list.
         """
         return self.run(sql=sql, parameters=parameters, handler=handlers.fetch_all_handler)
 
@@ -829,7 +831,9 @@ class DbApiHook(BaseHook):
         :param handler: The result handler which is called with the result of each statement.
         :param split_statements: Whether to split a single SQL string into statements and run separately
         :param return_last: Whether to return result for only last statement or for all after split
-        :return: if handler provided, returns query results (may be list of results depending on params)
+        :return: ``None`` when no ``handler`` is given, so such a call only executes the statements.
+            With a ``handler``, its result for the statement, or a list with one result per statement when
+            ``sql`` is a list, or is a string split into statements with ``return_last`` False.
         """
         self.descriptions = []
 
