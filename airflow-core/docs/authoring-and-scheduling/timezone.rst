@@ -182,7 +182,7 @@ daylight savings time and at 05:00 otherwise.
 
 The ``timezone`` argument of the cron timetables and the temporal partition mappers also accepts a
 standard library ``zoneinfo.ZoneInfo`` with a key, such as ``ZoneInfo("Europe/Amsterdam")``. Airflow
-stores the key and uses the matching ``pendulum`` time zone.
+turns it into the ``pendulum`` time zone with the same key.
 
 Time deltas
 '''''''''''
