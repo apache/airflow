@@ -678,8 +678,8 @@ class AnthropicHook(BaseHook):
 
         :param batch_id: The batch to retrieve.
         :param client: An async client from :meth:`get_async_conn` to reuse across calls. The
-            caller keeps ownership and closes it. When omitted, a client is built for this
-            call and closed afterwards.
+            caller keeps ownership and closes it. It must be used only on the event loop it
+            was built on. When omitted, a client is built for this call and closed afterwards.
         """
         if client is None:
             async with await self._aget_first_party_conn("The Message Batches API") as owned_client:
@@ -696,8 +696,8 @@ class AnthropicHook(BaseHook):
 
         :param batch_id: The batch to cancel.
         :param client: An async client from :meth:`get_async_conn` to reuse. The caller keeps
-            ownership and closes it. When omitted, a client is built for this call and closed
-            afterwards.
+            ownership and closes it. It must be used only on the event loop it was built on.
+            When omitted, a client is built for this call and closed afterwards.
         """
         if client is None:
             async with await self._aget_first_party_conn("The Message Batches API") as owned_client:

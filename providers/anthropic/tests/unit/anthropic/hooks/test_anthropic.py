@@ -47,6 +47,8 @@ from airflow.providers.anthropic.hooks.anthropic import (
 pytest.importorskip("anthropic")
 
 from anthropic import APIStatusError, AsyncAnthropic, BadRequestError, WorkloadIdentityCredentials
+from anthropic.resources.messages import AsyncMessages
+from anthropic.resources.messages.batches import AsyncBatches
 from anthropic.types import BetaMonetaryAmount
 from anthropic.types.beta import BetaManagedAgentsServerToolUsage, BetaManagedAgentsSessionUsage
 from anthropic.types.beta.beta_managed_agents_cache_creation_usage import (
@@ -1056,17 +1058,21 @@ class TestAnthropicHookFeatures:
             hook.count_tokens([{"role": "user", "content": "x"}])
 
 
+def _build_async_batches_client():
+    """Build an autospec'd async client as an async context manager that returns itself."""
+    client = mock.create_autospec(AsyncAnthropic, instance=True)
+    client.__aenter__.return_value = client
+    client.messages = mock.create_autospec(AsyncMessages, instance=True)
+    client.messages.batches = mock.create_autospec(AsyncBatches, instance=True)
+    return client
+
+
 class TestAnthropicHookAsyncBatches:
     def _build_hook_with_async_client(self, extra=None):
         hook = AnthropicHook()
         hook.__dict__["_connection"] = _conn(extra=extra)
         hook.__dict__["platform"] = (extra or {}).get("platform", "anthropic").lower()
-        client = mock.MagicMock()
-        client.__aenter__ = mock.AsyncMock(return_value=client)
-        client.__aexit__ = mock.AsyncMock(return_value=None)
-        client.messages.batches.retrieve = mock.AsyncMock()
-        client.messages.batches.cancel = mock.AsyncMock()
-        return hook, client
+        return hook, _build_async_batches_client()
 
     @pytest.mark.asyncio
     async def test_aget_batch_retrieves_and_closes_client(self):
@@ -1135,18 +1141,16 @@ class TestAnthropicHookAsyncBatches:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["aget_batch", "acancel_batch"])
-    async def test_supplied_client_is_rejected_on_non_first_party(self, method):
-        hook, client = self._build_hook_with_async_client(extra={"platform": "bedrock"})
+    @pytest.mark.parametrize("platform", ["bedrock", "vertex", "foundry"])
+    async def test_supplied_client_is_rejected_on_non_first_party(self, method, platform):
+        hook, client = self._build_hook_with_async_client(extra={"platform": platform})
         with pytest.raises(AnthropicError, match="not available on the"):
             await getattr(hook, method)("batch_1", client=client)
 
     @pytest.mark.asyncio
     async def test_loads_an_uncached_connection_asynchronously(self):
         hook = AnthropicHook()
-        client = mock.MagicMock()
-        client.__aenter__ = mock.AsyncMock(return_value=client)
-        client.__aexit__ = mock.AsyncMock(return_value=None)
-        client.messages.batches.retrieve = mock.AsyncMock()
+        client = _build_async_batches_client()
         with (
             mock.patch(f"{HOOK_PATH}.get_async_connection", autospec=True) as mock_get_async_connection,
             mock.patch.object(
