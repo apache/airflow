@@ -66,7 +66,8 @@ dependencies = [
     # openai 1.x. Nothing in this provider (source, tests, example DAGs, or
     # cross-provider example DAGs) uses pandas or numpy, so ``[datalib]`` is
     # pure transitive bloat here and is not required at runtime.
-    "openai>=2.37.0",
+    # 3.13.0 is the first release with the Managed Agents API (client.beta.agents).
+    "openai>=3.13.0",
 ]
 
 [dependency-groups]

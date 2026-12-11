@@ -512,6 +512,8 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
     )
     last: dict[str, int] = {}
     for job_id, hostname in rows:
+        if hostname is None:
+            continue
         last.setdefault(hostname, job_id)
     return {job_id: hostname for hostname, job_id in last.items()}
 
@@ -519,13 +521,15 @@ def _get_last_dead_jobs_on_live_hosts(job_ids: list[int], *, session: Session) -
 def _get_triggerer_job_ends(job_ids: Iterable[int], *, session: Session) -> dict[int, datetime.datetime]:
     """Return when each of these triggerer jobs last wrote a line: its end, else when its heartbeat lapsed."""
     threshold = datetime.timedelta(seconds=conf.getfloat("triggerer", "triggerer_health_check_threshold"))
-    return {
-        job_id: end_date or latest_heartbeat + threshold
-        for job_id, end_date, latest_heartbeat in session.execute(
-            select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
-        )
-        if end_date or latest_heartbeat
-    }
+    ends: dict[int, datetime.datetime] = {}
+    for job_id, end_date, latest_heartbeat in session.execute(
+        select(Job.id, Job.end_date, Job.latest_heartbeat).where(Job.id.in_(list(job_ids)))
+    ):
+        if end_date is not None:
+            ends[job_id] = end_date
+        elif latest_heartbeat is not None:
+            ends[job_id] = latest_heartbeat + threshold
+    return ends
 
 
 def _has_ended_before_tail(

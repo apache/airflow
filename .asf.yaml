@@ -235,6 +235,32 @@ github:
         policies:
           - name: main
             type: branch
+    # Gates the npm publish of the TypeScript SDK (.github/workflows/ts-sdk-release.yml): npm's
+    # trusted-publisher configuration for @apache-airflow/ts-sdk accepts only this environment, and
+    # it is the one thing that separates staging a release from publishing it (ts-sdk/DEVELOPMENT.md).
+    # Runs are dispatched on a `ts-sdk/*` release tag, and a release manager other than the one who
+    # dispatched it approves the publish (at most 6 reviewers can be listed).
+    ts-sdk-npm-release:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: jason810496
+          type: User
+        - id: uranusjr
+          type: User
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: hussein-awala
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: "ts-sdk/*"
+            type: tag
 
   collaborators:
     # Max 10 collaborators allowed

@@ -57,7 +57,7 @@ PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.21.0``
-``openai``                                  ``>=2.37.0``
+``openai``                                  ``>=3.13.0``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the

@@ -35,13 +35,14 @@ import {
   COORDINATOR_RESPONSE_TIMEOUT_MS,
   startCoordinator,
 } from "../../src/coordinator/runtime.js";
+import { CommChannel } from "../../src/coordinator/comm-channel.js";
 import { Dag } from "../../src/sdk/dag.js";
 import { triggerDagRun } from "../../src/sdk/trigger-dag-run.js";
 import { approval, hitl } from "../../src/hitl/index.js";
 import { Bundle } from "../../src/sdk/bundle.js";
 import { withArgNames } from "../../src/sdk/arg-names.js";
 import { TaskHandler } from "../../src/sdk/task-handler.js";
-import { getClient, getContext } from "../../src/sdk/task.js";
+import { getClient, getContext, TaskTimeoutError } from "../../src/sdk/task.js";
 import { getLoop, type LoopContext } from "../../src/sdk/loop.js";
 import type { XComSequence } from "../../src/sdk/xcom-sequence.js";
 import { LazyXComSequence } from "../../src/coordinator/xcom-sequence.js";
@@ -75,6 +76,8 @@ interface MockResult {
   firstResponse: { id: number; body: unknown; isResponse: boolean } | null;
   logRecords: Record<string, unknown>[];
   runtimeRequests: { type: string; body: Record<string, unknown> }[];
+  /** Codes the runtime ended the process with, in place of `process.exit`. */
+  exitCodes: number[];
 }
 
 /** Callback used by `driveSupervisor` to answer runtime-initiated
@@ -189,10 +192,18 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   const commAccept = acceptOne(comm.server);
   const logsAccept = acceptOne(logs.server);
 
+  const exitCodes: number[] = [];
   const runtimeDone = startCoordinator(bundle, {
     commAddr: `127.0.0.1:${comm.port}`,
     logsAddr: `127.0.0.1:${logs.port}`,
     argv: [],
+    exitProcess: (code): never => {
+      exitCodes.push(code);
+      throw new Error(`exit ${code}`);
+    },
+  }).catch((err: unknown) => {
+    // The stubbed exit, which ends the run as the real one ends the process.
+    if (exitCodes.length === 0) throw err;
   });
 
   const [commSock, logsSock] = await Promise.all([commAccept, logsAccept]);
@@ -245,7 +256,7 @@ async function driveSupervisor(initialFrame: unknown, responder?: Responder): Pr
   const lines = Buffer.concat(logChunks).toString("utf8").split("\n").filter(Boolean);
   const logRecords = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
 
-  return { firstResponse, logRecords, runtimeRequests };
+  return { firstResponse, logRecords, runtimeRequests, exitCodes };
 }
 
 describe("coordinator runtime integration", () => {
@@ -2013,6 +2024,260 @@ describe("coordinator runtime integration", () => {
       expect(requestsOf(resumed, "SetXCom")[0]).toMatchObject({
         value: { chosenOptions: ["Approve"], paramsInput: { amount: 80 } },
       });
+    });
+  });
+
+  describe("execution timeout", () => {
+    /** A handler that waits for its signal, records why it fired, then rethrows that reason. */
+    function waitForAbort(seen: { reason?: unknown }): () => Promise<never> {
+      return () =>
+        new Promise((_, reject) => {
+          const { signal } = getContext();
+          signal.addEventListener("abort", () => {
+            seen.reason = signal.reason;
+            reject(signal.reason as Error);
+          });
+        });
+    }
+
+    it("aborts the signal at the timeout and fails for retry with the timeout as the reason", async () => {
+      const seen: { reason?: unknown } = {};
+      testDag.task("slow", waitForAbort(seen))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(seen.reason).toBeInstanceOf(TaskTimeoutError);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      expect(result.runtimeRequests).toEqual([
+        {
+          type: "SetExecutionTimeout",
+          body: expect.objectContaining({ timeout_seconds: 0.05 }) as unknown,
+        },
+      ]);
+      expect(result.logRecords.some((r) => r["event"] === "[ts-sdk.runtime] Task timed out")).toBe(
+        true,
+      );
+      // Its outcome is reported, so nothing the task left running keeps the process alive.
+      expect(result.exitCodes).toEqual([0]);
+    });
+
+    it("fails without retry when the task has none left", async () => {
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+    });
+
+    it("does not let a handler that returns after the timeout succeed or push its result", async () => {
+      testDag.task("returns_late", async () => {
+        const { signal } = getContext();
+        await new Promise((resolve) => signal.addEventListener("abort", resolve));
+        return "too late";
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("returns_late", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "RetryTask" });
+      expect(requestsOf(result, "SetXCom")).toEqual([]);
+    });
+
+    it("succeeds as before when the handler finishes in time", async () => {
+      testDag.task("quick", async () => "fast")();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("quick", "test_dag", "r1", { execution_timeout: 5 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+      expect(result.runtimeRequests.map((r) => r.type)).toEqual(["SetExecutionTimeout", "SetXCom"]);
+      expect(result.exitCodes).toEqual([]);
+    });
+
+    it.each([
+      ["no", {}],
+      ["a zero", { execution_timeout: 0 }],
+    ])(
+      "neither times the handler nor sends the supervisor a timeout for %s timeout",
+      async (_, ctx) => {
+        let signal: AbortSignal | undefined;
+        testDag.task("untimed", async () => {
+          signal = getContext().signal;
+        })();
+
+        const result = await driveSupervisor(makeStartupDetails("untimed", "test_dag", "r1", ctx));
+
+        expect(result.firstResponse!.body).toMatchObject({ type: "SucceedTask" });
+        expect(result.runtimeRequests).toEqual([]);
+        expect(signal!.aborted).toBe(false);
+      },
+    );
+
+    it("fails a task whose timeout has already passed without running it", async () => {
+      let ran = false;
+      testDag.task("late_start", async () => {
+        ran = true;
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("late_start", "test_dag", "r1", {
+          execution_timeout: -1,
+          should_retry: true,
+        }),
+      );
+
+      expect(ran).toBe(false);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task not run: its execution timeout is negative (-1 seconds)",
+      });
+    });
+
+    it("still enforces the timeout when the supervisor rejects SetExecutionTimeout", async () => {
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+        (msgType) =>
+          msgType === "SetExecutionTimeout"
+            ? { body: { type: "ErrorResponse", error: "API_SERVER_ERROR" } }
+            : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.some(
+          (r) => r["event"] === "[ts-sdk.runtime] Supervisor did not take SetExecutionTimeout",
+        ),
+      ).toBe(true);
+    });
+
+    it("still enforces the timeout when SetExecutionTimeout cannot be sent", async () => {
+      const request = CommChannel.prototype.request;
+      vi.spyOn(CommChannel.prototype, "request").mockImplementation(function (
+        this: CommChannel,
+        body,
+        opts,
+      ) {
+        return (body as { type?: string }).type === "SetExecutionTimeout"
+          ? Promise.reject(new Error("Response timed out: no response"))
+          : request.call(this, body, opts);
+      });
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({ type: "TaskState", state: "failed" });
+      expect(
+        result.logRecords.find(
+          (r) => r["event"] === "[ts-sdk.runtime] Could not send SetExecutionTimeout",
+        ),
+      ).toMatchObject({ error: "Response timed out: no response" });
+    });
+
+    it("reports the timeout at once when the supervisor's SIGTERM comes during cleanup", async () => {
+      testDag.task("ignores_signal", async () => {
+        // Past the timeout, as the supervisor's SIGTERM is.
+        setTimeout(() => process.emit("SIGTERM"), 100);
+        await new Promise((resolve) => setTimeout(resolve, 60_000).unref());
+      })();
+      const started = Date.now();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("ignores_signal", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+      );
+
+      expect(Date.now() - started).toBeLessThan(5000);
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      // The handler is still waiting, but the process does not wait for it.
+      expect(result.exitCodes).toEqual([0]);
+    });
+
+    it("exits non-zero after a timeout whose outcome cannot be sent", async () => {
+      vi.spyOn(CommChannel.prototype, "sendResponse").mockRejectedValue(
+        new Error("Comm channel closed"),
+      );
+      testDag.task("slow", waitForAbort({}))();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
+      );
+
+      expect(result.firstResponse).toBeNull();
+      // The supervisor reads exit 0 without an outcome as success.
+      expect(result.exitCodes).toEqual([1]);
+    });
+
+    it("keeps reporting SIGTERM, not a timeout, when Airflow stops the task first", async () => {
+      testDag.task("stopped", async () => {
+        const { signal } = getContext();
+        process.emit("SIGTERM");
+        throw signal.reason as Error;
+      })();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("stopped", "test_dag", "r1", {
+          execution_timeout: 5,
+          should_retry: true,
+        }),
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task aborted by SIGTERM",
+      });
+    });
+
+    it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
+      testDag.task(
+        triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        { taskId: "trigger" },
+      )();
+
+      const result = await driveSupervisor(
+        makeStartupDetails("trigger", "test_dag", "r1", {
+          execution_timeout: 0.05,
+          should_retry: true,
+        }),
+        (msgType) =>
+          msgType === "TriggerDagRun"
+            ? { body: { type: "OKResponse", ok: true } }
+            : msgType === "GetDagRunState"
+              ? { body: { type: "DagRunStateResult", state: "running" } }
+              : null,
+      );
+
+      expect(result.firstResponse!.body).toMatchObject({
+        type: "RetryTask",
+        retry_reason: "Task timed out after 0.05 seconds",
+      });
+      expect(result.runtimeRequests[0]!.type).toBe("SetExecutionTimeout");
+      expect(
+        result.logRecords.find((r) => r["event"] === "[ts-sdk.runtime] Task timed out"),
+      ).toMatchObject({ task_id: "trigger", stack: expect.any(String) as unknown });
     });
   });
 

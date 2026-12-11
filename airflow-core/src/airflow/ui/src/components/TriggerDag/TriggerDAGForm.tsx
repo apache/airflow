@@ -28,6 +28,7 @@ import { useDagServiceGetDagDetails } from "openapi/queries";
 
 import { RadioCardItem, RadioCardRoot } from "src/system-components";
 
+import { type ObjectDraft, TriggerObjectInput } from "src/context/TriggerObjectInput";
 import { useTimezone } from "src/context/timezone";
 import { useDagParams } from "src/queries/useDagParams";
 import { useParamStore } from "src/queries/useParamStore";
@@ -88,7 +89,24 @@ const TriggerDAGForm = ({
   const initialParamsDict = useDagParams(dagId, open);
   const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: open });
   const { selectedTimezone } = useTimezone();
-  const { conf, initialParamDict, setConf, setInitialParamDict } = useParamStore();
+  const { conf, initialParamDict, paramsDict, setConf, setInitialParamDict } = useParamStore();
+  const [objectDrafts, setObjectDrafts] = useState<ReadonlyMap<string, ObjectDraft>>(new Map());
+  const hasInvalidObject = [...objectDrafts].some(
+    ([name, draft]) => draft.error !== undefined && draft.param === paramsDict[name],
+  );
+  const setObjectDraft = (name: string, draft?: ObjectDraft) => {
+    setObjectDrafts((previous) => {
+      const next = new Map(previous);
+
+      if (draft === undefined) {
+        next.delete(name);
+      } else {
+        next.set(name, draft);
+      }
+
+      return next;
+    });
+  };
   const [pausedDagAction, setPausedDagAction] = useState<PausedDagAction>("unpause");
   const [hasAppliedPrefill, setHasAppliedPrefill] = useState(false);
   const { mutate: togglePause } = useTogglePause({ dagId });
@@ -130,6 +148,7 @@ const TriggerDAGForm = ({
     (confObj: Record<string, unknown>) => {
       const confString = JSON.stringify(confObj, undefined, 2);
 
+      setObjectDrafts(new Map());
       reset((prevValues) => ({ ...prevValues, conf: confString }));
       syncConfToStore(confString);
     },
@@ -217,7 +236,7 @@ const TriggerDAGForm = ({
   };
 
   return (
-    <>
+    <TriggerObjectInput.Provider value={{ dagId, drafts: objectDrafts, setDraft: setObjectDraft }}>
       <ErrorAlert error={errors.date ?? error} />
       <VStack alignItems="stretch" gap={2} pt={4}>
         {isPartitioned ? undefined : (
@@ -342,6 +361,7 @@ const TriggerDAGForm = ({
               Boolean(errors.conf) ||
               Boolean(errors.date) ||
               formError ||
+              hasInvalidObject ||
               isPending ||
               dataIntervalInvalid ||
               (Boolean(error) && (error as ExpandedApiError).status === 403)
@@ -352,7 +372,7 @@ const TriggerDAGForm = ({
           </Button>
         </HStack>
       </Box>
-    </>
+    </TriggerObjectInput.Provider>
   );
 };
 
