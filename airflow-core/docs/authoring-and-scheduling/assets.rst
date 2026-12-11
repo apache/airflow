@@ -985,9 +985,9 @@ For categorical partitioning — regions, tenants, experiment variants — compo
 
 The scheduler holds the downstream Dag run until every declared segment has arrived
 from the upstream producer, then fires once. All the segment events count toward the
-same downstream run; the fired run's ``partition_key`` is the value passed
-to ``FixedKeyMapper``. This composition only makes sense with
-:class:`~airflow.sdk.WaitForAll` (the default).
+same downstream Dag run; the fired run's ``partition_key`` is the value passed
+to ``FixedKeyMapper``. The default :class:`~airflow.sdk.WaitForAll` waits for every
+segment; to fire when only some have arrived, see "Wait policies" above.
 
 .. code-block:: python
 
