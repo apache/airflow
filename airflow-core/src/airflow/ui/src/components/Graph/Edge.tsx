@@ -54,7 +54,7 @@ const CustomEdge = ({ data, source, target }: Props) => {
   const edgeStrokeColor = isSelected ? (rest.edgeType === "data" ? dataEdgeColor : blueColor) : strokeColor;
 
   return (
-    <g {...opacityStyle(rest.isFiltered)}>
+    <g {...opacityStyle(Boolean(rest.isFiltered) || rest.isFaded)}>
       {rest.labels?.map(({ height, id, text, width, x, y }) => {
         if (y === undefined || x === undefined) {
           return undefined;
