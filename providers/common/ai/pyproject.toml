@@ -182,9 +182,12 @@ dependencies = [
 "git" = [
     "apache-airflow-providers-git"
 ]
-# HttpToolset calls an endpoint through HttpHook and an HTTP connection.
+# HttpToolset calls an endpoint through HttpHook and an HTTP connection, and relies on HttpHook.run
+# applying the connection's timeout, proxies and verify extras while its own extra_options win.
+# HttpHook.run first did that in 5.1.0 (#45451, commit a29c840d938), which was yanked for a
+# packaging problem; 5.2.0 has the same code and is the first release that can be installed.
 "http" = [
-    "apache-airflow-providers-http"
+    "apache-airflow-providers-http>=5.2.0"
 ]
 # The Claude Agent SDK adapter in airflow.providers.common.ai.tools.claude_agent_sdk.
 "claude-agent-sdk" = ["claude-agent-sdk>=0.2.160"]
