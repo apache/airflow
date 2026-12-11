@@ -51,12 +51,32 @@ def _simple_producer(key, value) -> list[tuple[Any, Any]]:
     return [(key, value)]
 
 
+def _multi_message_producer(key, value) -> list[tuple[Any, Any]]:
+    """Returns three copies of the key/value pair for multi-message tests."""
+    return [(key, value), (key, value), (key, value)]
+
+
 _custom_delivery_callback_calls: list[Any] = []
 
 
 def _custom_delivery_callback(err, msg) -> None:
     """A delivery callback recording the errors it was invoked with."""
     _custom_delivery_callback_calls.append(err)
+
+
+def _setup_delivery_mock(mock_producer: mock.MagicMock, delivery_error, delivery_arg) -> list:
+    """Configure a mock producer to accumulate callbacks in produce() and fire them in flush()."""
+    pending: list[Callable] = []
+    mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: pending.append(
+        on_delivery
+    )
+
+    def flush():
+        while pending:
+            pending.pop(0)(delivery_error, delivery_arg)
+
+    mock_producer.flush.side_effect = flush
+    return pending
 
 
 class TestProduceToTopic:
@@ -171,16 +191,7 @@ class TestProduceToTopic:
     ):
         mock_producer = mock_get_producer.return_value
         delivery_arg = None if delivery_error is not None else mock.MagicMock()
-        pending: list[Callable] = []
-        mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: pending.append(
-            on_delivery
-        )
-
-        def flush():
-            while pending:
-                pending.pop(0)(delivery_error, delivery_arg)
-
-        mock_producer.flush.side_effect = flush
+        _setup_delivery_mock(mock_producer, delivery_error, delivery_arg)
 
         operator = ProduceToTopicOperator(
             kafka_config_id="kafka_d",
@@ -203,16 +214,7 @@ class TestProduceToTopic:
         _custom_delivery_callback_calls.clear()
         mock_producer = mock_get_producer.return_value
         error = KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)
-        pending: list[Callable] = []
-        mock_producer.produce.side_effect = lambda topic, key, value, on_delivery: pending.append(
-            on_delivery
-        )
-
-        def flush():
-            while pending:
-                pending.pop(0)(error, None)
-
-        mock_producer.flush.side_effect = flush
+        _setup_delivery_mock(mock_producer, error, None)
 
         operator = ProduceToTopicOperator(
             kafka_config_id="kafka_d",
@@ -229,3 +231,36 @@ class TestProduceToTopic:
             operator.execute(context={})
 
         assert _custom_delivery_callback_calls == [error]
+
+    @pytest.mark.parametrize(
+        ("synchronous", "expected_produce_calls"),
+        [
+            pytest.param(True, 1, id="synchronous-fail-fast-stops-after-first"),
+            pytest.param(False, 3, id="async-produces-all-then-fails"),
+        ],
+    )
+    @mock.patch(GET_PRODUCER_PATH, autospec=True)
+    def test_fail_fast_produce_call_count(
+        self,
+        mock_get_producer,
+        synchronous,
+        expected_produce_calls,
+    ):
+        mock_producer = mock_get_producer.return_value
+        error = KafkaError(KafkaError.MSG_SIZE_TOO_LARGE)
+        _setup_delivery_mock(mock_producer, error, None)
+
+        operator = ProduceToTopicOperator(
+            kafka_config_id="kafka_d",
+            topic="test_1",
+            producer_function=_multi_message_producer,
+            producer_function_args=(b"test", b"test"),
+            task_id="test",
+            synchronous=synchronous,
+            raise_on_delivery_failure=True,
+        )
+
+        with pytest.raises(KafkaMessageDeliveryError):
+            operator.execute(context={})
+
+        assert mock_producer.produce.call_count == expected_produce_calls
