@@ -144,6 +144,8 @@ class ListModelsToolset(AirflowToolset):
     ) -> Any:
         # The method and the endpoint are fixed here; the model chooses neither.
         hook = HttpHook(method="GET", http_conn_id=self.http_conn_id)
+        # run_blocking runs one hook call at a time, so a stalled request would hold up every
+        # other blocking call in the worker; bound it with a timeout.
         response = await self.run_blocking(hook.run, "v1/models", extra_options={"timeout": 30})
         return response.json()
 

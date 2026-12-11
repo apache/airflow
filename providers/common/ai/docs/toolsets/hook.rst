@@ -127,7 +127,18 @@ Restricting the agent
 
 ``allowed_methods`` decides which hook methods become tools, and ``pinned_arguments``
 decides which of their arguments the model cannot set. This agent can list and read
-one bucket through ``S3Hook``, and nothing else:
+one bucket through ``S3Hook`` (it needs the Amazon provider), and nothing else.
+
+Before you list a method, check three things:
+
+- What it does. A ``HookToolset`` can do whatever its listed methods do, writes and
+  deletes included; nothing in it is read-only by default.
+- Which of its arguments choose the resource. Pin those with ``pinned_arguments``, then
+  check that no argument you leave open can widen the call again.
+- What it returns. The model sees the result serialized as JSON, or as ``str()`` of an
+  object that is not JSON-compatible.
+
+The example below passes these checks:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_hook_toolset.py
     :language: python
@@ -163,9 +174,10 @@ leave open can widen the call again. ``HttpHook.run`` fails this test: pinning
 ``endpoint`` still leaves ``extra_options``, which the hook merges over the connection's
 extras and which can set a proxy or turn off TLS verification for the request. The
 model could then send the request, with the connection's credentials, through a proxy it
-chose. ``headers`` and ``data`` stay open too. ``HttpHook.run`` also returns a
-``requests.Response``, which is not JSON-compatible, so the model sees only
-``<Response [200]>`` and not the body. Do not expose ``HttpHook.run`` through
+chose. ``headers``, ``data`` and any other request keyword (``**request_kwargs``) stay
+open too. ``HttpHook.run`` also returns a ``requests.Response``, which is not
+JSON-compatible, so the model sees only the string form of the ``Response`` object, not
+the body. Do not expose ``HttpHook.run`` through
 ``HookToolset``.
 
 Parameters

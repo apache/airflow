@@ -275,6 +275,9 @@ toolset.
 Because the tool fixes the endpoint, the ``system_prompt`` does not need to
 tell the model where to look.
 
+If the server answers outside the 2xx/3xx range, the call raises and the task fails;
+the model does not get to retry (see :ref:`howto/toolset:custom`).
+
 .. _self_hosted_models_ensure_model_ready:
 
 Waiting for an Ollama model to load

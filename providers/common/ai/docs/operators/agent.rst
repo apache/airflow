@@ -66,7 +66,7 @@ Hook-based tools
 
 Wrap any Airflow Hook's methods as agent tools using ``HookToolset``. Only
 methods you explicitly list are exposed; there is no auto-discovery. This agent can
-list and read one S3 bucket and nothing else. See :ref:`hook-toolset-restricted` for how
+list and read one S3 bucket and nothing else (it needs the Amazon provider). See :ref:`hook-toolset-restricted` for how
 to check that a method is safe to expose.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_hook_toolset.py
