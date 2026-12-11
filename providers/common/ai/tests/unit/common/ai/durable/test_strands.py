@@ -188,8 +188,9 @@ class TestInvokeDurably:
         ],
     )
     def test_an_interrupt_fails_the_task_naming_it(self, task, interrupt_in, expected):
-        with pytest.raises(UnsupportedToolDeferralError, match=expected):
+        with pytest.raises(UnsupportedToolDeferralError, match=expected) as exc_info:
             task.run(interrupt_in=interrupt_in)
+        assert "needs a human" not in str(exc_info.value)
 
     def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(self, task):
         with pytest.raises(UnsupportedToolDeferralError):
