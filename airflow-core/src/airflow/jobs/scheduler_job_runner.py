@@ -4472,6 +4472,24 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # Lock backfills to prevent race conditions with concurrent schedulers
         locked_backfills = self._lock_backfills(dag_runs, session)
 
+        # Different queued runs can be locked by different schedulers. Lock their
+        # shared Dag limit before counting, and hold it until the caller commits.
+        dag_ids = {run.dag_id for run in dag_runs if run.backfill_id is None}
+        locked_dag_ids = (
+            set(
+                session.scalars(
+                    with_row_locks(
+                        select(DM.dag_id).where(DM.dag_id.in_(dag_ids)),
+                        session=session,
+                        skip_locked=True,
+                    )
+                )
+            )
+            if dag_ids
+            else set()
+        )
+        dag_runs = [run for run in dag_runs if run.backfill_id is not None or run.dag_id in locked_dag_ids]
+
         query = (
             select(
                 DagRun.dag_id,

@@ -11032,6 +11032,62 @@ class TestSchedulerJob:
         assert session.scalar(select(func.count()).select_from(DagRun)) == 6
         assert session.scalar(select(func.count()).where(DagRun.dag_id == dag1_dag_id)) == 6
 
+    @patch.object(DagRun, "DEFAULT_DAGRUNS_TO_EXAMINE", 1)
+    def test_start_queued_dagruns_respects_limit_across_schedulers(self, dag_maker, session):
+        if session.bind.dialect.name == "sqlite":
+            pytest.skip("SQLite has no row locks")
+        with dag_maker(max_active_runs=1, schedule=timedelta(days=1), catchup=True):
+            EmptyOperator(task_id="task")
+        first = dag_maker.create_dagrun(state=State.QUEUED, run_type=DagRunType.SCHEDULED)
+        second = dag_maker.create_dagrun_after(first, state=State.QUEUED, run_type=DagRunType.SCHEDULED)
+        first_id, second_id = first.id, second.id
+        session.commit()
+        runner = SchedulerJobRunner(Job(), executors=[MockExecutor(do_update=False)])
+
+        with create_session(scoped=False) as scheduler_a:
+            runner._start_queued_dagruns(scheduler_a)
+            scheduler_a.flush()
+            assert scheduler_a.get(DagRun, first_id).state == State.RUNNING
+            with create_session(scoped=False) as scheduler_b:
+                with assert_queries_count(3, session=scheduler_b):
+                    runner._start_queued_dagruns(scheduler_b)
+                scheduler_b.flush()
+                assert scheduler_b.get(DagRun, second_id).state == State.QUEUED
+
+        session.expire_all()
+        runner._start_queued_dagruns(session)
+        assert session.get(DagRun, second_id).state == State.QUEUED
+        session.get(DagRun, first_id).state = State.SUCCESS
+        session.commit()
+        runner._start_queued_dagruns(session)
+        session.flush()
+        assert session.get(DagRun, second_id).state == State.RUNNING
+
+    def test_start_queued_dagruns_skips_locked_dag_only(self, dag_maker, session):
+        if session.bind.dialect.name == "sqlite":
+            pytest.skip("SQLite has no row locks")
+        run_ids = []
+        for dag_id in ("locked_dag", "unlocked_dag"):
+            with dag_maker(dag_id=dag_id, max_active_runs=1):
+                EmptyOperator(task_id="task")
+            run_ids.append(dag_maker.create_dagrun(state=State.QUEUED).id)
+        session.commit()
+        runner = SchedulerJobRunner(Job(), executors=[MockExecutor(do_update=False)])
+
+        with create_session(scoped=False) as locker:
+            locker.scalar(select(DagModel).where(DagModel.dag_id == "locked_dag").with_for_update())
+            runner._start_queued_dagruns(session)
+            session.flush()
+            assert [session.get(DagRun, run_id).state for run_id in run_ids] == [
+                State.QUEUED,
+                State.RUNNING,
+            ]
+            session.commit()
+
+        runner._start_queued_dagruns(session)
+        session.flush()
+        assert session.get(DagRun, run_ids[0]).state == State.RUNNING
+
     def test_backfill_runs_skipped_when_lock_held_by_another_scheduler(self, dag_maker, session):
         """Test that a scheduler skips backfill runs when another scheduler holds the lock."""
         dag_id = "test_dag1"
@@ -15916,9 +15972,9 @@ class TestSchedulerJobQueriesCount:
     @pytest.mark.parametrize(
         ("expected_query_count", "dag_count", "task_count"),
         [
-            (23, 1, 1),  # One DAG with one task per DAG file.
-            (23, 1, 5),  # One DAG with five tasks per DAG file.
-            (149, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
+            (24, 1, 1),  # One DAG with one task per DAG file.
+            (24, 1, 5),  # One DAG with five tasks per DAG file.
+            (150, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
         ],
     )
     def test_execute_queries_count_with_harvested_dags(
