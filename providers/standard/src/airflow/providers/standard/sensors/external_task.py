@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from airflow.providers.common.compat.sdk import Context, TaskInstanceKey
+    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask
 
 XCOM_EXTERNAL_RUN_IDS = "external_run_ids"
 
@@ -381,7 +382,7 @@ class ExternalTaskSensor(BaseSensorOperator):
 
         self._has_checked_existence = True
         ti = context["ti"]
-        task_states_by_run: dict[str, dict[str, list[typing.Any]]] | None = None
+        task_states_by_run: StatesByRunAndTask | None = None
 
         def _get_count(states: list[str], *, any_instance: bool = False) -> int:
             """

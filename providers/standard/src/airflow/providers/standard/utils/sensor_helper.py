@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from sqlalchemy import func, select, tuple_
 
@@ -30,6 +30,16 @@ from airflow.utils.state import TaskInstanceState
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
+
+TaskStatesResponse: TypeAlias = dict[str, dict[str, Any]]
+"""
+What ``get_task_states`` returns: ``{run_id: {key: state}}``.
+
+The key is ``<task_id>`` for an unmapped task and ``<task_id>_<map_index>`` for each instance of a mapped task.
+"""
+
+StatesByRunAndTask: TypeAlias = dict[str, dict[str, list[Any]]]
+"""``{run_id: {task_id: [state of each task instance]}}``, as ``_states_by_run_and_task`` returns it."""
 
 
 @provide_session
@@ -187,8 +197,8 @@ def _unambiguous_task_id_groups(task_ids: Collection[str]) -> list[list[str]]:
 
 
 def _states_by_run_and_task(
-    run_id_task_state_maps: Iterable[tuple[Collection[str], dict[str, dict[str, Any]]]],
-) -> dict[str, dict[str, list[Any]]]:
+    run_id_task_state_maps: Iterable[tuple[Collection[str], TaskStatesResponse]],
+) -> StatesByRunAndTask:
     """
     Merge ``get_task_states`` responses into the states of each task, by run.
 
@@ -197,7 +207,7 @@ def _states_by_run_and_task(
     :return: ``{run_id: {task_id: [state of each task instance]}}``; a mapped task has one state per map
         index.
     """
-    states_by_run: dict[str, dict[str, list[Any]]] = {}
+    states_by_run: StatesByRunAndTask = {}
     for task_ids, run_id_task_state_map in run_id_task_state_maps:
         for run_id, task_states in run_id_task_state_map.items():
             states_by_task = states_by_run.setdefault(run_id, {})
@@ -209,7 +219,7 @@ def _states_by_run_and_task(
 
 
 def _count_runs_by_task_states(
-    states_by_run: dict[str, dict[str, list[Any]]],
+    states_by_run: StatesByRunAndTask,
     task_ids: Collection[str],
     states: Collection[str] | None,
     *,
@@ -246,7 +256,7 @@ def _count_runs_by_task_states(
 
 
 def _get_count_by_matched_states(
-    run_id_task_state_map: dict[str, dict[str, Any]],
+    run_id_task_state_map: TaskStatesResponse,
     states: Collection[str],
 ):
     count = 0
