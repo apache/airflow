@@ -344,7 +344,7 @@ describe("Graph asset condition status", () => {
 
     expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isFaded: true, isUsed: false });
     expect(edgeRest(`asset:1-${GATE}`)).toMatchObject({ isFaded: false, isUsed: true });
-    expect(nodeStyle("asset:2")).toMatchObject({ opacity: 0.2 });
+    expect(nodeStyle("asset:2")).toMatchObject({ opacity: 0.6 });
     expect(nodeStyle("asset:1")).toBeUndefined();
   });
 });

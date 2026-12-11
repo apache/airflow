@@ -184,7 +184,7 @@ export const Graph = () => {
 
     return {
       ...node,
-      ...(assetConditionStatus?.fadedNodeIds.has(node.id) ? { style: opacityStyle(true) } : {}),
+      ...(assetConditionStatus?.fadedNodeIds.has(node.id) ? { style: opacityStyle(false, true) } : {}),
       data: {
         ...node.data,
         conditionStatus: assetConditionStatus?.conditions.get(node.id),
