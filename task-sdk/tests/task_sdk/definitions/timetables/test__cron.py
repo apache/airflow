@@ -96,5 +96,5 @@ def test_cron_expression_that_rarely_fires_does_not_raise(expression):
 
 def test_dag_with_cron_schedule_that_never_fires_fails_validation():
     dag = DAG("never_fires", schedule="0 0 31 2 *")
-    with pytest.raises(AirflowTimetableInvalid, match="never matches a date"):
+    with pytest.raises(AirflowTimetableInvalid, match="never scheduled; use schedule=None"):
         dag.validate()

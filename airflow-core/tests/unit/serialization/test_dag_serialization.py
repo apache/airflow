@@ -5377,7 +5377,7 @@ class TestValidateSerializedDag:
 
         error = (
             "Dag 'checked_dag' has an invalid timetable: Cron expression '0 0 31 2 *' never matches a date, "
-            "so a Dag using it would never run"
+            "so it is never scheduled; use schedule=None for a Dag that only runs when triggered"
         )
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
             DagSerialization.validate_serialized_dag(data)

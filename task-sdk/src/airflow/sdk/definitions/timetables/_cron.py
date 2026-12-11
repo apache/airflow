@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from pendulum.tz.timezone import FixedTimezone, Timezone
 
 # NOTE: Keep the never-matches check in sync with airflow-core/src/airflow/timetables/_cron.py
-# croniter only handles years 1970 to 2099, and by default stops looking after 50
-# years without a match. Searching the whole range tells an expression that never
+# croniter's year field accepts 1970 to 2099, and by default croniter stops looking after
+# 50 years without a match. Searching that whole range tells an expression that never
 # matches (such as February 30) apart from one that matches rarely, without newly
 # rejecting expressions that have a year field. A fixed start keeps the result
 # independent of the clock; get_next() skips its start, so begin one second early.
@@ -75,5 +75,6 @@ class CronMixin:
             cron.get_next(datetime.datetime)
         except CroniterBadDateError:
             raise AirflowTimetableInvalid(
-                f"Cron expression {self.expression!r} never matches a date, so a Dag using it would never run"
+                f"Cron expression {self.expression!r} never matches a date, so it is never scheduled; "
+                "use schedule=None for a Dag that only runs when triggered"
             ) from None
