@@ -186,7 +186,7 @@ When you want to add dependencies permanently, you need to add them to ``Dockerf
 do it indirectly via shell scripts that get automatically inlined in the ``Dockerfile.ci``. Those
 scripts are present in ``scripts/docker`` directory and are aptly (!) named ``install*.sh``. Most
 of the apt dependencies are installed in the ``install_os_dependencies.sh``, but some are installed in
-other scripts (for example ``install_postgres.sh`` or ``install_mysql.sh``).
+other scripts (for example ``install_mssql.sh``).
 
 After you modify the dependencies in the scripts, you need to inline them by running prek:
 

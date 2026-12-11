@@ -674,7 +674,7 @@ together using `pytest-xdist` (pytest-xdist distributes the tests among parallel
   starting from the pinned OS-dependencies images. Only the label does that: the image build's own
   retry with the cache disabled, after a failed first attempt, keeps using the pinned images.
 * A change to an input that `install_os_dependencies.sh` hashes into its marker - the script itself,
-  `common.sh`, `install_mysql.sh`, `install_mssql.sh`, `install_postgres.sh` or `scripts/docker/keys/` -
+  `common.sh`, `install_mssql.sh` or `scripts/docker/keys/` -
   also sets `use-pinned-os-deps-images` to `false`. Reinstalling on top of a pinned image would only
   exercise additions: a package or database client the change drops would still be there from the
   pinned layer.

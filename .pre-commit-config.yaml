@@ -1027,7 +1027,7 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_order_dockerfile_extras.py
         language: python
-        files: ^Dockerfile\.PROD$|^docker-stack-docs/build-arg-ref\.rst$
+        files: ^Dockerfile\.PROD$|^docker-stack-docs/build-arg-ref\.rst$|^dev/breeze/doc/ci/02_images\.md$
         pass_filenames: false
       - id: generate-airflow-diagrams
         name: Generate airflow diagrams

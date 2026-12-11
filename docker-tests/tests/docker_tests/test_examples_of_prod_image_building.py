@@ -71,62 +71,40 @@ def get_floating_base_image(dockerfile_content: str) -> str:
 # docker-stack-docs. Each one is a full image build, so the list is kept short: one entry per distinct
 # path through the Dockerfile. CI builds them only in canary runs - see the "Build the user Dockerfile"
 # job in .github/workflows/additional-prod-image-tests.yml, whose matrix lists the same ids.
-USER_DOCKERFILE_BUILDS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
-    # The plain "download the Dockerfile to an empty directory and docker build ." path - the image we publish.
-    "default": ({}, {}),
+USER_DOCKERFILE_BUILDS: dict[str, dict[str, str]] = {
+    # The plain "download the Dockerfile to an empty directory and docker build ." path.
+    "default": {},
     # Extras and PyPI packages on top of the defaults (customizing/pypi-extras-and-deps.sh).
-    "extras-and-python-deps": (
-        {
-            "ADDITIONAL_AIRFLOW_EXTRAS": "microsoft-mssql,apache-hdfs",
-            "ADDITIONAL_PYTHON_DEPS": "oauth2client",
-        },
-        {},
-    ),
+    "extras-and-python-deps": {
+        "ADDITIONAL_AIRFLOW_EXTRAS": "microsoft-mssql,apache-hdfs",
+        "ADDITIONAL_PYTHON_DEPS": "oauth2client",
+    },
     # A package compiled in the build stage against dev headers, with only its runtime library in the
     # final image - the reason the build is multi-stage (customizing/add-build-essential-custom.sh).
-    "compiled-deps-with-apt-deps": (
-        {
-            "ADDITIONAL_DEV_APT_DEPS": "libopenmpi-dev",
-            "ADDITIONAL_PYTHON_DEPS": "mpi4py==4.1.1",
-            "ADDITIONAL_RUNTIME_APT_DEPS": "openmpi-common",
-        },
-        {},
-    ),
-    # The slim image: no extras and the constraints without providers (build.rst).
-    "slim-no-providers-constraints": (
-        {"AIRFLOW_EXTRAS": "", "AIRFLOW_CONSTRAINTS_MODE": "constraints-no-providers"},
-        {},
-    ),
-    # docker-context-files passed with --build-context: a requirements.txt and a pip.conf
-    # (customizing/own-requirements.sh, customizing/custom-pip.sh). cowsay is in no Airflow constraints
-    # file, so finding it in the image proves the requirements.txt was installed.
-    "docker-context-files": (
-        {},
-        {
-            "requirements.txt": "cowsay==6.1\n",
-            "pip.conf": "[global]\nverbose = 2\n",
-        },
-    ),
+    "compiled-deps-with-apt-deps": {
+        "ADDITIONAL_DEV_APT_DEPS": "libopenmpi-dev",
+        "ADDITIONAL_PYTHON_DEPS": "mpi4py==4.1.1",
+        "ADDITIONAL_RUNTIME_APT_DEPS": "openmpi-common",
+    },
+    # The slim image: no extras (build.rst).
+    "slim-no-extras": {"AIRFLOW_EXTRAS": ""},
     # The floating tag of the default base image, as the documented examples use it: the newest
     # mirrored base, before the pinned digest moves to it - catches dhi.io changes users would hit.
-    "floating-base-image": (
-        {"BASE_IMAGE": get_floating_base_image((AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text())},
-        {},
-    ),
-    # INSTALL_DISTRIBUTIONS_FROM_CONTEXT without --build-context: must fail rather than install from PyPI.
-    "missing-docker-context-files": ({"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "true"}, {}),
+    "floating-base-image": {
+        "BASE_IMAGE": get_floating_base_image((AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text())
+    },
+    # Installing from local packages is not supported since Airflow 3.5.0: must fail rather than install
+    # from PyPI.
+    "docker-context-files-not-supported": {"INSTALL_DISTRIBUTIONS_FROM_CONTEXT": "true"},
     # The alternative to the hardened base: the Docker Official Image "python" (build-advanced.rst),
     # whose OS steps differ from the hardened ones - so the default build does not cover it.
-    "official-base-image": (
-        {"AIRFLOW_IMAGE_FLAVOR": "official", "BASE_IMAGE": "python:3.14-slim-trixie"},
-        {},
-    ),
+    "official-base-image": {"AIRFLOW_IMAGE_FLAVOR": "official", "BASE_IMAGE": "python:3.14-slim-trixie"},
 }
 
 
 # Builds that must fail, with a part of the error they must report.
 USER_DOCKERFILE_BUILD_FAILURES: dict[str, str] = {
-    "missing-docker-context-files": "--build-context docker-context-files=<folder>",
+    "docker-context-files-not-supported": "not supported by this Dockerfile since Airflow 3.5.0",
 }
 
 # What each build must have put into the image, checked with the image's Python.
@@ -137,7 +115,6 @@ USER_DOCKERFILE_BUILD_CHECKS: dict[str, str] = {
         "m.version('apache-airflow-providers-apache-hdfs'); "
         "m.version('oauth2client')"
     ),
-    "docker-context-files": "import importlib.metadata as m; assert m.version('cowsay') == '6.1', m.version('cowsay')",
 }
 
 
@@ -148,38 +125,19 @@ USER_DOCKERFILE_BUILD_CHECKS: dict[str, str] = {
 @pytest.mark.parametrize("build_id", list(USER_DOCKERFILE_BUILDS))
 def test_user_dockerfile_builds_in_an_empty_directory(build_id, tmp_path, capfd):
     # The user Dockerfile must be standalone - see ADR 0023 - so it is built with nothing else in its context.
-    build_args, context_files = USER_DOCKERFILE_BUILDS[build_id]
+    build_args = USER_DOCKERFILE_BUILDS[build_id]
     context_dir = tmp_path / "context"
     context_dir.mkdir()
     shutil.copy(AIRFLOW_ROOT_PATH / "Dockerfile", context_dir / "Dockerfile")
-    build_contexts = {}
-    if context_files:
-        docker_context_files_dir = tmp_path / "docker-context-files"
-        docker_context_files_dir.mkdir()
-        for name, content in context_files.items():
-            (docker_context_files_dir / name).write_text(content)
-        build_contexts["docker-context-files"] = docker_context_files_dir
     image_name = f"airflow-user-dockerfile-{build_id}"
     if expected_error := USER_DOCKERFILE_BUILD_FAILURES.get(build_id):
         with pytest.raises(DockerException):
-            docker.build(
-                context_path=context_dir,
-                tags=image_name,
-                build_args=build_args,
-                build_contexts=build_contexts,
-                load=True,
-            )
+            docker.build(context_path=context_dir, tags=image_name, build_args=build_args, load=True)
         # python_on_whales streams the build output instead of keeping it on the exception.
         assert expected_error in capfd.readouterr().err
         return
     try:
-        assert docker.build(
-            context_path=context_dir,
-            tags=image_name,
-            build_args=build_args,
-            build_contexts=build_contexts,
-            load=True,
-        )
+        assert docker.build(context_path=context_dir, tags=image_name, build_args=build_args, load=True)
         if check := USER_DOCKERFILE_BUILD_CHECKS.get(build_id):
             docker.run(image_name, ["python", "-c", check], remove=True)
     finally:
@@ -207,7 +165,7 @@ def test_get_floating_base_image_needs_a_default():
 
 
 def test_floating_base_image_canary_follows_dockerfile_prod():
-    floating = USER_DOCKERFILE_BUILDS["floating-base-image"][0]["BASE_IMAGE"]
+    floating = USER_DOCKERFILE_BUILDS["floating-base-image"]["BASE_IMAGE"]
 
     assert f'ARG BASE_IMAGE="{floating}@sha256:' in (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text()
 

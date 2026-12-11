@@ -68,10 +68,6 @@ on:  # yamllint disable-line rule:truthy
         description: "Whether to upload mount-cache artifact"
         required: true
         type: string
-      install-mysql-client-type:
-        description: "MySQL client type to use during build (mariadb/mysql)"
-        type: string
-        default: "mariadb"
       use-uv:
         description: "Whether to use uv to build the image (true/false)"
         required: true
@@ -329,7 +325,6 @@ jobs:
           DOCKER_CACHE: ${{ inputs.docker-cache }}
           USE_PINNED_OS_DEPS_IMAGES: ${{ inputs.use-pinned-os-deps-images }}
           DISABLE_AIRFLOW_REPO_CACHE: ${{ inputs.disable-airflow-repo-cache }}
-          INSTALL_MYSQL_CLIENT_TYPE: ${{ inputs.install-mysql-client-type }}
           UPGRADE_TO_NEWER_DEPENDENCIES: ${{ inputs.upgrade-to-newer-dependencies }}
           # You can override CONSTRAINTS_GITHUB_REPOSITORY by setting secret in your repo but by default the
           # Airflow one is going to be used

@@ -69,7 +69,7 @@ class BuildProdParams(CommonBuildParams):
         return super().python_base_image
 
     def _has_custom_database_clients(self) -> bool:
-        return super()._has_custom_database_clients() or any(
+        return any(
             [
                 self.disable_mssql_client_installation,
                 self.disable_mysql_client_installation,
@@ -278,7 +278,6 @@ class BuildProdParams(CommonBuildParams):
         self._opt_arg("BUILD_PROGRESS", self.build_progress)
         self._req_arg("INSTALL_MSSQL_CLIENT", self.install_mssql_client)
         self._opt_arg("INSTALL_MYSQL_CLIENT", self.install_mysql_client)
-        self._req_arg("INSTALL_MYSQL_CLIENT_TYPE", self.install_mysql_client_type)
         self._opt_arg("RUNTIME_APT_COMMAND", self.runtime_apt_command)
         self._opt_arg("RUNTIME_APT_DEPS", self.runtime_apt_deps)
         if self._can_use_pinned_os_deps_images() and self.image_flavor == "hardened":

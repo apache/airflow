@@ -236,11 +236,10 @@ jobs:
           - default
           - extras-and-python-deps
           - compiled-deps-with-apt-deps
-          - slim-no-providers-constraints
-          - docker-context-files
+          - slim-no-extras
           - floating-base-image
           - official-base-image
-          - missing-docker-context-files
+          - docker-context-files-not-supported
     env:
       VERBOSE: "true"
     steps:

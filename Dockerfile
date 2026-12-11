@@ -19,10 +19,14 @@
 # THIS FILE IS GENERATED FROM "Dockerfile.PROD" BY THE "generate-user-dockerfile" PREK HOOK.
 # DO NOT EDIT IT BY HAND - CHANGE "Dockerfile.PROD" (AND THE SCRIPTS IN "scripts/docker/") INSTEAD.
 #
-# This Dockerfile builds the Apache Airflow reference image. Download just this file to an empty
-# directory and run "docker build ." to get the same image Airflow publishes on Docker Hub - no other
-# file is needed. Change what goes into the image with "--build-arg NAME=value" - see
+# This Dockerfile builds the Apache Airflow image. Download just this file to an empty directory and
+# run "docker build ." - no other file is needed. A handful of build arguments ("--build-arg NAME=value")
+# cover the common changes - the Airflow version, extras, Python packages and apt packages. For
+# anything else, edit this file: that is what it is for. See
 # https://airflow.apache.org/docs/docker-stack/build.html for the build arguments and examples.
+#
+# The images Airflow publishes on Docker Hub are built from "Dockerfile.PROD" in the Airflow sources,
+# which this file is generated from.
 #
 # This is a multi-stage build. It contains two images:
 #
@@ -46,7 +50,6 @@ ARG ADDITIONAL_AIRFLOW_EXTRAS=""
 ARG ADDITIONAL_PYTHON_DEPS=""
 
 ARG AIRFLOW_HOME=/opt/airflow
-ARG AIRFLOW_IMAGE_TYPE="prod"
 ARG AIRFLOW_UID="50000"
 ARG AIRFLOW_USER_HOME_DIR=/home/airflow
 
@@ -72,27 +75,12 @@ ARG AIRFLOW_VERSION="3.4.0"
 # The build checks that the flavor matches BASE_IMAGE and fails otherwise. The "legacy" flavor - Python
 # compiled from sources on Debian bookworm - is not built since Airflow 3.5.0; use the Dockerfile of
 # Airflow 3.4 if you need it.
-#
-# AIRFLOW_PYTHON_VERSION is empty by default: Python comes from BASE_IMAGE, and the build fails if a
-# version passed here does not match it. Breeze passes the Python patchlevel of the pinned base image,
-# which the image labels record.
 ARG AIRFLOW_IMAGE_FLAVOR="hardened"
 ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
-ARG AIRFLOW_PYTHON_VERSION=""
-
+# The pip and uv versions installed in the image.
 ARG AIRFLOW_PIP_VERSION=26.3
 ARG AIRFLOW_UV_VERSION=0.13.13
-ARG AIRFLOW_USE_UV="false"
-ARG AIRFLOW_IMAGE_REPOSITORY="https://github.com/apache/airflow"
-ARG AIRFLOW_IMAGE_README_URL="https://raw.githubusercontent.com/apache/airflow/main/docs/docker-stack/README.md"
-
-# By default latest released version of airflow is installed (when empty) but this value can be overridden
-# and we can install version according to specification (For example ==2.0.2 or <3.0.0).
-ARG AIRFLOW_VERSION_SPECIFICATION=""
-
-# By default PIP has progress bar but you can disable it.
-ARG PIP_PROGRESS_BAR="on"
 
 ##############################################################################################
 # This is the script image where we keep all inlined bash scripts needed in other segments
@@ -120,6 +108,17 @@ fi
 OS_DEPENDENCIES_SCRIPTS_DIR="$(dirname "${BASH_SOURCE[0]}")"
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
+INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT:-true}
+INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT:-true}
+INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT:-true}
+for variable in INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+    if [[ "${!variable}" != "true" && "${!variable}" != "false" ]]; then
+        echo
+        echo "ERROR! ${variable} should be 'true' or 'false', not '${!variable}'."
+        echo
+        exit 1
+    fi
+done
 AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR:-hardened}
 AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION:-}
 BASE_IMAGE_ROOT=${BASE_IMAGE_ROOT:-}
@@ -330,9 +329,8 @@ function prefer_hardened_apt_repository() {
     # only when it does not.
     # The priority stays below 1000 so the preference never forces a downgrade: apt still favors
     # dhi.io's build of a package it publishes, but may take a newer version from another repository
-    # when a dependency requires it - for example PGDG's libpq5, which postgresql-client-18 needs at
-    # ">= 18.6" and dhi.io does not carry. The renumbered builds that sort below the image's own copy
-    # are handled by align_image_packages_with_hardened_repository instead.
+    # when a dependency requires it. The renumbered builds that sort below the image's own copy are
+    # handled by align_image_packages_with_hardened_repository instead.
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
@@ -351,8 +349,8 @@ function align_image_packages_with_hardened_repository() {
     # depending on the exact new version (gcc-14 on gcc-14-base, libgmp-dev on libgmp10) are then
     # uninstallable, because apt will not downgrade the image's copy at a priority below 1000
     # (docker-hardened-images/catalog#689). Only installed versions no repository offers any more
-    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories - such as
-    # PGDG's libpq5 - are left alone.
+    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories are left
+    # alone.
     local package
     local dhi_version
     local -a downgrades=()
@@ -497,15 +495,6 @@ function install_debian_dev_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
-    # shellcheck disable=SC2086
-    export ${ADDITIONAL_DEV_APT_ENV?}
-    if [[ ${DEV_APT_COMMAND} != "" ]]; then
-        bash -o pipefail -o errexit -o nounset -o nolog -c "${DEV_APT_COMMAND}"
-    fi
-    if [[ ${ADDITIONAL_DEV_APT_COMMAND} != "" ]]; then
-        bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_DEV_APT_COMMAND}"
-    fi
-    apt-get update
     local debian_version
     local debian_version_apt_deps
     # Get debian version without installing lsb_release
@@ -676,16 +665,7 @@ function install_debian_runtime_dependencies() {
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
     # shellcheck disable=SC2086
-    export ${ADDITIONAL_RUNTIME_APT_ENV?}
-    if [[ "${RUNTIME_APT_COMMAND}" != "" ]]; then
-        bash -o pipefail -o errexit -o nounset -o nolog -c "${RUNTIME_APT_COMMAND}"
-    fi
-    if [[ "${ADDITIONAL_RUNTIME_APT_COMMAND}" != "" ]]; then
-        bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_RUNTIME_APT_COMMAND}"
-    fi
-    apt-get update
-    # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS}
+    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS=}
     apt-get autoremove -yqq --purge
     apt-get clean
     check_no_system_python
@@ -733,18 +713,38 @@ function install_rustup() {
 }
 
 function install_database_clients() {
-    # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
-    # image built on one does not install them from the live apt repositories. They run in the same
-    # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
-    if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
-        return
+    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories -
+    # Debian's, and on the hardened images Docker's dhi.io as well. Microsoft's ODBC driver for MSSQL is in
+    # none of them, so install_mssql.sh adds Microsoft's repository for it.
+    local -a packages=()
+    if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(libmariadb3 mariadb-client)
+        else
+            packages+=(libmariadb-dev-compat mariadb-client)
+        fi
     fi
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
+    if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(postgresql-client)
+        else
+            packages+=(libpq-dev postgresql-client)
+        fi
+    fi
+    if (( ${#packages[@]} )); then
+        apt-get update
+        # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+        if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]] && apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+            packages+=(mariadb-client-compat)
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
+        # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+        if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]] && ! command -v psql >/dev/null; then
+            ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+        fi
+        apt_clean
+    fi
+    INSTALL_MSSQL_CLIENT="${INSTALL_MSSQL_CLIENT}" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
 }
 
 function remove_dropped_dev_packages() {
@@ -802,121 +802,6 @@ install_database_clients
 
 EOF
 
-# The content below is automatically copied from scripts/docker/install_mysql.sh
-COPY <<"EOF" /install_mysql.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-
-set -euo pipefail
-
-common::get_colors
-declare -a packages
-
-: "${INSTALL_MYSQL_CLIENT:?Should be true or false}"
-: "${INSTALL_MYSQL_CLIENT_TYPE:-mariadb}"
-
-if [[ "${INSTALL_MYSQL_CLIENT}" != "true" && "${INSTALL_MYSQL_CLIENT}" != "false" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_MYSQL_CLIENT must be either true or false${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-if [[ "${INSTALL_MYSQL_CLIENT_TYPE}" != "mysql" && "${INSTALL_MYSQL_CLIENT_TYPE}" != "mariadb" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_MYSQL_CLIENT_TYPE must be either mysql or mariadb${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-if [[ "${INSTALL_MYSQL_CLIENT_TYPE}" == "mysql" ]]; then
-    echo
-    echo "${COLOR_RED}The 'mysql' client type is not supported any more. Use 'mariadb' instead.${COLOR_RESET}"
-    echo
-    echo "The MySQL drivers are wrongly packaged and released by Oracle with an expiration date on their GPG keys,"
-    echo "which causes builds to fail after the expiration date. MariaDB client is protocol-compatible with MySQL client."
-    echo ""
-    echo "Every two years the MySQL packages fail and Oracle team is always surprised and struggling"
-    echo "with fixes and re-signing the packages which lasts few days"
-    echo "See https://bugs.mysql.com/bug.php?id=113432 for more details."
-    echo "As a community we are not able to support this broken packaging practice from Oracle"
-    echo "Feel free however to install MySQL drivers on your own as extension of the image."
-    echo
-    exit 1
-fi
-
-retry() {
-    local retries=3
-    local count=0
-    # adding delay of 10 seconds
-    local delay=10
-    until "$@"; do
-        exit_code=$?
-        count=$((count + 1))
-        if [[ $count -lt $retries ]]; then
-            echo "Command failed. Attempt $count/$retries. Retrying in ${delay}s..."
-            sleep $delay
-        else
-            echo "Command failed after $retries attempts."
-            return $exit_code
-        fi
-    done
-}
-
-install_mariadb_client() {
-    # https://mariadb.org/about/#maintenance-policy
-    # MariaDB publishes each LTS series only for the Debian releases current when it came out - 10.11
-    # has no trixie repository and 11.8 is the first LTS that does.
-    local mariadb_lts_version="10.11"
-    if [[ "$(common::debian_codename)" != "bookworm" ]]; then
-        mariadb_lts_version="11.8"
-    fi
-    # List of compatible package Oracle MySQL -> MariaDB:
-    # `mysql-client` -> `mariadb-client` or `mariadb-client-compat` (11+)
-    # `libmysqlclientXX` (where XX is a number) -> `libmariadb3-compat`
-    # `libmysqlclient-dev` -> `libmariadb-dev-compat`
-    #
-    # Different naming against Debian repo which we used before
-    # that some of packages might contains `-compat` suffix, Debian repo -> MariaDB repo:
-    # `libmariadb-dev` -> `libmariadb-dev-compat`
-    # `mariadb-client-core` -> `mariadb-client` or `mariadb-client-compat` (11+)
-    if [[ "${1}" == "dev" ]]; then
-        packages=("libmariadb-dev-compat" "mariadb-client")
-    elif [[ "${1}" == "prod" ]]; then
-        packages=("libmariadb3-compat" "mariadb-client")
-    else
-        echo
-        echo "${COLOR_RED}Specify either prod or dev${COLOR_RESET}"
-        echo
-        exit 1
-    fi
-    if [[ "${mariadb_lts_version%%.*}" -ge 11 ]]; then
-        # From 11.0 mariadb-client no longer ships the "mysql" named commands
-        packages+=("mariadb-client-compat")
-    fi
-
-    common::import_trusted_gpg "0xF1656F24C74CD1D8" "mariadb"
-
-    echo
-    echo "${COLOR_BLUE}Installing MariaDB client version ${mariadb_lts_version}: ${1}${COLOR_RESET}"
-    echo "${COLOR_YELLOW}MariaDB client protocol-compatible with MySQL client.${COLOR_RESET}"
-    echo
-
-    echo "deb [arch=amd64,arm64] https://archive.mariadb.org/mariadb-${mariadb_lts_version}/repo/debian/ $(common::debian_codename) main" > \
-        /etc/apt/sources.list.d/mariadb.list
-    # Make sure that dependencies from MariaDB repo are preferred over Debian dependencies
-    printf "Package: *\nPin: release o=MariaDB\nPin-Priority: 999\n" > /etc/apt/preferences.d/mariadb
-    retry apt-get update
-    retry apt-get install --no-install-recommends -y "${packages[@]}"
-    apt-get autoremove -yqq --purge
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-}
-
-if [[ ${INSTALL_MYSQL_CLIENT:="true"} == "true" ]]; then
-    install_mariadb_client "${@}"
-fi
-EOF
-
 # The content below is automatically copied from scripts/docker/install_mssql.sh
 COPY <<"EOF" /install_mssql.sh
 #!/usr/bin/env bash
@@ -962,123 +847,6 @@ function install_mssql_client() {
 install_mssql_client "${@}"
 EOF
 
-# The content below is automatically copied from scripts/docker/install_postgres.sh
-COPY <<"EOF" /install_postgres.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-set -euo pipefail
-
-common::get_colors
-declare -a packages
-
-: "${INSTALL_POSTGRES_CLIENT:?Should be true or false}"
-INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE:-hardened}
-pgdg_sources_list="/etc/apt/sources.list.d/pgdg.list"
-
-if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "hardened" && "${INSTALL_POSTGRES_CLIENT_SOURCE}" != "pgdg" ]]; then
-    echo
-    echo "${COLOR_RED}INSTALL_POSTGRES_CLIENT_SOURCE must be either hardened or pgdg${COLOR_RESET}"
-    echo
-    exit 1
-fi
-
-install_from_hardened_repository() {
-    if [[ -f "${pgdg_sources_list}" ]]; then
-        echo "${COLOR_YELLOW}PGDG is already configured by an earlier build - keeping its postgres client${COLOR_RESET}"
-        return 1
-    fi
-    local name
-    local client=""
-    while read -r name; do
-        if [[ "${name}" =~ ^postgresql-client-[0-9]+$ && "$(apt-cache madison "${name}")" == *dhi.io* ]]; then
-            client=$(printf '%s\n%s\n' "${client}" "${name}" | sort -V | tail -n 1)
-        fi
-    done < <(apt-cache pkgnames postgresql-client-)
-    if [[ -z "${client}" ]]; then
-        return 1
-    fi
-    local -a hardened_packages=("${client}")
-    if [[ " ${packages[*]} " == *" libpq-dev "* ]]; then
-        if [[ "$(apt-cache madison libpq-dev)" != *dhi.io* ]]; then
-            return 1
-        fi
-        hardened_packages+=("libpq-dev")
-    fi
-    echo "${COLOR_BLUE}Installing ${hardened_packages[*]} from the hardened image's dhi.io repository${COLOR_RESET}"
-    apt-get install --no-install-recommends -y "${hardened_packages[@]}" && command -v psql >/dev/null
-}
-
-remove_hardened_postgres_clients() {
-    local -a installed=()
-    local package version
-    while read -r package version; do
-        if [[ "${package}" =~ ^postgresql-client-[0-9]+$ && "${version}" == *dhi* ]]; then
-            installed+=("${package}")
-        fi
-    done < <(dpkg-query -W -f='${db:Status-Status} ${Package} ${Version}\n' 'postgresql-client-*' 2>/dev/null \
-        | awk '$1 != "not-installed" && $1 != "config-files" {print $2, $3}')
-    if [[ ${#installed[@]} -gt 0 ]]; then
-        echo "${COLOR_BLUE}Removing ${installed[*]} from dhi.io before installing from PGDG${COLOR_RESET}"
-        apt-get remove --purge -y "${installed[@]}"
-    fi
-}
-
-install_postgres_client() {
-    echo
-    echo "${COLOR_BLUE}Installing postgres client${COLOR_RESET}"
-    echo
-
-    if [[ "${1}" == "dev" ]]; then
-        packages=("libpq-dev" "postgresql-client")
-    elif [[ "${1}" == "prod" ]]; then
-        packages=("postgresql-client")
-    else
-        echo
-        echo "Specify either prod or dev"
-        echo
-        exit 1
-    fi
-
-    apt-get update
-    if [[ "${INSTALL_POSTGRES_CLIENT_SOURCE}" == "hardened" ]] && install_from_hardened_repository; then
-        apt-get autoremove -yqq --purge
-        apt-get clean && rm -rf /var/lib/apt/lists/*
-        return
-    fi
-    remove_hardened_postgres_clients
-
-    common::import_trusted_gpg "7FCC7D46ACCC4CF8" "postgres"
-
-    echo "deb [arch=amd64,arm64] https://apt.postgresql.org/pub/repos/apt/ $(common::debian_codename)-pgdg main" > \
-        "${pgdg_sources_list}"
-    # The hardened image's airflow-prefer-dhi pin outranks Debian's default, so apt would otherwise keep
-    # dhi.io's libpq (e.g. 17.11) and postgresql-client (which needs a matching, newer libpq5) could not
-    # install. PostgreSQL's own repository is the authority for its packages - rank it above the dhi.io
-    # preference so apt takes libpq from PGDG.
-    mkdir -p /etc/apt/preferences.d
-    printf 'Package: *\nPin: origin "apt.postgresql.org"\nPin-Priority: 1001\n' > /etc/apt/preferences.d/airflow-prefer-pgdg
-    apt-get update
-    apt-get install --no-install-recommends -y "${packages[@]}"
-    apt-get autoremove -yqq --purge
-    apt-get clean && rm -rf /var/lib/apt/lists/*
-}
-
-if [[ ${INSTALL_POSTGRES_CLIENT:="true"} == "true" ]]; then
-    install_postgres_client "${@}"
-fi
-EOF
-
-# The content below is automatically copied from scripts/docker/install_packaging_tools.sh
-COPY <<"EOF" /install_packaging_tools.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-
-common::get_colors
-common::get_packaging_tool
-common::show_packaging_tool_version_and_location
-common::install_packaging_tools
-EOF
-
 # The content below is automatically copied from scripts/docker/common.sh
 COPY <<"EOF" /common.sh
 #!/usr/bin/env bash
@@ -1095,139 +863,6 @@ function common::get_colors() {
     export COLOR_RED
     export COLOR_RESET
     export COLOR_YELLOW
-}
-
-function common::get_packaging_tool() {
-    : "${AIRFLOW_USE_UV:?Should be set}"
-
-    ## IMPORTANT: IF YOU MODIFY THIS FUNCTION YOU SHOULD ALSO MODIFY CORRESPONDING FUNCTION IN
-    ## `scripts/in_container/_in_container_utils.sh`
-    if [[ ${AIRFLOW_USE_UV} == "true" ]]; then
-        echo
-        echo "${COLOR_BLUE}Using 'uv' to install Airflow${COLOR_RESET}"
-        echo
-        export PACKAGING_TOOL="uv"
-        export PACKAGING_TOOL_CMD="uv pip"
-        # --no-binary  is needed in order to avoid libxml and xmlsec using different version of libxml2
-         # (binary lxml embeds its own libxml2, while xmlsec uses system one).
-         # See https://bugs.launchpad.net/lxml/+bug/2110068
-         if [[ ${AIRFLOW_INSTALLATION_METHOD=} == "." && -f "./pyproject.toml" ]]; then
-            # for uv only install dev group when we install from sources
-            export EXTRA_INSTALL_FLAGS="--group=dev --no-binary lxml --no-binary xmlsec"
-        else
-            export EXTRA_INSTALL_FLAGS="--no-binary lxml --no-binary xmlsec"
-        fi
-        export EXTRA_UNINSTALL_FLAGS=""
-        export UPGRADE_TO_HIGHEST_RESOLUTION="--upgrade --resolution highest"
-        export UPGRADE_IF_NEEDED="--upgrade"
-        UV_CONCURRENT_DOWNLOADS=$(nproc --all)
-        export UV_CONCURRENT_DOWNLOADS
-        if [[ ${INCLUDE_PRE_RELEASE=} == "true" ]]; then
-            EXTRA_INSTALL_FLAGS="${EXTRA_INSTALL_FLAGS} --prerelease if-necessary"
-        fi
-    else
-        echo
-        echo "${COLOR_BLUE}Using 'pip' to install Airflow${COLOR_RESET}"
-        echo
-        export PACKAGING_TOOL="pip"
-        export PACKAGING_TOOL_CMD="pip"
-        # --no-binary  is needed in order to avoid libxml and xmlsec using different version of libxml2
-        # (binary lxml embeds its own libxml2, while xmlsec uses system one).
-        # See https://bugs.launchpad.net/lxml/+bug/2110068
-        export EXTRA_INSTALL_FLAGS="--root-user-action ignore --no-binary lxml,xmlsec"
-        export EXTRA_UNINSTALL_FLAGS="--yes"
-        export UPGRADE_TO_HIGHEST_RESOLUTION="--upgrade --upgrade-strategy eager"
-        export UPGRADE_IF_NEEDED="--upgrade --upgrade-strategy only-if-needed"
-        if [[ ${INCLUDE_PRE_RELEASE=} == "true" ]]; then
-            EXTRA_INSTALL_FLAGS="${EXTRA_INSTALL_FLAGS} --pre"
-        fi
-    fi
-}
-
-function common::show_packaging_tool_version_and_location() {
-   echo "PATH=${PATH}"
-   echo "Installed pip: $(pip --version): $(command -v pip)"
-   if [[ ${PACKAGING_TOOL} == "pip" ]]; then
-       echo "${COLOR_BLUE}Using 'pip' to install Airflow${COLOR_RESET}"
-   else
-       echo "${COLOR_BLUE}Using 'uv' to install Airflow${COLOR_RESET}"
-       echo "Installed uv: $(uv --version 2>/dev/null || echo "Not installed yet"): $(command -v uv 2>/dev/null)"
-   fi
-}
-
-function common::install_packaging_tools() {
-    : "${AIRFLOW_USE_UV:?Should be set}"
-    if [[ "${VIRTUAL_ENV=}" != "" ]]; then
-        echo
-        echo "${COLOR_BLUE}Checking packaging tools in venv: ${VIRTUAL_ENV}${COLOR_RESET}"
-        echo
-    else
-        echo
-        echo "${COLOR_BLUE}Checking packaging tools for system Python installation: $(command -v python)${COLOR_RESET}"
-        echo
-    fi
-    if [[ ${AIRFLOW_PIP_VERSION=} == "" ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing latest pip version${COLOR_RESET}"
-        echo
-        pip install --root-user-action ignore --disable-pip-version-check --upgrade pip
-    elif [[ ! ${AIRFLOW_PIP_VERSION} =~ ^[0-9].* ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing pip version from spec ${AIRFLOW_PIP_VERSION}${COLOR_RESET}"
-        echo
-        # shellcheck disable=SC2086
-        pip install --root-user-action ignore --disable-pip-version-check "pip @ ${AIRFLOW_PIP_VERSION}"
-    else
-        local installed_pip_version
-        installed_pip_version=$(python -c 'from importlib.metadata import version; print(version("pip"))')
-        if [[ ${installed_pip_version} != "${AIRFLOW_PIP_VERSION}" ]]; then
-            echo
-            echo "${COLOR_BLUE}(Re)Installing pip version: ${AIRFLOW_PIP_VERSION}${COLOR_RESET}"
-            echo
-            pip install --root-user-action ignore --disable-pip-version-check "pip==${AIRFLOW_PIP_VERSION}"
-        fi
-    fi
-    if [[ ${AIRFLOW_UV_VERSION=} == "" ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing latest uv version${COLOR_RESET}"
-        echo
-        pip install --root-user-action ignore --disable-pip-version-check --upgrade uv
-    elif [[ ! ${AIRFLOW_UV_VERSION} =~ ^[0-9].* ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing uv version from spec ${AIRFLOW_UV_VERSION}${COLOR_RESET}"
-        echo
-        # shellcheck disable=SC2086
-        pip install --root-user-action ignore --disable-pip-version-check "uv @ ${AIRFLOW_UV_VERSION}"
-    else
-        local installed_uv_version
-        installed_uv_version=$(python -c 'from importlib.metadata import version; print(version("uv"))' 2>/dev/null || echo "Not installed yet")
-        if [[ ${installed_uv_version} != "${AIRFLOW_UV_VERSION}" ]]; then
-            echo
-            echo "${COLOR_BLUE}(Re)Installing uv version: ${AIRFLOW_UV_VERSION}${COLOR_RESET}"
-            echo
-            # shellcheck disable=SC2086
-            pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
-        fi
-    fi
-    # make sure that the venv/user in .local exists
-    mkdir -p "${HOME}/.local/bin"
-    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
-    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
-    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
-        return
-    fi
-    if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
-        echo
-        echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
-        echo
-        uv tool install prek --with uv
-    else
-        echo
-        echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
-        echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
-        echo
-        uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-    fi
 }
 
 function common::debian_codename() {
@@ -1268,689 +903,6 @@ if [[ $(id -u) == "0" ]]; then
     exit 1
 fi
 exec "${HOME}"/.local/bin/pip "${@}"
-EOF
-
-# The content below is automatically copied from scripts/docker/get_distribution_specs.py
-COPY <<"EOF" /get_distribution_specs.py
-#!/usr/bin/env python
-from __future__ import annotations
-
-import os
-import sys
-import zipfile
-from email.parser import HeaderParser
-from pathlib import Path
-
-from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.utils import (
-    InvalidSdistFilename,
-    InvalidWheelFilename,
-    parse_sdist_filename,
-    parse_wheel_filename,
-)
-
-_CURRENT_PYTHON = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-
-def _compatible_with_current_python(wheel_path: str) -> bool:
-    """Return False if the wheel's Requires-Python excludes the running interpreter."""
-    try:
-        with zipfile.ZipFile(wheel_path) as zf:
-            for name in zf.namelist():
-                if name.endswith(".dist-info/METADATA"):
-                    requires = HeaderParser().parsestr(zf.read(name).decode("utf-8")).get("Requires-Python")
-                    if requires:
-                        return _CURRENT_PYTHON in SpecifierSet(requires)
-                    return True
-    except (zipfile.BadZipFile, InvalidSpecifier, KeyError) as exc:
-        print(f"Warning: could not check Requires-Python for {wheel_path}: {exc}", file=sys.stderr)
-    return True
-
-def print_package_specs(extras: str = "") -> None:
-    for package_path in sys.argv[1:]:
-        try:
-            package, _, _, _ = parse_wheel_filename(Path(package_path).name)
-        except InvalidWheelFilename:
-            try:
-                package, _ = parse_sdist_filename(Path(package_path).name)
-            except InvalidSdistFilename:
-                print(f"Could not parse package name from {package_path}", file=sys.stderr)
-                continue
-        if package_path.endswith(".whl") and not _compatible_with_current_python(package_path):
-            print(
-                f"Skipping {package} (Requires-Python not satisfied by {_CURRENT_PYTHON})",
-                file=sys.stderr,
-            )
-            continue
-        print(f"{package}{extras} @ file://{package_path}")
-
-if __name__ == "__main__":
-    print_package_specs(extras=os.environ.get("EXTRAS", ""))
-EOF
-
-# The content below is automatically copied from scripts/docker/install_airflow.py
-COPY <<"EOF" /install_airflow.py
-#!/usr/bin/env python
-"""
-Install Airflow and Python dependencies while building the PROD and CI images.
-
-    python -I install_airflow.py airflow                 # Airflow from PyPI (or from sources in CI)
-    python -I install_airflow.py docker-context-files    # distributions from /docker-context-files
-    python -I install_airflow.py additional-dependencies # ADDITIONAL_PYTHON_DEPS
-
-It runs with the base image's Python before Airflow is installed, so it uses the standard library only;
-the packages go into the active environment through the "pip", "uv" and "python" found on PATH. The
-inputs are the environment variables the images set from their build args (AIRFLOW_USE_UV,
-AIRFLOW_EXTRAS, AIRFLOW_VERSION, AIRFLOW_CONSTRAINTS_*, ADDITIONAL_*, ...).
-"""
-
-from __future__ import annotations
-
-import glob
-import os
-import re
-import shlex
-import shutil
-import subprocess
-import sys
-import tempfile
-from collections.abc import Mapping, MutableMapping, Sequence
-from dataclasses import dataclass, field
-from pathlib import Path
-
-COLOR_BLUE = "\033[34m"
-COLOR_RED = "\033[31m"
-COLOR_RESET = "\033[0m"
-COLOR_YELLOW = "\033[33m"
-
-SCRIPTS_DIR = Path(__file__).resolve().parent
-DOCKER_CONTEXT_FILES = Path("/docker-context-files")
-DOCKER_CONTEXT_FILES_PLACEHOLDER = ".airflow-docker-context-files-placeholder"
-
-class InstallationError(Exception):
-    """The installation cannot continue; the message says why."""
-
-    def __init__(self, message: str, exit_code: int = 1):
-        super().__init__(message)
-        self.exit_code = exit_code
-
-def announce(message: str, color: str = COLOR_BLUE) -> None:
-    print(f"\n{color}{message}{COLOR_RESET}\n", flush=True)
-
-def run(command: Sequence[str], *, check: bool = True, **kwargs) -> subprocess.CompletedProcess:
-    """Run a command, echoing it first like "set -x" did in the shell scripts."""
-    print(f"+ {shlex.join(command)}", file=sys.stderr, flush=True)
-    return subprocess.run(list(command), check=check, **kwargs)
-
-def split_flags(value: str | None) -> list[str]:
-    """Split a build arg holding several flags or packages on whitespace, as the shell did."""
-    return (value or "").split()
-
-@dataclass
-class PackagingTool:
-    name: str
-    command: list[str]
-    extra_install_flags: list[str]
-    extra_uninstall_flags: list[str]
-    upgrade_to_highest_resolution: list[str]
-    upgrade_if_needed: list[str]
-    environment: dict[str, str] = field(default_factory=dict)
-
-def get_packaging_tool(environ: Mapping[str, str]) -> PackagingTool:
-    use_uv = environ.get("AIRFLOW_USE_UV")
-    if not use_uv:
-        raise InstallationError("AIRFLOW_USE_UV: Should be set")
-    # --no-binary is needed in order to avoid libxml and xmlsec using different version of libxml2
-    # (binary lxml embeds its own libxml2, while xmlsec uses system one).
-    # See https://bugs.launchpad.net/lxml/+bug/2110068
-    if use_uv == "true":
-        announce("Using 'uv' to install Airflow")
-        extra_install_flags = ["--no-binary", "lxml", "--no-binary", "xmlsec"]
-        if environ.get("INCLUDE_PRE_RELEASE") == "true":
-            extra_install_flags += ["--prerelease", "if-necessary"]
-        return PackagingTool(
-            name="uv",
-            command=["uv", "pip"],
-            extra_install_flags=extra_install_flags,
-            extra_uninstall_flags=[],
-            upgrade_to_highest_resolution=["--upgrade", "--resolution", "highest"],
-            upgrade_if_needed=["--upgrade"],
-            environment={"UV_CONCURRENT_DOWNLOADS": str(os.cpu_count() or 1)},
-        )
-    announce("Using 'pip' to install Airflow")
-    extra_install_flags = ["--root-user-action", "ignore", "--no-binary", "lxml,xmlsec"]
-    if environ.get("INCLUDE_PRE_RELEASE") == "true":
-        extra_install_flags.append("--pre")
-    return PackagingTool(
-        name="pip",
-        command=["pip"],
-        extra_install_flags=extra_install_flags,
-        extra_uninstall_flags=["--yes"],
-        upgrade_to_highest_resolution=["--upgrade", "--upgrade-strategy", "eager"],
-        upgrade_if_needed=["--upgrade", "--upgrade-strategy", "only-if-needed"],
-    )
-
-def get_airflow_version_specification(environ: Mapping[str, str]) -> str:
-    specification = environ.get("AIRFLOW_VERSION_SPECIFICATION", "")
-    airflow_version = environ.get("AIRFLOW_VERSION", "")
-    if not specification and airflow_version and environ.get("AIRFLOW_INSTALLATION_METHOD") != ".":
-        specification = f"=={airflow_version}"
-    return specification
-
-def get_python_major_minor() -> str:
-    return f"{sys.version_info.major}.{sys.version_info.minor}"
-
-def get_constraints_location(environ: Mapping[str, str], home: Path) -> str:
-    """Write the constraints to ~/constraints.txt and return where they came from ("" without them)."""
-    constraints_file = home / "constraints.txt"
-    airflow_version = environ.get("AIRFLOW_VERSION", "")
-    reference = environ.get("AIRFLOW_CONSTRAINTS_REFERENCE", "")
-    if not reference:
-        # The same unanchored match as the shell scripts had: any version mentioning 2 or 3.
-        if re.search(r"v?2.*", airflow_version) or re.search(r"v?3.*", airflow_version):
-            reference = f"constraints-{airflow_version}"
-        else:
-            reference = environ.get("DEFAULT_CONSTRAINTS_BRANCH", "")
-    location = environ.get("AIRFLOW_CONSTRAINTS_LOCATION", "")
-    if not location:
-        constraints_base = f"https://raw.githubusercontent.com/{environ.get('CONSTRAINTS_GITHUB_REPOSITORY', '')}/{reference}"
-        location = (
-            f"{constraints_base}/{environ.get('AIRFLOW_CONSTRAINTS_MODE', '')}-{get_python_major_minor()}.txt"
-        )
-    if location.startswith("http"):
-        announce(f"Downloading constraints from {location} to {constraints_file} ")
-        result = subprocess.run(["curl", "-sSf", "-o", str(constraints_file), location], check=False)
-        if result.returncode != 0:
-            print(
-                f"\n{COLOR_YELLOW}Constraints file not found at {location} "
-                f"(new Python version being bootstrapped?).{COLOR_RESET}"
-            )
-            print(f"{COLOR_YELLOW}Falling back to no-constraints installation.{COLOR_RESET}\n", flush=True)
-            # An empty constraints file, so that the --constraint flag still works
-            constraints_file.touch()
-            return ""
-        return location
-    announce(f"Copying constraints from {location} to {constraints_file} ")
-    shutil.copyfile(location, constraints_file)
-    return location
-
-def get_command_output(command: Sequence[str]) -> str:
-    try:
-        return subprocess.run(list(command), capture_output=True, text=True, check=False).stdout.strip()
-    except OSError:
-        return ""
-
-def show_packaging_tool_version_and_location(tool: PackagingTool, environ: Mapping[str, str]) -> None:
-    print(f"PATH={environ.get('PATH', '')}")
-    print(f"Installed pip: {get_command_output(['pip', '--version'])}: {shutil.which('pip') or ''}")
-    if tool.name == "pip":
-        print(f"{COLOR_BLUE}Using 'pip' to install Airflow{COLOR_RESET}")
-    else:
-        print(f"{COLOR_BLUE}Using 'uv' to install Airflow{COLOR_RESET}")
-        uv_version = get_command_output(["uv", "--version"]) or "Not installed yet"
-        print(f"Installed uv: {uv_version}: {shutil.which('uv') or ''}", flush=True)
-
-def install_packaging_tools() -> None:
-    """Keep pip, uv (and prek in CI) at the pinned versions - shared with the image builds in bash."""
-    run(["bash", str(SCRIPTS_DIR / "install_packaging_tools.sh")])
-
-def run_pip_check() -> None:
-    announce("Running 'pip check'")
-    # We use pip check here to make sure that whatever `uv` installs, is also "correct" according to `pip`
-    run(["pip", "check"])
-
-def get_airflow_extras_without_disabled_clients(environ: Mapping[str, str], *, verbose: bool) -> str:
-    extras = [extra.strip() for extra in environ.get("AIRFLOW_EXTRAS", "").split(",") if extra.strip()]
-    if environ.get("INSTALL_MYSQL_CLIENT") != "true":
-        extras = [extra for extra in extras if extra != "mysql"]
-        if verbose:
-            print(
-                f"{COLOR_YELLOW}MYSQL client installation is disabled. "
-                f"Extra 'mysql' installations were therefore omitted.{COLOR_RESET}"
-            )
-    if environ.get("INSTALL_POSTGRES_CLIENT") != "true":
-        extras = [extra for extra in extras if extra != "postgres"]
-        if verbose:
-            print(
-                f"{COLOR_YELLOW}Postgres client installation is disabled. "
-                f"Extra 'postgres' installations were therefore omitted.{COLOR_RESET}"
-            )
-    return ",".join(extras)
-
-def install_from_external_spec(
-    environ: Mapping[str, str], tool: PackagingTool, extras: str, version_specification: str, home: Path
-) -> None:
-    method = environ.get("AIRFLOW_INSTALLATION_METHOD", "")
-    if method != "apache-airflow":
-        print(f"\n{COLOR_RED}The '{method}' installation method is not supported{COLOR_RESET}\n")
-        raise InstallationError("Supported methods are ('.', 'apache-airflow')")
-    requirement = f"apache-airflow[{extras}]{version_specification}"
-    additional_flags = split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS"))
-    if environ.get("UPGRADE_RANDOM_INDICATOR_STRING"):
-        announce("Remove airflow and all provider distributions installed before potentially")
-        installed = get_command_output([*tool.command, "freeze"]).splitlines()
-        airflow_distributions = [
-            re.split(r"[=@ ]", line)[0] for line in installed if "apache-airflow" in line
-        ]
-        if airflow_distributions:
-            run(
-                [*tool.command, "uninstall", *tool.extra_uninstall_flags, *airflow_distributions],
-                check=False,
-                stderr=subprocess.DEVNULL,
-            )
-        announce(f"Installing all packages with highest resolutions. Installation method: {method}")
-        run(
-            [
-                *tool.command,
-                "install",
-                *tool.extra_install_flags,
-                *tool.upgrade_to_highest_resolution,
-                *additional_flags,
-                requirement,
-            ]
-        )
-        return
-    announce(f"Installing all packages with constraints. Installation method: {method}")
-    constrained = [
-        *tool.command,
-        "install",
-        *tool.extra_install_flags,
-        *additional_flags,
-        requirement,
-        "--constraint",
-        str(home / "constraints.txt"),
-    ]
-    if run(constrained, check=False).returncode == 0:
-        return
-    if environ.get("AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION") != "true":
-        raise InstallationError("Failing because constraints installation failed and fallback is disabled.")
-    announce("Likely pyproject.toml has new dependencies conflicting with constraints.", COLOR_YELLOW)
-    announce("Falling back to no-constraints installation.")
-    run(
-        [
-            *tool.command,
-            "install",
-            *tool.extra_install_flags,
-            *tool.upgrade_if_needed,
-            *additional_flags,
-            requirement,
-        ]
-    )
-
-def install_airflow(
-    environ: Mapping[str, str], tool: PackagingTool, version_specification: str, home: Path
-) -> None:
-    extras = get_airflow_extras_without_disabled_clients(environ, verbose=True)
-    installed_from_sources = False
-    if not installed_from_sources:
-        install_from_external_spec(environ, tool, extras, version_specification, home)
-    install_packaging_tools()
-    run_pip_check()
-
-def find_distribution_specs(patterns: Sequence[str], extras: str = "") -> list[str]:
-    """Return "name[extras] @ file://..." specs of the distributions matching the shell-style patterns."""
-    files = [path for pattern in patterns for path in sorted(glob.glob(pattern))]
-    if not files:
-        return []
-    result = subprocess.run(
-        ["python", str(SCRIPTS_DIR / "get_distribution_specs.py"), *files],
-        capture_output=True,
-        text=True,
-        check=False,
-        env={**os.environ, "EXTRAS": extras},
-    )
-    return [line for line in result.stdout.splitlines() if line]
-
-def get_patterns(*prefixes: str) -> list[str]:
-    return [
-        f"{DOCKER_CONTEXT_FILES}/{prefix}.{suffix}" for prefix in prefixes for suffix in ("whl", "tar.gz")
-    ]
-
-def install_from_docker_context_files(environ: Mapping[str, str], tool: PackagingTool, home: Path) -> None:
-    extras = get_airflow_extras_without_disabled_clients(environ, verbose=False)
-    if not DOCKER_CONTEXT_FILES.is_dir():
-        raise InstallationError(
-            "You must provide the docker-context-files folder (--build-context docker-context-files=<FOLDER>, "
-            "or --build-arg DOCKER_CONTEXT_FILES=<FOLDER> for Dockerfile.PROD) and you missed it!"
-        )
-    if (DOCKER_CONTEXT_FILES / DOCKER_CONTEXT_FILES_PLACEHOLDER).exists():
-        if environ.get("INSTALL_DISTRIBUTIONS_FROM_CONTEXT") == "true":
-            raise InstallationError(
-                "INSTALL_DISTRIBUTIONS_FROM_CONTEXT is 'true', but no docker-context-files folder was passed - "
-                "pass the folder with your packages with --build-context docker-context-files=<folder>."
-            )
-        return
-    additional_flags = split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS"))
-    constraints_file = home / "constraints.txt"
-    # This is needed to get distribution names for local context distributions
-    constraint_flags = ["--constraint", str(constraints_file)] if constraints_file.is_file() else []
-    run(
-        [
-            *tool.command,
-            "install",
-            *tool.extra_install_flags,
-            *additional_flags,
-            *constraint_flags,
-            "packaging",
-        ]
-    )
-
-    airflow_version = environ.get("AIRFLOW_VERSION", "")
-    airflow = find_distribution_specs(get_patterns("apache?airflow?[0-9]*"), f"[{extras}]" if extras else "")
-    announce(f"Found apache-airflow distributions in docker-context-files folder: {' '.join(airflow)}")
-    if not airflow and airflow_version:
-        # When we install only provider distributions from docker-context files, we need to still
-        # install airflow from PyPI when AIRFLOW_VERSION is set. This handles the case where
-        # pre-release dockerhub image of airflow is built, but we want to install some providers from
-        # docker-context files
-        airflow = [f"apache-airflow[{extras}]=={airflow_version}"]
-    airflow_core = find_distribution_specs(get_patterns("apache?airflow?core?[0-9]*"))
-    announce(
-        f"Found apache-airflow-core distributions in docker-context-files folder: {' '.join(airflow_core)}"
-    )
-    if not airflow_core and airflow_version:
-        airflow_core = [f"apache-airflow-core=={airflow_version}"]
-    # The ctl wheel is named ``apache_airflow_ctl-*.whl`` (distribution ``apache-airflow-ctl``).
-    others = find_distribution_specs(
-        get_patterns("apache?airflow?providers*", "apache?airflow?task?sdk*", "apache?airflow?ctl*")
-    )
-    announce(f"Found provider distributions in docker-context-files folder: {' '.join(others)}")
-
-    flags: list[str] = []
-    if environ.get("USE_CONSTRAINTS_FOR_CONTEXT_DISTRIBUTIONS") == "true":
-        python_version = get_python_major_minor()
-        local_constraints_file = (
-            DOCKER_CONTEXT_FILES
-            / f"constraints-{python_version}"
-            / f"{environ.get('AIRFLOW_CONSTRAINTS_MODE', '')}-{python_version}.txt"
-        )
-        if local_constraints_file.is_file():
-            announce(
-                f"Installing docker-context-files distributions with constraints found in {local_constraints_file}"
-            )
-            # force reinstall all airflow + provider distributions with constraints found in
-            flags = ["--upgrade", "--constraint", str(local_constraints_file)]
-            announce(f"Copying {local_constraints_file} to {constraints_file}")
-            shutil.copyfile(local_constraints_file, constraints_file)
-        else:
-            announce("Installing docker-context-files distributions with constraints from GitHub")
-            flags = ["--constraint", str(constraints_file)]
-    else:
-        announce("Installing docker-context-files distributions without constraints")
-
-    distributions = [*airflow, *airflow_core, *others]
-    install = [*tool.command, "install", *tool.extra_install_flags, *additional_flags]
-    if run([*install, *flags, *distributions], check=False).returncode != 0:
-        if environ.get("AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION") != "true":
-            raise InstallationError(
-                "Failing because constraints installation failed and fallback is disabled."
-            )
-        announce("Likely there are new dependencies conflicting with constraints.", COLOR_YELLOW)
-        announce("Falling back to no-constraints installation.")
-        run([*install, *distributions])
-    install_packaging_tools()
-    run_pip_check()
-
-def install_all_other_distributions_from_docker_context_files(
-    tool: PackagingTool, environ: Mapping[str, str]
-) -> None:
-    """
-    Install all non-Airflow distributions placed in docker-context-files without their dependencies.
-
-    Useful on air-gapped systems, where nothing may be downloaded from remote hosts.
-    """
-    announce("Force re-installing all other distributions from local files without dependencies")
-    other_distributions = [
-        path
-        for pattern in get_patterns("*")
-        for path in sorted(glob.glob(pattern))
-        if "apache_airflow" not in path and "apache-airflow" not in path
-    ]
-    if not other_distributions:
-        return
-    run(
-        [
-            *tool.command,
-            "install",
-            *tool.extra_install_flags,
-            *split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS")),
-            "--force-reinstall",
-            "--no-deps",
-            "--no-index",
-            *other_distributions,
-        ]
-    )
-    install_packaging_tools()
-
-def install_additional_dependencies(environ: Mapping[str, str], tool: PackagingTool) -> None:
-    dependencies = split_flags(environ.get("ADDITIONAL_PYTHON_DEPS"))
-    if not dependencies:
-        raise InstallationError("ADDITIONAL_PYTHON_DEPS: Should be set")
-    if environ.get("UPGRADE_RANDOM_INDICATOR_STRING"):
-        announce("Installing additional dependencies while upgrading to newer dependencies")
-        upgrade_flags = tool.upgrade_to_highest_resolution
-    else:
-        announce("Installing additional dependencies upgrading only if needed")
-        upgrade_flags = tool.upgrade_if_needed
-    run(
-        [
-            *tool.command,
-            "install",
-            *tool.extra_install_flags,
-            *upgrade_flags,
-            *split_flags(environ.get("ADDITIONAL_PIP_INSTALL_FLAGS")),
-            *dependencies,
-        ]
-    )
-    install_packaging_tools()
-    run_pip_check()
-
-COMMANDS = ("airflow", "docker-context-files", "additional-dependencies")
-
-def main(argv: Sequence[str], environ: MutableMapping[str, str]) -> int:
-    if len(argv) != 1 or argv[0] not in COMMANDS:
-        print(f"Usage: install_airflow.py {{{','.join(COMMANDS)}}}", file=sys.stderr)
-        return 2
-    home = Path(environ.get("HOME") or Path.home())
-    try:
-        tool = get_packaging_tool(environ)
-        environ.update(tool.environment)
-        version_specification = get_airflow_version_specification(environ)
-        get_constraints_location(environ, home)
-        show_packaging_tool_version_and_location(tool, environ)
-        if argv[0] == "airflow":
-            install_airflow(environ, tool, version_specification, home)
-        elif argv[0] == "docker-context-files":
-            install_from_docker_context_files(environ, tool, home)
-            install_all_other_distributions_from_docker_context_files(tool, environ)
-        else:
-            install_additional_dependencies(environ, tool)
-    except InstallationError as error:
-        print(f"\n{COLOR_RED}{error}{COLOR_RESET}\n", file=sys.stderr)
-        return error.exit_code
-    except subprocess.CalledProcessError as error:
-        return error.returncode or 1
-    return 0
-
-if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:], os.environ))
-EOF
-
-# The content below is automatically copied from scripts/docker/filter_ci_install_set.py
-COPY <<"EOF" /filter_ci_install_set.py
-#!/usr/bin/env python
-"""
-Select the workspace members the CI image installs for the Python interpreter running this script.
-
-A provider is excluded when its ``requires-python`` rejects the interpreter. Breeze writes that field
-from ``excluded-python-versions`` in ``provider.yaml``, and every ``pyproject.toml`` is in the build
-context, including the stage that carries only the dependency manifests. Only the clauses Breeze writes
-are understood; any other clause fails the build rather than being guessed at. Only providers are
-evaluated, so a core distribution can never drop out of the install set by accident.
-"""
-
-from __future__ import annotations
-
-import argparse
-import json
-import re
-import sys
-import tomllib
-from pathlib import Path
-
-PROVIDER_DISTRIBUTION_PREFIX = "apache-airflow-providers-"
-LOWER_BOUND_CLAUSE = re.compile(r">=\s*(?P<release>\d+(?:\.\d+)*)")
-EXCLUSION_CLAUSE = re.compile(r"!=\s*(?P<release>\d+(?:\.\d+)*)\.\*")
-EXIT_HAS_EXCLUDED_MEMBERS = 0
-EXIT_NO_EXCLUDED_MEMBERS = 10
-
-def find_workspace_members(root: Path, entries: list[str]) -> list[Path]:
-    """Resolve the ``[tool.uv.workspace] members`` entries, which the root lists one directory each."""
-    members: set[Path] = set()
-    for entry in entries:
-        member = root / entry
-        if not member.is_dir():
-            raise ValueError(f"Workspace member {entry!r} does not exist under {root}")
-        if not (member / "pyproject.toml").is_file():
-            raise ValueError(f"Workspace member {entry!r} has no pyproject.toml")
-        members.add(member)
-    return sorted(members)
-
-def load_manifest(directory: Path) -> dict:
-    path = directory / "pyproject.toml"
-    try:
-        return tomllib.loads(path.read_text(encoding="utf-8"))
-    except tomllib.TOMLDecodeError as error:
-        raise ValueError(f"Cannot parse {path}: {error}") from None
-
-def write_uv_pip_config(root: Path, path: Path) -> None:
-    """Keep the workspace's build settings for the hash-checked pip install."""
-    uv_settings = load_manifest(root).get("tool", {}).get("uv", {})
-    pip_settings = uv_settings.get("pip", {})
-    lines = ["[pip]"]
-    for key in ("exclude-newer", "no-build-isolation-package"):
-        value = pip_settings.get(key, uv_settings.get(key))
-        if value is not None:
-            lines.append(f"{key} = {json.dumps(value, ensure_ascii=False)}")
-    overrides = uv_settings.get("exclude-newer-package", {}) | pip_settings.get("exclude-newer-package", {})
-    if overrides:
-        lines.append("[pip.exclude-newer-package]")
-        lines.extend(
-            f"{json.dumps(name)} = {json.dumps(cutoff, ensure_ascii=False)}"
-            for name, cutoff in overrides.items()
-        )
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-def parse_release(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in text.split("."))
-
-def pad_release(release: tuple[int, ...], length: int) -> tuple[int, ...]:
-    return release + (0,) * (length - len(release))
-
-def is_python_version_allowed(requires_python: str, python_version: tuple[int, ...]) -> bool:
-    """Evaluate ``requires-python`` for ``python_version`` as PEP 440 does, for the clauses Breeze writes."""
-    allowed = True
-    for clause in (clause.strip() for clause in requires_python.split(",")):
-        if lower_bound := LOWER_BOUND_CLAUSE.fullmatch(clause):
-            release = parse_release(lower_bound["release"])
-            length = max(len(release), len(python_version))
-            if pad_release(python_version, length) < pad_release(release, length):
-                allowed = False
-        elif exclusion := EXCLUSION_CLAUSE.fullmatch(clause):
-            prefix = parse_release(exclusion["release"])
-            if pad_release(python_version, len(prefix))[: len(prefix)] == prefix:
-                allowed = False
-        else:
-            raise ValueError(f"Unsupported requires-python clause {clause!r}")
-    return allowed
-
-def split_members(root: Path, python_version: tuple[int, ...]) -> tuple[dict[str, Path], set[str]]:
-    """Split the workspace into the members kept for ``python_version`` and the excluded provider names."""
-    entries = load_manifest(root).get("tool", {}).get("uv", {}).get("workspace", {}).get("members", [])
-    kept: dict[str, Path] = {}
-    excluded: set[str] = set()
-    for member in find_workspace_members(root, entries):
-        project = load_manifest(member).get("project", {})
-        name = project.get("name")
-        if not name:
-            raise ValueError(f"No project.name in {member / 'pyproject.toml'}")
-        requires_python = project.get("requires-python")
-        if name.startswith(PROVIDER_DISTRIBUTION_PREFIX) and requires_python:
-            try:
-                allowed = is_python_version_allowed(requires_python, python_version)
-            except ValueError as error:
-                raise ValueError(f"{member / 'pyproject.toml'}: {error}") from None
-            if not allowed:
-                excluded.add(name)
-                continue
-        kept[name] = member
-    return kept, excluded
-
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    parser.add_argument("--root", type=Path, required=True, help="Workspace root")
-    parser.add_argument(
-        "--python-version",
-        type=parse_release,
-        default=sys.version_info[:3],
-        help="Python version to select members for, e.g. 3.15.0 (default: the interpreter running this)",
-    )
-    parser.add_argument("--packages", type=Path, help="Where to write the kept distribution names")
-    parser.add_argument("--editables", type=Path, help="Where to write the kept member directories")
-    parser.add_argument(
-        "--uv-pip-config", type=Path, help="Where to write the filtered pip install's uv.toml"
-    )
-    parser.add_argument(
-        "--probe",
-        action="store_true",
-        help=f"Exit {EXIT_HAS_EXCLUDED_MEMBERS} when some member is excluded, "
-        f"{EXIT_NO_EXCLUDED_MEMBERS} when none is, and non-zero otherwise on failure",
-    )
-    args = parser.parse_args(argv)
-    root = args.root.resolve()
-
-    kept, excluded = split_members(root, args.python_version)
-    print(
-        f"Providers excluded for Python {'.'.join(map(str, args.python_version))}: "
-        f"{', '.join(sorted(excluded)) or 'none'}; kept members: {len(kept)}",
-        file=sys.stderr,
-    )
-    if args.probe:
-        return EXIT_HAS_EXCLUDED_MEMBERS if excluded else EXIT_NO_EXCLUDED_MEMBERS
-    if args.packages:
-        args.packages.write_text("".join(f"{name}\n" for name in sorted(kept)), encoding="utf-8")
-    if args.editables:
-        args.editables.write_text(
-            "".join(f"{path}\n" for path in sorted(str(path) for path in kept.values())),
-            encoding="utf-8",
-        )
-    if args.uv_pip_config:
-        write_uv_pip_config(root, args.uv_pip_config)
-    return 0
-
-if __name__ == "__main__":
-    sys.exit(main())
-EOF
-
-# The content below is automatically copied from scripts/docker/create_prod_venv.sh
-COPY <<"EOF" /create_prod_venv.sh
-#!/usr/bin/env bash
-. "$( dirname "${BASH_SOURCE[0]}" )/common.sh"
-
-function create_prod_venv() {
-    echo
-    echo "${COLOR_BLUE}Removing ${HOME}/.local and re-creating it as virtual environment.${COLOR_RESET}"
-    rm -rf ~/.local
-    python -m venv ~/.local
-    echo "${COLOR_BLUE}The ${HOME}/.local virtualenv created.${COLOR_RESET}"
-}
-
-common::get_colors
-common::get_packaging_tool
-common::show_packaging_tool_version_and_location
-create_prod_venv
-common::install_packaging_tools
 EOF
 
 # The content below is automatically copied from scripts/docker/entrypoint_prod.py
@@ -2381,61 +1333,6 @@ while echo "Running"; do
 done
 EOF
 
-# The content below is automatically copied from scripts/docker/keys/mariadb.asc
-COPY <<"EOF" /keys/mariadb.asc
------BEGIN PGP PUBLIC KEY BLOCK-----
-
-mQINBFb8EKsBEADwGmleOSVThrbCyCVUdCreMTKpmD5p5aPz/0jc66050MAb71Hv
-TVcfuMqHYO8O66qXLpEdqZpuk4D+rw1oKyC+d8uPD2PSHRqBXnR0Qf+LVTZvtO92
-3R7pYnC2x6V6iVGpKQYFP8cwh2B1qgIa+9y/N8cQIqfD+0ghyiUjjTYek3YFBnqa
-L/2h2V0Mt0DkBrDK80LqEY10PAFDfJjINAW9XNHZzi2KqUx5w1z8rItokXV6fYE5
-ItyGMR6WVajJg5D4VCiZd0ymuQP2bGkrRbl6FH5vofVSkahKMJeHs2lbvMvNyS3c
-n8vxoBvbbcwSAV1gvB1uzXXxv0kdkFZjhU1Tss4+Dak8qeEmIrC5qYycLxIdVEhT
-Z8N8+P7Dll+QGOZKu9+OzhQ+byzpLFhUHKys53eXo/HrfWtw3DdP21yyb5P3QcgF
-scxfZHzZtFNUL6XaVnauZM2lqquUW+lMNdKKGCBJ6co4QxjocsxfISyarcFj6ZR0
-5Hf6VU3Y7AyuFZdL0SQWPv9BSu/swBOimrSiiVHbtE49Nx1x/d1wn1peYl07WRUv
-C10eF36ZoqEuSGmDz59mWlwB3daIYAsAAiBwgcmN7aSB8XD4ZPUVSEZvwSm/IwuS
-Rkpde+kIhTLjyv5bRGqU2P/Mi56dB4VFmMJaF26CiRXatxhXOAIAF9dXCwARAQAB
-tC1NYXJpYURCIFNpZ25pbmcgS2V5IDxzaWduaW5nLWtleUBtYXJpYWRiLm9yZz6J
-AjgEEwEIACIFAlb8EKsCGwMGCwkIBwMCBhUIAgkKCwQWAgMBAh4BAheAAAoJEPFl
-byTHTNHYJZ0P/2Z2RURRkSTHLKZ/GqSvPReReeB7AI+ZrDapkpG/26xp1Yw1isCO
-y99pvQ7hjTFhdZQ7xSRUiT/e27wJxR7s4G/ck5VOVjuJzGnByNLmwMjdN1ONIO9P
-hQAs2iF3uoIbVTxzXof2F8C0WSbKgEWbtqlCWlaapDpN8jKAWdsQsNMdXcdpJ2os
-WiacQRxLREBGjVRkAiqdjYkegQ4BZ0GtPULKjZWCUNkaat51b7O7V19nSy/T7MM7
-n+kqYQLMIHCF8LGd3QQsNppRnolWVRzXMdtR2+9iI21qv6gtHcMiAg6QcKA7halL
-kCdIS2nWR8g7nZeZjq5XhckeNGrGX/3w/m/lwczYjMUer+qs2ww5expZJ7qhtSta
-lE3EtL/l7zE4RlknqwDZ0IXtxCNPu2UovCzZmdZm8UWfMSKk/3VgL8HgzYRr8fo0
-yj0XkckJ7snXvuhoviW2tjm46PyHPWRKgW4iEzUrB+hiXpy3ikt4rLRg/iMqKjyf
-mvcE/VdmFVtsfbfRVvlaWiIWCndRTVBkAaTu8DwrGyugQsbjEcK+4E25/SaKIJIw
-qfxpyBVhru21ypgEMAw1Y8KC7KntB7jzpFotE4wpv1jZKUZuy71ofr7g3/2O+7nW
-LrR1mncbuT6yXo316r56dfKzOxQJBnYFwTjXfa65yBArjQBUCPNYOKr0uQINBFb8
-EKsBEADDfCMsu2U1CdJhr4xp6z4J89/tMnpCQASC8DQhtZ6bWG/ksyKt2DnDQ050
-XBEng+7epzHWA2UgT0liY05zZmFs1X7QeZr16B7JANq6fnHOdZB0ThS7JEYbProk
-MxcqAFLAZJCpZT534GpzW7qHwzjV+d13IziCHdi6+DD5eavYzBqY8QzjlOXbmIlY
-7dJUCwXTECUfirc6kH86CS8fXZTke4QYZ55VnrOomB4QGqP371kwBETnhlhi74+p
-vi3jW05Z5x1tVMwuugyzzkseZp1VYmJq5SHNFZ/pnAQLE9gUDTb6UWcPBwQh9Sw+
-7ahSK74lJKYm3wktyvZhzAxbNyzs1M56yeFP6uFwJTBfNByyMAa6TGUhNkxlLcYj
-xKbVmoAnKCVM8t41TlLv/a0ki8iQxqvphVLufksR9IpN6d3F15j6GeyVtxBEv04i
-v4vbuKthWytb+gjX4bI8CAo9jGHevmtdiw/SbeKx2YBM1MF6eua37rFMooOBj4X7
-VfQCyS+crNsOQn8nJGahYbzUDCCgnX+pqN9iZvXisMS79wVyD5DyISFDvT/5jY7I
-XxPibxr10P/8lfW1d72uxyI2UiZKZpyHCt4k47yMq4KQGLGuhxJ6q6O3bi2aXRuz
-8bLqTBLca9dmx9wZFvRh6jS/SKEg7eFcY0xbb6RVIv1UwGDYfQARAQABiQIfBBgB
-CAAJBQJW/BCrAhsMAAoJEPFlbyTHTNHYEBIQAJhFTh1u34Q+5bnfiM2dAdCr6T6w
-4Y1v9ePiIYdSImeseJS2yRglpLcMjW0uEA9KXiRtC/Nm/ClnqYJzCKeIaweHqH6d
-IgJKaXZFt1Uaia7X9tDDwqALGu97irUrrV1Kh9IkM0J29Vid5amakrdS4mwt2uEI
-SSnCi7pfVoEro+S7tYQ9iH6APVIwqWvcaty3cANdwKWfUQZ6a9IQ08xqzaMhMp2V
-zhVrWkq3B0j2aRoZR7BNLH2I7Z0giIM8ARjZs99aTRL+SfMEQ3sUxNLb3KWP/n1l
-SFbrk4HGzqUBBfczESlNc0970C6znK0H0HD11/3BTkMuPqww+Tzex4dpMQllMEKZ
-3wEyd9v6ba+nj/P1FHSEy/VN6IXzd82s1lYOonKTdmXAIROcHnb0QUzwsd/mhB3j
-KhEDOV2ZcBTD3yHv8m7C9G9y4hV+7yQlnPlSg3DjBp3SS5r+sOObCIy2Ad32upoX
-kilWa9g7GZSuhY9kyKqeEba1lgXXaQykEeqx0pexkWavNnb9JaPrAZHDjUGcXrRE
-mjEyXyElRoD4CrWXySe46jCuNhVVlkLGo7osefynXa/+PNjQjURtx8en7M9A1FkQ
-uRAxE8KIZgZzYxkGl5o5POSFCA4JUoRPDcrl/sI3fuq2dIOE/BJ2r8dV+LddiR+i
-ukhXRwJXH8RVVEUS
-=ihRo
------END PGP PUBLIC KEY BLOCK-----
-EOF
-
 # The content below is automatically copied from scripts/docker/keys/microsoft-2025.asc
 COPY <<"EOF" /keys/microsoft-2025.asc
 -----BEGIN PGP PUBLIC KEY BLOCK-----
@@ -2497,98 +1394,20 @@ yPpGZ6YWSLGXnk4c0HltYKDFR7q4wtI84cBu4mjZHZbxIO6r8Cci+xxuJkpOTIpr
 -----END PGP PUBLIC KEY BLOCK-----
 EOF
 
-# The content below is automatically copied from scripts/docker/keys/postgres.asc
-COPY <<"EOF" /keys/postgres.asc
------BEGIN PGP PUBLIC KEY BLOCK-----
-
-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
-=XSRU
------END PGP PUBLIC KEY BLOCK-----
-EOF
-
-##############################################################################################
-# The files you want to use in the build - .whl/.tar.gz packages, requirements.txt, pip.conf.
-# Empty by default, so the build reads no file from the build context. Pass your own folder with
-# "--build-context docker-context-files=<folder>" - it replaces this stage.
-##############################################################################################
-FROM scratch as docker-context-files
-
-COPY <<"EOF" /.airflow-docker-context-files-placeholder
-Placeholder - pass "--build-context docker-context-files=<folder>" to use your own files. The build
-fails when INSTALL_DISTRIBUTIONS_FROM_CONTEXT is "true" and it finds this file instead of them.
-EOF
-
 ##############################################################################################
 # This is the build image where we build all dependencies
 ##############################################################################################
 FROM ${BASE_IMAGE} as dev-os-deps
 
-# Since Airflow 3.5.0 the docker-context-files folder is passed with --build-context. A build that
-# still passes the folder as a build arg fails here, rather than silently installing nothing from it.
+# Installing from local packages (the docker-context-files folder) is not supported by this
+# Dockerfile since Airflow 3.5.0. A build that still asks for it fails here, rather than silently
+# installing Airflow from PyPI.
 ARG DOCKER_CONTEXT_FILES=""
-RUN if [ -n "${DOCKER_CONTEXT_FILES}" ]; then \
-        echo "ERROR! --build-arg DOCKER_CONTEXT_FILES is not supported by this Dockerfile since Airflow 3.5.0." >&2; \
-        echo "Pass the folder with --build-context docker-context-files=${DOCKER_CONTEXT_FILES} instead -" >&2; \
-        echo "see the 3.5.0 entry of https://airflow.apache.org/docs/docker-stack/changelog.html" >&2; \
+ARG INSTALL_DISTRIBUTIONS_FROM_CONTEXT=""
+RUN if [ -n "${DOCKER_CONTEXT_FILES}${INSTALL_DISTRIBUTIONS_FROM_CONTEXT}" ]; then \
+        echo "ERROR! Installing from docker-context-files is not supported by this Dockerfile since Airflow 3.5.0." >&2; \
+        echo "Extend the image or edit this Dockerfile instead - see the 3.5.0 entry of" >&2; \
+        echo "https://airflow.apache.org/docs/docker-stack/changelog.html" >&2; \
         exit 1; \
     fi
 
@@ -2605,42 +1424,18 @@ ENV BASE_IMAGE=${BASE_IMAGE} \
     PIP_CACHE_DIR=/tmp/.cache/pip \
     UV_CACHE_DIR=/tmp/.cache/uv
 
-ARG DEV_APT_DEPS=""
+# Extra apt packages for the build stage only - for example the headers a Python package compiles against.
 ARG ADDITIONAL_DEV_APT_DEPS=""
-ARG DEV_APT_COMMAND=""
-ARG ADDITIONAL_DEV_APT_COMMAND=""
-ARG ADDITIONAL_DEV_APT_ENV=""
-ARG AIRFLOW_PYTHON_VERSION
 ARG AIRFLOW_IMAGE_FLAVOR
 
-ENV DEV_APT_DEPS=${DEV_APT_DEPS} \
-    ADDITIONAL_DEV_APT_DEPS=${ADDITIONAL_DEV_APT_DEPS} \
-    DEV_APT_COMMAND=${DEV_APT_COMMAND} \
-    ADDITIONAL_DEV_APT_COMMAND=${ADDITIONAL_DEV_APT_COMMAND} \
-    ADDITIONAL_DEV_APT_ENV=${ADDITIONAL_DEV_APT_ENV} \
-    AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION} \
+ENV ADDITIONAL_DEV_APT_DEPS=${ADDITIONAL_DEV_APT_DEPS} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
 
 ENV RUSTUP_HOME="/usr/local/rustup"
 ENV CARGO_HOME="/home/airflow/.cargo"
 ENV PATH="${CARGO_HOME}/bin:${PATH}"
 
-ARG INSTALL_MYSQL_CLIENT="true"
-ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
-ARG INSTALL_MSSQL_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
-
-ENV INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
-    INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
-    INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
-    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
-    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE}
-
-# The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
-# scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
-COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
-    install_postgres.sh /scripts/docker/
+COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh dev
 
@@ -2652,11 +1447,8 @@ SHELL ["/bin/bash", "-o", "pipefail", "-o", "errexit", "-o", "nounset", "-o", "n
 # libraries will be accidentally used before the libraries of the base image's Python.
 ENV LD_LIBRARY_PATH="/usr/python/lib"
 
-COPY --from=scripts common.sh /scripts/docker/
-
 ENV PATH=${PATH}:/opt/mssql-tools/bin
 
-ARG AIRFLOW_IMAGE_TYPE
 ARG AIRFLOW_HOME
 ARG AIRFLOW_USER_HOME_DIR
 ARG AIRFLOW_UID
@@ -2665,134 +1457,46 @@ RUN adduser --gecos "First Last,RoomNumber,WorkPhone,HomePhone" --disabled-passw
        --quiet "airflow" --uid "${AIRFLOW_UID}" --gid "0" --home "${AIRFLOW_USER_HOME_DIR}" && \
     mkdir -p ${AIRFLOW_HOME} && chown -R "airflow:0" "${AIRFLOW_USER_HOME_DIR}" ${AIRFLOW_HOME}
 
-COPY --from=docker-context-files --chown=${AIRFLOW_UID}:0 / /docker-context-files
-
 USER airflow
-
-ARG AIRFLOW_EXTRAS
-ARG ADDITIONAL_AIRFLOW_EXTRAS=""
-# Allows to override constraints source
-ARG CONSTRAINTS_GITHUB_REPOSITORY="apache/airflow"
-ARG AIRFLOW_CONSTRAINTS_MODE="constraints"
-ARG AIRFLOW_CONSTRAINTS_REFERENCE=""
-ARG AIRFLOW_CONSTRAINTS_LOCATION=""
-ARG DEFAULT_CONSTRAINTS_BRANCH="constraints-main"
-# By default do not fallback to installation without constraints because it can hide problems with constraints
-ARG AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION="false"
-
-# By default PIP has progress bar but you can disable it.
-ARG PIP_PROGRESS_BAR
-# This is airflow version that is put in the label of the image build
-ARG AIRFLOW_VERSION
-# By default latest released version of airflow is installed (when empty) but this value can be overridden
-# and we can install version according to specification (For example ==2.0.2 or <3.0.0).
-ARG AIRFLOW_VERSION_SPECIFICATION
-# Determines the way airflow is installed. By default we install airflow from PyPI `apache-airflow` package
-ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
-
-ENV AIRFLOW_USER_HOME_DIR=${AIRFLOW_USER_HOME_DIR}
-
-RUN if [[ -f /docker-context-files/pip.conf ]]; then \
-        mkdir -p ${AIRFLOW_USER_HOME_DIR}/.config/pip; \
-        cp /docker-context-files/pip.conf "${AIRFLOW_USER_HOME_DIR}/.config/pip/pip.conf"; \
-    fi; \
-    if [[ -f /docker-context-files/.piprc ]]; then \
-        cp /docker-context-files/.piprc "${AIRFLOW_USER_HOME_DIR}/.piprc"; \
-    fi
-
-# Additional PIP flags passed to all pip install commands except reinstalling pip itself
-ARG ADDITIONAL_PIP_INSTALL_FLAGS=""
-
-ARG AIRFLOW_PIP_VERSION
-ARG AIRFLOW_UV_VERSION
-ARG AIRFLOW_USE_UV
-
-ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
-    AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION} \
-    AIRFLOW_USE_UV=${AIRFLOW_USE_UV} \
-    AIRFLOW_VERSION=${AIRFLOW_VERSION} \
-    AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
-    AIRFLOW_VERSION_SPECIFICATION=${AIRFLOW_VERSION_SPECIFICATION} \
-    AIRFLOW_EXTRAS=${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,}${ADDITIONAL_AIRFLOW_EXTRAS} \
-    CONSTRAINTS_GITHUB_REPOSITORY=${CONSTRAINTS_GITHUB_REPOSITORY} \
-    AIRFLOW_CONSTRAINTS_MODE=${AIRFLOW_CONSTRAINTS_MODE} \
-    AIRFLOW_CONSTRAINTS_REFERENCE=${AIRFLOW_CONSTRAINTS_REFERENCE} \
-    AIRFLOW_CONSTRAINTS_LOCATION=${AIRFLOW_CONSTRAINTS_LOCATION} \
-    AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION=${AIRFLOW_FALLBACK_NO_CONSTRAINTS_INSTALLATION} \
-    DEFAULT_CONSTRAINTS_BRANCH=${DEFAULT_CONSTRAINTS_BRANCH} \
-    PATH=${AIRFLOW_USER_HOME_DIR}/.local/bin:${PATH} \
-    PIP_PROGRESS_BAR=${PIP_PROGRESS_BAR} \
-    ADDITIONAL_PIP_INSTALL_FLAGS=${ADDITIONAL_PIP_INSTALL_FLAGS} \
-    AIRFLOW_HOME=${AIRFLOW_HOME} \
-    AIRFLOW_IMAGE_TYPE=${AIRFLOW_IMAGE_TYPE} \
-    AIRFLOW_UID=${AIRFLOW_UID}
-
-# Copy all scripts required for installation - changing any of those should lead to
-# rebuilding from here
-COPY --from=scripts common.sh install_packaging_tools.sh create_prod_venv.sh /scripts/docker/
-
-# We can set this value to true in case we want to install .whl/.tar.gz packages placed in the
-# docker-context-files folder. This can be done for both additional packages you want to install
-# as well as Airflow and provider distributions (it will be automatically detected if airflow
-# is installed from docker-context files rather than from PyPI)
-ARG INSTALL_DISTRIBUTIONS_FROM_CONTEXT="false"
-
-# By default PIP installs everything to ~/.local and it's also treated as VIRTUALENV
-ENV VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local"
-# The virtualenv must come before /usr/python/bin - same as in the main image. In hardened images
-# /usr/python is /usr, so /usr/python/bin holds Debian's pip, whose Python also sees
-# /usr/lib/python3/dist-packages. Installing with it treats packages there (for example wheel) as
-# already satisfied, so they never land in the virtualenv and are missing from the final image.
-ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:$PATH"
-RUN bash /scripts/docker/install_packaging_tools.sh; bash /scripts/docker/create_prod_venv.sh
-
-# Add extra python dependencies
-ARG ADDITIONAL_PYTHON_DEPS=""
-
-ENV ADDITIONAL_PYTHON_DEPS=${ADDITIONAL_PYTHON_DEPS} \
-    INSTALL_DISTRIBUTIONS_FROM_CONTEXT=${INSTALL_DISTRIBUTIONS_FROM_CONTEXT}
-
 WORKDIR ${AIRFLOW_HOME}
 
-COPY --from=scripts install_airflow.py filter_ci_install_set.py create_prod_venv.sh get_distribution_specs.py \
-     /scripts/docker/
+# What to install: the Airflow version, its extras and the Python packages to add on top of them.
+# Airflow and the extras are installed with the constraints of that Airflow version, and
+# ADDITIONAL_PYTHON_DEPS without them, so that they can upgrade a constrained package.
+ARG AIRFLOW_VERSION
+ARG AIRFLOW_EXTRAS
+ARG ADDITIONAL_AIRFLOW_EXTRAS
+ARG ADDITIONAL_PYTHON_DEPS
+ARG AIRFLOW_PIP_VERSION
+ARG AIRFLOW_UV_VERSION
 
-# Useful for creating a cache id based on the underlying architecture, preventing the use of cached python packages from
-# an incorrect architecture.
-ARG TARGETARCH
-# Value to be able to easily change cache id and therefore use a bare new cache
-ARG DEPENDENCY_CACHE_EPOCH="11"
+# Airflow is installed in a virtual environment in ~/.local - the final image copies just that folder.
+ENV VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local"
+ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}"
 
-# hadolint ignore=SC2086, SC2010, DL3042
-RUN --mount=type=cache,id=prod-$TARGETARCH-$DEPENDENCY_CACHE_EPOCH,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
-    if [[ ${INSTALL_DISTRIBUTIONS_FROM_CONTEXT} == "true" ]]; then \
-        /usr/python/bin/python -I /scripts/docker/install_airflow.py docker-context-files; \
-    fi; \
-    if ! airflow version 2>/dev/null >/dev/null; then \
-        /usr/python/bin/python -I /scripts/docker/install_airflow.py airflow; \
-    fi; \
-    if [[ -n "${ADDITIONAL_PYTHON_DEPS}" ]]; then \
-        /usr/python/bin/python -I /scripts/docker/install_airflow.py additional-dependencies; \
-    fi; \
-    find "${AIRFLOW_USER_HOME_DIR}/.local/" -name '*.pyc' -print0 | xargs -0 rm -f || true ; \
-    find "${AIRFLOW_USER_HOME_DIR}/.local/" -type d -name '__pycache__' -print0 | xargs -0 rm -rf || true ; \
-    # make sure that all directories and files in .local are also group accessible
-    find "${AIRFLOW_USER_HOME_DIR}/.local" -executable ! -type l -print0 | xargs --null chmod g+x; \
-    find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw
-
-# In case there is a requirements.txt file in "docker-context-files" it will be installed
-# during the build additionally to whatever has been installed so far. It is recommended that
-# the requirements.txt contains only dependencies with == version specification
+# lxml and xmlsec are built from sources: the lxml wheels bundle their own libxml2, which must be the
+# system one that xmlsec links to (https://bugs.launchpad.net/lxml/+bug/2110068). pip and uv are
+# installed again at the end, as an extra can pull in other versions of them.
 # hadolint ignore=DL3042
-RUN --mount=type=cache,id=prod-$TARGETARCH-$DEPENDENCY_CACHE_EPOCH,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
-    if [[ -f /docker-context-files/requirements.txt ]]; then \
-        pip install -r /docker-context-files/requirements.txt; \
-        find "${AIRFLOW_USER_HOME_DIR}/.local/" -name '*.pyc' -print0 | xargs -0 rm -f || true ; \
-        find "${AIRFLOW_USER_HOME_DIR}/.local/" -type d -name '__pycache__' -print0 | xargs -0 rm -rf || true ; \
-        # make sure that all directories and files in .local are also group accessible
-        find "${AIRFLOW_USER_HOME_DIR}/.local" -executable ! -type l -print0 | xargs --null chmod g+x; \
-        find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw; \
-    fi
+RUN --mount=type=cache,target=/tmp/.cache/,uid=${AIRFLOW_UID} \
+    /usr/python/bin/python -m venv "${VIRTUAL_ENV}" \
+    && pip install --disable-pip-version-check "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \
+    && python_version="$(python -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')" \
+    && curl -fsSL -o "${AIRFLOW_USER_HOME_DIR}/constraints.txt" \
+        "https://raw.githubusercontent.com/apache/airflow/constraints-${AIRFLOW_VERSION}/constraints-${python_version}.txt" \
+    && extras="${AIRFLOW_EXTRAS}${ADDITIONAL_AIRFLOW_EXTRAS:+,${ADDITIONAL_AIRFLOW_EXTRAS}}" \
+    && uv pip install --no-binary lxml --no-binary xmlsec \
+        --constraint "${AIRFLOW_USER_HOME_DIR}/constraints.txt" \
+        "apache-airflow${extras:+[${extras#,}]}==${AIRFLOW_VERSION}" \
+    && if [[ -n "${ADDITIONAL_PYTHON_DEPS}" ]]; then \
+        uv pip install --no-binary lxml --no-binary xmlsec --upgrade ${ADDITIONAL_PYTHON_DEPS}; \
+    fi \
+    && uv pip install "pip==${AIRFLOW_PIP_VERSION}" "uv==${AIRFLOW_UV_VERSION}" \
+    && pip check \
+    && find "${AIRFLOW_USER_HOME_DIR}/.local/" -name '*.pyc' -print0 | xargs -0 rm -f \
+    && find "${AIRFLOW_USER_HOME_DIR}/.local/" -type d -name '__pycache__' -print0 | xargs -0 rm -rf \
+    && find "${AIRFLOW_USER_HOME_DIR}/.local" -executable ! -type l -print0 | xargs --null chmod g+x \
+    && find "${AIRFLOW_USER_HOME_DIR}/.local" ! -type l -print0 | xargs --null chmod g+rw
 
 ##############################################################################################
 # This is the actual Airflow image - much smaller than the build one. We copy
@@ -2813,36 +1517,15 @@ ENV BASE_IMAGE=${BASE_IMAGE} \
     PIP_CACHE_DIR=/tmp/.cache/pip \
     UV_CACHE_DIR=/tmp/.cache/uv
 
-ARG RUNTIME_APT_DEPS=""
+# Extra apt packages for the final image - for example the libraries a compiled package needs at runtime.
 ARG ADDITIONAL_RUNTIME_APT_DEPS=""
-ARG RUNTIME_APT_COMMAND="echo"
-ARG ADDITIONAL_RUNTIME_APT_COMMAND=""
-ARG ADDITIONAL_RUNTIME_APT_ENV=""
-ARG INSTALL_MYSQL_CLIENT="true"
-ARG INSTALL_MYSQL_CLIENT_TYPE="mariadb"
-ARG INSTALL_MSSQL_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT="true"
-ARG INSTALL_POSTGRES_CLIENT_SOURCE="hardened"
-ARG AIRFLOW_INSTALLATION_METHOD="apache-airflow"
 ARG AIRFLOW_IMAGE_FLAVOR
 
-ENV RUNTIME_APT_DEPS=${RUNTIME_APT_DEPS} \
-    ADDITIONAL_RUNTIME_APT_DEPS=${ADDITIONAL_RUNTIME_APT_DEPS} \
-    RUNTIME_APT_COMMAND=${RUNTIME_APT_COMMAND} \
-    ADDITIONAL_RUNTIME_APT_COMMAND=${ADDITIONAL_RUNTIME_APT_COMMAND} \
-    INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT} \
-    INSTALL_MYSQL_CLIENT_TYPE=${INSTALL_MYSQL_CLIENT_TYPE} \
-    INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT} \
-    INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT} \
-    INSTALL_POSTGRES_CLIENT_SOURCE=${INSTALL_POSTGRES_CLIENT_SOURCE} \
+ENV ADDITIONAL_RUNTIME_APT_DEPS=${ADDITIONAL_RUNTIME_APT_DEPS} \
     GUNICORN_CMD_ARGS="--worker-tmp-dir /dev/shm" \
-    AIRFLOW_INSTALLATION_METHOD=${AIRFLOW_INSTALLATION_METHOD} \
     AIRFLOW_IMAGE_FLAVOR=${AIRFLOW_IMAGE_FLAVOR}
 
-# The database clients are part of the OS dependencies - install_os_dependencies.sh runs their
-# scripts, and its marker covers them, so the pinned OS-dependencies images carry them too.
-COPY --from=scripts install_os_dependencies.sh common.sh install_mysql.sh install_mssql.sh \
-    install_postgres.sh /scripts/docker/
+COPY --from=scripts install_os_dependencies.sh common.sh install_mssql.sh /scripts/docker/
 COPY --from=scripts /keys/ /scripts/docker/keys/
 RUN bash /scripts/docker/install_os_dependencies.sh runtime
 
@@ -2858,23 +1541,15 @@ LABEL org.apache.airflow.distro="debian" \
   org.apache.airflow.image="airflow" \
   org.apache.airflow.uid="${AIRFLOW_UID}"
 
-# Having the variable in final image allows to disable providers manager warnings when
-# production image is prepared from sources rather than from package
-ARG AIRFLOW_IMAGE_REPOSITORY
-ARG AIRFLOW_IMAGE_README_URL
 ARG AIRFLOW_USER_HOME_DIR
 ARG AIRFLOW_HOME
-ARG AIRFLOW_IMAGE_TYPE
 
-# By default PIP installs everything to ~/.local
+# The virtual environment in ~/.local is active for every command
 ENV PATH="${AIRFLOW_USER_HOME_DIR}/.local/bin:/usr/python/bin:${PATH}" \
     VIRTUAL_ENV="${AIRFLOW_USER_HOME_DIR}/.local" \
     AIRFLOW_UID=${AIRFLOW_UID} \
     AIRFLOW_USER_HOME_DIR=${AIRFLOW_USER_HOME_DIR} \
-    AIRFLOW_HOME=${AIRFLOW_HOME} \
-    AIRFLOW_IMAGE_TYPE=${AIRFLOW_IMAGE_TYPE}
-
-COPY --from=scripts common.sh /scripts/docker/
+    AIRFLOW_HOME=${AIRFLOW_HOME}
 
 RUN adduser --gecos "First Last,RoomNumber,WorkPhone,HomePhone" --disabled-password \
            --quiet "airflow" --uid "${AIRFLOW_UID}" --gid "0" --home "${AIRFLOW_USER_HOME_DIR}" \
@@ -2916,8 +1591,6 @@ RUN sed --in-place=.bak "s/secure_path=\"/secure_path=\"$(echo -n ${AIRFLOW_USER
 ARG AIRFLOW_VERSION
 ARG AIRFLOW_PIP_VERSION
 ARG AIRFLOW_UV_VERSION
-ARG AIRFLOW_USE_UV
-ARG AIRFLOW_PYTHON_VERSION
 
 # See https://airflow.apache.org/docs/docker-stack/entrypoint.html#signal-propagation
 # to learn more about the way how signals are handled by the image
@@ -2925,12 +1598,10 @@ ARG AIRFLOW_PYTHON_VERSION
 ENV DUMB_INIT_SETSID="1" \
     PS1="(airflow)" \
     AIRFLOW_VERSION=${AIRFLOW_VERSION} \
-    AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION} \
     AIRFLOW__CORE__LOAD_EXAMPLES="false" \
     PATH="/root/bin:${PATH}" \
     AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
-    AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION} \
-    AIRFLOW_USE_UV=${AIRFLOW_USE_UV}
+    AIRFLOW_UV_VERSION=${AIRFLOW_UV_VERSION}
 
 # Add protection against running pip as root user
 RUN mkdir -pv /root/bin
@@ -2943,37 +1614,18 @@ EXPOSE 8080
 
 USER ${AIRFLOW_UID}
 
-# Those should be set and used as late as possible as any change in commit/build otherwise invalidates the
-# layers right after
-ARG BUILD_ID
-ARG COMMIT_SHA
-ARG AIRFLOW_IMAGE_REPOSITORY
-ARG AIRFLOW_IMAGE_DATE_CREATED
-
-ENV BUILD_ID=${BUILD_ID} COMMIT_SHA=${COMMIT_SHA}
-
 LABEL org.apache.airflow.distro="debian" \
   org.apache.airflow.module="airflow" \
   org.apache.airflow.component="airflow" \
   org.apache.airflow.image="airflow" \
   org.apache.airflow.version="${AIRFLOW_VERSION}" \
-  org.apache.airflow.python.version="${AIRFLOW_PYTHON_VERSION}" \
   org.apache.airflow.image.flavor="${AIRFLOW_IMAGE_FLAVOR}" \
   org.apache.airflow.uid="${AIRFLOW_UID}" \
-  org.apache.airflow.main-image.build-id="${BUILD_ID}" \
-  org.apache.airflow.main-image.commit-sha="${COMMIT_SHA}" \
-  org.opencontainers.image.source="${AIRFLOW_IMAGE_REPOSITORY}" \
-  org.opencontainers.image.created=${AIRFLOW_IMAGE_DATE_CREATED} \
-  org.opencontainers.image.authors="dev@airflow.apache.org" \
   org.opencontainers.image.url="https://airflow.apache.org" \
   org.opencontainers.image.documentation="https://airflow.apache.org/docs/docker-stack/index.html" \
   org.opencontainers.image.version="${AIRFLOW_VERSION}" \
-  org.opencontainers.image.revision="${COMMIT_SHA}" \
-  org.opencontainers.image.vendor="Apache Software Foundation" \
   org.opencontainers.image.licenses="Apache-2.0" \
-  org.opencontainers.image.ref.name="airflow" \
-  org.opencontainers.image.title="Production Airflow Image" \
-  org.opencontainers.image.description="Reference, production-ready Apache Airflow image"
+  org.opencontainers.image.title="Apache Airflow"
 
 ENTRYPOINT ["/usr/bin/dumb-init", "--", "/entrypoint"]
 CMD []

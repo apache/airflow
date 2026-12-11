@@ -28,7 +28,7 @@ fi
 # [START user-dockerfile-skip]
 # The images built on a pinned OS-dependencies image (see "breeze release-management
 # build-os-deps-images") start from a layer this script already ran in. The marker records what it
-# ran with: this script, the database client scripts it runs with common.sh and the keys they use, the
+# ran with: this script, the MSSQL client script it runs with common.sh and the keys it uses, the
 # installation type and every environment variable that changes what gets installed - read before the
 # defaults below are applied, as those are part of the script. The CI image's DEPENDENCIES_EPOCH_NUMBER
 # is among them, so bumping it reinstalls on a pinned image too. When nothing differs there is nothing
@@ -42,8 +42,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
     {
         echo "${1}"
         for file in "${BASH_SOURCE[0]}" "${OS_DEPENDENCIES_SCRIPTS_DIR}/common.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" \
-                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
+                "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" "${OS_DEPENDENCIES_SCRIPTS_DIR}"/keys/*; do
             sha256sum "${file}" | cut -d ' ' -f 1
         done
         for variable in AIRFLOW_IMAGE_FLAVOR AIRFLOW_PYTHON_VERSION PYTHON_HOME \
@@ -52,8 +51,7 @@ OS_DEPENDENCIES_INPUTS_HASH=$(
                 ADDITIONAL_RUNTIME_APT_COMMAND ADDITIONAL_RUNTIME_APT_ENV GOLANG_MAJOR_MINOR_VERSION \
                 TEMURIN_VERSION NODEJS_VERSION PNPM_VERSION RUSTUP_DEFAULT_TOOLCHAIN RUSTUP_VERSION \
                 RUSTUP_HOME CARGO_HOME DEPENDENCIES_EPOCH_NUMBER \
-                INSTALL_MYSQL_CLIENT INSTALL_MYSQL_CLIENT_TYPE INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT \
-                INSTALL_POSTGRES_CLIENT_SOURCE; do
+                INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
             printf '%s=%s\n' "${variable}" "${!variable-}"
         done
     } | sha256sum | cut -d ' ' -f 1
@@ -74,6 +72,18 @@ PNPM_VERSION=${PNPM_VERSION:-10.28.1}
 # [END user-dockerfile-skip]
 RUSTUP_DEFAULT_TOOLCHAIN=${RUSTUP_DEFAULT_TOOLCHAIN:-stable}
 RUSTUP_VERSION=${RUSTUP_VERSION:-1.29.0}
+# Whether to install each of the database clients - they all are, unless the build turns one off.
+INSTALL_MYSQL_CLIENT=${INSTALL_MYSQL_CLIENT:-true}
+INSTALL_MSSQL_CLIENT=${INSTALL_MSSQL_CLIENT:-true}
+INSTALL_POSTGRES_CLIENT=${INSTALL_POSTGRES_CLIENT:-true}
+for variable in INSTALL_MYSQL_CLIENT INSTALL_MSSQL_CLIENT INSTALL_POSTGRES_CLIENT; do
+    if [[ "${!variable}" != "true" && "${!variable}" != "false" ]]; then
+        echo
+        echo "ERROR! ${variable} should be 'true' or 'false', not '${!variable}'."
+        echo
+        exit 1
+    fi
+done
 # The kind of BASE_IMAGE: "hardened" - a Docker Hardened Image for Python (the default) - or "official" -
 # a Docker Official Image "python" (for example "python:3.14-slim-trixie"). Both take Python from
 # BASE_IMAGE; only the hardened ones need the steps that adapt Docker's hardened OS (its apt repository,
@@ -302,9 +312,8 @@ function prefer_hardened_apt_repository() {
     # only when it does not.
     # The priority stays below 1000 so the preference never forces a downgrade: apt still favors
     # dhi.io's build of a package it publishes, but may take a newer version from another repository
-    # when a dependency requires it - for example PGDG's libpq5, which postgresql-client-18 needs at
-    # ">= 18.6" and dhi.io does not carry. The renumbered builds that sort below the image's own copy
-    # are handled by align_image_packages_with_hardened_repository instead.
+    # when a dependency requires it. The renumbered builds that sort below the image's own copy are
+    # handled by align_image_packages_with_hardened_repository instead.
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
@@ -323,8 +332,8 @@ function align_image_packages_with_hardened_repository() {
     # depending on the exact new version (gcc-14 on gcc-14-base, libgmp-dev on libgmp10) are then
     # uninstallable, because apt will not downgrade the image's copy at a priority below 1000
     # (docker-hardened-images/catalog#689). Only installed versions no repository offers any more
-    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories - such as
-    # PGDG's libpq5 - are left alone.
+    # ("local" ones) are moved to dhi.io's build, so newer packages from other repositories are left
+    # alone.
     local package
     local dhi_version
     local -a downgrades=()
@@ -469,6 +478,7 @@ function install_debian_dev_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_DEV_APT_ENV?}
     if [[ ${DEV_APT_COMMAND} != "" ]]; then
@@ -478,6 +488,7 @@ function install_debian_dev_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_DEV_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     local debian_version
     local debian_version_apt_deps
     # Get debian version without installing lsb_release
@@ -647,6 +658,7 @@ function install_debian_runtime_dependencies() {
         restore_debian_base_files
     fi
     apt-get install -y --no-install-recommends wget curl gnupg2 ca-certificates
+    # [START user-dockerfile-skip]
     # shellcheck disable=SC2086
     export ${ADDITIONAL_RUNTIME_APT_ENV?}
     if [[ "${RUNTIME_APT_COMMAND}" != "" ]]; then
@@ -656,8 +668,9 @@ function install_debian_runtime_dependencies() {
         bash -o pipefail -o errexit -o nounset -o nolog -c "${ADDITIONAL_RUNTIME_APT_COMMAND}"
     fi
     apt-get update
+    # [END user-dockerfile-skip]
     # shellcheck disable=SC2086
-    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS}
+    apt-get install -y --no-install-recommends ${RUNTIME_APT_DEPS} ${ADDITIONAL_RUNTIME_APT_DEPS=}
     apt-get autoremove -yqq --purge
     apt-get clean
     check_no_system_python
@@ -761,24 +774,38 @@ function install_rustup() {
 }
 
 function install_database_clients() {
-    # Part of the OS dependencies, so the pinned OS-dependencies images carry the clients too and an
-    # image built on one does not install them from the live apt repositories. They run in the same
-    # order as before they moved here: after the rest of the OS dependencies, each cleaning up after apt.
-    if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" prod
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" prod
-        return
+    # The MariaDB (MySQL-compatible) and PostgreSQL clients come from the base image's apt repositories -
+    # Debian's, and on the hardened images Docker's dhi.io as well. Microsoft's ODBC driver for MSSQL is in
+    # none of them, so install_mssql.sh adds Microsoft's repository for it.
+    local -a packages=()
+    if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(libmariadb3 mariadb-client)
+        else
+            packages+=(libmariadb-dev-compat mariadb-client)
+        fi
     fi
-# [START user-dockerfile-skip]
-    # The CI image runs Airflow from the sources as well, so it also gets the MySQL runtime client.
-    if [[ "${INSTALLATION_TYPE}" == "CI" ]]; then
-        bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" prod
+    if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]]; then
+        if [[ "${INSTALLATION_TYPE}" == "RUNTIME" ]]; then
+            packages+=(postgresql-client)
+        else
+            packages+=(libpq-dev postgresql-client)
+        fi
     fi
-# [END user-dockerfile-skip]
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mysql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh" dev
-    bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_postgres.sh" dev
+    if (( ${#packages[@]} )); then
+        apt-get update
+        # From MariaDB 11 the "mysql"-named commands are in a package of their own.
+        if [[ "${INSTALL_MYSQL_CLIENT}" == "true" ]] && apt-cache show mariadb-client-compat >/dev/null 2>&1; then
+            packages+=(mariadb-client-compat)
+        fi
+        apt-get install -y --no-install-recommends "${packages[@]}"
+        # The hardened images' postgresql-client keeps psql in /usr/lib/postgresql/<version>/bin only.
+        if [[ "${INSTALL_POSTGRES_CLIENT}" == "true" ]] && ! command -v psql >/dev/null; then
+            ln -sv "$(find /usr/lib/postgresql -path '*/bin/psql' | sort -V | tail -n 1)" /usr/local/bin/psql
+        fi
+        apt_clean
+    fi
+    INSTALL_MSSQL_CLIENT="${INSTALL_MSSQL_CLIENT}" bash "${OS_DEPENDENCIES_SCRIPTS_DIR}/install_mssql.sh"
 }
 
 function remove_dropped_dev_packages() {

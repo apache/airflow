@@ -23,8 +23,8 @@
 # ]
 # ///
 """
-Check if extras and the dependency cache epoch in Dockerfile.PROD are reflected in docker build-arg-ref.rst
-and global constants.
+Check if the extras in Dockerfile.PROD are reflected in docker build-arg-ref.rst and global constants, and
+its dependency cache epoch in the images documentation.
 """
 
 from __future__ import annotations
@@ -41,6 +41,8 @@ errors: list[str] = []
 MY_DIR_PATH = Path(__file__).parent.resolve()
 
 BUILD_ARGS_REF_PATH = AIRFLOW_ROOT_PATH / "docker-stack-docs" / "build-arg-ref.rst"
+# DEPENDENCY_CACHE_EPOCH is a build argument of Dockerfile.PROD only, documented for maintainers.
+IMAGES_DOC_PATH = AIRFLOW_ROOT_PATH / "dev" / "breeze" / "doc" / "ci" / "02_images.md"
 GLOBAL_CONSTANTS_PATH = (
     AIRFLOW_ROOT_PATH / "dev" / "breeze" / "src" / "airflow_breeze" / "global_constants.py"
 )
@@ -49,9 +51,7 @@ START_RST_LINE = ".. BEGINNING OF EXTRAS LIST UPDATED BY PRE COMMIT"
 END_RST_LINE = ".. END OF EXTRAS LIST UPDATED BY PRE COMMIT"
 
 DOCKERFILE_CACHE_EPOCH_PATTERN = re.compile(r'^ARG DEPENDENCY_CACHE_EPOCH="([^"]*)"$', re.MULTILINE)
-BUILD_ARG_REF_CACHE_EPOCH_PATTERN = re.compile(
-    r"^(\| ``DEPENDENCY_CACHE_EPOCH``\s*\|)([^|]*)\|", re.MULTILINE
-)
+IMAGES_DOC_CACHE_EPOCH_PATTERN = re.compile(r"^(\| `DEPENDENCY_CACHE_EPOCH`\s*\|)([^|]*)\|", re.MULTILINE)
 
 START_PYTHON_LINE = "    # BEGINNING OF EXTRAS LIST UPDATED BY PRE COMMIT"
 END_PYTHON_LINE = "    # END OF EXTRAS LIST UPDATED BY PRE COMMIT"
@@ -120,31 +120,28 @@ def check_dockerfile():
         errors.append("Something is wrong. Dockerfile does not contain AIRFLOW_EXTRAS")
 
 
-def get_synced_cache_epoch_content(dockerfile_content: str, build_args_ref_content: str) -> str:
+def get_synced_cache_epoch_content(dockerfile_content: str, images_doc_content: str) -> str:
     dockerfile_match = DOCKERFILE_CACHE_EPOCH_PATTERN.search(dockerfile_content)
     if not dockerfile_match:
         raise ValueError("Something is wrong. Dockerfile does not contain DEPENDENCY_CACHE_EPOCH")
-    row_match = BUILD_ARG_REF_CACHE_EPOCH_PATTERN.search(build_args_ref_content)
+    row_match = IMAGES_DOC_CACHE_EPOCH_PATTERN.search(images_doc_content)
     if not row_match:
-        raise ValueError(f"Something is wrong. {BUILD_ARGS_REF_PATH} has no DEPENDENCY_CACHE_EPOCH row")
+        raise ValueError(f"Something is wrong. {IMAGES_DOC_PATH} has no DEPENDENCY_CACHE_EPOCH row")
     old_cell = row_match.group(2)
-    new_cell = f' ``"{dockerfile_match.group(1)}"``'.ljust(len(old_cell))
-    if len(new_cell) > len(old_cell):
-        raise ValueError(f"DEPENDENCY_CACHE_EPOCH value does not fit the {BUILD_ARGS_REF_PATH} table cell")
-    return (
-        build_args_ref_content[: row_match.start(2)] + new_cell + build_args_ref_content[row_match.end(2) :]
-    )
+    # Padded to the old width so that the Markdown table stays aligned in the source.
+    new_cell = f" `{dockerfile_match.group(1)}` ".ljust(len(old_cell))
+    return images_doc_content[: row_match.start(2)] + new_cell + images_doc_content[row_match.end(2) :]
 
 
 def sync_dependency_cache_epoch():
     try:
         content = get_synced_cache_epoch_content(
-            (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text(), BUILD_ARGS_REF_PATH.read_text()
+            (AIRFLOW_ROOT_PATH / "Dockerfile.PROD").read_text(), IMAGES_DOC_PATH.read_text()
         )
     except ValueError as e:
         errors.append(str(e))
         return
-    BUILD_ARGS_REF_PATH.write_text(content)
+    IMAGES_DOC_PATH.write_text(content)
 
 
 if __name__ == "__main__":
