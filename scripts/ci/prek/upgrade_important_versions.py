@@ -102,6 +102,7 @@ FILES_TO_UPDATE: list[tuple[Path, bool]] = [
     (AIRFLOW_ROOT_PATH / "dev" / "provider_db_inventory.py", False),
     (AIRFLOW_ROOT_PATH / "dev" / "pyproject.toml", False),
     (AIRFLOW_ROOT_PATH / "go-sdk" / ".pre-commit-config.yaml", False),
+    (AIRFLOW_ROOT_PATH / ".github" / "workflows" / "release_single_dockerhub_image.yml", False),
     # Files that pin Docker Hub `alpine:` / `busybox:` tags and should be
     # auto-bumped alongside the rest of the "important versions". Adding new
     # call sites? Add them here too — the regex in SIMPLE_VERSION_PATTERNS
@@ -793,6 +794,59 @@ def get_latest_github_release_version(repo: str) -> str:
     return version
 
 
+REGCTL_REPO = "regclient/regclient"
+REGCTL_ASSET = "regctl-linux-amd64"
+REGCTL_VERSION_PATTERN = re.compile(r'(REGCTL_VERSION: ")(v[0-9.]+)(")')
+REGCTL_SHA256_PATTERN = re.compile(r'(REGCTL_SHA256: ")([0-9a-f]{64})(")')
+
+
+def get_latest_regctl_release() -> tuple[str, str]:
+    """
+    Return the tag and the ``regctl-linux-amd64`` SHA-256 of the newest regctl release past the cooldown.
+
+    The release workflow checks the downloaded binary against the pinned SHA-256, so the version
+    must never move without its checksum: a release with no GitHub-recorded asset digest is skipped.
+    Returns empty strings when no release qualifies.
+    """
+    if not UPGRADE_REGCTL:
+        return "", ""
+    url = f"https://api.github.com/repos/{REGCTL_REPO}/releases?per_page=20"
+    headers = {"User-Agent": "Python requests"}
+    if _github_token:
+        headers["Authorization"] = f"Bearer {_github_token}"
+        headers["X-GitHub-Api-Version"] = "2022-11-28"
+    response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    cutoff = datetime.now(UTC) - timedelta(days=COOLDOWN_DAYS)
+    for release in response.json():
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        published_at = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
+        if published_at > cutoff:
+            continue
+        digest = next(
+            (
+                asset.get("digest") or ""
+                for asset in release.get("assets", [])
+                if asset["name"] == REGCTL_ASSET
+            ),
+            "",
+        )
+        if not digest.startswith("sha256:"):
+            console.print(f"[yellow]Skipping regctl {release['tag_name']}: no SHA-256 for {REGCTL_ASSET}")
+            continue
+        return release["tag_name"], digest.removeprefix("sha256:")
+    return "", ""
+
+
+def update_regctl_pin(content: str, regctl_version: str, regctl_sha256: str) -> str:
+    """Move the pinned regctl version and its SHA-256 together, or leave both untouched."""
+    if not (regctl_version and regctl_sha256):
+        return content
+    content = REGCTL_VERSION_PATTERN.sub(rf"\g<1>{regctl_version}\g<3>", content)
+    return REGCTL_SHA256_PATTERN.sub(rf"\g<1>{regctl_sha256}\g<3>", content)
+
+
 def get_latest_sphinx_airflow_theme_version() -> str:
     if not UPGRADE_SPHINX_AIRFLOW_THEME:
         return ""
@@ -950,6 +1004,7 @@ UPGRADE_PREK: bool = get_env_bool("UPGRADE_PREK")
 UPGRADE_PYTHON: bool = get_env_bool("UPGRADE_PYTHON")
 UPGRADE_PYYAML: bool = get_env_bool("UPGRADE_PYYAML")
 UPGRADE_RICH: bool = get_env_bool("UPGRADE_RICH")
+UPGRADE_REGCTL: bool = get_env_bool("UPGRADE_REGCTL")
 UPGRADE_RUFF: bool = get_env_bool("UPGRADE_RUFF")
 UPGRADE_UV: bool = get_env_bool("UPGRADE_UV")
 UPGRADE_MYPY: bool = get_env_bool("UPGRADE_MYPY")
@@ -1106,7 +1161,10 @@ PATTERN_REGISTRY = {
 
 def fetch_all_package_versions() -> dict[str, str]:
     """Fetch latest versions for all packages that need to be upgraded."""
+    regctl_version, regctl_sha256 = get_latest_regctl_release()
     return {
+        "regctl": regctl_version,
+        "regctl_sha256": regctl_sha256,
         "golang": get_latest_golang_version() if UPGRADE_GOLANG else "",
         "pip": get_latest_pypi_version("pip", UPGRADE_PIP),
         "uv": get_latest_pypi_version("uv", UPGRADE_UV),
@@ -1193,6 +1251,9 @@ def update_file_with_versions(
         if python_image_digests:
             new_content = update_python_image_digests(new_content, python_image_digests)
 
+    new_content = update_regctl_pin(
+        new_content, versions.get("regctl", ""), versions.get("regctl_sha256", "")
+    )
     return _apply_simple_regexp_replacements(new_content, versions)
 
 

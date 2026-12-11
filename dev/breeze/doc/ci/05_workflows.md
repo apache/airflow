@@ -71,8 +71,9 @@ will be executed.
 Draft PRs get these runs too, on `opened` and `synchronize`. Marking a draft
 ready for review starts another run, which finishes at once when the head of
 the PR already has a passing `CI passed` check: its first job, `Check if the run
-is needed`, finds that check and every other job is skipped. The earlier
-`CI passed` stays on the commit, so the PR can merge on it. When there is no
+is needed`, finds that check, and every other job is skipped. The final job
+still reports `CI passed`, because GitHub's merge box counts the required check
+only from the newest run of the workflow on the commit. When there is no
 passing `CI passed` for the head, the run tests it in full. That is how a PR whose
 earlier runs failed, were cancelled or still wait for approval, such as the
 scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it ready.
@@ -821,6 +822,30 @@ S3](https://docs.aws.amazon.com/AmazonS3/latest/dev/WebsiteHosting.html)
 
 Website endpoint:
 <http://apache-airflow-docs.s3-website.eu-central-1.amazonaws.com/>
+
+### Publishing released documentation and the provider registry
+
+Released documentation and the provider registry are published to the
+`live-docs-airflow-apache-org` and `staging-docs-airflow-apache-org`
+buckets in two steps:
+
+1. `publish-docs-to-s3.yml`, `registry-build.yml` and
+   `registry-backfill.yml` build what is published. They are dispatched
+   on the ref being published, usually a release tag, and run that ref's
+   code, so they hold no AWS credentials. Each hands its output over as
+   artifacts together with a `publish-manifest-*` artifact that says
+   where it goes.
+2. `publish-artifacts-to-s3.yml` runs on `workflow_run` when one of
+   them completes successfully, so always with the code of `main`. It
+   validates the manifests and the artifacts with
+   `scripts/ci/docs/validate_publish_manifest.py`, derives the bucket
+   from the destination, and uploads. It assumes the
+   `airflow-docs-publish` IAM role through GitHub OIDC; the role trusts
+   only the `docs-publish` environment, which deploys only from `main`.
+
+`breeze workflow-run publish-docs` waits for both runs before it
+refreshes the site. A run of a release tag cut before this split
+uploads its docs itself and leaves the second run nothing to do.
 
 -----
 

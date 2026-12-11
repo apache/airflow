@@ -1067,7 +1067,13 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/supported_versions.py
         language: python
-        files: ^airflow-core/docs/installation/supported-versions\.rst$|^scripts/ci/prek/supported_versions\.py$|^README\.md$
+        files: >
+          (?x)
+          ^airflow-core/docs/installation/supported-versions\.rst$|
+          ^scripts/ci/prek/supported_versions\.py$|
+          ^README\.md$|
+          ^airflow-core/src/airflow/utils/docs\.py$|
+          ^airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion\.ts$
         pass_filenames: false
       - id: generate-api-permissions-doc
         name: Generate REST API permission reference documentation
@@ -1587,7 +1593,7 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md and cases
+        name: Verify skill-eval ran on current AGENTS.md, skills and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
@@ -1595,7 +1601,9 @@ repos:
         files: >
           (?x)
           ^AGENTS\.md$|
+          ^\.agents/skills/[^/]+/SKILL\.md$|
           ^dev/skill-evals/cases/|
+          ^dev/skill-evals/skills/|
           ^dev/skill-evals/last-eval-hash\.txt$
         pass_filenames: false
       - id: update-pyproject-toml

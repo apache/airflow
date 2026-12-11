@@ -93,6 +93,7 @@ github:
       bypass_users:
         - aaron-y-chen
         - Andrushika
+        - combax
         - Dev-iL
         - justinpakzad
         - meel-ayush
@@ -235,6 +236,69 @@ github:
         policies:
           - name: main
             type: branch
+    # Holds the Docker Hub credentials that push the released images
+    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main or the
+    # vX-Y-stable branches. vX-Y-test is left out on purpose: a committer can merge their own PR there,
+    # while main and vX-Y-stable need a second committer.
+    dockerhub-release:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-stable"
+            type: branch
+    # Holds the Docker Hub credentials the scheduled mirror of the hardened base images logs in to
+    # dhi.io with (.github/workflows/mirror-hardened-base-images.yml). That job runs only on main; no
+    # reviewers, as a scheduled run has nobody to approve it.
+    dockerhub-mirror:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+    # Holds the Slack token the CI notifications post with. Scheduled runs and the constraints updates
+    # of main and the release branches post unattended, so there are no reviewers; the branch policy
+    # keeps the token away from any other branch.
+    slack-notify:
+      wait_timer: 0
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: main
+            type: branch
+          - name: "v*-test"
+            type: branch
+          - name: "v*-stable"
+            type: branch
+    # Gates the npm publish of the TypeScript SDK (.github/workflows/ts-sdk-release.yml): npm's
+    # trusted-publisher configuration for @apache-airflow/ts-sdk accepts only this environment, and
+    # it is the one thing that separates staging a release from publishing it (ts-sdk/DEVELOPMENT.md).
+    # Runs are dispatched on a `ts-sdk/*` release tag, and a release manager other than the one who
+    # dispatched it approves the publish (at most 6 reviewers can be listed).
+    ts-sdk-npm-release:
+      wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: jason810496
+          type: User
+        - id: uranusjr
+          type: User
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: shahar1
+          type: User
+        - id: hussein-awala
+          type: User
+      deployment_branch_policy:
+        protected_branches: false
+        policies:
+          - name: "ts-sdk/*"
+            type: tag
 
   collaborators:
     # Max 10 collaborators allowed

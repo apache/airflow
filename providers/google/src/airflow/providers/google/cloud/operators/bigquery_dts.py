@@ -33,7 +33,7 @@ from google.cloud.bigquery_datatransfer_v1 import (
 )
 
 from airflow.providers.common.compat.sdk import AirflowException, conf
-from airflow.providers.google.cloud.hooks.bigquery_dts import BiqQueryDataTransferServiceHook, get_object_id
+from airflow.providers.google.cloud.hooks.bigquery_dts import BigQueryDataTransferServiceHook, get_object_id
 from airflow.providers.google.cloud.links.bigquery_dts import BigQueryDataTransferConfigLink
 from airflow.providers.google.cloud.operators.cloud_base import GoogleCloudBaseOperator
 from airflow.providers.google.cloud.triggers.bigquery_dts import BigQueryDataTransferRunTrigger
@@ -117,7 +117,7 @@ class BigQueryCreateDataTransferOperator(GoogleCloudBaseOperator):
         self.impersonation_chain = impersonation_chain
 
     def execute(self, context: Context):
-        hook = BiqQueryDataTransferServiceHook(
+        hook = BigQueryDataTransferServiceHook(
             gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain, location=self.location
         )
         self.log.info("Creating DTS transfer config")
@@ -207,7 +207,7 @@ class BigQueryDeleteDataTransferConfigOperator(GoogleCloudBaseOperator):
         self.impersonation_chain = impersonation_chain
 
     def execute(self, context: Context) -> None:
-        hook = BiqQueryDataTransferServiceHook(
+        hook = BigQueryDataTransferServiceHook(
             gcp_conn_id=self.gcp_conn_id, impersonation_chain=self.impersonation_chain, location=self.location
         )
         hook.delete_transfer_config(
@@ -300,8 +300,8 @@ class BigQueryDataTransferServiceStartTransferRunsOperator(GoogleCloudBaseOperat
         self._transfer_run: dict = {}
 
     @cached_property
-    def hook(self) -> BiqQueryDataTransferServiceHook:
-        hook = BiqQueryDataTransferServiceHook(
+    def hook(self) -> BigQueryDataTransferServiceHook:
+        hook = BigQueryDataTransferServiceHook(
             gcp_conn_id=self.gcp_conn_id,
             impersonation_chain=self.impersonation_chain,
             location=self.location,
