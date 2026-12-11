@@ -23,6 +23,7 @@ Each Airflow task gets delegated out to an Amazon ECS Task.
 
 from __future__ import annotations
 
+import os
 import time
 import warnings
 from collections import deque
@@ -61,8 +62,15 @@ from airflow.providers.common.compat.sdk import AirflowException, Stats, timezon
 from airflow.utils.helpers import merge_dicts, prune_dict
 from airflow.utils.state import State
 
+if AIRFLOW_V_3_3_PLUS:
+    from airflow.models.callback import CallbackKey
+
 if AIRFLOW_V_3_4_PLUS:
     from airflow.executors.workloads.base import WorkloadType
+
+if hasattr(BaseExecutor, "supports_routed_callbacks"):
+    from airflow.executors.workloads.callback import CallbackLaunchUnconfirmed
+    from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -115,6 +123,7 @@ class AwsEcsExecutor(BaseExecutor):
     """
 
     supports_multi_team: bool = True
+    supports_routed_callbacks: bool = True
     supports_task_instance_uuid = hasattr(BaseExecutor, "get_task_key")
 
     if AIRFLOW_V_3_4_PLUS:
@@ -172,6 +181,8 @@ class AwsEcsExecutor(BaseExecutor):
                 max_workers=self._run_task_threads, thread_name_prefix="ecs-run-task"
             )
         self._run_task_futures: dict[Future, EcsQueuedTask] = {}
+        # A late RunTask result is discarded on release. Stop its task only if callback admission failed.
+        self._released_callback_futures: dict[Future, bool] = {}
 
         self.load_ecs_connection(check_connection=False)
         self.IS_BOTO_CONNECTION_HEALTHY = False
@@ -223,7 +234,12 @@ class AwsEcsExecutor(BaseExecutor):
                     del self.executor_queues[WorkloadType.EXECUTE_CALLBACK][key]
                 else:
                     del self.queued_callbacks[key]
-                self.execute_async(key=key, command=command, queue=None)
+                self.execute_async(
+                    key=key,
+                    command=command,
+                    queue=None,
+                    executor_config=getattr(workload, "executor_config", None),
+                )
                 self.running.add(key)
 
             elif AIRFLOW_V_3_3_PLUS and isinstance(workload, workloads.TestConnection):
@@ -360,6 +376,38 @@ class AwsEcsExecutor(BaseExecutor):
             # up and kill the scheduler process
             self.log.exception("Failed to sync %s", self.__class__.__name__)
 
+    def release_unstarted_callback(self, key: CallbackKey) -> None:
+        self._release_callback(key, failed_before_start=True)
+
+    def release_callback(self, key: CallbackKey) -> None:
+        self._release_callback(key, failed_before_start=False)
+
+    def _release_callback(self, key: CallbackKey, *, failed_before_start: bool) -> None:
+        """Stop submitting or tracking a callback settled by the scheduler."""
+        self.pending_workloads = deque(task for task in self.pending_workloads if task.key != key)
+        for future, ecs_task in list(self._run_task_futures.items()):
+            if ecs_task.key != key:
+                continue
+            if future.cancel():
+                del self._run_task_futures[future]
+            else:
+                self._released_callback_futures[future] = failed_before_start
+        self.active_workers.key_to_task_info.pop(key, None)
+        self.active_workers.key_to_failure_counts.pop(key, None)
+        if arn := self.active_workers.key_to_arn.pop(key, None):
+            self.active_workers.arn_to_key.pop(arn, None)
+            task = self.active_workers.tasks.pop(arn, None)
+            if failed_before_start and task is not None and task.get_task_state() == State.QUEUED:
+                try:
+                    self.ecs.stop_task(
+                        cluster=self.cluster,
+                        task=arn,
+                        reason="Airflow settled this callback before worker startup",
+                    )
+                except Exception:
+                    self.log.exception("Failed to stop ECS task %s for released callback %s", arn, key)
+        super().release_callback(key)
+
     def sync_running_workloads(self):
         """Check and update state on all running workloads (tasks and callbacks)."""
         all_task_arns = self.active_workers.get_all_arns()
@@ -387,6 +435,17 @@ class AwsEcsExecutor(BaseExecutor):
 
         # Mark finished tasks as either a success/failure.
         if task_state == State.FAILED or task_state == State.REMOVED:
+            if (
+                hasattr(BaseExecutor, "supports_routed_callbacks")
+                and isinstance(task_key, CallbackKey)
+                and any(
+                    container["name"] == self.container_name and container.get("exit_code") == os.EX_TEMPFAIL
+                    for container in task.containers
+                )
+            ):
+                # Keep the logical slot until the admitted callback reports or its lease expires.
+                self.active_workers.pop_by_key(task_key)
+                return
             self.__log_container_failures(task_arn=task.task_arn)
             self.__handle_failed_workload(task.task_arn, task.stopped_reason)
         elif task_state == State.SUCCESS:
@@ -502,11 +561,36 @@ class AwsEcsExecutor(BaseExecutor):
         credentials_error: ClientError | NoCredentialsError | None = None
         for future in [future for future in self._run_task_futures if future.done()]:
             try:
-                self._handle_run_task_response(self._run_task_futures.pop(future), future.result)
+                self._handle_run_task_future(self._run_task_futures.pop(future), future)
             except (ClientError, NoCredentialsError) as error:
                 credentials_error = credentials_error or error
         if credentials_error is not None:
             raise credentials_error
+
+    def _handle_run_task_future(self, ecs_task: EcsQueuedTask, future: Future) -> None:
+        """Handle a finished RunTask call, unless its callback was released while the call was in flight."""
+        failed_before_start = self._released_callback_futures.pop(future, None)
+        if failed_before_start is None:
+            self._handle_run_task_response(ecs_task, future.result)
+            return
+        if not failed_before_start:
+            return
+        try:
+            started = future.result()["tasks"]
+        except Exception:
+            # Nothing to retry or fail: the scheduler has already settled the callback.
+            return
+        for task in started:
+            try:
+                self.ecs.stop_task(
+                    cluster=self.cluster,
+                    task=task.task_arn,
+                    reason="Airflow released the callback before its ECS task started",
+                )
+            except Exception:
+                self.log.exception(
+                    "Failed to stop ECS task %s of released callback %s", task.task_arn, ecs_task.key
+                )
 
     def _handle_run_task_response(self, ecs_task: EcsQueuedTask, get_response: Callable[[], dict]) -> None:
         """Get the RunTask response for ``ecs_task``, then track the ECS task, or retry or fail the workload."""
@@ -579,7 +663,15 @@ class AwsEcsExecutor(BaseExecutor):
                         f"Marking as failed. Reasons: {reasons_str}"
                     ),
                 )
-                self.fail(task_key)
+                if hasattr(BaseExecutor, "supports_routed_callbacks") and isinstance(task_key, CallbackKey):
+                    self.change_state(
+                        task_key,
+                        CallbackState.FAILED,
+                        info=CallbackLaunchUnconfirmed(reasons_str),
+                        remove_running=False,
+                    )
+                else:
+                    self.fail(task_key)
         elif not run_task_response["tasks"]:
             self.log.error("ECS RunTask Response: %s", run_task_response)
             self.log_task_event(
@@ -690,7 +782,7 @@ class AwsEcsExecutor(BaseExecutor):
                         continue
                     # One failure must not keep the other ECS tasks from being tracked, then stopped.
                     try:
-                        self._handle_run_task_response(ecs_task, future.result)
+                        self._handle_run_task_future(ecs_task, future)
                     except Exception:
                         self.log.exception("Failed to handle the RunTask response for %s", ecs_task.key)
             for arn in self.active_workers.get_all_arns():

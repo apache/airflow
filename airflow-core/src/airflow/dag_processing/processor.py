@@ -439,6 +439,8 @@ def _execute_callbacks(
 
     :return: Positions of the requests that raised an error other than a missing target.
     """
+    # The worker builds the same callback context and selects callbacks in
+    # airflow.sdk.execution_time.dag_attribute_callbacks. Keep the two paths in sync.
     failed: list[int] = []
     for index, request in enumerate(callback_requests):
         start_request = None if before_execute is None else functools.partial(before_execute, index)

@@ -31,7 +31,13 @@ from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.tokens import JWTValidator
-from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, TIClaims, TIToken
+from airflow.api_fastapi.execution_api.datamodels.token import (
+    CallbackClaims,
+    CallbackExecutionToken,
+    ExecutionToken,
+    TIClaims,
+    TIToken,
+)
 from airflow.api_fastapi.execution_api.datamodels.xcom import XComResponse
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
@@ -58,7 +64,7 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.session import create_session
-from airflow.utils.state import DagRunState, TaskInstanceState
+from airflow.utils.state import CallbackState, DagRunState, TaskInstanceState
 
 from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
@@ -2111,17 +2117,28 @@ class TestXComTeamAccess:
         assert same_team.json() == {"key": "k", "value": "v"}
         assert other_team.status_code == 403, other_team.json()
 
-    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
+    @pytest.fixture(params=["legacy", "exchanged"])
+    def callback_auth_headers(self, request, session, exec_app, exchange_callback_token):
+        def headers_for(callback):
+            if request.param == "legacy":
+                self._authenticate_as(exec_app, callback.id)
+                return {}
+            callback.state = CallbackState.QUEUED
+            session.commit()
+            return {"Authorization": f"Bearer {exchange_callback_token(callback.id)}"}
+
+        return headers_for
+
+    def test_callback_same_team_write_delete_allowed(self, client, session, dag_maker, callback_auth_headers):
         """A callback may write and delete XCom within its own team."""
         dag_id = f"dag_{uuid4().hex}"
         dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
         self._insert_xcom(session, dag_run, key="existing", value="v")
         callback = self._make_callback(session, f"bundle-{dag_id}")
-        self._authenticate_as(exec_app, callback.id)
-
         with conf_vars({("core", "multi_team"): "True"}):
-            write = client.post(self._url(dag_id, key="newkey"), json="w")
-            delete_ = client.delete(self._url(dag_id, key="existing"))
+            headers = callback_auth_headers(callback)
+            write = client.post(self._url(dag_id, key="newkey"), json="w", headers=headers)
+            delete_ = client.delete(self._url(dag_id, key="existing"), headers=headers)
 
         assert write.status_code == 201, write.json()
         assert delete_.status_code == 200, delete_.json()
@@ -2131,7 +2148,9 @@ class TestXComTeamAccess:
         "target_team",
         [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
     )
-    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
+    def test_callback_mutation_forbidden(
+        self, client, session, dag_maker, target_team, method, callback_auth_headers
+    ):
         """A team callback cannot write or delete a global or another team's XCom."""
         requester_dag = f"req_{uuid4().hex}"
         self._make_dag(session, dag_maker, requester_dag, "team_a")
@@ -2139,11 +2158,43 @@ class TestXComTeamAccess:
         target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
         self._insert_xcom(session, target_dr)
         callback = self._make_callback(session, f"bundle-{requester_dag}")
-        self._authenticate_as(exec_app, callback.id)
-
         kwargs = {"json": "w"} if method == "post" else {}
         with conf_vars({("core", "multi_team"): "True"}):
-            response = getattr(client, method)(self._url(target_dag), **kwargs)
+            response = getattr(client, method)(
+                self._url(target_dag), headers=callback_auth_headers(callback), **kwargs
+            )
 
         assert response.status_code == 403, response.json()
         assert response.json()["detail"]["reason"] == "access_denied"
+
+    @pytest.mark.parametrize(
+        ("target_team", "expected_status"),
+        [pytest.param("team_a", 200, id="own-team"), pytest.param("team_b", 403, id="other-team")],
+    )
+    def test_callback_token_is_scoped_by_its_signed_bundle(
+        self, client, exec_app, session, dag_maker, target_team, expected_status
+    ):
+        """A callback has no task instance: its token's signed bundle resolves its team."""
+        requester_dag = f"req_{uuid4().hex}"
+        self._make_dag(session, dag_maker, requester_dag, "team_a")
+        target_dag = f"tgt_{uuid4().hex}"
+        target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
+        self._insert_xcom(session, target_dr)
+
+        async def _auth(request: Request) -> CallbackExecutionToken:
+            return CallbackExecutionToken(
+                id=uuid4(),
+                claims=CallbackClaims(
+                    typ="callback",
+                    scope="execution",
+                    dag_id=requester_dag,
+                    bundle_name=f"bundle-{requester_dag}",
+                ),
+            )
+
+        exec_app.dependency_overrides[require_auth] = _auth
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = client.get(self._url(target_dag))
+
+        assert response.status_code == expected_status, response.json()
