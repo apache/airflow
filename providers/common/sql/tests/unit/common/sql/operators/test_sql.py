@@ -1079,6 +1079,7 @@ class TestIntervalCheckOperator:
         with expectation:
             operator.execute(context=MagicMock())
         assert operator.check_results[0].actual == expected_ratio
+        assert ("opposite signs" in operator.check_results[0].description) == (expected_ratio == "inf")
 
 
 class TestThresholdCheckOperator:

@@ -1525,6 +1525,12 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
 
         self.log.info("All tests have passed")
 
+    def _interval_check_description(self, details: dict[str, Any]) -> str:
+        description = "Ratio of current metric to historical baseline must be below the threshold"
+        if self.ratio_formula == "max_over_min" and details["ratio"] == math.inf:
+            description += ". The current and past metrics have opposite signs, so max_over_min treats the ratio as infinite"
+        return description
+
     def _build_check_results(self, all_tests_results: dict[str, dict[str, Any]]) -> list[SQLCheckResult]:
         try:
             return [
@@ -1538,7 +1544,7 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
                         current=details["current_metric"], past=details["past_metric"]
                     ),
                     actual=str(details["ratio"]) if details["ratio"] is not None else "0",
-                    description="Ratio of current metric to historical baseline must be below the threshold",
+                    description=self._interval_check_description(details),
                     params={
                         "threshold": details["threshold"],
                         "days_back": self.days_back,
