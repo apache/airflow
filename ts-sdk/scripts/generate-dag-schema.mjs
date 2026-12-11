@@ -116,7 +116,7 @@ export const EXCLUDED_TASK_FIELDS = {
  *
  * Without this, a key changing shape — `{"type": "boolean"}` becoming
  * `{"anyOf": [...]}` — would delete its `TaskSpec` field, and every
- * `dag.task(..., { thatField })` already written would start failing as an
+ * `dag.task(id, handler, inputs, { thatField })` already written would start failing as an
  * unknown option.
  */
 export const UNEXPRESSIBLE_TASK_FIELDS = {

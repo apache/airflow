@@ -35,7 +35,7 @@ This ADR records the TypeScript spelling of them.
 1. **`refine.loop(...)` turns a group into a loop.** `dag.taskGroup("refine")` builds and fills it as
    usual, before or after the `loop()` call.
 2. **The gate is a handler wired in one call**: `loop(until, inputs, spec)`, the shape
-   `dag.if(handler, inputs, spec)` already has ([ADR-0002](0002-native-dag-interface.md)). `inputs` is
+   `dag.if(taskId, handler, inputs, spec)` has after its id ([ADR-0002](0002-native-dag-interface.md)). `inputs` is
    the gate's own data, as any task's is.
 3. **The terminal task is the body's single leaf**, which the SDK orders before the gate. Wiring the
    leaf into `inputs` is how the gate reads what the body produces.
@@ -67,34 +67,35 @@ type Metrics = { estimate: number; error: number };
 const dag = new Dag("ts_refine", { schedule: "@daily" });
 const refine = dag.taskGroup("refine");
 
-const improve = refine.task(async function improve(): Promise<number> {
+async function improve(): Promise<number> {
   const loop = await getLoop();
   console.log(`iteration ${loop.index} of ${loop.maxIterations}`);
   const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
   return (estimate + 2.0 / estimate) / 2.0;
-});
+}
 
-const evaluate = refine.task(async function evaluate({ estimate }: { estimate: number }): Promise<Metrics> {
+async function evaluate({ estimate }: { estimate: number }): Promise<Metrics> {
   return { estimate, error: Math.abs(estimate * estimate - 2) };
-});
+}
 
 async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
   return { stop: result.error < 1e-6, reason: `error ${result.error.toExponential(1)}` };
 }
 
-const report = dag.task(async function report({ history }: { history: XComSequence<Metrics> }) {
+async function report({ history }: { history: XComSequence<Metrics> }) {
   console.log(`settled after ${await history.length()} iterations`);
-});
+}
 
-const cleanup = dag.task(async function cleanup() {});
+async function cleanup() {}
 
-const estimate = improve();
-const evaluated = evaluate({ estimate });
+const estimate = refine.task("improve", improve);
+const evaluated = refine.task("evaluate", evaluate, { estimate });
 
 const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
 
-report({ history: refinement.all(evaluated) }); // every iteration's metrics, through the gate
-refinement.before(cleanup()); // order only: the whole loop, not one iteration
+// every iteration's metrics, through the gate
+dag.task("report", report, { history: refinement.all(evaluated) });
+refinement.before(dag.task("cleanup", cleanup)); // order only: the whole loop, not one iteration
 ```
 
 `evaluated` is written twice. Inside the loop it is one iteration's `Metrics`, which is what the
@@ -105,7 +106,7 @@ A loop that only counts needs no handler:
 
 ```ts
 const poll = dag.taskGroup("poll");
-poll.task(checkOnce)();
+poll.task("check_once", checkOnce);
 poll.loop({ maxIterations: 3 });
 ```
 
@@ -179,7 +180,9 @@ interface LoopContext {
   `until` handler when there is one. `LoopOptions` takes `TaskSpec` fields such as `queue` and
   `retries`, which land on the gate. It rejects `triggerRule`, `dependsOnPast`, `startDate` and
   `endDate`, which would change when the gate runs. The gate's id defaults to the handler's function
-  name under the group's prefix. A fixed-count loop has no handler to take a name from, so its gate is
+  name under the group's prefix, as Python's does; it is the one id the SDK still reads off a
+  handler, since a task's is always written out ([ADR-0002](0002-native-dag-interface.md)). `taskId`
+  in `LoopOptions` sets it instead. A fixed-count loop has no handler to take a name from, so its gate is
   `__loop_gate`, as Python's is. It serializes as `LoopGateOperator`, the type core finds gates by, and
   the Dag processor rejects a gate serialized under any other type.
 - **A gate whose id is taken is numbered as Python numbers it.** If a task already has the id, the

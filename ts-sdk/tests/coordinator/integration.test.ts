@@ -293,7 +293,7 @@ describe("coordinator runtime integration", () => {
     testDag.task("say_hello", async () => {
       observedCtx = getContext();
       return "ok";
-    })();
+    });
 
     const result = await driveSupervisor(makeStartupDetails("say_hello"));
 
@@ -339,7 +339,7 @@ describe("coordinator runtime integration", () => {
     let observedConf: unknown = null;
     testDag.task("read_conf", async () => {
       observedConf = getContext<{ date: string; regions: string[] }>().dagRun.conf;
-    })();
+    });
 
     const conf = { date: "2026-01-01", regions: ["eu", "us"] };
     const result = await driveSupervisor(
@@ -354,7 +354,7 @@ describe("coordinator runtime integration", () => {
     let observedCtx: unknown = null;
     testDag.task("read_run_after", async () => {
       observedCtx = getContext();
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("read_run_after", "test_dag", "r1", {
@@ -372,7 +372,7 @@ describe("coordinator runtime integration", () => {
     let observedConf: unknown = undefined;
     testDag.task("read_null_conf", async () => {
       observedConf = getContext().dagRun.conf;
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("read_null_conf", "test_dag", "r1", { dag_run: { conf: null } }),
@@ -386,7 +386,7 @@ describe("coordinator runtime integration", () => {
     let observedCtx: unknown = null;
     testDag.task("read_dates", async () => {
       observedCtx = getContext();
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("read_dates", "test_dag", "r1", {
@@ -412,7 +412,7 @@ describe("coordinator runtime integration", () => {
     let observedCtx: unknown = null;
     testDag.task("read_bad_date", async () => {
       observedCtx = getContext();
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("read_bad_date", "test_dag", "r1", {
@@ -452,7 +452,7 @@ describe("coordinator runtime integration", () => {
     const commAccept = acceptOne(comm.server);
     const logsAccept = acceptOne(logs.server);
 
-    testDag.task("terminal_timeout", async () => undefined)();
+    testDag.task("terminal_timeout", async () => undefined);
     const runtimeDone = startCoordinator(bundle, {
       commAddr: `127.0.0.1:${comm.port}`,
       logsAddr: `127.0.0.1:${logs.port}`,
@@ -484,7 +484,7 @@ describe("coordinator runtime integration", () => {
   it("returns TaskState=failed when the handler throws", async () => {
     testDag.task("boom", async () => {
       throw new Error("boom");
-    })();
+    });
 
     const result = await driveSupervisor(makeStartupDetails("boom"));
 
@@ -497,7 +497,7 @@ describe("coordinator runtime integration", () => {
   it("returns RetryTask when the handler throws and Airflow says the failure is retryable", async () => {
     testDag.task("boom_retry", async () => {
       throw new Error("boom");
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("boom_retry", "test_dag", "r1", {
@@ -521,7 +521,7 @@ describe("coordinator runtime integration", () => {
   ])("returns RetryTask when the handler throws %s", async (thrown, reason) => {
     testDag.task("throws_non_error", async () => {
       throw thrown;
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("throws_non_error", "test_dag", "r1", { should_retry: true }),
@@ -771,7 +771,7 @@ describe("coordinator runtime integration", () => {
       process.emit("SIGTERM");
       sawAbort = getContext().signal.aborted;
       throw new Error("interrupted");
-    })();
+    });
 
     const result = await driveSupervisor(makeStartupDetails("aborted_then_failed"));
 
@@ -789,7 +789,7 @@ describe("coordinator runtime integration", () => {
       process.emit("SIGTERM");
       sawAbort = getContext().signal.aborted;
       throw new Error("interrupted");
-    })();
+    });
 
     const result = await driveSupervisor(
       makeStartupDetails("aborted_then_failed_retry", "test_dag", "r1", {
@@ -812,7 +812,7 @@ describe("coordinator runtime integration", () => {
       process.emit("SIGTERM");
       sawAbort = getContext().signal.aborted;
       return "completed";
-    })();
+    });
 
     const result = await driveSupervisor(makeStartupDetails("completed_after_sigterm"));
 
@@ -866,7 +866,7 @@ describe("coordinator runtime integration", () => {
       if (back !== `node says: ${observedGreeting}`) {
         throw new Error(`xcom round-trip mismatch: ${back}`);
       }
-    })();
+    });
 
     const responder: Responder = (msgType, body) => {
       if (msgType === "GetVariable") {
@@ -916,7 +916,7 @@ describe("coordinator runtime integration", () => {
     let observed: unknown = "<unset>";
     testDag.task("state_store_client", async () => {
       observed = await getClient().taskStateStore.get("k");
-    })();
+    });
 
     const responder: Responder = (msgType) => {
       if (msgType === "GetTaskStateStore") {
@@ -939,7 +939,7 @@ describe("coordinator runtime integration", () => {
     let observed: string | null = "<unset>";
     testDag.task("missing_variable", async () => {
       observed = await getClient().getVariable("missing_key");
-    })();
+    });
 
     const responder: Responder = (msgType) => {
       if (msgType === "GetVariable") {
@@ -964,10 +964,10 @@ describe("coordinator runtime integration", () => {
     let calledSecondDag = false;
     testDag.task("shared_task", async () => {
       calledFirstDag = true;
-    })();
+    });
     otherDag.task("shared_task", async () => {
       calledSecondDag = true;
-    })();
+    });
 
     await driveSupervisor(makeStartupDetails("shared_task"));
 
@@ -988,8 +988,8 @@ describe("coordinator runtime integration", () => {
     }
 
     it("answers with the Dags the bundle declared in TypeScript", async () => {
-      testDag.task("extract", async () => undefined)();
-      otherDag.task("stage", async () => undefined)();
+      testDag.task("extract", async () => undefined);
+      otherDag.task("stage", async () => undefined);
 
       const body = await parse();
 
@@ -1009,8 +1009,8 @@ describe("coordinator runtime integration", () => {
       let ran = false;
       testDag.task("extract", async () => {
         ran = true;
-      })();
-      otherDag.task("stage", async () => undefined)();
+      });
+      otherDag.task("stage", async () => undefined);
 
       await parse();
 
@@ -1028,10 +1028,10 @@ describe("coordinator runtime integration", () => {
       expect(body.import_errors).toBeUndefined();
     });
 
-    it("reports an uncalled task as an import error rather than failing the parse", async () => {
-      testDag.task("extract", async () => undefined)();
-      testDag.task("orphan", async () => undefined);
-      otherDag.task("stage", async () => undefined)();
+    it("reports a Dag that fails when read as an import error rather than failing the parse", async () => {
+      const extracted = testDag.task("extract", async () => undefined);
+      testDag.switch("pick", async () => extracted);
+      otherDag.task("stage", async () => undefined);
 
       const body = await parse();
 
@@ -1042,15 +1042,15 @@ describe("coordinator runtime integration", () => {
       // Keyed by the bundle-relative path, which is how Airflow ties the row
       // to the file it came from.
       expect(body.import_errors).toEqual({
-        "test.mjs": expect.stringContaining('Task "orphan" of Dag "test_dag" is never called'),
+        "test.mjs": expect.stringContaining('Branch "pick" of Dag "test_dag" has no cases'),
       });
     });
 
     it("merges several failing Dags into the one row Airflow keeps per file", async () => {
-      testDag.task("extract", async () => undefined)();
+      testDag.task("extract", async () => undefined);
       for (const dagId of ["broken_a", "broken_b"]) {
         const broken = new Dag(dagId, { schedule: "" });
-        broken.task("t", async () => undefined)();
+        broken.task("t", async () => undefined);
         bundle.register(broken);
       }
 
@@ -1063,11 +1063,11 @@ describe("coordinator runtime integration", () => {
     });
 
     it("keeps the Dags it can serialize when one of them cannot be", async () => {
-      testDag.task("extract", async () => undefined)();
+      testDag.task("extract", async () => undefined);
       // An empty schedule is rejected by the serializer, and only that Dag is
       // lost: the rest of the bundle still parses.
       const broken = new Dag("broken_dag", { schedule: "" });
-      broken.task("t", async () => undefined)();
+      broken.task("t", async () => undefined);
       bundle.register(broken);
 
       const body = await parse();
@@ -1088,7 +1088,7 @@ describe("coordinator runtime integration", () => {
   });
 
   it("auto-pushes return_value XCom when handler returns a value", async () => {
-    testDag.task("pusher", async () => "my-result")();
+    testDag.task("pusher", async () => "my-result");
 
     const responder: Responder = (msgType, _body) => {
       if (msgType === "SetXCom") return { body: null };
@@ -1110,7 +1110,7 @@ describe("coordinator runtime integration", () => {
   it("does NOT push return_value XCom when handler returns undefined", async () => {
     testDag.task("void_task", async () => {
       // no return value
-    })();
+    });
 
     const result = await driveSupervisor(makeStartupDetails("void_task"));
 
@@ -1121,7 +1121,7 @@ describe("coordinator runtime integration", () => {
   });
 
   it("fails the task without pushing when the handler returns a value JSON cannot carry", async () => {
-    testDag.task("dated", async () => ({ fetchedAt: new Date(0) }))();
+    testDag.task("dated", async () => ({ fetchedAt: new Date(0) }));
 
     const result = await driveSupervisor(makeStartupDetails("dated"));
 
@@ -1152,9 +1152,9 @@ describe("coordinator runtime integration", () => {
 
     it("triggers the run, pushes the link and run id, and succeeds", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", conf: { source: "ts" }, note: "from ts" }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1192,7 +1192,7 @@ describe("coordinator runtime integration", () => {
 
     it("builds the link on AIRFLOW__API__BASE_URL when the environment sets it", async () => {
       vi.stubEnv("AIRFLOW__API__BASE_URL", "https://airflow.example.com/sub/");
-      testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), { taskId: "trigger" })();
+      testDag.task("trigger", triggerDagRun({ dagId: "downstream", runId: "given" }));
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1211,9 +1211,10 @@ describe("coordinator runtime integration", () => {
     ])(
       "with skipWhenAlreadyExists=%s, ends %s when the run exists, retries or not",
       async (skip, state) => {
-        testDag.task(triggerDagRun({ dagId: "downstream", skipWhenAlreadyExists: skip }), {
-          taskId: "trigger",
-        })();
+        testDag.task(
+          "trigger",
+          triggerDagRun({ dagId: "downstream", skipWhenAlreadyExists: skip }),
+        );
 
         const result = await driveSupervisor(
           makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
@@ -1230,7 +1231,7 @@ describe("coordinator runtime integration", () => {
     );
 
     it("fails like any task error when the trigger request itself fails", async () => {
-      testDag.task(triggerDagRun({ dagId: "missing" }), { taskId: "trigger" })();
+      testDag.task("trigger", triggerDagRun({ dagId: "missing" }));
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
@@ -1254,9 +1255,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("refuses to trigger a paused Dag when failWhenDagIsPaused is set", async () => {
-      testDag.task(triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }), {
-        taskId: "trigger",
-      })();
+      testDag.task("trigger", triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }));
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1272,9 +1271,9 @@ describe("coordinator runtime integration", () => {
 
     it("polls the run's state until it reaches an allowed state", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1297,9 +1296,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails, with retries honoured, when the polled run reaches a failed state", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
@@ -1317,6 +1316,7 @@ describe("coordinator runtime integration", () => {
 
     it("defers to DagStateTrigger with the kwargs Python's serializer writes", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({
           dagId: "downstream",
           waitForCompletion: true,
@@ -1325,8 +1325,7 @@ describe("coordinator runtime integration", () => {
           allowedStates: ["success"],
           failedStates: ["failed", "queued"],
         }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1361,9 +1360,9 @@ describe("coordinator runtime integration", () => {
       async (enabled, queue) => {
         vi.stubEnv("AIRFLOW__TRIGGERER__QUEUES_ENABLED", enabled);
         testDag.task(
+          "trigger",
           triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
-          { taskId: "trigger" },
-        )();
+        );
 
         const result = await driveSupervisor(
           makeStartupDetails("trigger"),
@@ -1375,9 +1374,7 @@ describe("coordinator runtime integration", () => {
     );
 
     it("ignores deferrable without waitForCompletion, as Python does", async () => {
-      testDag.task(triggerDagRun({ dagId: "downstream", deferrable: true }), {
-        taskId: "trigger",
-      })();
+      testDag.task("trigger", triggerDagRun({ dagId: "downstream", deferrable: true }));
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1412,9 +1409,9 @@ describe("coordinator runtime integration", () => {
 
     it("succeeds on resume when the triggered run finished in an allowed state", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", resumedWith("success")),
@@ -1426,9 +1423,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume when the triggered run finished in a failed state", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", resumedWith("failed")),
@@ -1439,9 +1436,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume when the event cannot be read", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", {
@@ -1455,9 +1452,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume through __fail__, when the trigger failed or timed out", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", {
@@ -1538,7 +1535,7 @@ describe("coordinator runtime integration", () => {
     }
 
     it("writes the request with rendered text and parks in awaiting_input", async () => {
-      const build = testDag.task("build", async () => ({ version: "1.4" }));
+      const build = async () => ({ version: "1.4" });
       testDag.task(
         "sign_off",
         approval({
@@ -1547,7 +1544,8 @@ describe("coordinator runtime integration", () => {
           assignedUsers: [{ id: "ada", name: "Ada" }],
           responseTimeout: 3600,
         }),
-      )({ report: build() });
+        { report: testDag.task("build", build) },
+      );
 
       const result = await parkedWith("sign_off", {
         arg_bindings: [{ name: "report", kind: "xcom", task_id: "build" }],
@@ -1585,7 +1583,7 @@ describe("coordinator runtime integration", () => {
           defaults: ["us", "eu"],
           multiple: true,
         }),
-      )();
+      );
 
       const result = await parkedWith("choose");
 
@@ -1612,7 +1610,7 @@ describe("coordinator runtime integration", () => {
             retries: { value: 3 },
           },
         }),
-      )();
+      );
 
       const result = await parkedWith("choose");
 
@@ -1643,7 +1641,8 @@ describe("coordinator runtime integration", () => {
           ),
           options: ["go"],
         }),
-      )({ version: "1.4", notes: "Faster" });
+        { version: "1.4", notes: "Faster" },
+      );
 
       const result = await parkedWith("choose", {
         arg_bindings: [
@@ -1675,7 +1674,7 @@ describe("coordinator runtime integration", () => {
     ])(
       "fails without writing the request when its subject function %s",
       async (_label, subject, reason) => {
-        testDag.task("sign_off", approval({ subject: subject as () => string }))();
+        testDag.task("sign_off", approval({ subject: subject as () => string }));
 
         const result = await parkedWith("sign_off", { should_retry: true });
 
@@ -1691,7 +1690,7 @@ describe("coordinator runtime integration", () => {
       testDag.task(
         "sign_off",
         approval({ subject: "Ship?", body: (() => 7) as unknown as () => string }),
-      )();
+      );
 
       const result = await parkedWith("sign_off", { should_retry: true });
 
@@ -1711,7 +1710,7 @@ describe("coordinator runtime integration", () => {
           options: ["us", "eu", "apac"],
           multiple: true,
         }),
-      )();
+      );
       const parked = await parkedWith("choose");
       const { next_kwargs } = parked.firstResponse!.body as {
         next_kwargs: Record<string, unknown>;
@@ -1748,9 +1747,7 @@ describe("coordinator runtime integration", () => {
         "Reject",
       ],
     ])("skips nothing for %s and pushes the response", async (_label, operator, chosen) => {
-      testDag
-        .task("decide", operator)()
-        .before(testDag.task("publish", async () => {})());
+      testDag.task("decide", operator).before(testDag.task("publish", async () => {}));
 
       const result = await resumedWith("decide", answer([chosen]));
 
@@ -1760,10 +1757,10 @@ describe("coordinator runtime integration", () => {
     });
 
     it("on Reject skips the tasks directly downstream and, as SkipMixin does, pushes no response", async () => {
-      const decide = testDag.task("decide", approval({ subject: "Go?" }))();
-      const publish = testDag.task("publish", async () => {})();
+      const decide = testDag.task("decide", approval({ subject: "Go?" }));
+      const publish = testDag.task("publish", async () => {});
       decide.before(publish);
-      publish.before(testDag.task("announce", async () => {})());
+      publish.before(testDag.task("announce", async () => {}));
 
       const result = await resumedWith("decide", answer(["Reject"]));
 
@@ -1777,10 +1774,10 @@ describe("coordinator runtime integration", () => {
     });
 
     it("on Reject skips a task group directly downstream by its first tasks", async () => {
-      const decide = testDag.task("decide", approval({ subject: "Go?" }))();
+      const decide = testDag.task("decide", approval({ subject: "Go?" }));
       const stage = testDag.taskGroup("stage");
-      const publish = stage.task("publish", async () => {})();
-      publish.before(stage.task("announce", async () => {})());
+      const publish = stage.task("publish", async () => {});
+      publish.before(stage.task("announce", async () => {}));
       decide.before(stage);
 
       const result = await resumedWith("decide", answer(["Reject"]));
@@ -1794,10 +1791,10 @@ describe("coordinator runtime integration", () => {
       const decide = testDag.task(
         "decide",
         approval({ subject: "Go?", ignoreDownstreamTriggerRules: true }),
-      )();
-      const publish = testDag.task("publish", async () => {})();
+      );
+      const publish = testDag.task("publish", async () => {});
       decide.before(publish);
-      publish.before(testDag.task("announce", async () => {})());
+      publish.before(testDag.task("announce", async () => {}));
 
       const result = await resumedWith("decide", answer(["Reject"]));
 
@@ -1809,7 +1806,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("on Reject with nothing downstream pushes the response", async () => {
-      testDag.task("decide", approval({ subject: "Go?" }))();
+      testDag.task("decide", approval({ subject: "Go?" }));
 
       const result = await resumedWith("decide", answer(["Reject"]));
 
@@ -1823,7 +1820,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("on Reject fails with failOnReject, before pushing anything", async () => {
-      testDag.task("decide", approval({ subject: "Go?", failOnReject: true }))();
+      testDag.task("decide", approval({ subject: "Go?", failOnReject: true }));
 
       const result = await resumedWith("decide", answer(["Reject"]));
 
@@ -1835,7 +1832,7 @@ describe("coordinator runtime integration", () => {
       testDag.task(
         "decide",
         approval({ subject: "Go?", defaults: "Approve", responseTimeout: 60 }),
-      )();
+      );
 
       const result = await resumedWith("decide", answer(["Approve"], null));
 
@@ -1849,7 +1846,7 @@ describe("coordinator runtime integration", () => {
       ["retries", true, { type: "RetryTask", retry_reason: "Response timed out: no response" }],
       ["fails", false, { type: "TaskState", state: "failed" }],
     ])("%s when the timeout passes without defaults", async (_label, shouldRetry, outcome) => {
-      testDag.task("decide", approval({ subject: "Go?", responseTimeout: 60 }))();
+      testDag.task("decide", approval({ subject: "Go?", responseTimeout: 60 }));
 
       const result = await resumedWith(
         "decide",
@@ -1861,7 +1858,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("fails with Airflow's own reason when the resume error is not a timeout", async () => {
-      testDag.task("decide", approval({ subject: "Go?" }))();
+      testDag.task("decide", approval({ subject: "Go?" }));
 
       const result = await resumedWith(
         "decide",
@@ -1878,7 +1875,7 @@ describe("coordinator runtime integration", () => {
       ["an unreadable responder", { event: answer(["Approve"], { id: 1 }) }],
       ["no event", {}],
     ])("fails on resume with %s", async (_label, nextKwargs) => {
-      testDag.task("decide", approval({ subject: "Go?" }))();
+      testDag.task("decide", approval({ subject: "Go?" }));
 
       const result = await driveSupervisor(
         makeStartupDetails("decide", "test_dag", "r1", {
@@ -1900,7 +1897,7 @@ describe("coordinator runtime integration", () => {
         });
 
       it("is pushed with the response when it answers every param", async () => {
-        testDag.task("choose", withParams())();
+        testDag.task("choose", withParams());
 
         const result = await resumedWith(
           "choose",
@@ -1918,7 +1915,7 @@ describe("coordinator runtime integration", () => {
         ["only the timeout defaults", { region: "us", retries: 3 }],
         ["no answers when the form was not filled in", {}],
       ])("is accepted with %s", async (_label, paramsInput) => {
-        testDag.task("choose", withParams())();
+        testDag.task("choose", withParams());
 
         const result = await resumedWith("choose", answer(["go"], undefined, paramsInput));
 
@@ -1926,7 +1923,7 @@ describe("coordinator runtime integration", () => {
       });
 
       it("is not checked for a task that declares no params", async () => {
-        testDag.task("choose", hitl({ subject: "Pick", options: ["go"] }))();
+        testDag.task("choose", hitl({ subject: "Pick", options: ["go"] }));
 
         const result = await resumedWith("choose", answer(["go"], undefined, { region: "eu" }));
 
@@ -1941,7 +1938,7 @@ describe("coordinator runtime integration", () => {
         ["only some of the params", { region: "eu" }, "region"],
         ["other names than the params", { zone: "eu", retries: 5 }, "zone,retries"],
       ])("fails the task with %s", async (_label, paramsInput, received) => {
-        testDag.task("choose", withParams())();
+        testDag.task("choose", withParams());
 
         const result = await resumedWith("choose", answer(["go"], undefined, paramsInput), {
           should_retry: true,
@@ -1958,7 +1955,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("fails on resume with a next_method it does not know", async () => {
-      testDag.task("decide", approval({ subject: "Go?" }))();
+      testDag.task("decide", approval({ subject: "Go?" }));
 
       const result = await driveSupervisor(
         makeStartupDetails("decide", "test_dag", "r1", {
@@ -1972,7 +1969,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("fails on resume through __fail__", async () => {
-      testDag.task("decide", approval({ subject: "Go?" }))();
+      testDag.task("decide", approval({ subject: "Go?" }));
 
       const result = await driveSupervisor(
         makeStartupDetails("decide", "test_dag", "r1", {
@@ -1994,7 +1991,7 @@ describe("coordinator runtime integration", () => {
 
     it("resumes without pulling its inputs again, though the scheduler still binds them", async () => {
       let rendered = 0;
-      const build = testDag.task("build", async () => ({ version: "1.4" }));
+      const build = async () => ({ version: "1.4" });
       testDag.task(
         "review",
         approval({
@@ -2004,7 +2001,8 @@ describe("coordinator runtime integration", () => {
           },
           params: { amount: { value: 120 } },
         }),
-      )({ report: build() });
+        { report: testDag.task("build", build) },
+      );
       const bindings = [{ name: "report", kind: "xcom", task_id: "build" }];
       const parked = await parkedWith("review", { arg_bindings: bindings });
       const { next_kwargs } = parked.firstResponse!.body as {
@@ -2042,7 +2040,7 @@ describe("coordinator runtime integration", () => {
 
     it("aborts the signal at the timeout and fails for retry with the timeout as the reason", async () => {
       const seen: { reason?: unknown } = {};
-      testDag.task("slow", waitForAbort(seen))();
+      testDag.task("slow", waitForAbort(seen));
 
       const result = await driveSupervisor(
         makeStartupDetails("slow", "test_dag", "r1", {
@@ -2070,7 +2068,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("fails without retry when the task has none left", async () => {
-      testDag.task("slow", waitForAbort({}))();
+      testDag.task("slow", waitForAbort({}));
 
       const result = await driveSupervisor(
         makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
@@ -2084,7 +2082,7 @@ describe("coordinator runtime integration", () => {
         const { signal } = getContext();
         await new Promise((resolve) => signal.addEventListener("abort", resolve));
         return "too late";
-      })();
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("returns_late", "test_dag", "r1", {
@@ -2098,7 +2096,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("succeeds as before when the handler finishes in time", async () => {
-      testDag.task("quick", async () => "fast")();
+      testDag.task("quick", async () => "fast");
 
       const result = await driveSupervisor(
         makeStartupDetails("quick", "test_dag", "r1", { execution_timeout: 5 }),
@@ -2118,7 +2116,7 @@ describe("coordinator runtime integration", () => {
         let signal: AbortSignal | undefined;
         testDag.task("untimed", async () => {
           signal = getContext().signal;
-        })();
+        });
 
         const result = await driveSupervisor(makeStartupDetails("untimed", "test_dag", "r1", ctx));
 
@@ -2132,7 +2130,7 @@ describe("coordinator runtime integration", () => {
       let ran = false;
       testDag.task("late_start", async () => {
         ran = true;
-      })();
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("late_start", "test_dag", "r1", {
@@ -2149,7 +2147,7 @@ describe("coordinator runtime integration", () => {
     });
 
     it("still enforces the timeout when the supervisor rejects SetExecutionTimeout", async () => {
-      testDag.task("slow", waitForAbort({}))();
+      testDag.task("slow", waitForAbort({}));
 
       const result = await driveSupervisor(
         makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
@@ -2178,7 +2176,7 @@ describe("coordinator runtime integration", () => {
           ? Promise.reject(new Error("Response timed out: no response"))
           : request.call(this, body, opts);
       });
-      testDag.task("slow", waitForAbort({}))();
+      testDag.task("slow", waitForAbort({}));
 
       const result = await driveSupervisor(
         makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
@@ -2197,7 +2195,7 @@ describe("coordinator runtime integration", () => {
         // Past the timeout, as the supervisor's SIGTERM is.
         setTimeout(() => process.emit("SIGTERM"), 100);
         await new Promise((resolve) => setTimeout(resolve, 60_000).unref());
-      })();
+      });
       const started = Date.now();
 
       const result = await driveSupervisor(
@@ -2220,7 +2218,7 @@ describe("coordinator runtime integration", () => {
       vi.spyOn(CommChannel.prototype, "sendResponse").mockRejectedValue(
         new Error("Comm channel closed"),
       );
-      testDag.task("slow", waitForAbort({}))();
+      testDag.task("slow", waitForAbort({}));
 
       const result = await driveSupervisor(
         makeStartupDetails("slow", "test_dag", "r1", { execution_timeout: 0.05 }),
@@ -2236,7 +2234,7 @@ describe("coordinator runtime integration", () => {
         const { signal } = getContext();
         process.emit("SIGTERM");
         throw signal.reason as Error;
-      })();
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("stopped", "test_dag", "r1", {
@@ -2253,9 +2251,9 @@ describe("coordinator runtime integration", () => {
 
     it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
       testDag.task(
+        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
-        { taskId: "trigger" },
-      )();
+      );
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", {
@@ -2301,34 +2299,32 @@ describe("coordinator runtime integration", () => {
     /** ADR-0003's example, with the handlers observed through `seen`. */
     function declareRefine(seen: { loop?: LoopContext; history?: XComSequence<Metrics> }) {
       const refine = testDag.taskGroup("refine");
-      const improve = refine.task(async function improve(): Promise<number> {
+      const improve = async function improve(): Promise<number> {
         seen.loop = await getLoop();
         const estimate = seen.loop.getPrevious<Metrics>()?.estimate ?? 1.0;
         return (estimate + 2.0 / estimate) / 2.0;
-      });
-      const evaluate = refine.task(async function evaluate({
+      };
+      const evaluate = async function evaluate({
         estimate,
       }: {
         estimate: number;
       }): Promise<Metrics> {
         return { estimate, error: Math.abs(estimate * estimate - 2) };
-      });
+      };
       async function accurateEnough({ result }: { result: Metrics }) {
         seen.loop = await getLoop();
         return { stop: result.error < 1e-3, reason: `error ${result.error.toExponential(1)}` };
       }
-      const report = testDag.task(async function report({
-        history,
-      }: {
-        history: XComSequence<Metrics>;
-      }) {
+      const report = async function report({ history }: { history: XComSequence<Metrics> }) {
         seen.history = history;
         const last = await history.at(-1);
         return { iterations: await history.length(), last, all: await history.slice() };
+      };
+      const evaluated = refine.task("evaluate", evaluate, {
+        estimate: refine.task("improve", improve),
       });
-      const evaluated = evaluate({ estimate: improve() });
       const loop = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 3 });
-      report({ history: loop.all(evaluated) });
+      testDag.task("report", report, { history: loop.all(evaluated) });
     }
 
     it("hands a body task its iteration and the previous terminal result", async () => {
@@ -2407,10 +2403,10 @@ describe("coordinator runtime integration", () => {
     it("reads a mapped terminal's previous result as a sequence", async () => {
       let previous: unknown;
       const group = testDag.taskGroup("refine");
-      group.task(async function evaluate() {
+      group.task("evaluate", async function evaluate() {
         previous = (await getLoop()).getPrevious();
         return (await getLoop()).getPrevious<XComSequence<number>>()!.length();
-      })();
+      });
       group.loop({ maxIterations: 3 });
       const responder: Responder = (msgType) =>
         msgType === "GetXComCount"
@@ -2472,7 +2468,7 @@ describe("coordinator runtime integration", () => {
       "decides the gate of a fixed-count loop by counting, at iteration %i stop=%s",
       async (index, stop) => {
         const poll = testDag.taskGroup("poll");
-        poll.task("check", async () => true)();
+        poll.task("check", async () => true);
         poll.loop({ maxIterations: 3 });
 
         const result = await driveSupervisor(
@@ -2498,7 +2494,7 @@ describe("coordinator runtime integration", () => {
       "fails the gate without a retry for %s to continue at the bound",
       async (_label, until, reason) => {
         const group = testDag.taskGroup("g");
-        const leaf = group.task("leaf", async () => 1)();
+        const leaf = group.task("leaf", async () => 1);
         group.loop(until, { value: leaf } as never, { maxIterations: 3 });
 
         const result = await driveSupervisor(
@@ -2526,7 +2522,7 @@ describe("coordinator runtime integration", () => {
 
     it("succeeds a gate that stops at the bound", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(async () => ({ stop: true }), {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2544,7 +2540,7 @@ describe("coordinator runtime integration", () => {
     it("passes a long reason on whole, for the supervisor to cut to core's limit", async () => {
       const reason = "é".repeat(300);
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(async () => ({ stop: true, reason }), {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2576,7 +2572,7 @@ describe("coordinator runtime integration", () => {
       ["a lone surrogate", { stop: true, reason: "\uD800" }, /or a lone surrogate/],
     ])("fails the gate without a retry for %s", async (_label, returned, message) => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(async () => returned as never, {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2593,7 +2589,7 @@ describe("coordinator runtime integration", () => {
 
     it("treats a bare boolean and an empty reason as a decision with no reason", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(async () => ({ stop: true, reason: "" }), {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2609,7 +2605,7 @@ describe("coordinator runtime integration", () => {
 
     it("retries a gate whose until handler throws, as any task", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(
         async () => {
           throw new Error("cannot decide");
@@ -2633,7 +2629,7 @@ describe("coordinator runtime integration", () => {
 
     it("logs what a throwing until handler was called with, in the one failure record", async () => {
       const group = testDag.taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
+      const leaf = group.task("leaf", async () => 1);
       group.loop(
         async ({ value }: { value: number }) => {
           throw new Error(`cannot decide on ${value}`);
@@ -2663,7 +2659,7 @@ describe("coordinator runtime integration", () => {
 
     it("logs a gate whose arguments cannot be bound as a handler's are", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop(async () => true, {}, { maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2688,7 +2684,7 @@ describe("coordinator runtime integration", () => {
     it("retries a task of a Dag that cannot be read, as a task that exits with an error", async () => {
       const group = testDag.taskGroup("g");
       group.loop({ maxIterations: 2, taskId: "leaf" });
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
 
       const result = await driveSupervisor(
         makeStartupDetails("g.leaf", "test_dag", "r1", { should_retry: true }),
@@ -2706,7 +2702,7 @@ describe("coordinator runtime integration", () => {
 
     it("lists a loop's gate among the tasks it registered", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop({ maxIterations: 2 });
 
       const result = await driveSupervisor(
@@ -2725,7 +2721,7 @@ describe("coordinator runtime integration", () => {
 
     it("fails a gate Airflow ran with no loop context, without a retry", async () => {
       const group = testDag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop({ maxIterations: 3 });
 
       const result = await driveSupervisor(
@@ -2738,10 +2734,10 @@ describe("coordinator runtime integration", () => {
     it("hands a gate every iteration of a task in another loop", async () => {
       let seen: number | undefined;
       const first = testDag.taskGroup("first");
-      const produced = first.task("produce", async (): Promise<number> => 1)();
+      const produced = first.task("produce", async (): Promise<number> => 1);
       const firstLoop = first.loop({ maxIterations: 2 });
       const second = testDag.taskGroup("second");
-      second.task("work", async () => 1)();
+      second.task("work", async () => 1);
       second.loop(
         async ({ history }: { history: XComSequence<number> }) => {
           seen = await history.length();
@@ -2773,11 +2769,15 @@ describe("coordinator runtime integration", () => {
 
     it("pushes a returned sequence as the values it holds, as Python's serde does", async () => {
       const work = testDag.taskGroup("work");
-      const produced = work.task("produce", async (): Promise<number> => 1)();
+      const produced = work.task("produce", async (): Promise<number> => 1);
       const loop = work.loop({ maxIterations: 2 });
-      testDag.task("keep", async ({ history }: { history: XComSequence<number> }) => ({
-        history,
-      }))({ history: loop.all(produced) });
+      testDag.task(
+        "keep",
+        async ({ history }: { history: XComSequence<number> }) => ({
+          history,
+        }),
+        { history: loop.all(produced) },
+      );
       const responder: Responder = (msgType) =>
         msgType === "GetXComSequenceSlice"
           ? { body: { type: "XComSequenceSliceResult", root: [3, 4] } }
@@ -2798,7 +2798,7 @@ describe("coordinator runtime integration", () => {
 
     it("hands an operator task outside the loop every iteration of a body task", async () => {
       const work = testDag.taskGroup("work");
-      const produced = work.task("produce", async (): Promise<number> => 1)();
+      const produced = work.task("produce", async (): Promise<number> => 1);
       const loop = work.loop({ maxIterations: 2 });
       testDag.task(
         "sign_off",
@@ -2806,7 +2806,8 @@ describe("coordinator runtime integration", () => {
           subject: async ({ history }: { history: XComSequence<number> }) =>
             `Ship after ${await history.length()} runs?`,
         }),
-      )({ history: loop.all(produced) });
+        { history: loop.all(produced) },
+      );
       const responder: Responder = (msgType) => {
         if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
         if (msgType === "CreateHITLDetailPayload") return HITL_CREATED;
@@ -2831,7 +2832,7 @@ describe("coordinator runtime integration", () => {
       review.task(
         "check",
         approval({ subject: async () => `Iteration ${(await getLoop()).index}?` }),
-      )();
+      );
       review.loop({ maxIterations: 3 });
       const responder: Responder = (msgType) =>
         msgType === "CreateHITLDetailPayload" ? HITL_CREATED : { body: null };
@@ -2900,19 +2901,23 @@ describe("coordinator runtime integration", () => {
     it("iterates a sequence, and reports an index past its end", async () => {
       const seen: { history?: XComSequence<number> } = {};
       const group = testDag.taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
+      const leaf = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
-      testDag.task("collect", async ({ all }: { all: XComSequence<number> }) => {
-        seen.history = all;
-        const read: number[] = [];
-        for await (const value of all) read.push(value);
-        await all.length();
-        await all.length();
-        await expect(all.at(5)).rejects.toThrow(/has no value at index 5/);
-        await expect(all.at(0.5)).rejects.toThrow(RangeError);
-        await expect(all.slice(0.5)).rejects.toThrow(RangeError);
-        return read;
-      })({ all: loop.all(leaf) });
+      testDag.task(
+        "collect",
+        async ({ all }: { all: XComSequence<number> }) => {
+          seen.history = all;
+          const read: number[] = [];
+          for await (const value of all) read.push(value);
+          await all.length();
+          await all.length();
+          await expect(all.at(5)).rejects.toThrow(/has no value at index 5/);
+          await expect(all.at(0.5)).rejects.toThrow(RangeError);
+          await expect(all.slice(0.5)).rejects.toThrow(RangeError);
+          return read;
+        },
+        { all: loop.all(leaf) },
+      );
       const responder: Responder = (msgType, body) => {
         if (msgType === "GetXComCount") return { body: { type: "XComCountResponse", len: 2 } };
         if (msgType === "GetXComSequenceSlice") {
@@ -2946,7 +2951,7 @@ describe("coordinator runtime integration", () => {
       let error: unknown;
       testDag.task("plain", async () => {
         error = await getLoop().catch((err: unknown) => err);
-      })();
+      });
 
       await driveSupervisor(makeStartupDetails("plain"));
 

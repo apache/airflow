@@ -123,7 +123,7 @@ function checkType(name: string, value: unknown, type: "string" | "boolean"): vo
  * A task that triggers another Dag's run, passed to `dag.task` in place of a handler.
  *
  * ```ts
- * dag.task(triggerDagRun({ dagId: "downstream_etl" }), { taskId: "trigger_downstream" })();
+ * dag.task("trigger_downstream", triggerDagRun({ dagId: "downstream_etl" }));
  * ```
  */
 export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
@@ -175,9 +175,7 @@ export function triggerDagRun(spec: TriggerDagRunSpec): TriggerDagRunTask {
       (options["deferrable"] as boolean | undefined) ??
       getBooleanEnv("AIRFLOW__OPERATORS__DEFAULT_DEFERRABLE", false),
     operatorName: "TriggerDagRunOperator",
-    requiresTaskId: true,
     label: "triggerDagRun",
-    taskIdExample: 'dag.task(triggerDagRun({ dagId: "..." }), { taskId: "trigger_downstream" })',
     takesNoInputs: true,
     serialize: (label) => {
       if (task.conf !== undefined) toPlainJson(task.conf, `conf of ${label}`);

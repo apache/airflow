@@ -63,26 +63,24 @@ function groupObject(serialized: Json, groupId: string): Json {
 function buildRefine(): { dag: Dag; refine: TaskGroupRef } {
   const dag = new Dag("ts_refine", { queue: "typescript" });
   const refine = dag.taskGroup("refine");
-  const improve = refine.task(async function improve(): Promise<number> {
+  const improve = async function improve(): Promise<number> {
     return 1.5;
-  });
-  const evaluate = refine.task(async function evaluate({
-    estimate,
-  }: {
-    estimate: number;
-  }): Promise<Metrics> {
+  };
+  const evaluate = async function evaluate({ estimate }: { estimate: number }): Promise<Metrics> {
     return { estimate, error: Math.abs(estimate * estimate - 2) };
-  });
+  };
   async function accurateEnough({ result }: { result: Metrics }) {
     return { stop: result.error < 1e-6 };
   }
-  const report = dag.task(async function report(_: { history: XComSequence<Metrics> }) {});
-  const cleanup = dag.task(async function cleanup() {});
+  const report = async function report(_: { history: XComSequence<Metrics> }) {};
+  const cleanup = async function cleanup() {};
 
-  const evaluated = evaluate({ estimate: improve() });
+  const evaluated = refine.task("evaluate", evaluate, {
+    estimate: refine.task("improve", improve),
+  });
   const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
-  report({ history: refinement.all(evaluated) });
-  refinement.before(cleanup());
+  dag.task("report", report, { history: refinement.all(evaluated) });
+  refinement.before(dag.task("cleanup", cleanup));
   return { dag, refine };
 }
 
@@ -152,10 +150,10 @@ describe("TaskGroupRef.loop", () => {
   it("runs a fixed count with a gate of Python's default name after the terminal task", () => {
     const dag = new Dag("ts_poll");
     const poll = dag.taskGroup("poll");
-    const check = poll.task("check", async () => true);
-    const before = dag.task("before", async () => undefined)();
-    const after = dag.task("after", async () => undefined)();
-    check();
+    const check = async () => true;
+    const before = dag.task("before", async () => undefined);
+    const after = dag.task("after", async () => undefined);
+    poll.task("check", check);
     poll.loop({ maxIterations: 3 }).after(before).before(after);
 
     const serialized = serialize(dag);
@@ -176,11 +174,9 @@ describe("TaskGroupRef.loop", () => {
     const dag = new Dag("ts_nested");
     const outer = dag.taskGroup("outer");
     const inner = outer.taskGroup("inner");
-    inner.task("increment", async () => 1)();
+    inner.task("increment", async () => 1);
     inner.loop({ maxIterations: 3 });
-    dag
-      .task("after", async () => undefined)()
-      .after(Label.of("done").on(outer));
+    dag.task("after", async () => undefined).after(Label.of("done").on(outer));
 
     expect(serialize(dag)["edge_info"]).toEqual({
       "outer.downstream_join_id": { after: { label: "done" } },
@@ -192,17 +188,12 @@ describe("TaskGroupRef.loop", () => {
     const dag = new Dag("ts_gate_not_a_leaf");
     const outer = dag.taskGroup("outer");
     const inner = outer.taskGroup("inner");
-    const produced = inner.task("produce", async () => 1)();
+    const produced = inner.task("produce", async () => 1);
     const innerLoop = inner.loop({ maxIterations: 3 });
-    outer.task(
-      "sum",
-      async (_: { all: XComSequence<number> }) => 1,
-    )({
+    outer.task("sum", async (_: { all: XComSequence<number> }) => 1, {
       all: innerLoop.all(produced),
     });
-    dag
-      .task("after", async () => undefined)()
-      .after(Label.of("done").on(outer));
+    dag.task("after", async () => undefined).after(Label.of("done").on(outer));
 
     const serialized = serialize(dag);
     expect(serialized["edge_info"]).toEqual({
@@ -216,10 +207,8 @@ describe("TaskGroupRef.loop", () => {
     const dag = new Dag("ts_group_in_loop");
     const loop = dag.taskGroup("loop");
     const g = loop.taskGroup("g");
-    g.task("a", async () => 1)();
-    loop
-      .task("b", async () => 1)()
-      .after(g);
+    g.task("a", async () => 1);
+    loop.task("b", async () => 1).after(g);
     loop.loop({ maxIterations: 2 });
 
     const downstream = downstreamOf(serialize(dag));
@@ -230,7 +219,7 @@ describe("TaskGroupRef.loop", () => {
   it("takes the gate's id and options from the spec", () => {
     const dag = new Dag("ts_named_gate");
     const group = dag.taskGroup("g");
-    const leaf = group.task("leaf", async () => 1)();
+    const leaf = group.task("leaf", async () => 1);
     group.loop(
       async ({ value }: { value: number }) => value > 0,
       { value: leaf },
@@ -243,7 +232,7 @@ describe("TaskGroupRef.loop", () => {
 
     finalizeDag(dag);
     const record = getDagTaskRecords(dag).get("g.enough")!;
-    expect(record.spec).toEqual({ taskId: "enough", retries: 3 });
+    expect(record.spec).toEqual({ retries: 3 });
   });
 
   describe("numbers the gate's id as Python's get_unique_task_id does", () => {
@@ -251,7 +240,7 @@ describe("TaskGroupRef.loop", () => {
       const dag = new Dag("ts_unprefixed_gates");
       for (const id of ["a", "b", "c"]) {
         const group = dag.taskGroup(id, { prefixGroupId: false });
-        group.task(`leaf_${id}`, async () => 1)();
+        group.task(`leaf_${id}`, async () => 1);
         group.loop({ maxIterations: 2 });
       }
 
@@ -266,8 +255,8 @@ describe("TaskGroupRef.loop", () => {
     it("for a handler named like a body task, one past the highest number in use", () => {
       const dag = new Dag("ts_gate_named_like_a_task");
       const group = dag.taskGroup("g");
-      const first = group.task("check", async () => 1)();
-      const leaf = group.task("check__1", async () => 1)();
+      const first = group.task("check", async () => 1);
+      const leaf = group.task("check__1", async () => 1);
       first.before(leaf);
       async function check({ value }: { value: number }) {
         return value > 0;
@@ -281,7 +270,7 @@ describe("TaskGroupRef.loop", () => {
     it("keeps an id the author gave, so a clash with it is theirs to fix", () => {
       const dag = new Dag("ts_gate_taskid_clash");
       const group = dag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       group.loop({ maxIterations: 2, taskId: "leaf" });
 
       expect(() => finalizeDag(dag)).toThrow(
@@ -294,7 +283,7 @@ describe("TaskGroupRef.loop", () => {
       const dag = new Dag("ts_gate_taskid_late_clash");
       const group = dag.taskGroup("g");
       group.loop({ maxIterations: 2, taskId: "leaf" });
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
 
       expect(() => finalizeDag(dag)).toThrow(
         'The gate of Loop "g" cannot be added: ' +
@@ -305,7 +294,7 @@ describe("TaskGroupRef.loop", () => {
     it("for a handler named like a group of the loop, which Python rejects as a duplicate", () => {
       const dag = new Dag("ts_gate_named_like_a_group");
       const group = dag.taskGroup("g");
-      group.taskGroup("check").task("leaf", async () => 1)();
+      group.taskGroup("check").task("leaf", async () => 1);
       async function check() {
         return true;
       }
@@ -325,8 +314,8 @@ describe("TaskGroupRef.loop", () => {
         return true;
       }
       group.loop(check, {}, { maxIterations: 2 });
-      const first = group.task("check", async () => 1)();
-      const second = group.task("check__1", async () => 1)();
+      const first = group.task("check", async () => 1);
+      const second = group.task("check__1", async () => 1);
       first.before(second);
 
       const serialized = serialize(dag);
@@ -349,7 +338,7 @@ describe("TaskGroupRef.loop", () => {
       }
       group.loop(check, {}, { maxIterations: 2 });
       group.taskGroup("check__1");
-      group.task("check", async () => 1)();
+      group.task("check", async () => 1);
 
       expect(() => finalizeDag(dag)).toThrow(
         'The gate of Loop "g" cannot be added: ' +
@@ -364,7 +353,7 @@ describe("TaskGroupRef.loop", () => {
         return true;
       }
       group.loop(check, {}, { maxIterations: 2 });
-      dag.task("check", async () => 1)();
+      dag.task("check", async () => 1);
 
       expect(() => finalizeDag(dag)).toThrow(
         'The gate of Loop "g" cannot be added: ' +
@@ -375,7 +364,7 @@ describe("TaskGroupRef.loop", () => {
 
   it("checks the gate's inputs and options at the loop() call", () => {
     const group = new Dag("ts_gate_checked_early").taskGroup("g");
-    const leaf = group.task("leaf", async () => 1)();
+    const leaf = group.task("leaf", async () => 1);
     async function check() {
       return true;
     }
@@ -391,7 +380,7 @@ describe("TaskGroupRef.loop", () => {
   it("keeps the inputs it checked, however the author changes them afterwards", () => {
     const dag = new Dag("ts_gate_inputs_copied");
     const group = dag.taskGroup("g");
-    const leaf = group.task("leaf", async () => 1)();
+    const leaf = group.task("leaf", async () => 1);
     const inputs: Record<string, unknown> = { value: leaf };
     async function check({ value }: { value: number }) {
       return value > 0;
@@ -411,7 +400,7 @@ describe("TaskGroupRef.loop", () => {
     ["endDate", new Date("2026-02-01")],
   ])("rejects %s on the gate, since it would change when the gate runs", (option, value) => {
     const group = new Dag("ts_gate_option").taskGroup("g");
-    group.task("leaf", async () => 1)();
+    group.task("leaf", async () => 1);
 
     expect(() => group.loop({ maxIterations: 2, [option]: value } as never)).toThrow(
       `The options of Loop "g" of Dag "ts_gate_option" cannot set ${option}`,
@@ -421,7 +410,7 @@ describe("TaskGroupRef.loop", () => {
   it("falls back to Python's gate name for a handler with no usable name", () => {
     const dag = new Dag("ts_anonymous_gate");
     const group = dag.taskGroup("g");
-    const leaf = group.task("leaf", async () => 1)();
+    const leaf = group.task("leaf", async () => 1);
     group.loop(({ value }: { value: number }) => value > 0, { value: leaf }, { maxIterations: 2 });
 
     finalizeDag(dag);
@@ -434,7 +423,7 @@ describe("TaskGroupRef.loop", () => {
   ])("falls back to Python's gate name for %s, as Python does", (_, name) => {
     const dag = new Dag("ts_odd_gate");
     const group = dag.taskGroup("g");
-    const leaf = group.task("leaf", async () => 1)();
+    const leaf = group.task("leaf", async () => 1);
     const until = async () => true;
     Object.defineProperty(until, "name", { value: name });
     group.loop(until, { value: leaf } as never, { maxIterations: 2 });
@@ -459,12 +448,14 @@ describe("TaskGroupRef.loop", () => {
   it("is a node that labels and conditions resolve to the group", () => {
     const dag = new Dag("ts_loop_ref");
     const group = dag.taskGroup("g");
-    group.task("leaf", async () => 1)();
+    group.task("leaf", async () => 1);
     const loop = group.loop({ maxIterations: 2 });
     const decide = async () => true;
-    const then = dag.task("then", async () => undefined)();
+    const then = dag.task("then", async () => undefined);
 
-    expect(() => dag.if(decide).then(loop as never)).toThrow(/has to be a task, not a task group/);
+    expect(() => dag.if("decide", decide).then(loop as never)).toThrow(
+      /has to be a task, not a task group/,
+    );
     expect(loop.before(then)).toBe(loop);
   });
 
@@ -472,8 +463,8 @@ describe("TaskGroupRef.loop", () => {
     it("is read every iteration through its loop's all(), the same reference on every call", () => {
       const dag = new Dag("ts_loop_all");
       const group = dag.taskGroup("g");
-      const direct = group.task("direct", async () => 1)();
-      const nested = group.taskGroup("sub").task("nested", async () => 1)();
+      const direct = group.task("direct", async () => 1);
+      const nested = group.taskGroup("sub").task("nested", async () => 1);
       direct.before(nested);
       const loop = group.loop({ maxIterations: 2 });
 
@@ -482,28 +473,25 @@ describe("TaskGroupRef.loop", () => {
     });
 
     it.each([
-      [
-        "a task of a plain group",
-        (dag: Dag) => dag.taskGroup("plain").task("leaf", async () => 1)(),
-      ],
-      ["a task of the Dag", (dag: Dag) => dag.task("top", async () => 1)()],
+      ["a task of a plain group", (dag: Dag) => dag.taskGroup("plain").task("leaf", async () => 1)],
+      ["a task of the Dag", (dag: Dag) => dag.task("top", async () => 1)],
       [
         "a task of another loop",
         (dag: Dag) => {
           const other = dag.taskGroup("other");
-          const task = other.task("leaf", async () => 1)();
+          const task = other.task("leaf", async () => 1);
           other.loop({ maxIterations: 2 });
           return task;
         },
       ],
       [
         "a task of another Dag",
-        () => new Dag("ts_elsewhere").taskGroup("g").task("leaf", async () => 1)(),
+        () => new Dag("ts_elsewhere").taskGroup("g").task("leaf", async () => 1),
       ],
     ])("is not read through all() of a loop it is not in: %s", (_label, make) => {
       const dag = new Dag("ts_loop_all_rejects");
       const group = dag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
 
       expect(() => loop.all(make(dag))).toThrow(
@@ -513,7 +501,7 @@ describe("TaskGroupRef.loop", () => {
 
     it("is read through all() only as a task reference", () => {
       const group = new Dag("ts_loop_all_value").taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
+      const leaf = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
 
       expect(() => loop.all({ dagId: "d", taskId: "g.leaf" } as never)).toThrow(
@@ -538,17 +526,14 @@ describe("TaskGroupRef.loop", () => {
       [
         "bare outside its loop",
         (body: TaskRef<number>, dag: Dag) => {
-          dag.task("outside", async (_: { value: number }) => undefined)({ value: body });
+          dag.task("outside", async (_: { value: number }) => undefined, { value: body });
         },
         /Input "value" of task "outside" .* takes "g.leaf", a task of loop "g", from outside that loop.*all\(\) on the reference loop\(\) returned for "g"/,
       ],
       [
         "with all() inside its own loop",
         (body: TaskRef<number>, _dag: Dag, group: TaskGroupRef, loop: LoopRef) => {
-          group.task(
-            "inside",
-            async (_: { value: XComSequence<number> }) => 1,
-          )({
+          group.task("inside", async (_: { value: XComSequence<number> }) => 1, {
             value: loop.all(body),
           });
         },
@@ -557,7 +542,7 @@ describe("TaskGroupRef.loop", () => {
     ])("is rejected when read %s", (_label, read, message) => {
       const dag = new Dag("ts_loop_reads");
       const group = dag.taskGroup("g");
-      const body = group.task("leaf", async () => 1)();
+      const body = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
       read(body, dag, group, loop);
 
@@ -585,7 +570,7 @@ describe("TaskGroupRef.loop", () => {
     it("a loop() after the Dag was read", () => {
       const dag = new Dag("ts_late");
       const group = dag.taskGroup("g");
-      group.task("leaf", async () => 1)();
+      group.task("leaf", async () => 1);
       finalizeDag(dag);
       expect(() => group.loop({ maxIterations: 2 })).toThrow(/after the Dag was read/);
     });
@@ -603,7 +588,7 @@ describe("TaskGroupRef.loop", () => {
       const dag = new Dag("ts_nested");
       const outer = dag.taskGroup("outer");
       const inner = outer.taskGroup("inner");
-      inner.task("leaf", async () => 1)();
+      inner.task("leaf", async () => 1);
       inner.loop({ maxIterations: 2 });
       outer.loop({ maxIterations: 2 });
       expect(() => finalizeDag(dag)).toThrow(
@@ -614,8 +599,8 @@ describe("TaskGroupRef.loop", () => {
     it("a body that ends in two tasks", () => {
       const dag = new Dag("ts_two_leaves");
       const group = dag.taskGroup("g");
-      group.task("a", async () => 1)();
-      group.task("b", async () => 1)();
+      group.task("a", async () => 1);
+      group.task("b", async () => 1);
       group.loop({ maxIterations: 2 });
       expect(() => finalizeDag(dag)).toThrow(
         /has to end in exactly one task.*but "g.a", "g.b" all end it/,
@@ -631,8 +616,8 @@ describe("TaskGroupRef.loop", () => {
     it("a body whose tasks wait for each other, which leaves no task to end it", () => {
       const dag = new Dag("ts_body_cycle");
       const group = dag.taskGroup("g");
-      const a = group.task("a", async () => 1)();
-      const b = group.task("b", async () => 1)();
+      const a = group.task("a", async () => 1);
+      const b = group.task("b", async () => 1);
       a.before(b);
       b.before(a);
       group.loop({ maxIterations: 2 });
@@ -644,8 +629,8 @@ describe("TaskGroupRef.loop", () => {
     it("an order-only edge from a body task to a task outside the loop", () => {
       const dag = new Dag("ts_body_edge");
       const group = dag.taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
-      const outside = dag.task("outside", async () => undefined)();
+      const leaf = group.task("leaf", async () => 1);
+      const outside = dag.task("outside", async () => undefined);
       group.loop({ maxIterations: 2 });
       leaf.before(outside);
       expect(() => finalizeDag(dag)).toThrow(
@@ -656,18 +641,12 @@ describe("TaskGroupRef.loop", () => {
     it("a body task that depends on a task reading the loop through all()", () => {
       const dag = new Dag("ts_loop_cycle");
       const group = dag.taskGroup("g");
-      const first = group.task("first", async () => 1)();
+      const first = group.task("first", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
-      const reader = dag.task(
-        "reader",
-        async (_: { all: XComSequence<number> }) => 1,
-      )({
+      const reader = dag.task("reader", async (_: { all: XComSequence<number> }) => 1, {
         all: loop.all(first),
       });
-      group.task(
-        "last",
-        async (_: { fromReader: number; first: number }) => 1,
-      )({
+      group.task("last", async (_: { fromReader: number; first: number }) => 1, {
         fromReader: reader,
         first,
       });
@@ -681,11 +660,11 @@ describe("TaskGroupRef.loop", () => {
     it("a body task that runs after a task the loop is ordered before, with no all() read", () => {
       const dag = new Dag("ts_order_cycle");
       const group = dag.taskGroup("g");
-      const a = group.task("a", async () => 1)();
-      const b = group.task("b", async () => 1)();
+      const a = group.task("a", async () => 1);
+      const b = group.task("b", async () => 1);
       a.before(b);
       const loop = group.loop({ maxIterations: 2 });
-      const x = dag.task("x", async () => undefined)();
+      const x = dag.task("x", async () => undefined);
       loop.before(x);
       x.before(a);
 
@@ -707,9 +686,9 @@ describe("TaskGroupRef.loop", () => {
     ])("an edge drawn with %s, where the loop's own reference orders the loop", (_label, draw) => {
       const dag = new Dag("ts_all_edge");
       const group = dag.taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
+      const leaf = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
-      const outside = dag.task("outside", async () => undefined)();
+      const outside = dag.task("outside", async () => undefined);
 
       expect(() => draw(loop.all(leaf), outside)).toThrow(
         /The all\(\) of "g.leaf" of Dag "ts_all_edge" cannot be used with before\(\) or after\(\).*reference loop\(\) returned/,
@@ -721,18 +700,13 @@ describe("TaskGroupRef.loop", () => {
       ["Label.of(...).on()", (_dag: Dag, every: TaskRef) => Label.of("x").on(every)],
       [
         "then() or else()",
-        (dag: Dag, every: TaskRef) =>
-          dag.if(async () => true, undefined, { taskId: "decide" }).then(every),
+        (dag: Dag, every: TaskRef) => dag.if("decide", async () => true).then(every),
       ],
-      [
-        "case()",
-        (dag: Dag, every: TaskRef) =>
-          dag.switch(async () => every, undefined, { taskId: "decide" }).case(every),
-      ],
+      ["case()", (dag: Dag, every: TaskRef) => dag.switch("decide", async () => every).case(every)],
     ])("the reference all() returned, given to %s", (use, place) => {
       const dag = new Dag("ts_all_placed");
       const group = dag.taskGroup("g");
-      const leaf = group.task("leaf", async () => 1)();
+      const leaf = group.task("leaf", async () => 1);
       const loop = group.loop({ maxIterations: 2 });
 
       expect(() => place(dag, loop.all(leaf))).toThrow(
@@ -745,8 +719,8 @@ describe("TaskGroupRef.loop", () => {
       const dag = new Dag("ts_subgroup_edge");
       const group = dag.taskGroup("g");
       const sub = group.taskGroup("sub");
-      sub.task("leaf", async () => 1)();
-      const outside = dag.task("outside", async () => undefined)();
+      sub.task("leaf", async () => 1);
+      const outside = dag.task("outside", async () => undefined);
       group.loop({ maxIterations: 2 });
       sub.before(outside);
       expect(() => finalizeDag(dag)).toThrow(/"g.sub" of Dag "ts_subgroup_edge" is in loop "g"/);
@@ -756,9 +730,9 @@ describe("TaskGroupRef.loop", () => {
   it("allows an edge into the body from outside, and edges within it", () => {
     const dag = new Dag("ts_edges_in");
     const group = dag.taskGroup("g");
-    const outside = dag.task("outside", async () => 1)();
-    const first = group.task("first", async (_: { seed: number }) => 1)({ seed: outside });
-    const second = group.task("second", async () => 2)();
+    const outside = dag.task("outside", async () => 1);
+    const first = group.task("first", async (_: { seed: number }) => 1, { seed: outside });
+    const second = group.task("second", async () => 2);
     first.before(second);
     group.loop({ maxIterations: 2 });
 

@@ -126,9 +126,9 @@ async function report(args: { totals: XComSequence<number> }): Promise<void>;
 ```
 
 ```ts
-const rows = dag.task(extract)();
-const totals = dag.task(transform).partial({ region: "eu" }).expand({ row: rows });
-dag.task(report)({ totals });
+const rows = dag.task("extract", extract);
+const totals = dag.task("transform", transform).partial({ region: "eu" }).expand({ row: rows });
+dag.task("report", report, { totals });
 ```
 
 `transform` runs once per element of `extract`'s output and receives one `row`; `report` runs once
@@ -637,7 +637,7 @@ Chained `map()` calls are one wrapper with several callables, applied in order.
 
 ```ts
 const clean = (row: string) => row.trim();
-dag.task(transform).partial({ region: "eu" }).expand({ row: rows.map(clean) });
+dag.task("transform", transform).partial({ region: "eu" }).expand({ row: rows.map(clean) });
 ```
 
 ```

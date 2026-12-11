@@ -40,17 +40,17 @@ export const dag = new Dag("typescript_loop_example", {
 
 const refine = dag.taskGroup("refine");
 
-const improve = refine.task("improve", async () => {
+const improve = async () => {
   const loop = await getLoop();
   // The terminal task's result of the iteration before; null at the first.
   const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
   return (estimate + 2.0 / estimate) / 2.0;
-});
+};
 
-const evaluate = refine.task("evaluate", ({ estimate }: { estimate: number }) => ({
+const evaluate = ({ estimate }: { estimate: number }) => ({
   estimate,
   error: Math.abs(estimate * estimate - 2),
-}));
+});
 
 // The gate. It reads the terminal task's result as wired data.
 async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
@@ -61,33 +61,33 @@ async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDeci
   return { stop: false, reason: `error ${result.error.toPrecision(2)}, needs < ${threshold}` };
 }
 
-const report = dag.task("report", async ({ history }: { history: XComSequence<Metrics> }) => {
+const report = async ({ history }: { history: XComSequence<Metrics> }) => {
   const last = await history.at(-1);
   return {
     iterations: await history.length(),
     estimate: last.estimate,
     errors: (await history.slice()).map((metrics) => metrics.error),
   };
-});
+};
 
-const finished = dag.task("finished", () => {
+const finished = () => {
   console.log("Refinement finished.");
-});
+};
 
-const estimate = improve();
-const evaluated = evaluate({ estimate });
+const estimate = refine.task("improve", improve);
+const evaluated = refine.task("evaluate", evaluate, { estimate });
 const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
 // Outside the loop, the loop's all() reads every iteration's Metrics.
-report({ history: refinement.all(evaluated) });
+dag.task("report", report, { history: refinement.all(evaluated) });
 // Order only: finished runs once, after the last iteration.
-refinement.before(finished());
+refinement.before(dag.task("finished", finished));
 
 const accumulate = dag.taskGroup("accumulate");
 
-const increment = accumulate.task("increment", async () => {
+const increment = async () => {
   const loop = await getLoop();
   return (loop.getPrevious<number>() ?? 0) + 1;
-});
-increment();
+};
+accumulate.task("increment", increment);
 
 accumulate.loop({ maxIterations: 3 }).after(refinement);

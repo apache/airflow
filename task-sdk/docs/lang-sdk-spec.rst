@@ -122,7 +122,7 @@ Per-SDK spelling
    * - data edge
      - ``airflow.Inputs(refs...)``
      - the ``@Wiring`` call expression
-     - the task factory call
+     - the inputs argument of ``dag.task``
    * - order edge
      - ``Before`` / ``After``
      - ``before`` / ``after``
