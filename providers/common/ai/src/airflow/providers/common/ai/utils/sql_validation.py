@@ -665,9 +665,10 @@ def collect_table_references(
             unverifiable.append("a TABLE(...) row source")
             continue
 
-        # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) is not
-        # modelled by sqlglot; it parses incorrectly, leaking the reserved word TABLE as an
-        # unquoted column identifier. No real query has an unquoted column named TABLE.
+        # `TABLE <name>` (Postgres/MySQL shorthand for SELECT * FROM <name>) parses
+        # incorrectly in older sqlglot, leaking the reserved word TABLE as an unquoted
+        # column identifier; newer versions parse it as a SELECT whose table the scan
+        # below reports. No real query has an unquoted column named TABLE.
         if any(
             isinstance(col.this, exp.Identifier)
             and not col.this.args.get("quoted")
@@ -817,7 +818,7 @@ def reject_sql_comments(sql: str, *, dialect: str | None = None) -> None:
     :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
     :raises SQLSafetyError: If the SQL contains a comment.
     """
-    if any(token.comments for tokens in _token_runs(sql, dialect) for token in tokens):
+    if any(token.comments for _, tokens in _token_runs(sql, dialect) for token in tokens):
         raise SQLSafetyError(
             "SQL comments (including /*+ ... */ optimizer hints) are not allowed. Remove them and try again."
         )
@@ -838,10 +839,19 @@ def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
     :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
     :raises SQLSafetyError: If the SQL contains a Unicode-escaped identifier or string.
     """
-    # Dialects that know the syntax emit one UNICODE_STRING token for ``U&'...'``; the
-    # rest split it into ``U``, ``&`` and a quoted token that touch each other.
+    # Dialects that know the syntax emit one UNICODE_STRING token for ``U&'...'`` and,
+    # in newer sqlglot, one IDENTIFIER token holding the decoded name for ``U&"..."``,
+    # which starts at the ``U``. The rest split it into ``U``, ``&`` and a quoted token
+    # that touch each other.
     found = any(
-        any(token.token_type == TokenType.UNICODE_STRING for token in tokens)
+        any(
+            token.token_type == TokenType.UNICODE_STRING
+            or (
+                token.token_type in (TokenType.IDENTIFIER, TokenType.STRING)
+                and text[token.start : token.start + 2].casefold() == "u&"
+            )
+            for token in tokens
+        )
         or any(
             prefix.token_type == TokenType.VAR
             and prefix.text.casefold() == "u"
@@ -851,7 +861,7 @@ def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
             and quoted.start == amp.end + 1
             for prefix, amp, quoted in zip(tokens, tokens[1:], tokens[2:])
         )
-        for tokens in _token_runs(sql, dialect)
+        for text, tokens in _token_runs(sql, dialect)
     )
     if found:
         raise SQLSafetyError(
@@ -860,7 +870,7 @@ def _reject_unicode_escapes(sql: str, *, dialect: str | None = None) -> None:
         )
 
 
-def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
+def _token_runs(sql: str, dialect: str | None) -> list[tuple[str, list[Token]]]:
     """
     Tokenize ``sql``, and separately tokenize the body of each command statement in it.
 
@@ -868,8 +878,8 @@ def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
     ``EXPLAIN`` in most dialects), the tokenizer scans the rest of the statement and then
     replaces it with one ``STRING`` token holding the raw text, which the parser turns
     into an ``exp.Command``. Comments and quoted tokens in that text are not in the token
-    list, so the body is tokenized again here. Each run is a list of tokens whose
-    positions are relative to the text it was tokenized from.
+    list, so the body is tokenized again here. Each run is the text it was tokenized
+    from and its tokens, whose positions are relative to that text.
 
     :param sql: SQL string to tokenize.
     :param dialect: SQL dialect used to parse the statement (``postgres``, ``mysql``, etc.).
@@ -879,7 +889,7 @@ def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
     commands = tokenizer_class.COMMANDS
     command_prefixes = tokenizer_class.COMMAND_PREFIX_TOKENS
 
-    runs: list[list[Token]] = []
+    runs: list[tuple[str, list[Token]]] = []
     pending = [sql]
     while pending:
         text = pending.pop()
@@ -887,7 +897,7 @@ def _token_runs(sql: str, dialect: str | None) -> list[list[Token]]:
             tokens = sqlglot.tokenize(text, read=dialect)
         except TokenError as e:
             raise SQLSafetyError(f"SQL could not be tokenized: {e}") from e
-        runs.append(tokens)
+        runs.append((text, tokens))
         # Mirror the tokenizer's rule: a command token at the start of the text or right
         # after ``;`` / ``BEGIN`` is followed by its body as a single STRING token.
         for index, token in enumerate(tokens[:-1]):
