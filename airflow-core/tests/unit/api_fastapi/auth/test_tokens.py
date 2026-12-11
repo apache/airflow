@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+from base64 import urlsafe_b64decode
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -37,6 +38,7 @@ from airflow.api_fastapi.auth.tokens import (
     JWTValidator,
     generate_private_key,
     get_sig_validation_args,
+    get_signing_key,
     key_to_jwk_dict,
     key_to_pem,
 )
@@ -127,6 +129,33 @@ def test_load_pk_from_file(tmp_path: pathlib.Path, rsa_private_key):
     assert generator.signing_arg is generator._private_key
     assert generator.kid != "not-used"
     assert len(generator.kid) == 43  # A 43 char thumprint should be returned
+
+
+def test_generated_signing_key_length():
+    with conf_vars({("api_auth", "jwt_secret"): ""}):
+        key = get_signing_key("api_auth", "jwt_secret")
+
+        assert len(key.encode("utf-8")) >= 64
+
+        padded_key = key + "=" * (-len(key) % 4)
+        assert len(urlsafe_b64decode(padded_key)) == 64
+
+        assert get_signing_key("api_auth", "jwt_secret") == key
+
+
+def test_configured_signing_key_is_preserved():
+    with conf_vars({("api_auth", "jwt_secret"): "existing-test-secret"}):
+        assert get_signing_key("api_auth", "jwt_secret") == "existing-test-secret"
+
+
+def test_missing_signing_key_generation_disabled():
+    with conf_vars({("api_auth", "jwt_secret"): ""}):
+        with pytest.raises(ValueError, match="api_auth/jwt_secret must be set"):
+            get_signing_key(
+                "api_auth",
+                "jwt_secret",
+                make_secret_key_if_needed=False,
+            )
 
 
 def test_with_secret_key():
