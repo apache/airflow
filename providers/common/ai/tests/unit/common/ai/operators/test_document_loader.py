@@ -21,6 +21,7 @@ import io
 import json
 import logging
 import re
+import types
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -258,18 +259,16 @@ class TestJsonLinesParser:
         op = DocumentLoaderOperator(task_id="test", source_bytes=raw, file_type=".jsonl")
 
         with pytest.raises(
-            AirflowFailException, match=r"^Failed to parse <bytes:\.jsonl>: invalid JSON on line 3, column 13"
-        ) as exc_info:
+            ValueError, match=r"^Failed to parse <bytes:\.jsonl>: invalid JSON on line 3, column 13"
+        ):
             op.execute(context=MagicMock())
-
-        assert isinstance(exc_info.value.__cause__, ValueError)
 
     def test_invalid_json_line_in_file_names_source(self, tmp_path):
         f = tmp_path / "invalid.jsonl"
         f.write_text('{"valid": true}\n{"invalid": }\n', encoding="utf-8")
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
 
-        with pytest.raises(AirflowFailException, match=r"invalid JSON on line 2, column 13") as exc_info:
+        with pytest.raises(ValueError, match=r"invalid JSON on line 2, column 13") as exc_info:
             op.execute(context=MagicMock())
 
         assert str(exc_info.value).count(str(f)) == 1
@@ -296,11 +295,17 @@ class TestJsonLinesParser:
         assert result[0]["text"] == "name: kept"
 
 
+class _PypdfDependencyError(Exception):
+    """Stands in for ``pypdf.errors.DependencyError``."""
+
+
 def _make_mock_pypdf_module(mock_reader):
-    """Create a fake pypdf module with a PdfReader that returns mock_reader."""
+    """Create fake pypdf modules, for ``sys.modules``, with a PdfReader that returns mock_reader."""
     mock_module = MagicMock()
     mock_module.PdfReader = MagicMock(return_value=mock_reader)
-    return mock_module
+    errors = types.ModuleType("pypdf.errors")
+    errors.DependencyError = _PypdfDependencyError  # type: ignore[attr-defined]
+    return {"pypdf": mock_module, "pypdf.errors": errors}
 
 
 def _create_docx():
@@ -365,8 +370,7 @@ class TestPdfParser:
         f = tmp_path / "report.pdf"
         f.write_bytes(b"fake pdf bytes")
 
-        mock_pypdf = _make_mock_pypdf_module(mock_reader)
-        with patch.dict("sys.modules", {"pypdf": mock_pypdf}):
+        with patch.dict("sys.modules", _make_mock_pypdf_module(mock_reader)):
             op = DocumentLoaderOperator(task_id="test", source_path=str(f))
             result = op.execute(context=MagicMock())
 
@@ -381,9 +385,9 @@ class TestPdfParser:
         mock_page.extract_text.return_value = "Streamed content"
         mock_reader = MagicMock()
         mock_reader.pages = [mock_page]
+        modules = _make_mock_pypdf_module(mock_reader)
 
-        mock_pypdf = _make_mock_pypdf_module(mock_reader)
-        with patch.dict("sys.modules", {"pypdf": mock_pypdf}):
+        with patch.dict("sys.modules", modules):
             op = DocumentLoaderOperator(task_id="test", source_bytes=b"%PDF-1.4 ...", file_type=".pdf")
             result = op.execute(context=MagicMock())
 
@@ -391,8 +395,8 @@ class TestPdfParser:
         assert result[0]["text"] == "Streamed content"
         # PdfReader should have been called once with a stream (BytesIO),
         # not a file path string.
-        mock_pypdf.PdfReader.assert_called_once()
-        (call_arg,) = mock_pypdf.PdfReader.call_args.args
+        modules["pypdf"].PdfReader.assert_called_once()
+        (call_arg,) = modules["pypdf"].PdfReader.call_args.args
         import io as _io
 
         assert isinstance(call_arg, _io.BytesIO)
@@ -404,7 +408,7 @@ class TestPdfParser:
         f = tmp_path / "scanned.pdf"
         f.write_bytes(b"fake pdf")
         reader = MagicMock(spec=["pages"], pages=pages)
-        with patch.dict("sys.modules", {"pypdf": _make_mock_pypdf_module(reader)}):
+        with patch.dict("sys.modules", _make_mock_pypdf_module(reader)):
             result = DocumentLoaderOperator(task_id="test", source_path=str(f), **kwargs).execute(context={})
         return f, [
             (d["text"], {k: v for k, v in d["metadata"].items() if k not in ("file_name", "file_path")})
@@ -483,8 +487,6 @@ class TestPdfParser:
             DocumentLoaderOperator(task_id="test", source_path="/x.pdf", **kwargs)
 
     def test_pdf_missing_raises_optional_feature_exception(self, tmp_path):
-        from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
-
         f = tmp_path / "doc.pdf"
         f.write_bytes(b"fake pdf")
 
@@ -539,8 +541,6 @@ class TestDocxParser:
         assert isinstance(call_arg, io.BytesIO)
 
     def test_docx_missing_raises_optional_feature_exception(self, tmp_path):
-        from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException
-
         f = tmp_path / "doc.docx"
         f.write_bytes(b"fake docx")
 
@@ -1278,7 +1278,7 @@ class TestEncoding:
         f.write_bytes(b"\xff\xfe header\nrow\n")
 
         op = DocumentLoaderOperator(task_id="test", source_path=str(f))
-        with pytest.raises(AirflowFailException, match=str(f)) as exc_info:
+        with pytest.raises(ValueError, match=str(f)) as exc_info:
             op.execute(context=MagicMock())
 
         assert str(exc_info.value).count(str(f)) == 1
@@ -1438,9 +1438,16 @@ class TestOnFileError:
             "Parsed 1 documents from 2 file(s)",
         ]
 
-    def test_fail_by_default_fails_without_retrying(self, files, caplog):
-        with pytest.raises(AirflowFailException) as exc_info:
+    def test_raise_by_default_raises_the_parsers_error_so_retries_apply(self, files, caplog):
+        # A file read while its producer is still writing it can parse on a later try.
+        with pytest.raises(json.JSONDecodeError):
             DocumentLoaderOperator(task_id="test", source_path=str(files)).execute({})
+
+        assert caplog.messages == []
+
+    def test_fail_fails_without_retrying(self, files, caplog):
+        with pytest.raises(AirflowFailException) as exc_info:
+            DocumentLoaderOperator(task_id="test", source_path=str(files), on_file_error="fail").execute({})
 
         assert str(exc_info.value) == (
             f"Could not parse {files / 'bad.json'}: "
@@ -1451,7 +1458,9 @@ class TestOnFileError:
 
     def test_source_bytes_that_cannot_be_parsed_fail_without_retrying(self):
         with pytest.raises(AirflowFailException) as exc_info:
-            DocumentLoaderOperator(task_id="test", source_bytes=b"{not json", file_type=".json").execute({})
+            DocumentLoaderOperator(
+                task_id="test", source_bytes=b"{not json", file_type=".json", on_file_error="fail"
+            ).execute({})
 
         assert str(exc_info.value) == (
             "Could not parse <bytes:.json>: "
@@ -1476,7 +1485,7 @@ class TestOnFileError:
             pytest.param({"file_type": ".xyz"}, "No parser registered for extension '.xyz'.", id="file_type"),
         ],
     )
-    @pytest.mark.parametrize("on_file_error", ["fail", "skip"])
+    @pytest.mark.parametrize("on_file_error", ["raise", "fail", "skip"])
     def test_a_setting_with_no_parser_fails_without_retrying_and_is_never_skipped(
         self, files, on_file_error, setting, message
     ):
@@ -1487,7 +1496,7 @@ class TestOnFileError:
                 task_id="test", source_path=str(files), on_file_error=on_file_error, **setting
             ).execute({})
 
-    @pytest.mark.parametrize("on_file_error", ["fail", "skip"])
+    @pytest.mark.parametrize("on_file_error", ["raise", "fail", "skip"])
     @pytest.mark.parametrize(
         "error",
         [
@@ -1510,9 +1519,128 @@ class TestOnFileError:
         # Through a dict, as a mistyped value reaches it at run time; mypy rejects the literal.
         kwargs: dict[str, Any] = {"on_file_error": "ignore"}
         with pytest.raises(
-            ValueError, match=re.escape("on_file_error must be 'fail' or 'skip', got 'ignore'.")
+            ValueError, match=re.escape("on_file_error must be 'raise', 'fail' or 'skip', got 'ignore'.")
         ):
             DocumentLoaderOperator(task_id="test", source_path="/x", **kwargs)
+
+    def test_skip_pushes_an_empty_list_when_nothing_is_skipped(self, tmp_path):
+        # So a downstream xcom_pull(key="skipped_files") gets [] on a clean run, not None.
+        (tmp_path / "good.txt").write_text("fine")
+        ti = MagicMock(spec=["xcom_push"])
+
+        DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), on_file_error="skip").execute(
+            {"ti": ti}
+        )
+
+        ti.xcom_push.assert_called_once_with(key="skipped_files", value=[])
+
+    def test_skip_fails_when_no_file_of_a_directory_can_be_parsed(self, tmp_path):
+        # A folder with no file that parses points to a setting or an export to fix.
+        for name in ("a.json", "b.json"):
+            (tmp_path / name).write_text("{not json")
+        ti = MagicMock(spec=["xcom_push"])
+
+        with pytest.raises(
+            AirflowFailException, match=re.escape(f"Could not parse any of the 2 files in {tmp_path}: ")
+        ) as exc_info:
+            DocumentLoaderOperator(task_id="test", source_path=str(tmp_path), on_file_error="skip").execute(
+                {"ti": ti}
+            )
+
+        assert str(exc_info.value).endswith("; each file's error is in the skipped_files XCom")
+        assert [item["file_path"] for item in ti.xcom_push.call_args.kwargs["value"]] == [
+            str(tmp_path / "a.json"),
+            str(tmp_path / "b.json"),
+        ]
+
+    @pytest.mark.parametrize("pattern", ["", "*.json"], ids=["directory", "glob"])
+    def test_skip_fails_on_a_directory_or_glob_even_when_it_holds_one_file(self, tmp_path, pattern):
+        # The author asked for whatever the folder or glob holds, not for this file, and
+        # nothing in it could be parsed.
+        (tmp_path / "bad.json").write_text("{not json")
+        source_path = str(tmp_path / pattern) if pattern else str(tmp_path)
+
+        with pytest.raises(
+            AirflowFailException, match=re.escape(f"Could not parse the only file in {source_path}: ")
+        ):
+            DocumentLoaderOperator(task_id="test", source_path=source_path, on_file_error="skip").execute({})
+
+    def test_skip_leaves_out_a_single_named_file_that_cannot_be_parsed(self, tmp_path):
+        # Asking to skip the one file named means no documents rather than a failure, as in a
+        # task mapped over files one at a time, whose downstream task sees an empty list.
+        f = tmp_path / "bad.json"
+        f.write_text("{not json")
+
+        documents = DocumentLoaderOperator(task_id="test", source_path=str(f), on_file_error="skip").execute(
+            {}
+        )
+
+        assert documents == []
+
+    def test_files_that_parse_to_no_documents_are_not_skipped(self, tmp_path):
+        (tmp_path / "a.csv").write_text("name,amount\n")
+        (tmp_path / "b.csv").write_text("name,amount\n")
+        ti = MagicMock(spec=["xcom_push"])
+
+        documents = DocumentLoaderOperator(
+            task_id="test", source_path=str(tmp_path), on_file_error="skip"
+        ).execute({"ti": ti})
+
+        assert documents == []
+        ti.xcom_push.assert_called_once_with(key="skipped_files", value=[])
+
+    @pytest.mark.parametrize("on_file_error", ["raise", "fail", "skip"])
+    @pytest.mark.parametrize(
+        "setting",
+        [
+            pytest.param({"encoding": "utf8x"}, id="mistyped-encoding"),
+            pytest.param({"encoding": "base64"}, id="not-a-text-encoding"),
+            pytest.param({"encoding_errors": "lenient"}, id="unknown-error-handler"),
+        ],
+    )
+    def test_an_encoding_python_cannot_use_fails_without_retrying_and_is_never_skipped(
+        self, tmp_path, on_file_error, setting
+    ):
+        # A setting to fix: skipping would leave out every text file, and a retry renders the
+        # same setting.
+        f = tmp_path / "notes.txt"
+        # Not UTF-8, so an unknown error handler is looked up too.
+        f.write_bytes(b"\xff text")
+
+        with pytest.raises(AirflowFailException, match=re.escape(f"Cannot decode {f} with encoding=")):
+            DocumentLoaderOperator(
+                task_id="test", source_path=str(f), on_file_error=on_file_error, **setting
+            ).execute({})
+
+    @pytest.mark.parametrize("on_file_error", ["raise", "fail", "skip"])
+    def test_an_encrypted_pdf_without_cryptography_is_a_missing_extra_not_a_bad_file(
+        self, tmp_path, on_file_error
+    ):
+        f = tmp_path / "encrypted.pdf"
+        f.write_bytes(b"%PDF-1.7 ...")
+        modules = _make_mock_pypdf_module(None)
+        modules["pypdf"].PdfReader.side_effect = _PypdfDependencyError(
+            "cryptography>=3.1 is required for AES algorithm"
+        )
+
+        with patch.dict("sys.modules", modules):
+            with pytest.raises(
+                AirflowOptionalProviderFeatureException,
+                match=re.escape(f"{f}: cryptography>=3.1 is required"),
+            ):
+                DocumentLoaderOperator(
+                    task_id="test", source_path=str(f), on_file_error=on_file_error
+                ).execute({})
+
+    def test_a_file_with_no_parser_fails_before_it_is_read(self, tmp_path):
+        # On object storage, reading the file would download it whole first.
+        (tmp_path / "export.xyz").write_text("data")
+
+        with patch.object(Path, "read_bytes", autospec=True) as read_bytes:
+            with pytest.raises(AirflowFailException, match="No parser registered for extension '.xyz'"):
+                DocumentLoaderOperator(task_id="test", source_path=str(tmp_path / "*.xyz")).execute({})
+
+        read_bytes.assert_not_called()
 
     def test_a_file_that_cannot_be_read_is_not_skipped(self, files):
         # A read error, such as a dropped connection to object storage, is not a problem with
@@ -1558,7 +1686,9 @@ class TestContentHash:
         with patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened:
             (doc,) = DocumentLoaderOperator(task_id="test", source_path=str(f), content_hash=True).execute({})
 
-        opened.assert_called_once_with(f, mode="rb")
+        # Python 3.14 opens with buffering=0 as well, so only the call and its file are checked.
+        assert opened.call_count == 1
+        assert opened.call_args.args == (f,)
         assert doc["metadata"]["content_sha256"] == hashlib.sha256(b"name,amount\na,1\n").hexdigest()
 
     def test_off_by_default(self, tmp_path):

@@ -26,17 +26,14 @@ Changelog
 ---------
 
 .. warning::
-  **A file** ``DocumentLoaderOperator`` **cannot parse now fails the task without retrying**
-
-  The same file fails the same way on every retry, so a parse error, such as malformed JSON
-  or text that does not decode, now raises ``AirflowFailException`` with the parser's error as
-  its cause, and the task's retries are skipped. A file that cannot be read, such as one on
-  object storage when the connection drops, still raises its own error and is retried as
-  before. Pass ``on_file_error="skip"`` to leave out files that cannot be parsed instead.
+  ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
 
   A ``parser`` or file type with no parser ("No parser found for backend", "No parser
-  registered for extension") now also raises ``AirflowFailException`` instead of
-  ``ValueError``, since a retry renders the same setting.
+  registered for extension") now raises ``AirflowFailException`` instead of ``ValueError``, and
+  an ``encoding`` or ``encoding_errors`` value Python does not know raises it instead of
+  ``LookupError``, since a retry renders the same setting. A file whose content cannot be
+  parsed raises the parser's error as before; the new ``on_file_error`` option can fail
+  without retrying (``"fail"``) or leave such files out (``"skip"``).
 
 1.3.0
 .....
