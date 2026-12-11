@@ -20,6 +20,7 @@ from unittest import mock
 
 import pendulum
 import pytest
+from structlog.typing import FilteringBoundLogger
 
 from airflow.api_fastapi.common.partition_helpers import (
     _extract_partitioned_timetable,
@@ -66,7 +67,9 @@ def test_extract_partitioned_timetable_deserialization_failure_logs_and_returns_
     """
     serdag = _make_serdag(exc)
 
-    with mock.patch("airflow.api_fastapi.common.partition_helpers.log") as mock_log:
+    with mock.patch(
+        "airflow.api_fastapi.common.partition_helpers.log", spec=FilteringBoundLogger
+    ) as mock_log:
         result = _extract_partitioned_timetable(serdag)
 
     assert result is None
@@ -95,7 +98,9 @@ def test_extract_partitioned_timetable_refactor_signal_exceptions_propagate(exc)
     """
     serdag = _make_serdag(exc)
 
-    with mock.patch("airflow.api_fastapi.common.partition_helpers.log") as mock_log:
+    with mock.patch(
+        "airflow.api_fastapi.common.partition_helpers.log", spec=FilteringBoundLogger
+    ) as mock_log:
         with pytest.raises(type(exc)):
             _extract_partitioned_timetable(serdag)
 
@@ -110,7 +115,9 @@ def test_suggest_partition_key_for_dag_returns_the_timetable_suggestion_as_is(su
     timetable = mock.create_autospec(Timetable, instance=True)
     timetable.suggest_partition_key.return_value = suggestion
 
-    with mock.patch("airflow.api_fastapi.common.partition_helpers.log") as mock_log:
+    with mock.patch(
+        "airflow.api_fastapi.common.partition_helpers.log", spec=FilteringBoundLogger
+    ) as mock_log:
         result = suggest_partition_key_for_dag(dag_id="my_dag", timetable=timetable, now=NOW)
 
     assert result == suggestion
@@ -122,7 +129,9 @@ def test_suggest_partition_key_for_dag_logs_and_returns_none_when_the_timetable_
     timetable = mock.create_autospec(Timetable, instance=True)
     timetable.suggest_partition_key.side_effect = ValueError("plugin bug")
 
-    with mock.patch("airflow.api_fastapi.common.partition_helpers.log") as mock_log:
+    with mock.patch(
+        "airflow.api_fastapi.common.partition_helpers.log", spec=FilteringBoundLogger
+    ) as mock_log:
         result = suggest_partition_key_for_dag(dag_id="my_dag", timetable=timetable, now=NOW)
 
     assert result is None
