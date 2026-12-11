@@ -732,6 +732,45 @@ class TestCliTokenService:
 
         assert exc_info.value.status_code == expected_status
 
+    @pytest.mark.parametrize(
+        ("response_body", "expected_oauth_error"),
+        [
+            pytest.param(
+                b'{"error": "unauthorized_client", "error_description": "Invalid client secret"}',
+                "unauthorized_client",
+                id="oauth-error",
+            ),
+            pytest.param(b"<html>Bad request</html>", None, id="not-json"),
+        ],
+    )
+    @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
+    @patch("airflow.providers.keycloak.auth_manager.services.token.log", spec=logging.Logger)
+    @patch(
+        "airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_create_token_from_authorization_code_rejected_logs_keycloak_error(
+        self, mock_get_keycloak_client, mock_log, response_body, expected_oauth_error
+    ):
+        mock_get_keycloak_client.return_value = Mock(spec=KeycloakOpenID)
+        mock_get_keycloak_client.return_value.token.side_effect = KeycloakPostError(
+            "Bad request", response_code=401, response_body=response_body
+        )
+
+        with pytest.raises(fastapi.exceptions.HTTPException) as exc_info:
+            create_token_from_authorization_code(
+                "code", self.code_verifier, self.redirect_uri, expiration_time_in_seconds=10
+            )
+
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.detail == "Invalid authorization code"
+        mock_log.warning.assert_called_once_with(
+            "Keycloak rejected the request (%s, response code %s, error %s)",
+            "KeycloakPostError",
+            401,
+            expected_oauth_error,
+        )
+
     @conf_vars({("keycloak_auth_manager", "cli_authorization_code_enabled"): "True"})
     @patch("airflow.providers.keycloak.auth_manager.services.token.get_auth_manager")
     @patch("airflow.providers.keycloak.auth_manager.services.token.KeycloakAuthManager.get_keycloak_client")

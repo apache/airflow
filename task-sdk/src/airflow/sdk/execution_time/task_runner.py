@@ -1146,7 +1146,6 @@ def _fail_lang_sdk_task(what: StartupDetails, coordinator_classpath: str, log: L
     except Exception:
         log.exception("Failed to report terminal task state to supervisor", state=TaskInstanceState.FAILED)
         sys.exit(1)
-    # The supervisor keeps the reported state only when the process exits with 0.
     sys.exit(0)
 
 
@@ -1350,7 +1349,7 @@ def startup(msg: StartupDetails) -> tuple[RuntimeTaskInstance, Context, Logger]:
     try:
         get_listener_manager().hook.on_starting(component=TaskRunnerMarker())
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="on_starting")
 
     set_current_team_name(msg.ti_context.dag_run.team_name)
 
@@ -1596,7 +1595,7 @@ def _prepare(ti: RuntimeTaskInstance, log: Logger, context: Context) -> ToSuperv
             previous_state=TaskInstanceState.QUEUED, task_instance=ti
         )
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="on_task_instance_running")
 
     # No error, carry on and execute the task
     return None
@@ -1626,10 +1625,11 @@ def _defer_task(
     queue: str | None = None
     # Only inherit the deferring task's queue when triggerer.queues_enabled conf is True
     # and the trigger doesn't already manage its own queue (e.g. BaseEventTrigger, CallbackTrigger).
+    # ti.queue, not ti.task.queue: a cluster policy may have moved the task off its Dag file's queue.
     if conf.getboolean("triggerer", "queues_enabled", fallback=False) and getattr(
         defer.trigger, "trigger_queue_inherited_from_task", True
     ):
-        queue = ti.task.queue
+        queue = ti.queue
 
     from airflow.sdk.serde import serialize as serde_serialize
 
@@ -1894,12 +1894,12 @@ def run(
                 # finalize() at the call site would be skipped.
                 #
                 # SKIPPED / UP_FOR_RESCHEDULE / DEFERRED are intentionally
-                # not fail-closed: supervisor's final_state would misclassify
-                # them too, but exiting non-zero would map them to FAILED,
-                # which is strictly worse than the default. Those need a
-                # separate fix in supervisor's final_state. Whenever the task
-                # raised, though, FAILED beats a silent SUCCESS, including when
-                # a retry policy turned the exception into a reschedule.
+                # not fail-closed: without the report, supervisor's final_state
+                # would misclassify them too, but exiting non-zero would map
+                # them to FAILED, which is strictly worse than the default.
+                # Whenever the task raised, though, FAILED beats a silent
+                # SUCCESS, including when a retry policy turned the exception
+                # into a reschedule.
                 if error is not None or state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
                     ti._terminal_state_send_failed = True
             else:
@@ -2687,7 +2687,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_success", task_state=state)
     elif state == TaskInstanceState.SKIPPED:
         _run_task_state_change_callbacks(task, "on_skipped_callback", context, log)
         try:
@@ -2695,7 +2695,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_skipped", task_state=state)
     elif state == TaskInstanceState.UP_FOR_RETRY:
         _run_task_state_change_callbacks(task, "on_retry_callback", context, log)
         try:
@@ -2703,7 +2703,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_failed", task_state=state)
         if error and task.email_on_retry and task.email:
             _send_error_email_notification(task, ti, context, error, log)
     elif state == TaskInstanceState.FAILED:
@@ -2713,14 +2713,21 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_failed", task_state=state)
         if error and task.email_on_failure and task.email:
             _send_error_email_notification(task, ti, context, error, log)
+    elif state == TaskInstanceState.AWAITING_INPUT:
+        try:
+            get_listener_manager().hook.on_task_instance_awaiting_input(
+                previous_state=TaskInstanceState.RUNNING, task_instance=ti
+            )
+        except Exception:
+            log.exception("error calling listener", hook="on_task_instance_awaiting_input", task_state=state)
 
     try:
         get_listener_manager().hook.before_stopping(component=TaskRunnerMarker())
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="before_stopping")
 
     if ti._state_store_clear_owed:
         _clear_task_state_store_on_success(context, log)

@@ -115,6 +115,7 @@ from airflow.sdk.execution_time.context import (
     _json_size_exceeds,
     _process_connection_result_conn,
     _set_variable,
+    _TriggerAssetStateStoreAccessors,
     _wrap_external_ref,
     context_to_airflow_vars,
     set_current_context,
@@ -2086,6 +2087,104 @@ class TestTaskStateStoreAccessor:
         assert result == {"rows": 123}
         backend.deserialize_task_state_store_from_ref.assert_called_once_with("s3://bucket/ti_123/job_id")
 
+    def test_set_with_custom_backend_returning_none_stores_value_inline(self, mock_supervisor_comms):
+        """A backend that returns None keeps the value inline, with no marker around it."""
+        mock_supervisor_comms.send.return_value = OKResponse(ok=True)
+
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.serialize_task_state_store_to_ref.return_value = None
+
+        with (
+            patch(
+                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+                autospec=True,
+                return_value=backend,
+            ),
+            conf_vars({("state_store", "default_retention_days"): "0"}),
+        ):
+            TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).set("progress", {"count": 5})
+
+        mock_supervisor_comms.send.assert_called_once_with(
+            SetTaskStateStore(ti_id=self.TI_ID, key="progress", value={"count": 5}, expires_at=None)
+        )
+
+    def test_get_with_custom_backend_returns_unmarked_value_without_deserializing(
+        self, mock_supervisor_comms, cap_structlog
+    ):
+        """A value stored inline (or written through the REST API) is returned as-is."""
+        mock_supervisor_comms.send.return_value = TaskStateStoreResult(value={"count": 5})
+
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        with (
+            patch(
+                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+                autospec=True,
+                return_value=backend,
+            ),
+        ):
+            result = TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).get("progress")
+
+        assert result == {"count": 5}
+        backend.deserialize_task_state_store_from_ref.assert_not_called()
+        assert [e for e in cap_structlog if e["log_level"] == "warning"] == []
+
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param({"__airflow_state_ref__": "/tmp/x", "other": 1}, id="marker-with-other-keys"),
+            pytest.param({"__airflow_state_ref__": 1}, id="non-string-marker-value"),
+        ],
+    )
+    def test_get_with_custom_backend_returns_marker_lookalike_without_deserializing(
+        self, mock_supervisor_comms, stored
+    ):
+        """Only an exact ``{marker: str}`` wrapper is treated as a backend reference."""
+        mock_supervisor_comms.send.return_value = TaskStateStoreResult(value=stored)
+
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).get("job_id")
+
+        assert result == stored
+        backend.deserialize_task_state_store_from_ref.assert_not_called()
+
+    def test_get_with_custom_backend_resolves_empty_string_ref(self, mock_supervisor_comms):
+        """An empty reference is still a reference: set() wraps it, so get() must resolve it."""
+        mock_supervisor_comms.send.return_value = TaskStateStoreResult(value=_wrap_external_ref(""))
+
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.deserialize_task_state_store_from_ref.return_value = "resolved"
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).get("job_id")
+
+        assert result == "resolved"
+        backend.deserialize_task_state_store_from_ref.assert_called_once_with("")
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param({"__airflow_state_ref__": "/tmp/x"}, id="wrapper-shape"),
+            # Older SDKs read any dict holding the marker as a reference.
+            pytest.param({"__airflow_state_ref__": "/tmp/x", "other": 1}, id="marker-with-other-keys"),
+        ],
+    )
+    def test_set_rejects_value_with_reserved_marker_key(self, mock_supervisor_comms, value):
+        with pytest.raises(ValueError, match="__airflow_state_ref__"):
+            TaskStateStoreAccessor(ti_id=self.TI_ID, scope=self.SCOPE).set("job_id", value)
+
+        mock_supervisor_comms.send.assert_not_called()
+
     @pytest.mark.asyncio
     async def test_aget_returns_value(self, mock_supervisor_comms):
         """aget awaits asend and returns the stored value, without touching sync send."""
@@ -2395,6 +2494,101 @@ class TestAssetStateStoreAccessor:
         backend.deserialize_asset_state_store_from_ref.assert_called_once_with(
             "s3://bucket/assets/orders/watermark"
         )
+
+    def test_set_with_custom_backend_returning_none_stores_value_inline(self, mock_supervisor_comms):
+        """A backend that returns None keeps the value inline, with no marker around it."""
+        mock_supervisor_comms.send.return_value = OKResponse(ok=True)
+
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.serialize_asset_state_store_to_ref.return_value = None
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            AssetStateStoreAccessor(name=self.ASSET_NAME).set("watermark", "2026-05-01")
+
+        mock_supervisor_comms.send.assert_called_once_with(
+            SetAssetStateStoreByName(name=self.ASSET_NAME, key="watermark", value="2026-05-01")
+        )
+
+    def test_get_with_custom_backend_returns_unmarked_value_without_deserializing(
+        self, mock_supervisor_comms, cap_structlog
+    ):
+        """A value stored inline (or written through the REST API) is returned as-is."""
+        mock_supervisor_comms.send.return_value = AssetStateStoreResult(value={"note": "set via UI"})
+
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        with (
+            patch(
+                "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+                autospec=True,
+                return_value=backend,
+            ),
+        ):
+            result = AssetStateStoreAccessor(name=self.ASSET_NAME).get("note")
+
+        assert result == {"note": "set via UI"}
+        backend.deserialize_asset_state_store_from_ref.assert_not_called()
+        assert [e for e in cap_structlog if e["log_level"] == "warning"] == []
+
+    @pytest.mark.parametrize(
+        "stored",
+        [
+            pytest.param({"__airflow_state_ref__": "/tmp/x", "other": 1}, id="marker-with-other-keys"),
+            pytest.param({"__airflow_state_ref__": 1}, id="non-string-marker-value"),
+        ],
+    )
+    def test_get_with_custom_backend_returns_marker_lookalike_without_deserializing(
+        self, mock_supervisor_comms, stored
+    ):
+        """Only an exact ``{marker: str}`` wrapper is treated as a backend reference."""
+        mock_supervisor_comms.send.return_value = AssetStateStoreResult(value=stored)
+
+        backend = MagicMock(spec=BaseStoreBackend)
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = AssetStateStoreAccessor(name=self.ASSET_NAME).get("watermark")
+
+        assert result == stored
+        backend.deserialize_asset_state_store_from_ref.assert_not_called()
+
+    def test_get_with_custom_backend_resolves_empty_string_ref(self, mock_supervisor_comms):
+        """An empty reference is still a reference: set() wraps it, so get() must resolve it."""
+        mock_supervisor_comms.send.return_value = AssetStateStoreResult(value=_wrap_external_ref(""))
+
+        backend = MagicMock(spec=BaseStoreBackend)
+        backend.deserialize_asset_state_store_from_ref.return_value = "resolved"
+
+        with patch(
+            "airflow.sdk.execution_time.context._get_worker_state_store_backend",
+            autospec=True,
+            return_value=backend,
+        ):
+            result = AssetStateStoreAccessor(name=self.ASSET_NAME).get("watermark")
+
+        assert result == "resolved"
+        backend.deserialize_asset_state_store_from_ref.assert_called_once_with("")
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param({"__airflow_state_ref__": "/tmp/x"}, id="wrapper-shape"),
+            # Older SDKs read any dict holding the marker as a reference.
+            pytest.param({"__airflow_state_ref__": "/tmp/x", "other": 1}, id="marker-with-other-keys"),
+        ],
+    )
+    def test_set_rejects_value_with_reserved_marker_key(self, mock_supervisor_comms, value):
+        with pytest.raises(ValueError, match="__airflow_state_ref__"):
+            AssetStateStoreAccessor(name=self.ASSET_NAME).set("watermark", value)
+
+        mock_supervisor_comms.send.assert_not_called()
 
     @pytest.mark.parametrize(("value", "limit", "warns"), SIZE_LIMIT_CASES)
     def test_set_warns_only_when_serialized_value_exceeds_limit(
@@ -2864,6 +3058,79 @@ class TestAssetStateStoreAccessors:
 
         with pytest.raises(ValueError, match="2 concrete inlets and outlets"):
             await AssetStateStoreAccessors([a1, a2]).aget("watermark")
+
+
+class TestTriggerAssetStateStoreAccessors:
+    A1 = Asset(name="asset_one", uri="s3://bucket/one")
+    A2 = Asset(name="asset_two", uri="s3://bucket/two")
+    NOT_FOUND = ErrorResponse(error=ErrorType.ASSET_STORE_NOT_FOUND)
+
+    @pytest.mark.parametrize(
+        ("stored", "expected", "read"),
+        [
+            pytest.param(
+                {"asset_one": "etag-one", "asset_two": "etag-two"}, "etag-one", ["asset_one"], id="first-wins"
+            ),
+            pytest.param({"asset_two": "etag-two"}, "etag-two", ["asset_one", "asset_two"], id="first-empty"),
+            pytest.param({}, "seed", ["asset_one", "asset_two"], id="none-hold-key"),
+        ],
+    )
+    def test_get_returns_first_value_by_asset_name(self, mock_supervisor_comms, stored, expected, read):
+        mock_supervisor_comms.send.side_effect = lambda msg: (
+            AssetStateStoreResult(value=stored[msg.name]) if msg.name in stored else self.NOT_FOUND
+        )
+
+        assert _TriggerAssetStateStoreAccessors([self.A2, self.A1]).get("etag", "seed") == expected
+        assert mock_supervisor_comms.send.call_args_list == [
+            mock.call(GetAssetStateStoreByName(name=name, key="etag")) for name in read
+        ]
+
+    def test_set_and_delete_write_every_asset(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = OKResponse(ok=True)
+        store = _TriggerAssetStateStoreAccessors([self.A1, AssetUriRef(uri="s3://other"), self.A2])
+
+        store.set("etag", "etag-2")
+        store.delete("etag")
+
+        assert mock_supervisor_comms.send.call_args_list == [
+            mock.call(SetAssetStateStoreByName(name="asset_one", key="etag", value="etag-2")),
+            mock.call(SetAssetStateStoreByName(name="asset_two", key="etag", value="etag-2")),
+            mock.call(SetAssetStateStoreByUri(uri="s3://other", key="etag", value="etag-2")),
+            mock.call(DeleteAssetStateStoreByName(name="asset_one", key="etag")),
+            mock.call(DeleteAssetStateStoreByName(name="asset_two", key="etag")),
+            mock.call(DeleteAssetStateStoreByUri(uri="s3://other", key="etag")),
+        ]
+
+    def test_clear_raises_with_several_assets(self, mock_supervisor_comms):
+        store = _TriggerAssetStateStoreAccessors([self.A1, AssetUriRef(uri="s3://other"), self.A2])
+
+        with pytest.raises(ValueError, match="this trigger watches 3; use delete"):
+            store.clear()
+        mock_supervisor_comms.send.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_async_methods_cover_every_asset(self, mock_supervisor_comms):
+        store = _TriggerAssetStateStoreAccessors([self.A1, self.A2])
+        mock_supervisor_comms.asend.side_effect = [
+            self.NOT_FOUND,
+            AssetStateStoreResult(value="etag-two"),
+            *[OKResponse(ok=True)] * 4,
+        ]
+
+        assert await store.aget("etag") == "etag-two"
+        await store.aset("etag", "etag-2")
+        await store.adelete("etag")
+        with pytest.raises(ValueError, match="this trigger watches 2; use delete"):
+            await store.aclear()
+
+        assert mock_supervisor_comms.asend.call_args_list == [
+            mock.call(GetAssetStateStoreByName(name="asset_one", key="etag")),
+            mock.call(GetAssetStateStoreByName(name="asset_two", key="etag")),
+            mock.call(SetAssetStateStoreByName(name="asset_one", key="etag", value="etag-2")),
+            mock.call(SetAssetStateStoreByName(name="asset_two", key="etag", value="etag-2")),
+            mock.call(DeleteAssetStateStoreByName(name="asset_one", key="etag")),
+            mock.call(DeleteAssetStateStoreByName(name="asset_two", key="etag")),
+        ]
 
 
 class InMemoryStoreBackend(BaseStoreBackend):
