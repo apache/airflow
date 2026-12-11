@@ -437,7 +437,7 @@ describe("GanttTimeline segment bars", () => {
     expect(screen.getAllByRole("link")).toHaveLength(1);
   });
 
-  it("hatches a task-group aggregate bar so it does not read as a single long task", () => {
+  it("hatches task-group and mapped task aggregate bars so they do not read as a single long task", () => {
     const groupNode: GridTask = {
       depth: 0,
       id: "group_1",
@@ -454,6 +454,8 @@ describe("GanttTimeline segment bars", () => {
       x: [new Date("2024-03-14T10:00:00Z").getTime(), new Date("2024-03-14T10:05:00Z").getTime()],
       y: "group_1",
     };
+    const mappedNode: GridTask = { ...BASE_NODE, id: "mapped_1", is_mapped: true, label: "mapped_1" };
+    const mappedSegment: GanttDataItem = { ...groupSegment, taskId: "mapped_1", y: "mapped_1" };
     const leafSegment: GanttDataItem = {
       queued_when: null,
       scheduled_when: null,
@@ -467,8 +469,8 @@ describe("GanttTimeline segment bars", () => {
     render(
       <GanttTimeline
         {...defaultProps}
-        flatNodes={[groupNode, BASE_NODE]}
-        rowSegments={[[groupSegment], [leafSegment]]}
+        flatNodes={[groupNode, mappedNode, BASE_NODE]}
+        rowSegments={[[groupSegment], [mappedSegment], [leafSegment]]}
         scrollContainerRef={makeScrollRef()}
       />,
       { wrapper: TestWrapper },
@@ -476,10 +478,11 @@ describe("GanttTimeline segment bars", () => {
 
     const bars = screen.getAllByRole("link");
 
-    // Group aggregate bar carries the diagonal-stripe overlay.
+    // Group and mapped task aggregate bars carry the diagonal-stripe overlay.
     expect(bars[0]?.querySelector('[style*="repeating-linear-gradient"]')).not.toBeNull();
+    expect(bars[1]?.querySelector('[style*="repeating-linear-gradient"]')).not.toBeNull();
     // Regular task bar does not.
-    expect(bars[1]?.querySelector('[style*="repeating-linear-gradient"]')).toBeNull();
+    expect(bars[2]?.querySelector('[style*="repeating-linear-gradient"]')).toBeNull();
   });
 
   it.each([

@@ -29,7 +29,7 @@ import threading
 import time
 from bisect import bisect_right, insort
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
@@ -119,6 +119,7 @@ from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
+from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
@@ -155,7 +156,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 if TYPE_CHECKING:
     from types import FrameType
 
-    from sqlalchemy.engine import CursorResult
+    from sqlalchemy.engine import CursorResult, Row
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
@@ -235,6 +236,16 @@ still selects at least one runnable task instance queued behind blocked ones.
 
 :meta private:
 """
+
+_EXTERNAL_EXECUTOR_ID_EVENT_STATES = (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING)
+"""Executor event states that carry the external executor id of a task instance."""
+
+_UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT = (
+    TaskInstanceState.SCHEDULED,
+    TaskInstanceState.QUEUED,
+    TaskInstanceState.RUNNING,
+)
+"""Task instance states for which an executor event saying the workload finished may fail the task instance."""
 
 CANDIDATE_BATCHES = 4
 """
@@ -2555,14 +2566,48 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             cls._emit_executor_events_batch_metrics(num_events)
             return len(event_buffer)
 
-        # Check state of finished tasks
+        # Check state of finished tasks. For most events the worker already recorded a state that the handling
+        # below does not act on: these columns are enough to log them, so only the others are loaded and locked.
         candidates = session.execute(
-            select(TI.id, TI.dag_id, TI.run_id, regional_expression(TI)).where(
-                TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state])
-            )
+            select(
+                TI.id,
+                TI.dag_id,
+                TI.run_id,
+                regional_expression(TI).label("regional"),
+                TI.task_id,
+                TI.region_id,
+                TI.region_index,
+                TI.start_date,
+                TI.end_date,
+                TI.duration,
+                TI.state,
+                TI.try_number,
+                TI.max_tries,
+                TI.pool,
+                TI.queue,
+                TI.priority_weight,
+                TI.operator,
+                TI.queued_dttm,
+                TI.scheduled_dttm,
+                TI.queued_by_job_id,
+                TI.pid,
+            ).where(TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state]))
         ).all()
+        rows_to_load = []
+        for row in candidates:
+            key = TaskInstanceUuid(row.id)
+            if cls._is_event_only_logged(event_buffer[key][0], row):
+                state, _ = event_buffer.pop(key)
+                cls._log_finished_task_instance(
+                    row,
+                    display_coordinates=f"map_index={row.region_index}",
+                    executor=executor,
+                    event_state=state,
+                )
+            else:
+                rows_to_load.append(row)
         locked_runs: set[tuple[str, str]] = set()
-        if regional_runs := {(dag_id, run_id) for _, dag_id, run_id, regional in candidates if regional}:
+        if regional_runs := {(row.dag_id, row.run_id) for row in rows_to_load if row.regional}:
             run_query = (
                 select(DagRun.dag_id, DagRun.run_id)
                 .where(tuple_(DagRun.dag_id, DagRun.run_id).in_(regional_runs))
@@ -2574,19 +2619,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     with_row_locks(run_query, of=DagRun, session=session, skip_locked=True)
                 )
             }
-        available_ids = []
+        ids_to_load = []
         num_requeued = 0
-        for ti_id, dag_id, run_id, regional in candidates:
-            if not regional or (dag_id, run_id) in locked_runs:
-                available_ids.append(ti_id)
+        for row in rows_to_load:
+            if not row.regional or (row.dag_id, row.run_id) in locked_runs:
+                ids_to_load.append(row.id)
             else:
-                key = TaskInstanceUuid(ti_id)
+                key = TaskInstanceUuid(row.id)
                 executor.event_buffer.setdefault(key, event_buffer.pop(key))
                 num_requeued += 1
         asset_loader, alias_loader = _eager_load_dag_run_for_validation()
         query = (
             select(TI)
-            .where(TI.id.in_(available_ids))
+            .where(TI.id.in_(ids_to_load))
             .options(selectinload(TI.dag_model))
             .options(asset_loader)
             .options(alias_loader)
@@ -2602,52 +2647,28 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # row lock this entire set of taskinstances to make sure the scheduler doesn't fail when we have
         # multi-schedulers
         locked_query = with_row_locks(query, of=TI, session=session, skip_locked=True)
-        tis: Iterator[TI] = session.scalars(locked_query.execution_options(populate_existing=True))
+        tis: Iterable[TI] = (
+            session.scalars(locked_query.execution_options(populate_existing=True)) if ids_to_load else ()
+        )
         for ti in tis:
             buffer_key = TaskInstanceUuid(ti.id)
-            try_number = ti.try_number
             state, info = event_buffer.pop(buffer_key)
 
-            if state in (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING):
+            if state in _EXTERNAL_EXECUTOR_ID_EVENT_STATES:
                 ti.external_executor_id = info
                 cls.logger().info("Setting external_executor_id for %s to %s", ti, info)
                 continue
 
-            msg = (
-                "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
-                "run_start_date=%s, run_end_date=%s, "
-                "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
-                "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
-                "queued_by_job_id=%s, pid=%s"
-            )
-            cls.logger().info(
-                msg,
-                ti.dag_id,
-                ti.task_id,
-                ti.run_id,
-                ", ".join(
+            cls._log_finished_task_instance(
+                ti,
+                display_coordinates=", ".join(
                     f"{name}={value}"
                     for name, value in ti.get_display_coordinates(
                         include_unmapped=True, task=cls._find_task_to_display(coordinates, ti)
                     ).items()
                 ),
-                ti.id,
-                ti.start_date,
-                ti.end_date,
-                ti.duration,
-                ti.state,
-                executor,
-                state,
-                try_number,
-                ti.max_tries,
-                ti.pool,
-                ti.queue,
-                ti.priority_weight,
-                ti.operator,
-                ti.queued_dttm,
-                ti.scheduled_dttm,
-                ti.queued_by_job_id,
-                ti.pid,
+                executor=executor,
+                event_state=state,
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
@@ -2674,11 +2695,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
 
-            ti_queued = ti.state in (
-                TaskInstanceState.SCHEDULED,
-                TaskInstanceState.QUEUED,
-                TaskInstanceState.RUNNING,
-            )
+            ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
             ti_requeued = (
                 ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
                 or executor.has_task(ti)  # This scheduler has this task already
@@ -2824,6 +2841,63 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     )
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
+
+    @staticmethod
+    def _is_event_only_logged(event_state: str | None, row: Row) -> bool:
+        """
+        Whether the executor event of the task instance read as ``row`` only needs its log line.
+
+        It mirrors how ``process_executor_events`` handles a loaded task instance, through the same state
+        constants: an event changes nothing unless it carries an external executor id, or the task instance
+        is restarting or not finished. Such an event writes nothing, so it needs neither the task instance
+        lock nor the Dag run lock. An instance outside the sentinel region is loaded too, because its log
+        line names it from its task definition; in the sentinel region the line shows ``map_index``, as
+        ``get_display_coordinates`` does.
+        """
+        return (
+            event_state not in _EXTERNAL_EXECUTOR_ID_EVENT_STATES
+            and row.state not in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
+            and row.state != TaskInstanceState.RESTARTING
+            and row.region_id == SENTINEL_REGION_ID
+        )
+
+    @classmethod
+    def _log_finished_task_instance(
+        cls,
+        ti: TI | Row,
+        *,
+        display_coordinates: str,
+        executor: BaseExecutor,
+        event_state: str | None,
+    ) -> None:
+        cls.logger().info(
+            "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
+            "run_start_date=%s, run_end_date=%s, "
+            "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
+            "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
+            "queued_by_job_id=%s, pid=%s",
+            ti.dag_id,
+            ti.task_id,
+            ti.run_id,
+            display_coordinates,
+            ti.id,
+            ti.start_date,
+            ti.end_date,
+            ti.duration,
+            ti.state,
+            executor,
+            event_state,
+            ti.try_number,
+            ti.max_tries,
+            ti.pool,
+            ti.queue,
+            ti.priority_weight,
+            ti.operator,
+            ti.queued_dttm,
+            ti.scheduled_dttm,
+            ti.queued_by_job_id,
+            ti.pid,
+        )
 
     def _execute(self) -> int | None:
         import os
@@ -4412,6 +4486,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         def _update_state(dag: SerializedDAG, dag_run: DagRun):
             dag_run.state = DagRunState.RUNNING
             dag_run.start_date = timezone.utcnow()
+            if dag.deadline:
+                dag._process_dagrun_deadline_alerts(
+                    dag_run,
+                    session,
+                    evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                )
             if (
                 dag.timetable.periodic
                 and dag_run.run_type != DagRunType.MANUAL
@@ -4503,9 +4583,35 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     ) -> list[tuple[DagRun, DagCallbackRequest]]:
         """Make scheduling decisions for all `dag_runs` and return the callbacks to send."""
         callback_tuples: list[tuple[DagRun, DagCallbackRequest]] = []
+        dag_runs = list(dag_runs)
+        # Each examination needs the Dag model, the latest version of the Dag and whether the run already has
+        # a task instance on that version: read them once for all the runs.
+        dag_ids = {run.dag_id for run in dag_runs}
+        dag_models = (
+            {dm.dag_id: dm for dm in session.scalars(select(DM).where(DM.dag_id.in_(dag_ids)))}
+            if dag_ids
+            else {}
+        )
+        # Only runs that DBDagBag._version_from_dag_run resolves to the latest version use it. This includes
+        # the runs with no bundle version, the only ones _verify_integrity_if_dag_changed checks.
+        latest_versions = self._get_latest_dag_versions(
+            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
+            session=session,
+        )
+        runs_on_latest = self._find_runs_on_dag_versions(
+            [run.id for run in dag_runs if not run.bundle_version],
+            latest_versions,
+            session=session,
+        )
         for run in dag_runs:
             try:
-                callback = self._schedule_dag_run(run, session=session)
+                callback = self._schedule_dag_run(
+                    run,
+                    session=session,
+                    dag_model=dag_models.get(run.dag_id),
+                    latest_versions=latest_versions,
+                    runs_on_latest=runs_on_latest,
+                )
                 if callback is not None:
                     callback_tuples.append((run, callback))
             except DBAPIError:
@@ -4515,21 +4621,86 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         guard.commit()
         return callback_tuples
 
+    @staticmethod
+    def _get_latest_dag_versions(dag_ids: Collection[str], *, session: Session) -> dict[str, UUID]:
+        """Return the latest version id of each Dag of ``dag_ids``, as ``DagVersion.get_latest_version``."""
+        if not dag_ids:
+            return {}
+        latest = (
+            select(DagVersion.dag_id, func.max(DagVersion.version_number).label("version_number"))
+            .where(DagVersion.dag_id.in_(dag_ids))
+            .group_by(DagVersion.dag_id)
+            .subquery()
+        )
+        return {
+            dag_id: version_id
+            for dag_id, version_id in session.execute(
+                select(DagVersion.dag_id, DagVersion.id).join(
+                    latest,
+                    and_(
+                        DagVersion.dag_id == latest.c.dag_id,
+                        DagVersion.version_number == latest.c.version_number,
+                    ),
+                )
+            )
+        }
+
+    @staticmethod
+    def _find_runs_on_dag_versions(
+        run_ids: Collection[int], version_ids: Mapping[str, UUID], *, session: Session
+    ) -> set[int]:
+        """
+        Return the Dag runs of ``run_ids`` with a task instance on their Dag's version in ``version_ids``.
+
+        This is ``DagRun.check_version_id_exists_in_dr`` for several runs in one query. Like the ``LIMIT 1``
+        there, the ``EXISTS`` stops at the first such task instance of each run.
+        """
+        if not run_ids or not version_ids:
+            return set()
+        has_ti_on_version = (
+            select(TI.id)
+            .where(
+                TI.dag_id == DagRun.dag_id,
+                TI.run_id == DagRun.run_id,
+                tuple_(TI.dag_id, TI.dag_version_id).in_(list(version_ids.items())),
+            )
+            .exists()
+        )
+        return set(
+            session.scalars(
+                select(DagRun.id)
+                .where(DagRun.id.in_(run_ids), has_ti_on_version)
+                .execution_options(include_all_attempts=True)
+            )
+        )
+
     def _schedule_dag_run(
         self,
         dag_run: DagRun,
         session: Session,
+        *,
+        dag_model: DagModel | None = None,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
 
         :param dag_run: The DagRun to schedule
+        :param dag_model: The model of the run's Dag, when read in advance for several runs.
+        :param latest_versions: The latest version id of each Dag, when read in advance for several runs.
+        :param runs_on_latest: The ids of the runs with a task instance on their Dag's latest version, read
+            along with ``latest_versions``.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
 
-        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
-        dag_model = DM.get_dagmodel(dag_run.dag_id, session=session)
+        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run,
+            session=session,
+            latest_version_id=latest_versions.get(dag_run.dag_id) if latest_versions is not None else None,
+        )
+        dag_model = dag_model or DM.get_dagmodel(dag_run.dag_id, session=session)
         if not dag_model:
             self.log.error("Couldn't find DAG model %s in database!", dag_run.dag_id)
             return callback
@@ -4614,7 +4785,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             return callback
 
         if not dag_run.bundle_version and not self._verify_integrity_if_dag_changed(
-            dag_run=dag_run, session=session
+            dag_run=dag_run, session=session, latest_versions=latest_versions, runs_on_latest=runs_on_latest
         ):
             self.log.warning("The DAG disappeared before verifying integrity: %s. Skipping.", dag_run.dag_id)
             return callback
@@ -4646,23 +4817,42 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         return callback_to_run
 
-    def _verify_integrity_if_dag_changed(self, dag_run: DagRun, session: Session) -> bool:
+    def _verify_integrity_if_dag_changed(
+        self,
+        dag_run: DagRun,
+        session: Session,
+        *,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
+    ) -> bool:
         """
         Only run DagRun.verify integrity if Serialized DAG has changed since it is slow.
 
         Return True if we determine that DAG still exists.
-        """
-        latest_dag_version = DagVersion.get_latest_version(dag_run.dag_id, session=session)
-        if latest_dag_version is None:
-            return False
-        if TYPE_CHECKING:
-            assert latest_dag_version
 
-        if dag_run.check_version_id_exists_in_dr(latest_dag_version.id, session=session):
+        :param latest_versions: See ``_schedule_dag_run``; read from the database when not given.
+        :param runs_on_latest: See ``_schedule_dag_run``; read from the database when not given.
+        """
+        if latest_versions is not None:
+            latest_version_id = latest_versions.get(dag_run.dag_id)
+        elif latest_dag_version := DagVersion.get_latest_version(dag_run.dag_id, session=session):
+            latest_version_id = latest_dag_version.id
+        else:
+            latest_version_id = None
+        if latest_version_id is None:
+            return False
+
+        if (
+            dag_run.id in runs_on_latest
+            if runs_on_latest is not None
+            else dag_run.check_version_id_exists_in_dr(latest_version_id, session=session)
+        ):
             self.log.debug("DAG %s not changed structure, skipping dagrun.verify_integrity", dag_run.dag_id)
             return True
-        # Refresh the DAG
-        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
+        # Refresh the DAG from the version compared above, so it matches the version given to the TIs.
+        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        )
         if not dag_run.dag:
             return False
         # Bulk update dag_version_id for unfinished TIs instead of loading all TIs into memory.
@@ -4674,13 +4864,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TI.run_id == dag_run.run_id,
                 or_(TI.state.in_(State.unfinished), TI.state.is_(None)),
             )
-            .values(dag_version_id=latest_dag_version.id),
+            .values(dag_version_id=latest_version_id),
             execution_options={"synchronize_session": False},
         )
         # Expire task_instances relationship so next access fetches fresh data from DB
         session.expire(dag_run, ["task_instances"])
         # Verify integrity also takes care of session.flush
-        dag_run.verify_integrity(dag_version_id=latest_dag_version.id, session=session)
+        dag_run.verify_integrity(dag_version_id=latest_version_id, session=session)
 
         return True
 

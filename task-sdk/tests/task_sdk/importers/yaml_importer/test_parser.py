@@ -111,6 +111,20 @@ def test_xcom_run_binding_by_key(value, error):
         assert error in result
 
 
+@pytest.mark.parametrize(
+    ("value", "loc"),
+    [
+        pytest.param("{$x: 1}", r"\$x\.target", id="x"),
+        pytest.param("{$xcom: 1}", r"\$x\.target", id="xcom"),
+        pytest.param("{$t: [1]}", r"\$t\.source", id="t"),
+        pytest.param("{$f: 1}", r"\$f\.path", id="f"),
+    ],
+)
+def test_marker_operand_error_names_the_marker_once(value, loc):
+    with pytest.raises(YamlDagParseError, match=rf"tasks\.0\.with\.a\.{loc}\b"):
+        _task(f"- {{id: t, uses: X, with: {{a: {value}}}}}")
+
+
 def test_xcom_null_key_rejected():
     with pytest.raises(YamlDagParseError, match="valid string"):
         _task("- {id: t, uses: X, with: {a: {$x: up, key: null}}}")
