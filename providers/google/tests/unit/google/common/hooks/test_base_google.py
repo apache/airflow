@@ -658,8 +658,12 @@ class TestGoogleBaseHook:
         self.instance.get_credentials_and_project_id()
         assert mock_get_creds_and_proj_id.call_args.kwargs["idp_extra_params_dict"] == expected
 
-    @mock.patch(MODULE_NAME + ".mask_secret")
-    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id", return_value=("CREDENTIALS", "PROJECT_ID"))
+    @mock.patch(MODULE_NAME + ".mask_secret", autospec=True)
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
     def test_get_credentials_and_project_id_masks_idp_extra_params(
         self, mock_get_creds_and_proj_id, mock_mask_secret
     ):
@@ -676,7 +680,11 @@ class TestGoogleBaseHook:
             {"audience": "api://airflow", "assertion_token": "secret-value"}
         )
 
-    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id", return_value=("CREDENTIALS", "PROJECT_ID"))
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
     def test_get_credentials_and_project_id_rejects_non_object_idp_extra_params(
         self, mock_get_creds_and_proj_id
     ):
@@ -687,7 +695,11 @@ class TestGoogleBaseHook:
 
         mock_get_creds_and_proj_id.assert_not_called()
 
-    @mock.patch(MODULE_NAME + ".get_credentials_and_project_id", return_value=("CREDENTIALS", "PROJECT_ID"))
+    @mock.patch(
+        MODULE_NAME + ".get_credentials_and_project_id",
+        return_value=("CREDENTIALS", "PROJECT_ID"),
+        autospec=True,
+    )
     def test_get_credentials_and_project_id_rejects_invalid_idp_extra_params(
         self, mock_get_creds_and_proj_id
     ):
