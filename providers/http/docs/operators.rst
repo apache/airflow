@@ -147,3 +147,67 @@ API until the function stop returning anything.
     :language: python
     :start-after: [START howto_operator_http_pagination_function]
     :end-before: [END howto_operator_http_pagination_function]
+
+.. _howto/operator:HttpOperator:failed-requests:
+
+Reacting to the status of a failed request
+------------------------------------------
+
+When a response has a status outside the 2xx and 3xx range,
+:class:`~airflow.providers.http.operators.http.HttpOperator`,
+:class:`~airflow.providers.http.hooks.http.HttpHook` and
+:class:`~airflow.providers.http.hooks.http.HttpAsyncHook` raise
+:class:`~airflow.providers.http.exceptions.HttpErrorException`. It is an ``AirflowException`` whose message is
+``"<status>:<reason>"``, and it carries two attributes:
+
+* ``http_status_code``: the status of the response.
+* ``retry_after``: the seconds the server asked the caller to wait in its ``Retry-After`` header, or ``None``
+  when the response had no usable header. Both forms of the header are read, a number of seconds and an HTTP date.
+
+A deferrable ``HttpOperator`` raises it with the same attributes when the task resumes. Its message there is
+``"Unexpected error in the operation: <status>:<reason>"``, so read the attributes, not the message.
+
+Two cases raise something else:
+
+* With ``retry_args``, tenacity raises its own ``RetryError`` once it gives up. Add ``reraise=True`` to
+  ``retry_args`` to get the ``HttpErrorException`` of the last attempt.
+* A request made directly on the session from ``HttpAsyncHook.session()`` raises ``aiohttp.ClientResponseError``.
+
+On Airflow 3.3 and later, a :ref:`retry policy <apache-airflow:concepts:retry-policies>` can use them to stop
+retrying a request that will be refused again, and to wait as long as the server asked in ``Retry-After``:
+
+.. code-block:: python
+
+    from datetime import timedelta
+
+    from airflow.providers.http.exceptions import HttpErrorException
+    from airflow.providers.http.operators.http import HttpOperator
+    from airflow.sdk import RetryDecision, RetryPolicy
+
+
+    class HttpStatusPolicy(RetryPolicy):
+        def evaluate(self, exception, try_number, max_tries, context=None):
+            if not isinstance(exception, HttpErrorException) or exception.http_status_code is None:
+                return RetryDecision.default()
+            status = exception.http_status_code
+            if exception.retry_after is not None:
+                # The server chooses this number, so cap it.
+                wait = min(exception.retry_after, 3600)
+                return RetryDecision.retry(
+                    delay=timedelta(seconds=wait), reason=f"HTTP {status}: waiting as the server asked"
+                )
+            if 400 <= status < 500 and status not in (408, 409, 423, 425, 429):
+                return RetryDecision.fail(reason=f"HTTP {status}: the same request would be refused again")
+            return RetryDecision.default()
+
+
+    HttpOperator(
+        task_id="get_report",
+        method="GET",
+        endpoint="reports/latest",
+        retries=3,
+        retry_policy=HttpStatusPolicy(),
+    )
+
+Every failure the policy does not decide on, such as a ``500``, or a ``429`` without ``Retry-After``, follows the
+task's own ``retries`` and ``retry_delay``.
