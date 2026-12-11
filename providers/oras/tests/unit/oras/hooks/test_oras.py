@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -35,6 +36,11 @@ DIGEST = "sha256:" + "a" * 64
 SHA512_DIGEST = "sha512:" + "b" * 128
 TAGGED_DIGEST = f"latest@{DIGEST}"
 TAGGED_SHA512_DIGEST = f"release@{SHA512_DIGEST}"
+
+
+@pytest.fixture
+def mock_oras_executable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook_module, "get_oras_executable", lambda: "oras")
 
 
 def build_connection(**overrides: Any) -> SimpleNamespace:
@@ -177,6 +183,7 @@ def test_rejects_invalid_transport_configuration(
         OrasHook(repository="registry.test/example/dags", oras_conn_id=None, **kwargs)
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_resolve_uses_password_stdin_and_isolated_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -219,6 +226,7 @@ def test_resolve_uses_password_stdin_and_isolated_config(
     assert not captured["config_path"].exists()
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_identity_token_and_transport_flags_are_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -283,6 +291,7 @@ def test_pinned_reference_resolution_does_not_invoke_oras(
     assert hook.resolve(reference) == digest
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_resolve_accepts_sha512_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         subprocess,
@@ -328,6 +337,7 @@ def test_pull_rejects_invalid_reference_before_invoking_oras(
         hook.pull("bad:tag", tmp_path)
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_pull_builds_digest_target_and_plain_http_flag(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -352,6 +362,7 @@ def test_pull_builds_digest_target_and_plain_http_flag(
     assert command[-1] == f"registry.test/example/dags@{DIGEST}"
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_pull_builds_sha512_digest_target(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -371,6 +382,7 @@ def test_pull_builds_sha512_digest_target(
 
 
 @pytest.mark.parametrize("reference", [TAGGED_DIGEST, TAGGED_SHA512_DIGEST])
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_pull_builds_tagged_digest_target(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -398,6 +410,7 @@ def test_pull_builds_tagged_digest_target(
         (json.dumps({"digest": "sha256:bad"}), "invalid manifest digest"),
     ],
 )
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_rejects_invalid_resolve_output(
     monkeypatch: pytest.MonkeyPatch,
     stdout: str,
@@ -414,18 +427,78 @@ def test_rejects_invalid_resolve_output(
         hook.resolve("latest")
 
 
-def test_missing_oras_binary_has_actionable_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    def missing(*_: Any, **__: Any) -> None:
-        raise FileNotFoundError
-
-    monkeypatch.setattr(subprocess, "run", missing)
+@mock.patch.object(shutil, "which", autospec=True, return_value=None)
+def test_missing_oras_binary_has_actionable_error(which: mock.Mock) -> None:
     hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
 
-    with pytest.raises(FileNotFoundError, match=r"install oras 1\.3\.2"):
+    with pytest.raises(FileNotFoundError, match=r"install oras 1\.4\.0"):
         hook.resolve("latest")
+
+    which.assert_called_once_with("oras")
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode", "message"),
+    [
+        ("Version: 1.3.9\n", 0, r"1\.3\.9 is unsupported"),
+        ("Version: 1.4.0-rc.1\n", 0, "Could not verify"),
+        ("unknown version", 0, "Could not verify"),
+        ("Version: 1.4.0\n", 1, "Could not verify"),
+    ],
+)
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_hook_rejects_unsupported_versions_before_registry_commands(
+    run: mock.Mock, which: mock.Mock, stdout: str, returncode: int, message: str
+) -> None:
+    run.return_value = subprocess.CompletedProcess(["/usr/bin/oras", "version"], returncode, stdout, "")
+    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
+
+    with pytest.raises(RuntimeError, match=message):
+        hook.resolve("latest")
+
+    which.assert_called_once_with("oras")
+    run.assert_called_once_with(["/usr/bin/oras", "version"], capture_output=True, text=True, check=False)
+
+
+@pytest.mark.parametrize("version", ["1.4.0", "v1.10.0+build.1"])
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_hook_runs_the_verified_executable_for_each_operation(
+    run: mock.Mock, which: mock.Mock, version: str, tmp_path: Path
+) -> None:
+    run.side_effect = [
+        subprocess.CompletedProcess([], 0, f"Version:        {version}\nGo version: go1.27.3\n", ""),
+        subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST}), ""),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
+    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
+
+    assert hook.resolve("latest") == DIGEST
+    hook.pull(DIGEST, tmp_path)
+
+    which.assert_called_once_with("oras")
+    assert [call.args[0][:2] for call in run.call_args_list] == [
+        ["/usr/bin/oras", "version"],
+        ["/usr/bin/oras", "manifest"],
+        ["/usr/bin/oras", "pull"],
+    ]
+
+
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True, side_effect=OSError("launch failed"))
+def test_error_running_version_check(run: mock.Mock, which: mock.Mock) -> None:
+    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
+
+    with pytest.raises(OSError, match="Could not check the ORAS CLI version"):
+        hook.resolve("latest")
+
+    which.assert_called_once_with("oras")
+    run.assert_called_once()
 
 
 @mock.patch.object(subprocess, "run", autospec=True, side_effect=OSError("sensitive launch detail"))
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_os_error_has_actionable_message_without_exposing_detail(run: mock.Mock) -> None:
     hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
 
@@ -437,6 +510,7 @@ def test_os_error_has_actionable_message_without_exposing_detail(run: mock.Mock)
 
 
 @mock.patch.object(subprocess, "run", autospec=True)
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_cli_error_detail_is_bounded_and_operation_is_not_retried(run: mock.Mock) -> None:
     run.return_value = subprocess.CompletedProcess(
         ["oras"],
@@ -456,6 +530,7 @@ def test_cli_error_detail_is_bounded_and_operation_is_not_retried(run: mock.Mock
     run.assert_called_once()
 
 
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_cli_error_redacts_credentials_and_registered_secrets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

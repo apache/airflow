@@ -19,7 +19,7 @@ ORAS CLI prerequisite
 =====================
 
 The provider invokes an external `ORAS CLI <https://oras.land/docs/>`__ to resolve and pull
-artifacts. Install ORAS 1.3.2 or newer on every Dag processor and worker that can initialize this
+artifacts. Install a stable release of ORAS 1.4.0 or newer on every Dag processor and worker that can initialize this
 bundle, and make the ``oras`` executable available on that component's ``PATH``.
 
 The Python package does not contain, download, or update the executable at runtime. The Deployment
@@ -32,7 +32,7 @@ Verify each runtime image or host before deploying:
 .. code-block:: console
 
     $ oras version
-    Version:        1.3.2
+    Version:        1.4.0
 
-The command output must report version 1.3.2 or newer. If the executable is unavailable, the
-provider raises an actionable error instead of downloading a replacement.
+The provider checks the version before running any registry command. If the executable is
+unavailable or its version is unsupported, the provider reports the installation requirement.

@@ -21,8 +21,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import tempfile
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +37,32 @@ from airflow.providers.oras.validators import (
     validate_reference,
     validate_repository,
 )
+
+_MINIMUM_ORAS_VERSION = (1, 4, 0)
+
+
+def get_oras_executable() -> str:
+    """Find a supported ORAS CLI on PATH."""
+    minimum = ".".join(map(str, _MINIMUM_ORAS_VERSION))
+    executable = shutil.which("oras")
+    if executable is None:
+        raise FileNotFoundError(f"ORAS CLI executable was not found; install oras {minimum} or newer")
+
+    try:
+        result = subprocess.run([executable, "version"], capture_output=True, text=True, check=False)
+    except OSError as error:
+        raise OSError("Could not check the ORAS CLI version") from error
+
+    match = re.search(
+        r"^Version:[ \t]+v?([0-9]+\.[0-9]+\.[0-9]+)(?:\+[0-9A-Za-z.-]+)?[ \t]*$",
+        result.stdout,
+        re.MULTILINE,
+    )
+    if result.returncode != 0 or match is None:
+        raise RuntimeError(f"Could not verify the ORAS CLI version; install oras {minimum} or newer")
+    if tuple(map(int, match[1].split("."))) < _MINIMUM_ORAS_VERSION:
+        raise RuntimeError(f"ORAS CLI {match[1]} is unsupported; install oras {minimum} or newer")
+    return executable
 
 
 class OrasHook(BaseHook):
@@ -174,7 +203,12 @@ class OrasHook(BaseHook):
         separator = "@" if is_digest(reference) else ":"
         return f"{self.repository}{separator}{reference}"
 
+    @cached_property
+    def _oras_executable(self) -> str:
+        return get_oras_executable()
+
     def _run_oras(self, args: list[str], target: str, *, operation: str) -> str:
+        executable = self._oras_executable
         with tempfile.TemporaryDirectory(prefix="airflow-oras-") as temporary_directory:
             registry_config = Path(temporary_directory, "config.json")
             descriptor = os.open(registry_config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -182,7 +216,7 @@ class OrasHook(BaseHook):
                 json.dump({"auths": {}}, config_file)
 
             command = [
-                "oras",
+                executable,
                 *args,
                 *self._build_connection_args(),
                 "--registry-config",
@@ -198,10 +232,6 @@ class OrasHook(BaseHook):
                     capture_output=True,
                     check=False,
                 )
-            except FileNotFoundError as error:
-                raise FileNotFoundError(
-                    "ORAS CLI executable was not found; install oras 1.3.2 or newer"
-                ) from error
             except OSError as error:
                 raise OSError(f"Could not {operation} with the ORAS CLI") from error
 

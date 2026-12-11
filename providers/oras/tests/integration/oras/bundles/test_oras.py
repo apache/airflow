@@ -20,7 +20,6 @@ from __future__ import annotations
 import importlib
 import json
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -28,11 +27,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from packaging.version import Version
 
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.providers.oras.bundles.oras import OrasDagBundle
-from airflow.providers.oras.hooks.oras import OrasHook
+from airflow.providers.oras.hooks.oras import OrasHook, get_oras_executable
 from airflow.providers.oras.validators import is_digest
 
 from tests_common.test_utils.config import conf_vars
@@ -45,7 +43,6 @@ _REFERENCE = "integration"
 _IMMUTABLE_REFERENCE = "immutable"
 _DAG_ID = "oci_bundle_integration"
 _BUNDLE_NAME = "oci-integration"
-_MINIMUM_ORAS_VERSION = Version("1.3.2")
 _REGISTRY_AUTHORITY = "oras-registry:5000"
 _ARTIFACT_TYPE = "application/vnd.airflow-oci-bundle.dag-bundle.v1"
 _CONNECTION_ID = "oras_integration"
@@ -67,25 +64,7 @@ class PublishedBundle:
 
 @pytest.fixture(scope="session", autouse=True)
 def require_oras_cli() -> None:
-    executable = shutil.which("oras")
-    if executable is None:
-        pytest.fail(
-            "ORAS provider integration tests require oras 1.3.2 or newer on PATH; "
-            "see https://oras.land/docs/installation/"
-        )
-    result = subprocess.run(
-        [executable, "version"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    output = f"{result.stdout}\n{result.stderr}"
-    match = re.search(r"Version:\s*v?([0-9]+\.[0-9]+\.[0-9]+)", output)
-    if result.returncode != 0 or match is None or Version(match.group(1)) < _MINIMUM_ORAS_VERSION:
-        pytest.fail(
-            "ORAS provider integration tests require oras 1.3.2 or newer on PATH; "
-            f"found version output: {output.strip() or '<empty>'}"
-        )
+    get_oras_executable()
 
 
 def configure_oras_connection(
