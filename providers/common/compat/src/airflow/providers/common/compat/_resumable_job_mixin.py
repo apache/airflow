@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from airflow.sdk.types import Logger
 
 
+# TODO: Remove when Airflow 3.5.0 is the minimum version
 class ResumeDecision(NamedTuple):
     """Stand-in for ``airflow.sdk.ResumeDecision`` on Airflow versions below 3.5."""
 
@@ -48,6 +49,7 @@ class ResumeDecision(NamedTuple):
     status: str | None = None
 
 
+# TODO: Remove when Airflow 3.5.0 is the minimum version
 class _ResumeDecisionBackport:
     """
     ``get_resume_decision`` and ``persist_job_id`` as Task SDK 1.5 has them.

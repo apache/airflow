@@ -29,6 +29,7 @@ from airflow.providers.common.compat._resumable_job_mixin import (
     build_resumable_job_mixin,
 )
 
+from tests_common.test_utils.task_state import drop_reserved_task_state_keys
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
 
 
@@ -140,6 +141,61 @@ class _FakeTaskStateStore:
 
     def set(self, key, value):
         self.values[key] = value
+
+
+class _RealOperator(sdk.ResumableJobMixin, sdk.BaseOperator):
+    external_id_key = "job_id"
+
+    def __init__(self, *, status="RUNNING", **kwargs):
+        super().__init__(**kwargs)
+        self.status = status
+
+    def submit_job(self, context):
+        return "job-2"
+
+    def get_job_status(self, external_id, context):
+        return self.status
+
+    def is_job_active(self, status):
+        return status == "RUNNING"
+
+    def is_job_succeeded(self, status):
+        return status == "SUCCEEDED"
+
+    def poll_until_complete(self, external_id, context):
+        pass
+
+    def get_job_result(self, external_id, context):
+        return external_id
+
+
+@pytest.mark.skipif(not AIRFLOW_V_3_3_PLUS, reason="ResumableJobMixin arrived in Airflow 3.3")
+class TestRealSdkMixin:
+    """Runs the backport on 3.3 and 3.4 and the SDK's own methods from 3.5, so both meet one contract."""
+
+    @pytest.mark.parametrize(
+        ("status", "expected"),
+        [
+            pytest.param("RUNNING", ResumeDecision("reconnect", "job-1"), id="active"),
+            pytest.param("SUCCEEDED", ResumeDecision("already_succeeded", "job-1"), id="succeeded"),
+            pytest.param("FAILED", ResumeDecision("submit", "job-1"), id="failed"),
+        ],
+    )
+    def test_get_resume_decision(self, status, expected):
+        operator = _RealOperator(task_id="t", status=status)
+        context = {"task_state_store": _FakeTaskStateStore({"job_id": "job-1"})}
+
+        assert operator.get_resume_decision(context) == expected
+
+    def test_persist_job_id_round_trip(self):
+        operator = _RealOperator(task_id="t")
+        store = _FakeTaskStateStore()
+        context = {"task_state_store": store}
+
+        operator.persist_job_id(context, "job-2")
+
+        assert drop_reserved_task_state_keys(store.values) == {"job_id": "job-2"}
+        assert operator.get_resume_decision(context) == ResumeDecision("reconnect", "job-2")
 
 
 class TestBackportedGetResumeDecision:
