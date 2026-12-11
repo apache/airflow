@@ -56,6 +56,7 @@ from airflow.providers.common.ai.toolsets import sandbox as sandbox_module
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset, _SpecFactory
 from airflow.providers.common.compat.sdk import DAG, ObjectStoragePath, TaskGroup
 
+from unit.common.ai.sandbox.fake_network import refuse_open_network
 from unit.common.ai.sandbox.fake_tags import InMemoryTagStore
 
 if TYPE_CHECKING:
@@ -1107,6 +1108,9 @@ class TestExports:
         assert backend.destroyed == ["box-1"]
 
 
+_SECRET = "hunter2-not-a-real-secret"
+
+
 class TestSpecEnv:
     """``SandboxSpec.env`` values are rendered by AgentOperator through ``_spec_env``."""
 
@@ -1146,6 +1150,41 @@ class TestSpecEnv:
         assert backend.created[0].env == {"K": "rendered"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rendered", "bad_value"),
+        [
+            pytest.param({"PORT": 8080, "TOKEN": _SECRET}, "8080", id="int-value"),
+            pytest.param({"PORT": None, "TOKEN": _SECRET}, None, id="none-value"),
+        ],
+    )
+    async def test_a_rendered_env_that_is_not_strings_provisions_nothing(self, rendered, bad_value):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={"PORT": "{{ params.port }}", "TOKEN": "x"}))
+        # What native rendering writes when a template yields an int or None.
+        ts._spec_env = cast("dict[str, str]", rendered)
+
+        with pytest.raises(SandboxTerminalError, match="must map strings to strings") as exc_info:
+            async with ts:
+                await _call(ts, "run_command", {"command": "x"})
+
+        assert "do not: ['PORT']" in str(exc_info.value)
+        assert _SECRET not in str(exc_info.value)
+        # None is named in the advice text, so only a value with its own text can be checked.
+        assert bad_value is None or bad_value not in str(exc_info.value)
+        assert backend.created == []
+
+    @pytest.mark.asyncio
+    async def test_an_empty_string_value_is_passed_through(self):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=SandboxSpec(env={"FLAG": "{{ params.missing }}"}))
+        ts._spec_env = {"FLAG": ""}
+
+        async with ts:
+            await _call(ts, "run_command", {"command": "x"})
+
+        assert backend.created[0].env == {"FLAG": ""}
+
+    @pytest.mark.asyncio
     async def test_env_stays_none_when_the_spec_has_none(self):
         backend = _RecordingBackend()
         ts = SandboxToolset(backend, spec=SandboxSpec(block_network=False))
@@ -1172,29 +1211,42 @@ class _RefusingNetworkBackend(_RecordingBackend):
     name = "refusing"
 
     def create(self, *, spec: SandboxSpec | None = None) -> str:
-        if spec is not None and not spec.block_network:
-            raise SandboxTerminalError("this backend cannot allow unrestricted network access")
+        refuse_open_network(spec)
         return super().create(spec=spec)
-
-
-_SECRET = "hunter2-not-a-real-secret"
 
 
 def _build_spec_with(context, *, token):
     return SandboxSpec(env={"T": token}, block_network=True)
 
 
+def _build_non_spec_with(context, *, token):
+    return {"T": token}
+
+
 class _SecretCarrier:
     """A callable object whose ``repr`` carries a secret, like a partial's bound arguments."""
 
-    def __init__(self, token):
+    def __init__(self, token, *, returns_spec=True):
         self._token = token
+        self._returns_spec = returns_spec
 
     def __call__(self, context):
+        if not self._returns_spec:
+            return {"T": self._token}
         return SandboxSpec(env={"T": self._token}, block_network=True)
 
     def __repr__(self):
         return f"_SecretCarrier(token={self._token!r})"
+
+
+_NAMELESS_SPEC_CALLABLES = [
+    pytest.param(lambda: functools.partial(_build_spec_with, token=_SECRET), id="partial"),
+    pytest.param(lambda: _SecretCarrier(_SECRET), id="callable-object"),
+]
+_NAMELESS_NON_SPEC_CALLABLES = [
+    pytest.param(lambda: functools.partial(_build_non_spec_with, token=_SECRET), id="partial"),
+    pytest.param(lambda: _SecretCarrier(_SECRET, returns_spec=False), id="callable-object"),
+]
 
 
 def _resolve(ts: SandboxToolset, **context) -> None:
@@ -1320,17 +1372,12 @@ class TestCallableSpec:
         with caplog.at_level(logging.INFO, logger=sandbox_module.log.name):
             _resolve(ts)
 
-        assert "203.0.113.7/32" in caplog.text
-        assert "block_network=True" in caplog.text
-        assert "sekrit" not in caplog.text
+        assert caplog.records
+        messages = caplog.messages
+        assert any("203.0.113.7/32" in m and "block_network=True" in m for m in messages)
+        assert not any("sekrit" in m for m in messages)
 
-    @pytest.mark.parametrize(
-        "make_spec",
-        [
-            pytest.param(lambda: functools.partial(_build_spec_with, token=_SECRET), id="partial"),
-            pytest.param(lambda: _SecretCarrier(_SECRET), id="callable-object"),
-        ],
-    )
+    @pytest.mark.parametrize("make_spec", _NAMELESS_SPEC_CALLABLES)
     def test_a_callable_without_a_name_is_never_identified_by_its_repr(self, caplog, make_spec):
         ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
         factory = ts._spec_factory
@@ -1339,9 +1386,58 @@ class TestCallableSpec:
             _resolve(ts)
 
         assert caplog.records
-        assert not any(_SECRET in record.getMessage() for record in caplog.records)
         assert not any(_SECRET in message for message in caplog.messages)
         assert _SECRET not in repr(factory)
+
+    @pytest.mark.parametrize("make_spec", _NAMELESS_NON_SPEC_CALLABLES)
+    def test_the_wrong_type_error_never_carries_what_the_callable_holds(self, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+
+        with pytest.raises(TypeError, match="must return a SandboxSpec") as exc_info:
+            _resolve(ts)
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.parametrize("make_spec", _NAMELESS_SPEC_CALLABLES)
+    def test_the_unresolved_callable_error_never_carries_what_the_callable_holds(self, make_spec):
+        ts = SandboxToolset(_RecordingBackend(), spec=make_spec())
+
+        with pytest.raises(SandboxTerminalError, match="AgentOperator") as exc_info:
+            ts._effective_spec
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.parametrize(
+        "bad", [{"TOKEN": _SECRET}, _SECRET], ids=["a-dict-given-for-a-spec", "a-string"]
+    )
+    def test_the_construction_error_never_prints_the_value_it_refused(self, bad):
+        with pytest.raises(TypeError, match="spec must be a SandboxSpec instance or a callable") as exc_info:
+            SandboxToolset(_RecordingBackend(), spec=bad)
+
+        assert _SECRET not in str(exc_info.value)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("env", "named", "bad_value"),
+        [
+            pytest.param({"PORT": 8080, "TOKEN": _SECRET}, "['PORT']", "8080", id="int-value"),
+            pytest.param({"PORT": None, "TOKEN": _SECRET}, "['PORT']", None, id="none-value"),
+            pytest.param({1: "x", "TOKEN": _SECRET}, "[1]", None, id="int-key"),
+        ],
+    )
+    async def test_a_callable_returning_a_non_string_env_provisions_nothing(self, env, named, bad_value):
+        backend = _RecordingBackend()
+        ts = SandboxToolset(backend, spec=lambda ctx: SandboxSpec(env=cast("dict[str, str]", env)))
+        _resolve(ts)
+
+        with pytest.raises(SandboxTerminalError, match="must map strings to strings") as exc_info:
+            async with ts:
+                await _call(ts, "run_command", {"command": "x"})
+
+        assert f"do not: {named}" in str(exc_info.value)
+        assert _SECRET not in str(exc_info.value)
+        assert bad_value is None or bad_value not in str(exc_info.value)
+        assert backend.created == []
 
 
 class TestAttachMode:
