@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# 12. Retry policy authoring interface
+# 13. Retry policy authoring interface
 
 Date: 2026-12-01
 
@@ -44,6 +44,8 @@ Python has no equivalent of the second, but a Go rule policy needs both.
    and `has_retry_policy` is on the generator's exclusion list, the rule ADR-0008 sets for such
    fields. A `nil` field means unset, so `airflow.RetryNone()` on a `TaskSpec` opts the task out of
    the Dag's policy (core ADR-0021 decision 3). `airflow.Dag` and `airflow.RetryChain` panic on it.
+   `DagRef.If` and `DagRef.Switch` take the same `TaskSpec`, so a condition or switch task sets its
+   policy the same way.
 2. **Everything is exported from the `airflow` package.** The code lives in an internal
    `internal/retry` package, and `airflow` re-exports it with type aliases and thin wrapper
    functions (core ADR-0021 decision 13). The exported names carry a `Retry` or `Decide` prefix,
@@ -68,11 +70,6 @@ Python has no equivalent of the second, but a Go rule policy needs both.
    that throws. The runtime also recovers a panic in a policy that is not in a chain.
    The context that `RetryContext` embeds is not cancelled by the task's SIGTERM (core ADR-0021
    decision 6).
-11. **`airflow.RetryContext` is a `context.Context`, as `airflow.Context` is.** It embeds one and
-    exposes the try number, `max_tries` and the task instance as methods, like `airflow.Context`
-    and `airflow.CallbackContext`. The `context` package warns against storing a context in a
-    struct, but ADR-0007 keeps that warning for domain types. `RetryContext` is built for one
-    policy call and passed by value, so a policy can pass it straight to a client call.
 7. **A task panic reaches the policy as an error.** The runtime recovers it and passes the panic
    value when it is an `error`, and otherwise an error with the value's text, as core ADR-0021
    decision 6 says.
@@ -85,6 +82,11 @@ Python has no equivalent of the second, but a Go rule policy needs both.
 10. **The runtime reports an error's type as core ADR-0021 decision 7 says.** `error_types` lists
     the type of each error that `errors.As` walks, in the same depth-first order and through every
     branch of a joined error, as its package path and type name, such as `*net/url.Error`.
+11. **`airflow.RetryContext` is a `context.Context`, as `airflow.Context` is.** It embeds one and
+    exposes the try number, `max_tries` and the task instance as methods, like `airflow.Context`
+    and `airflow.CallbackContext`. The `context` package warns against storing a context in a
+    struct, but ADR-0007 keeps that warning for domain types. `RetryContext` is built for one
+    policy call and passed by value, so a policy can pass it straight to a client call.
 
 ## Signatures
 
@@ -215,11 +217,11 @@ func newOrdersDag() *airflow.DagRef {
     return dag
 }
 
-func fetchOrders(ctx context.Context) (Orders, error) {
+func fetchOrders(actx airflow.Context) (Orders, error) {
     if os.Getenv("REGION") == "" {
         return Orders{}, airflow.FailTask(errors.New("REGION is not set"))
     }
-    return api.Orders(ctx)
+    return api.Orders(actx)
 }
 ```
 
