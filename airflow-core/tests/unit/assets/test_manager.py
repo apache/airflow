@@ -832,14 +832,18 @@ class TestAssetManager:
 
             event.listen(settings.engine, "before_cursor_execute", on_execute)
             try:
-                with create_session(scoped=False) as first:
+                # The pool is outermost so that, on failure, ``first`` rolls back and releases its
+                # lock before the pool joins the blocked second writer; otherwise the test hangs.
+                with (
+                    concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool,
+                    create_session(scoped=False) as first,
+                ):
                     AssetManager.register_asset_change(asset=asset_a, partition_key="day-1", session=first)
                     first.flush()
-                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                        second_done = pool.submit(run_second_writer)
-                        assert second_writer_inserting_apdr.wait(timeout=30)
-                        first.commit()
-                        second_done.result(timeout=30)
+                    second_done = pool.submit(run_second_writer)
+                    assert second_writer_inserting_apdr.wait(timeout=30)
+                    first.commit()
+                    second_done.result(timeout=30)
             finally:
                 event.remove(settings.engine, "before_cursor_execute", on_execute)
 
