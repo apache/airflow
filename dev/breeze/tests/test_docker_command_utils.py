@@ -121,6 +121,24 @@ def test_stale_worktree_cleanup_keeps_containers_when_path_cannot_be_checked(tmp
     assert run.call_count == 1
 
 
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_cleanup_prunes_breeze_containers_before_airflow_images(mock_run_command):
+    docker_command_utils.prune_breeze_containers_and_airflow_images()
+
+    assert mock_run_command.call_args_list == [
+        *(
+            call(["docker", "container", "prune", "-f", "--filter", f"label={label}"], check=False)
+            for label in (
+                "org.apache.airflow.breeze=true",
+                "com.docker.compose.project=breeze",
+                "org.apache.airflow.image=airflow-ci",
+                "org.apache.airflow.image=airflow-build",
+            )
+        ),
+        call(["docker", "image", "prune", "-f", "--filter", "label=org.apache.airflow.image"], check=False),
+    ]
+
+
 @pytest.mark.parametrize(
     ("exception", "expected_message"),
     [
