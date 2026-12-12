@@ -18,11 +18,11 @@
  */
 import { renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
-import { useAutoRefresh } from "src/utils/query";
+import { getRefetchIntervalUnlessGone, useAutoRefresh } from "src/utils/query";
 
 it("refreshes when pending runs exist without fetching any of them", async () => {
   const autoRefreshInterval = 5;
@@ -47,4 +47,30 @@ it("refreshes when pending runs exist without fetching any of them", async () =>
 
   await waitFor(() => expect(result.current).toBe(autoRefreshInterval * 1000));
   expect(new Set(requestedLimits)).toEqual(new Set(["0"]));
+});
+
+describe("getRefetchIntervalUnlessGone", () => {
+  it.each([
+    { error: null, expected: 3000, name: "a successful fetch", refetchInterval: 3000, status: "success" },
+    {
+      error: new Error("Network Error"),
+      expected: 3000,
+      name: "a network error",
+      refetchInterval: 3000,
+      status: "error",
+    },
+    { error: { status: 500 }, expected: 3000, name: "a 500", refetchInterval: 3000, status: "error" },
+    { error: { status: 429 }, expected: 3000, name: "a 429", refetchInterval: 3000, status: "error" },
+    { error: { status: 404 }, expected: false, name: "a 404", refetchInterval: 3000, status: "error" },
+    { error: { status: 403 }, expected: false, name: "a 403", refetchInterval: 3000, status: "error" },
+    {
+      error: { status: 500 },
+      expected: false,
+      name: "a 500 with auto-refresh off",
+      refetchInterval: false,
+      status: "error",
+    },
+  ] as const)("returns $expected after $name", ({ error, expected, refetchInterval, status }) => {
+    expect(getRefetchIntervalUnlessGone({ error, status }, refetchInterval)).toBe(expected);
+  });
 });

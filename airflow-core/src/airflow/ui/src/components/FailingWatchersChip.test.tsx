@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -196,5 +197,36 @@ describe("DagFailingWatchersChip", () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(requested).toEqual(["details"]);
     expect(screen.queryByRole("button", { name: "failingWatcherTriggers" })).not.toBeInTheDocument();
+  });
+
+  it("keeps looking for failing watchers after a request fails on the network", async () => {
+    const failing: Array<TriggerDetailResponse> = [];
+    let requests = 0;
+
+    serve(failing);
+    server.use(
+      http.get("/ui/config", () =>
+        HttpResponse.json({ auto_refresh_interval: 0.05, fallback_page_limit: PAGE_SIZE }),
+      ),
+      http.get("/api/v2/triggers", () => {
+        requests += 1;
+        if (requests === 2) {
+          failing.push(trigger(7, ["my_dag"]));
+
+          return HttpResponse.error();
+        }
+
+        return HttpResponse.json({ total_entries: failing.length, triggers: [] });
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <DagFailingWatchersChip dagId="my_dag" />
+      </QueryClientProvider>,
+      { wrapper: Wrapper },
+    );
+
+    expect(await screen.findByRole("button", { name: "failingWatcherTriggers" })).toBeInTheDocument();
   });
 });
