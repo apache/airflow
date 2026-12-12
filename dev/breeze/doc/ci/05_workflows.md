@@ -69,14 +69,15 @@ changed. For instance, if the PR involves a "no-code" change, no tests
 will be executed.
 
 Draft PRs get these runs too, on `opened` and `synchronize`. Marking a draft
-ready for review starts another run, which finishes at once when the head of
-the PR already has a passing `CI passed` check: its first job, `Check if the run
+ready for review starts another run, which finishes at once when the latest
+`CI passed` check of the PR's head passed: its first job, `Check if the run
 is needed`, finds that check, and every other job is skipped. The final job
 still reports `CI passed`, because GitHub's merge box counts the required check
-only from the newest run of the workflow on the commit. When there is no
-passing `CI passed` for the head, the run tests it in full. That is how a PR whose
-earlier runs failed, were cancelled or still wait for approval, such as the
-scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it ready.
+only from the newest run of the workflow on the commit. When the latest
+`CI passed` of the head failed, or there is none, the run tests it in full. That
+is how a PR whose earlier runs failed, were cancelled or still wait for approval,
+such as the scheduled CI upgrade PRs, gets a fresh run when a maintainer marks it
+ready.
 
 Regular PR builds run in a "stable" environment:
 
