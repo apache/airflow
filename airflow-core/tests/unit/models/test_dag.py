@@ -3250,6 +3250,41 @@ class TestDagModel:
             == 1
         )
 
+    def test_dags_needing_dagruns_skips_time_due_dags_without_serialized_dag(
+        self, dag_maker, session, monkeypatch, testing_dag_bundle
+    ):
+        """A Dag row with no serialized Dag must not take a slot in the batch.
+
+        The scheduler cannot create a run for such a Dag and does not move its
+        ``next_dagrun_create_after``, so it would be picked first in every batch and
+        starve the Dags behind it.
+        """
+        monkeypatch.setattr(DagModel, "NUM_DAGS_PER_DAGRUN_QUERY", 2)
+        with dag_maker(dag_id="has_serialized_dag", schedule="@daily", session=session):
+            EmptyOperator(task_id="dummy")
+        dag_maker.dag_model.next_dagrun = timezone.datetime(2024, 1, 2)
+        dag_maker.dag_model.next_dagrun_create_after = timezone.datetime(2024, 1, 3)
+
+        for i in range(2):
+            session.add(
+                DagModel(
+                    dag_id=f"no_serialized_dag_{i}",
+                    bundle_name="testing",
+                    max_active_tasks=1,
+                    has_task_concurrency_limits=False,
+                    next_dagrun=timezone.datetime(2023, 1, 1),
+                    next_dagrun_create_after=timezone.datetime(2023, 1, 2),
+                    is_stale=False,
+                    has_import_errors=False,
+                    is_paused=False,
+                )
+            )
+        session.flush()
+
+        query, _ = DagModel.dags_needing_dagruns(session)
+
+        assert [dag_model.dag_id for dag_model in query] == ["has_serialized_dag"]
+
     def test_dags_needing_dagruns_missing_serialized_debug_lists_sorted_dag_ids(
         self, session, caplog, testing_dag_bundle
     ):
@@ -3586,6 +3621,11 @@ class TestDagModel:
         )
         session.merge(orm_dag)
         session.flush()
+        # dags_needing_dagruns only returns Dags that have a serialized Dag.
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session
+        )
+        session.flush()
 
         query, _ = DagModel.dags_needing_dagruns(session)
         needed = query.all()
@@ -3626,6 +3666,11 @@ class TestDagModel:
         )
         assert not orm_dag.has_import_errors
         session.add(orm_dag)
+        session.flush()
+        # dags_needing_dagruns only returns Dags that have a serialized Dag.
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session
+        )
         session.flush()
 
         query, _ = DagModel.dags_needing_dagruns(session)

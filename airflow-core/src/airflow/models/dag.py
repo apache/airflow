@@ -721,6 +721,9 @@ class DagModel(Base):
         you should ensure that any scheduling decisions are made in a single transaction -- as soon as the
         transaction is committed it will be unlocked.
 
+        Dags with no ``SerializedDagModel`` row are left out, since no run can be created for
+        them.
+
         For asset-triggered and asset-gated scheduling, Dags that have ``AssetDagRunQueue`` rows
         but no matching ``SerializedDagModel`` row are omitted from the asset-aware scheduling
         buckets until serialization exists; ADRQs are **not** deleted here so the scheduler can
@@ -843,6 +846,9 @@ class DagModel(Base):
                 cls.is_stale == expression.false(),
                 cls.has_import_errors == expression.false(),
                 cls.exceeds_max_non_backfill == expression.false(),
+                # The scheduler skips a Dag that has no serialized Dag without moving its
+                # next_dagrun_create_after, so it would take a slot in every batch.
+                select(SerializedDagModel.dag_id).where(SerializedDagModel.dag_id == cls.dag_id).exists(),
                 or_(
                     cls.dag_id.in_(asset_triggered_dag_ids),
                     and_(cls.dag_id.in_(asset_gated_ready_dag_ids), time_due),
