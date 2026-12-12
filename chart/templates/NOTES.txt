@@ -64,11 +64,11 @@ Default Postgres connection credentials:
 
 {{- end }}
 
-{{- if not .Values.fernetKeySecretName }}
+{{- if and (not .Values.fernetKeySecretName) (not .Values.stableSecrets.enabled) }}
 
 You can get Fernet Key value by running the following:
 
-    echo Fernet Key: $(kubectl get secret --namespace {{ .Release.Namespace }} {{ include "airflow.fullname" . }}-fernet-key -o jsonpath="{.data.fernet-key}" | base64 --decode)
+    echo Fernet Key: $(kubectl get secret --namespace {{ .Release.Namespace }} {{ include "fernet_key_secret" . }} -o jsonpath="{.data.fernet-key}" | base64 --decode)
 
 {{- end }}
 
@@ -129,7 +129,7 @@ DEPRECATION WARNING:
 
 {{- end }}
 
-{{- if not (or .Values.apiSecretKey .Values.apiSecretKeySecretName) }}
+{{- if and (not (or .Values.apiSecretKey .Values.apiSecretKeySecretName)) (not .Values.stableSecrets.enabled) }}
 #####################################################
 #  WARNING: You should set a static API secret key  #
 #####################################################

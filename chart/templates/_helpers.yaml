@@ -495,15 +495,33 @@ A backend set in a way the chart cannot see counts as unset, which only leaves t
 {{- end }}
 
 {{- define "fernet_key_secret" -}}
-  {{- default (printf "%s-fernet-key" (include "airflow.fullname" .)) .Values.fernetKeySecretName }}
+  {{- if .Values.fernetKeySecretName -}}
+    {{- .Values.fernetKeySecretName -}}
+  {{- else if .Values.stableSecrets.enabled -}}
+    {{- printf "%s-stable-fernet-key" (include "airflow.fullname" .) -}}
+  {{- else -}}
+    {{- printf "%s-fernet-key" (include "airflow.fullname" .) -}}
+  {{- end -}}
 {{- end }}
 
 {{- define "jwt_secret" -}}
-  {{- default (printf "%s-jwt-secret" (include "airflow.fullname" .)) .Values.jwtSecretName }}
+  {{- if .Values.jwtSecretName -}}
+    {{- .Values.jwtSecretName -}}
+  {{- else if .Values.stableSecrets.enabled -}}
+    {{- printf "%s-stable-jwt-secret" (include "airflow.fullname" .) -}}
+  {{- else -}}
+    {{- printf "%s-jwt-secret" (include "airflow.fullname" .) -}}
+  {{- end -}}
 {{- end }}
 
 {{- define "api_secret_key_secret" -}}
-  {{- default (printf "%s-api-secret-key" (include "airflow.fullname" .)) .Values.apiSecretKeySecretName }}
+  {{- if .Values.apiSecretKeySecretName -}}
+    {{- .Values.apiSecretKeySecretName -}}
+  {{- else if .Values.stableSecrets.enabled -}}
+    {{- printf "%s-stable-api-secret-key" (include "airflow.fullname" .) -}}
+  {{- else -}}
+    {{- printf "%s-api-secret-key" (include "airflow.fullname" .) -}}
+  {{- end -}}
 {{- end }}
 
 {{- define "redis_password_secret" -}}
