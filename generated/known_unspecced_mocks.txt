@@ -1138,7 +1138,7 @@ providers/openlineage/tests/unit/openlineage/extractors/test_base.py::9
 providers/openlineage/tests/unit/openlineage/extractors/test_manager.py::54
 providers/openlineage/tests/unit/openlineage/operators/test_empty.py::3
 providers/openlineage/tests/unit/openlineage/plugins/test_adapter.py::57
-providers/openlineage/tests/unit/openlineage/plugins/test_listener.py::315
+providers/openlineage/tests/unit/openlineage/plugins/test_listener.py::314
 providers/openlineage/tests/unit/openlineage/plugins/test_macros.py::12
 providers/openlineage/tests/unit/openlineage/plugins/test_utils.py::24
 providers/openlineage/tests/unit/openlineage/test_sqlparser.py::25

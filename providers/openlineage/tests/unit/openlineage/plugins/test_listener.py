@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime
 from types import SimpleNamespace
@@ -30,6 +31,7 @@ from unittest import mock
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pluggy
 import pytest
 from openlineage.client import OpenLineageClient
 from openlineage.client.transport import ConsoleTransport
@@ -1138,6 +1140,7 @@ class TestOpenLineageListenerAirflow2:
     ):
         """mock ProcessPoolExecutor and check if conf.dag_state_change_process_pool_size is applied to max_workers"""
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         # mock ProcessPoolExecutor class
         with conf_vars({("openlineage", "dag_state_change_process_pool_size"): max_workers}):
             listener.on_dag_run_running(mock.MagicMock(), None)
@@ -1165,6 +1168,7 @@ class TestOpenLineageListenerAirflow2:
             "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", return_value=mock_executor
         ):
             listener = OpenLineageListener()
+            listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
             getattr(listener, method)(ti.dag_run, None)
             assert mock_executor.submitted is True
             assert mock_executor.succeeded is True
@@ -1172,6 +1176,7 @@ class TestOpenLineageListenerAirflow2:
 
     def test_listener_logs_failed_serialization(self):
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         callback_future = Future()
 
         def set_result(*args, **kwargs):
@@ -3038,6 +3043,7 @@ class TestOpenLineageListenerAirflow3:
     ):
         """mock ProcessPoolExecutor and check if conf.dag_state_change_process_pool_size is applied to max_workers"""
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         # mock ProcessPoolExecutor class
         with conf_vars({("openlineage", "dag_state_change_process_pool_size"): max_workers}):
             listener.on_dag_run_running(mock.MagicMock(), None)
@@ -3065,6 +3071,7 @@ class TestOpenLineageListenerAirflow3:
             "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", return_value=mock_executor
         ):
             listener = OpenLineageListener()
+            listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
             getattr(listener, method)(ti.dag_run, None)
             assert mock_executor.submitted is True
             assert mock_executor.succeeded is True
@@ -3072,6 +3079,7 @@ class TestOpenLineageListenerAirflow3:
 
     def test_listener_logs_failed_serialization(self):
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         callback_future = Future()
 
         def set_result(*args, **kwargs):
@@ -3107,6 +3115,7 @@ class TestOpenLineageListenerAirflow3:
         from concurrent.futures.process import BrokenProcessPool
 
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         broken_executor = MagicMock()
         broken_executor.submit.side_effect = BrokenProcessPool()
         new_executor = MagicMock()
@@ -3135,6 +3144,7 @@ class TestOpenLineageListenerAirflow3:
     def test_submit_callable_recreates_executor_after_shutdown(self):
         """A pool shut down by `before_stopping` must be replaced, not submitted to."""
         listener = OpenLineageListener()
+        listener.on_starting(SimpleNamespace(job_type="SchedulerJob"))
         dead_executor = MagicMock(spec=ProcessPoolExecutor)
         dead_executor.submit.side_effect = RuntimeError("cannot schedule new futures after shutdown")
         new_executor = MagicMock(spec=ProcessPoolExecutor)
@@ -3154,12 +3164,20 @@ class TestOpenLineageListenerAirflow3:
         """On the task runner this hook fires per task; it must not spawn a pool to tear it down."""
         listener = OpenLineageListener()
 
-        with mock.patch(
-            "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor"
-        ) as mock_pool_cls:
+        with (
+            mock.patch(
+                "airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor",
+                autospec=True,
+            ) as mock_process_pool_cls,
+            mock.patch(
+                "airflow.providers.openlineage.plugins.listener.ThreadPoolExecutor",
+                autospec=True,
+            ) as mock_thread_pool_cls,
+        ):
             listener.before_stopping(MagicMock())
 
-        mock_pool_cls.assert_not_called()
+        mock_process_pool_cls.assert_not_called()
+        mock_thread_pool_cls.assert_not_called()
         assert listener._executor is None
 
     def test_before_stopping_detaches_executor(self):
@@ -3512,3 +3530,117 @@ class TestExecuteRouting:
 
         listener.log.warning.assert_called_once()
         assert "on_running" in listener.log.warning.call_args.args
+
+
+class TestExecutorSelection:
+    """Tests for scheduler ProcessPoolExecutor vs non-scheduler ThreadPoolExecutor selection."""
+
+    @pytest.mark.parametrize(
+        "component",
+        [
+            pytest.param(None, id="no_on_starting_api_server"),
+            pytest.param(SimpleNamespace(job_type="TriggererJob"), id="triggerer"),
+            pytest.param(SimpleNamespace(job_type="DagProcessorJob"), id="dag_processor"),
+            pytest.param(SimpleNamespace(), id="component_without_job_type"),
+        ],
+    )
+    @conf_vars({("openlineage", "dag_state_change_process_pool_size"): "8"})
+    @mock.patch("airflow.providers.openlineage.plugins.listener.ThreadPoolExecutor", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", autospec=True)
+    def test_non_scheduler_uses_single_worker_thread_pool(
+        self, mock_process_pool, mock_thread_pool, component
+    ):
+        listener = OpenLineageListener()
+        if component is not None:
+            listener.on_starting(component)
+
+        executor = listener.executor
+
+        assert executor is mock_thread_pool.return_value
+        mock_thread_pool.assert_called_once_with(
+            max_workers=1,
+            thread_name_prefix="openlineage-executor",
+        )
+        mock_process_pool.assert_not_called()
+
+    @conf_vars({("openlineage", "dag_state_change_process_pool_size"): "4"})
+    @mock.patch("airflow.providers.openlineage.plugins.listener.ThreadPoolExecutor", autospec=True)
+    @mock.patch("airflow.providers.openlineage.plugins.listener.ProcessPoolExecutor", autospec=True)
+    def test_scheduler_uses_process_pool_when_job_type_assigned_after_on_starting(
+        self, mock_process_pool, mock_thread_pool
+    ):
+        # Mirrors real SchedulerJobRunner(job=Job()): Job.__init__ fires on_starting before
+        # BaseJobRunner.__init__ sets job.job_type = "SchedulerJob".
+        job = SimpleNamespace(job_type=None)
+        listener = OpenLineageListener()
+        listener.on_starting(job)
+        job.job_type = "SchedulerJob"
+
+        executor = listener.executor
+
+        assert executor is mock_process_pool.return_value
+        mock_process_pool.assert_called_once_with(max_workers=4, initializer=mock.ANY)
+        mock_thread_pool.assert_not_called()
+
+    def test_on_starting_runs_before_failing_plugin(self):
+        hookspec = pluggy.HookspecMarker("airflow")
+        hookimpl = pluggy.HookimplMarker("airflow")
+
+        class LifecycleSpec:
+            @hookspec
+            def on_starting(self, component):
+                pass
+
+        class FailingPlugin:
+            @hookimpl
+            def on_starting(self, component):
+                raise RuntimeError("plugin failure")
+
+        pm = pluggy.PluginManager("airflow")
+        pm.add_hookspecs(LifecycleSpec)
+        listener = OpenLineageListener()
+        pm.register(listener)
+        pm.register(FailingPlugin())
+
+        job = SimpleNamespace(job_type="SchedulerJob")
+        with pytest.raises(RuntimeError, match="plugin failure"):
+            pm.hook.on_starting(component=job)
+
+        assert listener._is_scheduler is True
+
+    def test_non_scheduler_submits_through_real_thread_pool(self):
+        listener = OpenLineageListener()
+        observed_thread_names: list[str] = []
+
+        def _record_thread():
+            observed_thread_names.append(threading.current_thread().name)
+
+        try:
+            fut = listener.submit_callable(_record_thread)
+            fut.result(timeout=5)
+            assert isinstance(listener._executor, ThreadPoolExecutor)
+            assert len(observed_thread_names) == 1
+            assert observed_thread_names[0].startswith("openlineage-executor")
+        finally:
+            listener.before_stopping(SimpleNamespace())
+
+    def test_submit_callable_retry_does_not_clobber_already_replaced_executor(self):
+        listener = OpenLineageListener()
+        stale_executor = MagicMock(spec=ThreadPoolExecutor)
+        fresh_executor = MagicMock(spec=ThreadPoolExecutor)
+
+        def _fail_and_swap(*args, **kwargs):
+            listener._executor = fresh_executor
+            raise RuntimeError("pool shut down")
+
+        stale_executor.submit.side_effect = _fail_and_swap
+        listener._executor = stale_executor
+        listener.log = MagicMock(spec=logging.Logger)
+
+        fut = listener.submit_callable(lambda: None)
+
+        stale_executor.shutdown.assert_not_called()
+        fresh_executor.shutdown.assert_not_called()
+        fresh_executor.submit.assert_called_once()
+        assert listener._executor is fresh_executor
+        assert fut is fresh_executor.submit.return_value
