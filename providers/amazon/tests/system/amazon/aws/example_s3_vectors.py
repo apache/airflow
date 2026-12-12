@@ -67,6 +67,8 @@ with DAG(
         data_type="float32",
         dimension=4,
         distance_metric="cosine",
+        # Enable full-text search on the "content" metadata key for hybrid search.
+        metadata_configuration={"textSearchConfigurations": [{"metadataKey": "content"}]},
     )
     # [END howto_operator_s3vectors_create_index]
 
@@ -75,7 +77,13 @@ with DAG(
         task_id="put_vectors",
         vector_bucket_name=bucket_name,
         index_name=index_name,
-        vectors=[{"key": "test-vec-1", "data": {"float32": [0.1, 0.2, 0.3, 0.4]}}],
+        vectors=[
+            {
+                "key": "test-vec-1",
+                "data": {"float32": [0.1, 0.2, 0.3, 0.4]},
+                "metadata": {"content": "Apache Airflow orchestrates data pipelines"},
+            }
+        ],
     )
     # [END howto_operator_s3vectors_put_vectors]
 
@@ -97,6 +105,18 @@ with DAG(
     )
     # [END howto_operator_s3vectors_query_vectors]
 
+    # [START howto_operator_s3vectors_hybrid_search]
+    hybrid_search = S3VectorsQueryVectorsOperator(
+        task_id="hybrid_search",
+        vector_bucket_name=bucket_name,
+        index_name=index_name,
+        top_k=3,
+        query_vector={"float32": [0.1, 0.2, 0.3, 0.4]},
+        query_texts=[{"text": "airflow pipelines", "metadataKey": "content"}],
+        return_scores=True,
+    )
+    # [END howto_operator_s3vectors_hybrid_search]
+
     # [START howto_operator_s3vectors_delete_index]
     delete_index = S3VectorsDeleteIndexOperator(
         task_id="delete_index",
@@ -112,6 +132,7 @@ with DAG(
         create_index,
         put_vectors,
         query_vectors,
+        hybrid_search,
         delete_index,
         delete_vector_bucket,
     )
