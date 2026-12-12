@@ -26,13 +26,23 @@ import { useState } from "react";
 export const useNoteEditor = ({
   isPending,
   mutateNote,
+  noteKey,
   savedNote,
 }: {
   readonly isPending: boolean;
   readonly mutateNote: (note: string | null, options: { onError: () => void }) => void;
+  readonly noteKey: string;
   readonly savedNote: string | null;
 }) => {
   const [note, setNote] = useState<string | null>(savedNote);
+  const [previousNoteKey, setPreviousNoteKey] = useState(noteKey);
+
+  // A new entity starts a new editor session. Refetches retain the same key,
+  // so they cannot overwrite an in-progress draft.
+  if (noteKey !== previousNoteKey) {
+    setPreviousNoteKey(noteKey);
+    setNote(savedNote);
+  }
 
   const onSave = () => {
     if (note !== savedNote) {

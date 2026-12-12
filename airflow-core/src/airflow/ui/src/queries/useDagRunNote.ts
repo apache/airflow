@@ -36,6 +36,7 @@ export const useDagRunNote = (dagRun: DAGRunResponse) => {
     isPending,
     mutateNote: (note, options) =>
       mutate({ dagId: dagRun.dag_id, dagRunId: dagRun.dag_run_id, requestBody: { note } }, options),
+    noteKey: JSON.stringify([dagRun.dag_id, dagRun.dag_run_id]),
     savedNote: dagRun.note,
   });
 };
