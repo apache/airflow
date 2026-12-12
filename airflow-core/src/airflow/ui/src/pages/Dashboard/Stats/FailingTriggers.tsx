@@ -22,14 +22,14 @@ import { useTriggerServiceGetTriggers } from "openapi/queries";
 
 import { StatsCard } from "src/components/StatsCard";
 
-import { getRefetchIntervalUnlessGone, useAutoRefresh } from "src/utils";
+import { getRefetchIntervalUnlessClientError, useAutoRefresh } from "src/utils";
 
 /** Failing triggers; hidden when there are none, or none the user can see (a 403). */
 export const FailingTriggers = () => {
   const { i18n, t: translate } = useTranslation("dashboard");
   const refetchInterval = useAutoRefresh({});
   const { data } = useTriggerServiceGetTriggers({ limit: 1, status: ["failing"] }, undefined, {
-    refetchInterval: ({ state }) => getRefetchIntervalUnlessGone(state, refetchInterval),
+    refetchInterval: ({ state }) => getRefetchIntervalUnlessClientError(state, refetchInterval),
   });
   const count = data?.total_entries ?? 0;
 

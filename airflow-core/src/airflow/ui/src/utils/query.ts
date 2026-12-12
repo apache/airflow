@@ -36,16 +36,19 @@ export const isStatePending = (state?: TaskInstanceState | null) =>
   !Boolean(state);
 
 /**
- * Stop polling once the resource is gone (404) or may not be read (403). Any other error, such as the
- * API server restarting, passes: a callback that stops on every error never polls again after it.
+ * Stop polling on a client error other than 429, which asking again will not fix, such as a resource that is
+ * gone (404) or may not be read (403); the query client does not retry those either. Any other error, such as
+ * the API server restarting, passes: a callback that stops on every error never polls again after it.
  */
-export const getRefetchIntervalUnlessGone = (
+export const getRefetchIntervalUnlessClientError = (
   { error, status }: Pick<QueryState<unknown, unknown>, "error" | "status">,
   refetchInterval: number | false,
 ): number | false => {
   const errorStatus = status === "error" ? getErrorStatus(error) : undefined;
+  const isClientError =
+    errorStatus !== undefined && errorStatus >= 400 && errorStatus < 500 && errorStatus !== 429;
 
-  return errorStatus === 403 || errorStatus === 404 ? false : refetchInterval;
+  return isClientError ? false : refetchInterval;
 };
 
 // checkPendingRuns=false assumes that the component is already handling pending, setting to true will have useAutoRefresh handle it
