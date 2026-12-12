@@ -36,6 +36,7 @@ from kubernetes.client.exceptions import ApiException
 from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.models import DAG, DagModel, DagRun, TaskInstance
 from airflow.providers.cncf.kubernetes import pod_generator
+from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import PodLaunchFailedException
 from airflow.providers.cncf.kubernetes.operators.pod import (
     POD_IDENTIFIER_STATE_KEY,
     KubernetesPodOperator,
@@ -1481,6 +1482,91 @@ class TestKubernetesPodOperator:
             k.execute(context=context)
 
         await_init_mock.assert_not_called()
+
+    @patch(f"{KPO_MODULE}.time.sleep", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    def test_execute_sync_recreates_pod_on_startup_404(self, find_pod_mock, delete_pod_mock, sleep_mock):
+        """A pod deleted/preempted (404) before leaving Pending is recreated with exponential backoff."""
+        find_pod_mock.return_value = None
+        self.await_pod_mock.return_value.status.phase = PodPhase.SUCCEEDED
+        self.await_start_mock.side_effect = [
+            ApiException(status=404, reason="Not Found"),
+            ApiException(status=404, reason="Not Found"),
+            None,
+        ]
+        k = KubernetesPodOperator(task_id="task")
+        context = create_context(k)
+        with patch.object(context["ti"], "xcom_push", autospec=True):
+            k.execute(context=context)
+
+        assert self.create_mock.call_count == 3
+        assert self.await_start_mock.call_count == 3
+        assert sleep_mock.call_args_list == [mock.call(1), mock.call(2)]
+
+    @patch(f"{KPO_MODULE}.time.sleep", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    def test_execute_sync_fails_after_exhausting_startup_404_retries(
+        self, find_pod_mock, delete_pod_mock, sleep_mock
+    ):
+        """Repeated 404s during startup fail with PodLaunchFailedException mentioning preemption."""
+        find_pod_mock.return_value = None
+        self.await_start_mock.side_effect = ApiException(status=404, reason="Not Found")
+        k = KubernetesPodOperator(task_id="task")
+        context = create_context(k)
+        with (
+            patch.object(context["ti"], "xcom_push", autospec=True),
+            pytest.raises(PodLaunchFailedException, match="preempted"),
+        ):
+            k.execute(context=context)
+
+        assert self.create_mock.call_count == 4
+        assert self.await_start_mock.call_count == 4
+        assert sleep_mock.call_args_list == [mock.call(1), mock.call(2), mock.call(4)]
+
+    @patch(f"{KPO_MODULE}.time.sleep", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    def test_execute_sync_does_not_retry_non_404_startup_api_error(
+        self, find_pod_mock, delete_pod_mock, sleep_mock
+    ):
+        """Non-404 ApiException during startup is not retried."""
+        find_pod_mock.return_value = None
+        self.await_start_mock.side_effect = ApiException(status=403, reason="Forbidden")
+        k = KubernetesPodOperator(task_id="task")
+        context = create_context(k)
+        with (
+            patch.object(context["ti"], "xcom_push", autospec=True),
+            pytest.raises(ApiException) as exc_info,
+        ):
+            k.execute(context=context)
+
+        assert exc_info.value.status == 403
+        self.create_mock.assert_called_once()
+        sleep_mock.assert_not_called()
+
+    @patch(f"{KPO_MODULE}.time.sleep", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.await_container_completion", autospec=True)
+    @patch(f"{POD_MANAGER_CLASS}.delete_pod", autospec=True)
+    @patch(f"{KPO_MODULE}.KubernetesPodOperator.find_pod", autospec=True)
+    def test_execute_sync_does_not_recreate_pod_on_404_after_running(
+        self, find_pod_mock, delete_pod_mock, await_container_completion_mock, sleep_mock
+    ):
+        """A 404 after the pod started running must not recreate the pod."""
+        find_pod_mock.return_value = None
+        await_container_completion_mock.side_effect = ApiException(status=404, reason="Not Found")
+        k = KubernetesPodOperator(task_id="task", get_logs=False)
+        context = create_context(k)
+        with (
+            patch.object(context["ti"], "xcom_push", autospec=True),
+            pytest.raises(ApiException) as exc_info,
+        ):
+            k.execute(context=context)
+
+        assert exc_info.value.status == 404
+        self.create_mock.assert_called_once()
+        sleep_mock.assert_not_called()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("should_fail", [True, False])
