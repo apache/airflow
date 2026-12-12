@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import os
 from unittest import mock
 from unittest.mock import AsyncMock
 
@@ -34,6 +35,7 @@ from airflow.providers.google.cloud.hooks.gen_ai import (
     GenAIGeminiAPIAsyncHook,
     GenAIGeminiAPIHook,
     GenAIGenerativeModelHook,
+    get_vertex_ai_http_options,
 )
 
 from unit.google.cloud.utils.base_gcp_mock import (
@@ -43,6 +45,7 @@ from unit.google.cloud.utils.base_gcp_mock import (
 TEST_GCP_CONN_ID: str = "test-gcp-conn-id"
 GCP_PROJECT = "test-project"
 GCP_LOCATION = "us-central1"
+TEST_UNIVERSE_DOMAIN = "apis-example.goog"
 
 TEST_PROMPT = "In 10 words or less, what is apache airflow?"
 TEST_CONTENTS = [TEST_PROMPT]
@@ -122,6 +125,35 @@ def assert_warning(msg: str, warnings):
     assert any(msg in str(w) for w in warnings)
 
 
+@pytest.mark.parametrize(
+    ("universe_domain", "location", "expected_base_url"),
+    [
+        pytest.param(None, GCP_LOCATION, None, id="default-universe-unset"),
+        pytest.param("googleapis.com", GCP_LOCATION, None, id="default-universe-explicit"),
+        pytest.param(
+            TEST_UNIVERSE_DOMAIN,
+            GCP_LOCATION,
+            f"https://{GCP_LOCATION}-aiplatform.{TEST_UNIVERSE_DOMAIN}/",
+            id="regional",
+        ),
+        pytest.param(
+            TEST_UNIVERSE_DOMAIN, "global", f"https://aiplatform.{TEST_UNIVERSE_DOMAIN}/", id="global"
+        ),
+        pytest.param(
+            TEST_UNIVERSE_DOMAIN, None, f"https://aiplatform.{TEST_UNIVERSE_DOMAIN}/", id="no-location"
+        ),
+    ],
+)
+def test_get_vertex_ai_http_options(universe_domain, location, expected_base_url):
+    env = {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": universe_domain} if universe_domain else {}
+    with mock.patch.dict("os.environ", env, clear=False):
+        if universe_domain is None:
+            os.environ.pop("GOOGLE_CLOUD_UNIVERSE_DOMAIN", None)
+        http_options = get_vertex_ai_http_options(location)
+
+    assert (http_options.base_url if http_options else None) == expected_base_url
+
+
 class TestGenAIGenerativeModelHookWithDefaultProjectId:
     def dummy_get_credentials(self):
         pass
@@ -133,6 +165,7 @@ class TestGenAIGenerativeModelHookWithDefaultProjectId:
             self.hook = GenAIGenerativeModelHook(gcp_conn_id=TEST_GCP_CONN_ID)
             self.hook.get_credentials = self.dummy_get_credentials
 
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "googleapis.com"})
     @mock.patch("google.genai.Client")
     def test_get_genai_client_passes_connection_credentials(self, mock_client) -> None:
         """get_genai_client must pass Airflow connection credentials to genai.Client, not fall back to ADC."""
@@ -146,7 +179,19 @@ class TestGenAIGenerativeModelHookWithDefaultProjectId:
             project=GCP_PROJECT,
             location=GCP_LOCATION,
             credentials=mock_credentials,
+            http_options=None,
         )
+
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": TEST_UNIVERSE_DOMAIN})
+    @mock.patch("google.genai.Client")
+    def test_get_genai_client_in_non_default_universe(self, mock_client) -> None:
+        """Outside the default universe the client must target Vertex AI on the configured universe domain."""
+        self.hook.get_credentials = mock.Mock(return_value=mock.Mock())
+
+        self.hook.get_genai_client(project_id=GCP_PROJECT, location=GCP_LOCATION)
+
+        http_options = mock_client.call_args.kwargs["http_options"]
+        assert http_options.base_url == f"https://{GCP_LOCATION}-aiplatform.{TEST_UNIVERSE_DOMAIN}/"
 
     @mock.patch(GENERATIVE_MODEL_STRING.format("GenAIGenerativeModelHook.get_genai_client"))
     def test_text_embedding_model_get_embeddings(self, mock_get_client) -> None:
@@ -247,6 +292,7 @@ class TestGenAIGeminiAPIHook:
             vertexai=False,
         )
 
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "googleapis.com"})
     @mock.patch("google.genai.Client")
     def test_get_genai_client_with_vertexai(self, mock_client):
         mock_credentials = mock.Mock()
@@ -262,7 +308,29 @@ class TestGenAIGeminiAPIHook:
             project=GCP_PROJECT,
             location="global",
             credentials=mock_credentials,
+            http_options=None,
         )
+
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": TEST_UNIVERSE_DOMAIN})
+    @mock.patch("google.genai.Client")
+    def test_get_genai_client_with_vertexai_in_non_default_universe(self, mock_client):
+        self.hook.use_vertex_ai = True
+        self.hook._project_id = GCP_PROJECT
+        self.hook.location = "global"
+        self.hook.get_credentials = mock.Mock(return_value=mock.Mock())
+
+        self.hook.get_genai_client()
+
+        http_options = mock_client.call_args.kwargs["http_options"]
+        assert http_options.base_url == f"https://aiplatform.{TEST_UNIVERSE_DOMAIN}/"
+
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": TEST_UNIVERSE_DOMAIN})
+    @mock.patch("google.genai.Client")
+    def test_get_genai_client_with_api_key_ignores_universe(self, mock_client):
+        """The Gemini Developer API has no universes; the API-key client must not get a Vertex AI base URL."""
+        self.hook.get_genai_client()
+
+        mock_client.assert_called_once_with(api_key=TEST_API_KEY, vertexai=False)
 
     @mock.patch(GENERATIVE_MODEL_STRING.format("GenAIGeminiAPIHook.get_genai_client"))
     def test_get_batch_job(self, mock_get_client):
@@ -420,6 +488,7 @@ class TestGenAIGeminiAPIAsyncHook:
         with mock.patch(BASE_STRING.format("GoogleBaseAsyncHook.__init__"), new=mock_init):
             self.hook = GenAIGeminiAPIAsyncHook(gemini_api_key=TEST_API_KEY)
 
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": "googleapis.com"})
     @pytest.mark.asyncio
     @mock.patch("google.genai.Client")
     async def test_get_async_client_with_vertexai(self, mock_client):
@@ -438,7 +507,23 @@ class TestGenAIGeminiAPIAsyncHook:
             project=GCP_PROJECT,
             location="eu",
             credentials=mock_credentials,
+            http_options=None,
         )
+
+    @pytest.mark.asyncio
+    @mock.patch.dict("os.environ", {"GOOGLE_CLOUD_UNIVERSE_DOMAIN": TEST_UNIVERSE_DOMAIN})
+    @mock.patch("google.genai.Client")
+    async def test_get_async_client_with_vertexai_in_non_default_universe(self, mock_client):
+        mock_sync_hook = mock.Mock()
+        self.hook.use_vertex_ai = True
+        self.hook.project_id = GCP_PROJECT
+        self.hook.location = GCP_LOCATION
+        self.hook.get_sync_hook = AsyncMock(return_value=mock_sync_hook)
+
+        await self.hook.get_async_client()
+
+        http_options = mock_client.call_args.kwargs["http_options"]
+        assert http_options.base_url == f"https://{GCP_LOCATION}-aiplatform.{TEST_UNIVERSE_DOMAIN}/"
 
     @pytest.mark.asyncio
     @mock.patch(GENERATIVE_MODEL_STRING.format("GenAIGeminiAPIAsyncHook.get_async_client"))
