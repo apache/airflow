@@ -746,7 +746,6 @@ def _discard_task_state_store(tis: Collection[TaskInstance], *, session: Session
                 scope.task_id,
                 scope.region_id,
                 scope.region_index,
-                exc_info=True,
             )
             raise
     log.info("Discarded task state store entries for %d cleared task instances", len(tis))
