@@ -1446,6 +1446,8 @@ class TestOutputShape:
 # A file that each parser cannot read, and the error the loader gets from it.
 _CORRUPT_FILES = [
     pytest.param("notes.txt", b"total \xa35", ValueError, id="text"),  # "£5" in Latin-1, not UTF-8
+    # Markup that is not well formed still parses, so only bytes that cannot be decoded fail.
+    pytest.param("page.html", b"<p>total \xa35</p>", ValueError, id="html"),
     pytest.param(
         "rows.csv",
         # An unclosed quote pulls the rest of the file into one field, past the reader's limit.
