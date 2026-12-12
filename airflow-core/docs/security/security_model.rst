@@ -843,6 +843,21 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__CELERY__RESULT_BACKEND``
         - celery
         - Result backend
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__API_KEY``
+        - elasticsearch
+        - Api key
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BASIC_AUTH``
+        - elasticsearch
+        - Basic auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__BEARER_AUTH``
+        - elasticsearch
+        - Bearer auth
+      * - ``AIRFLOW__ELASTICSEARCH_CONFIGS__HTTP_AUTH``
+        - elasticsearch
+        - Http auth
+      * - ``AIRFLOW__ELASTICSEARCH__HOST``
+        - elasticsearch
+        - Host
       * - ``AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_SECRET``
         - keycloak
         - Client secret
