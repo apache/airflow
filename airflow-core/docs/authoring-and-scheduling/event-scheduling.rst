@@ -46,6 +46,9 @@ schedule Dags could lead to unintended results.
 ``BaseEventTrigger`` ensures that triggers used for scheduling adhere to an event-driven paradigm, reacting appropriately
 to external event changes without causing unexpected Dag behavior.
 
+If a trigger raises an exception, its type and message are shown in the API and UI to anyone who can read the
+asset, so do not put secrets in them.
+
 Writing event-driven compatible triggers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
