@@ -1,0 +1,1 @@
+Added ``PollingTrigger``, a reusable base class for polling-based triggers that manages polling intervals, retries, and deadlines.
