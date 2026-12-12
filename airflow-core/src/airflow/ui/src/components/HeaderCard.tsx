@@ -74,11 +74,19 @@ export const HeaderCard = ({
 }: Props) => {
   const { t: translate } = useTranslation();
 
+  const isDagHeader = type === "dag";
+
   return (
     <Box bg="bg.muted" borderRadius="md" data-testid={testId} flexShrink={0} overflow="hidden" px={3}>
       <div>
-        <Flex alignItems="center" flexWrap="wrap" justifyContent="space-between" my={2}>
-          <Flex alignItems="center" flexWrap="wrap" gap={2} maxW="full">
+        <Flex
+          alignItems={isDagHeader ? "flex-start" : "center"}
+          flexWrap={isDagHeader ? "nowrap" : "wrap"}
+          gap={isDagHeader ? 2 : undefined}
+          justifyContent="space-between"
+          my={2}
+        >
+          <Flex alignItems="center" flexWrap="wrap" gap={2} maxW="full" minW={0}>
             {icon === undefined ? null : (
               <Box
                 alignItems="center"
@@ -107,7 +115,17 @@ export const HeaderCard = ({
               <StateBadge state={state}>{state ? translate(`common:states.${state}`) : undefined}</StateBadge>
             )}
           </Flex>
-          <HStack gap={1}>{actions}</HStack>
+          {actions === undefined ? undefined : (
+            <HStack
+              flexShrink={isDagHeader ? 0 : undefined}
+              flexWrap={isDagHeader ? "wrap" : undefined}
+              gap={1}
+              justifyContent={isDagHeader ? "flex-end" : undefined}
+              maxW={isDagHeader ? "50%" : undefined}
+            >
+              {actions}
+            </HStack>
+          )}
         </Flex>
 
         {Boolean(error) ? (
