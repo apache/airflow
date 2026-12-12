@@ -5275,3 +5275,30 @@ def test_calculate_dagrun_date_fields(
     assert dag_model.next_dagrun_create_after == next_run_after
     assert dag_model.next_dagrun_partition_key == next_partition_key
     assert dag_model.next_dagrun_partition_date == next_partition_date
+
+
+def test_calculate_dagrun_date_fields_from_reference_run_info(dag_maker):
+    """The next slot can be computed from run info alone, with no run behind it."""
+    with dag_maker(schedule="0 0 * * *", catchup=True, start_date=TEST_DATE):
+        BashOperator(task_id="hi", bash_command="yo")
+
+    dag_model = dag_maker.dag_model
+    held_slot = DagRunInfo.interval(start=TEST_DATE, end=TEST_DATE + timedelta(days=1))
+    dag_model.calculate_dagrun_date_fields(
+        dag=dag_maker.serialized_dag, reference_run=None, reference_run_info=held_slot
+    )
+    assert dag_model.next_dagrun == TEST_DATE + timedelta(days=1)
+    assert dag_model.next_dagrun_create_after == TEST_DATE + timedelta(days=2)
+
+
+def test_calculate_dagrun_date_fields_rejects_reference_run_with_run_info(dag_maker):
+    """A run and run info are two answers to the same question, so passing both is an error."""
+    with dag_maker(schedule="0 0 * * *", catchup=True, start_date=TEST_DATE):
+        BashOperator(task_id="hi", bash_command="yo")
+
+    run = dag_maker.create_dagrun()
+    held_slot = DagRunInfo.interval(start=TEST_DATE, end=TEST_DATE + timedelta(days=1))
+    with pytest.raises(ValueError, match="not both"):
+        dag_maker.dag_model.calculate_dagrun_date_fields(
+            dag=dag_maker.serialized_dag, reference_run=run, reference_run_info=held_slot
+        )
