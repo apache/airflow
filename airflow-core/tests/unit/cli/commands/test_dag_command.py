@@ -33,7 +33,7 @@ import pendulum
 import pytest
 import time_machine
 import yaml
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from airflow import settings
 from airflow._shared.state import TaskScope
@@ -673,6 +673,40 @@ class TestCliDags:
         assert DagModel.get_dagmodel("example_bash_operator").is_paused
         dag_command.dag_unpause(args)
         assert not DagModel.get_dagmodel("example_bash_operator").is_paused
+
+    @pytest.fixture
+    def pause_locked_dag(self):
+        def lock(**values):
+            with create_session() as session:
+                session.execute(
+                    update(DagModel)
+                    .where(DagModel.dag_id == "example_bash_operator")
+                    .values(is_pause_locked=True, **values)
+                )
+
+        yield lock
+        with create_session() as session:
+            session.execute(
+                update(DagModel)
+                .where(DagModel.dag_id == "example_bash_operator")
+                .values(is_paused=False, is_pause_locked=False)
+            )
+
+    def test_pause_skips_pause_locked_dag(self, pause_locked_dag, capsys):
+        pause_locked_dag()
+
+        dag_command.dag_pause(self.parser.parse_args(["dags", "pause", "example_bash_operator"]))
+
+        assert not DagModel.get_dagmodel("example_bash_operator").is_paused
+        assert "Skipping pause-locked DAGs: example_bash_operator" in capsys.readouterr().err
+
+    def test_unpause_skips_pause_locked_dag(self, pause_locked_dag, capsys):
+        pause_locked_dag(is_paused=True)
+
+        dag_command.dag_unpause(self.parser.parse_args(["dags", "unpause", "example_bash_operator"]))
+
+        assert DagModel.get_dagmodel("example_bash_operator").is_paused
+        assert "Skipping pause-locked DAGs: example_bash_operator" in capsys.readouterr().err
 
     def test_pause_unpause_from_dag_cli(self):
         """``DAG.cli()`` passes the Dag positionally and its parser drops ``--dag-id``."""

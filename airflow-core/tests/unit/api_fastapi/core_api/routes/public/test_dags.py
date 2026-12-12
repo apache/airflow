@@ -1080,6 +1080,77 @@ class TestPatchDag(TestDagEndpoint):
 
         assert response.status_code == 422
 
+    @pytest.mark.parametrize(
+        "state",
+        [DagSchedulingState.PAUSED, DagSchedulingState.ACTIVE, DagSchedulingState.DRAINING],
+    )
+    def test_patch_dag_lock_only_keeps_pause_state(self, test_client, session, state):
+        session.get(DagModel, DAG1_ID).set_scheduling_state(state)
+        session.commit()
+
+        response = test_client.patch(f"/dags/{DAG1_ID}", json={"is_pause_locked": True})
+
+        assert response.status_code == 200
+        assert response.json()["is_pause_locked"] is True
+        assert response.json()["scheduling_state"] == state
+        session.expire_all()
+        dag_model = session.get(DagModel, DAG1_ID)
+        assert dag_model.is_pause_locked is True
+        assert dag_model.scheduling_state == state
+
+    @pytest.mark.parametrize(
+        "body",
+        [{"is_paused": False}, {"scheduling_state": DagSchedulingState.DRAINING}],
+    )
+    def test_patch_dag_state_change_on_locked_dag_returns_409(self, test_client, session, body):
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        dag_model.is_pause_locked = True
+        session.commit()
+
+        response = test_client.patch(f"/dags/{DAG1_ID}", json=body)
+
+        assert response.status_code == 409
+        assert "pause-locked" in response.json()["detail"]
+        session.expire_all()
+        assert session.get(DagModel, DAG1_ID).is_paused is True
+
+    def test_patch_dag_unlock_then_change_state(self, test_client, session):
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        dag_model.is_pause_locked = True
+        session.commit()
+
+        assert test_client.patch(f"/dags/{DAG1_ID}", json={"is_pause_locked": False}).status_code == 200
+        response = test_client.patch(f"/dags/{DAG1_ID}", json={"is_paused": False})
+
+        assert response.status_code == 200
+        assert response.json()["is_paused"] is False
+
+    def test_patch_dag_update_mask_is_pause_locked(self, test_client, session):
+        response = test_client.patch(
+            f"/dags/{DAG1_ID}", json={"is_pause_locked": True}, params={"update_mask": ["is_pause_locked"]}
+        )
+
+        assert response.status_code == 200
+        session.expire_all()
+        dag_model = session.get(DagModel, DAG1_ID)
+        assert dag_model.is_pause_locked is True
+        assert dag_model.is_paused is False
+
+    def test_patch_dag_accepts_lock_with_other_fields_as_null(self, test_client):
+        response = test_client.patch(
+            f"/dags/{DAG1_ID}",
+            json={"is_paused": None, "scheduling_state": None, "is_pause_locked": True},
+        )
+
+        assert response.status_code == 200
+
+    def test_patch_dag_rejects_lock_with_state(self, test_client):
+        response = test_client.patch(f"/dags/{DAG1_ID}", json={"is_paused": False, "is_pause_locked": True})
+
+        assert response.status_code == 422
+
     def test_patch_dag_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.patch(f"/dags/{DAG1_ID}", json={"is_paused": True})
         assert response.status_code == 401
@@ -1274,6 +1345,50 @@ class TestPatchDags(TestDagEndpoint):
         assert response.status_code == 200
         assert {dag["dag_id"]: dag["scheduling_state"] for dag in response.json()["dags"]} == expected_states
 
+    def test_patch_dags_skips_locked_dags_on_state_change(self, test_client, session):
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        dag_model.is_pause_locked = True
+        session.commit()
+
+        response = test_client.patch(
+            "/dags",
+            json={"is_paused": False},
+            params={"exclude_stale": False, "dag_id_pattern": "~"},
+        )
+
+        assert response.status_code == 200
+        states = {dag["dag_id"]: dag["is_paused"] for dag in response.json()["dags"]}
+        assert states[DAG1_ID] is True
+        assert states[DAG2_ID] is False
+        session.expire_all()
+        assert session.get(DagModel, DAG1_ID).is_paused is True
+
+    def test_patch_dags_lock_only_keeps_pause_state(self, test_client, session):
+        response = test_client.patch(
+            "/dags",
+            json={"is_pause_locked": True},
+            params={"exclude_stale": False, "dag_id_pattern": "~"},
+        )
+
+        assert response.status_code == 200
+        assert all(dag["is_pause_locked"] for dag in response.json()["dags"])
+        session.expire_all()
+        dag1 = session.get(DagModel, DAG1_ID)
+        assert dag1.is_pause_locked is True
+        assert dag1.is_paused is False
+
+    def test_patch_dags_update_mask_is_pause_locked(self, test_client, session):
+        response = test_client.patch(
+            "/dags",
+            json={"is_pause_locked": True},
+            params={"dag_id_pattern": "dag1", "update_mask": "is_pause_locked"},
+        )
+
+        assert response.status_code == 200
+        session.expire_all()
+        assert session.get(DagModel, DAG1_ID).is_pause_locked is True
+
     def test_patch_dags_rejects_update_mask_for_other_state_field(self, test_client):
         response = test_client.patch(
             "/dags",
@@ -1376,6 +1491,50 @@ class TestBulkDags(TestDagEndpoint):
         dag = session.scalar(select(DagModel).where(DagModel.dag_id == DAG1_ID))
         assert dag.is_paused is False
         assert dag.is_draining is True
+
+    def test_bulk_update_locked_dag_state_change_returns_409_entry(self, test_client, session):
+        dag_model = session.get(DagModel, DAG1_ID)
+        dag_model.set_scheduling_state(DagSchedulingState.PAUSED)
+        dag_model.is_pause_locked = True
+        session.commit()
+
+        response = test_client.patch(
+            "/dags/bulk",
+            json={
+                "actions": [
+                    {
+                        "action": "update",
+                        "entities": [
+                            {"dag_id": DAG1_ID, "scheduling_state": DagSchedulingState.ACTIVE},
+                            {"dag_id": DAG2_ID, "scheduling_state": DagSchedulingState.ACTIVE},
+                        ],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 200
+        update = response.json()["update"]
+        assert update["success"] == [DAG2_ID]
+        assert [e["status_code"] for e in update["errors"]] == [409]
+        assert DAG1_ID in update["errors"][0]["error"]
+        session.expire_all()
+        assert session.get(DagModel, DAG1_ID).is_paused is True
+
+    def test_bulk_update_lock_only_keeps_pause_state(self, test_client, session):
+        response = test_client.patch(
+            "/dags/bulk",
+            json={
+                "actions": [{"action": "update", "entities": [{"dag_id": DAG1_ID, "is_pause_locked": True}]}]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["update"]["success"] == [DAG1_ID]
+        session.expire_all()
+        dag = session.get(DagModel, DAG1_ID)
+        assert dag.is_pause_locked is True
+        assert dag.is_paused is False
 
     def test_bulk_update_unpauses_paused_and_draining_dags(self, test_client, session):
         session.execute(update(DagModel).where(DagModel.dag_id == DAG1_ID).values(is_paused=True))
@@ -1748,6 +1907,7 @@ class TestDagDetails(TestDagEndpoint):
             "render_template_as_native_obj": False,
             "rerun_with_latest_version": None,
             "scheduling_state": "active",
+            "is_pause_locked": False,
             "start_date": start_date,
             "tags": [],
             "template_search_path": None,
@@ -2035,6 +2195,7 @@ class TestGetDag(TestDagEndpoint):
             "owners": ["airflow"],
             "relative_fileloc": "test_dags.py",
             "scheduling_state": "active",
+            "is_pause_locked": False,
             "tags": tags,
             "timetable_description": "Never, external triggers only",
             "timetable_partitioned": False,

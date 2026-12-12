@@ -33,6 +33,7 @@ export const DagCardActions = ({ dag }: { readonly dag: DAGWithLatestDagRunsResp
       dagId={dag.dag_id}
       hasUnfinishedRuns={dag.has_unfinished_runs}
       isPaused={dag.is_paused}
+      isPauseLocked={dag.is_pause_locked}
       schedulingState={dag.scheduling_state}
     />
     <TriggerDAGButton

@@ -50,6 +50,7 @@ class TestDagCommands:
         dag_id=dag_id,
         dag_display_name=dag_display_name,
         is_paused=False,
+        is_pause_locked=False,
         last_parsed_time=datetime.datetime(2024, 12, 31, 23, 59, 59),
         last_expired=datetime.datetime(2025, 1, 1, 0, 0, 0),
         fileloc="fileloc",
@@ -83,6 +84,7 @@ class TestDagCommands:
         dag_id=dag_id,
         dag_display_name=dag_display_name,
         is_paused=True,
+        is_pause_locked=False,
         last_parsed_time=datetime.datetime(2024, 12, 31, 23, 59, 59),
         last_expired=datetime.datetime(2025, 1, 1, 0, 0, 0),
         fileloc="fileloc",
@@ -116,6 +118,7 @@ class TestDagCommands:
         dag_id=dag_id,
         dag_display_name=dag_display_name,
         is_paused=False,
+        is_pause_locked=False,
         scheduling_state=DagSchedulingState.DRAINING,
         last_parsed_time=datetime.datetime(2024, 12, 31, 23, 59, 59),
         last_expired=datetime.datetime(2025, 1, 1, 0, 0, 0),
@@ -150,6 +153,7 @@ class TestDagCommands:
         dag_id=dag_id,
         dag_display_name=dag_display_name,
         is_paused=True,
+        is_pause_locked=False,
         last_parsed_time=datetime.datetime(2024, 12, 31, 23, 59, 59),
         last_expired=datetime.datetime(2025, 1, 1, 0, 0, 0),
         fileloc="fileloc",
@@ -294,6 +298,22 @@ class TestDagCommands:
             api_client=api_client,
         )
         assert dag_response_dict["scheduling_state"] == DagSchedulingState.DRAINING
+
+    @pytest.mark.parametrize(("operation", "is_pause_locked"), [("lock", True), ("unlock", False)])
+    def test_lock_unlock_dag(self, operation, is_pause_locked, api_client_maker):
+        response_json = self.dag_response_unpaused.model_dump(mode="json")
+        response_json["is_pause_locked"] = is_pause_locked
+        api_client = api_client_maker(
+            path=f"/api/v2/dags/{self.dag_id}",
+            response_json=response_json,
+            expected_http_status_code=200,
+            kind=ClientKind.CLI,
+        )
+        dag_response_dict = getattr(dag_command, operation)(
+            self.parser.parse_args(["dags", operation, self.dag_id]),
+            api_client=api_client,
+        )
+        assert dag_response_dict["is_pause_locked"] is is_pause_locked
 
     def test_drain_fail(self, api_client_maker, monkeypatch):
         api_client = api_client_maker(

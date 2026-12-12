@@ -461,6 +461,7 @@ export type BulkCreateAction_VariableBody_ = {
 export type BulkDAGBody = {
     is_paused?: boolean | null;
     scheduling_state?: DagSchedulingState | null;
+    is_pause_locked?: boolean | null;
     dag_id: string;
 };
 
@@ -996,6 +997,7 @@ export type DAGDetailsResponse = {
     dag_display_name: string;
     is_paused: boolean;
     scheduling_state?: DagSchedulingState;
+    is_pause_locked: boolean;
     is_stale: boolean;
     last_parsed_time: string | null;
     last_parse_duration: number | null;
@@ -1069,6 +1071,7 @@ export type DAGDetailsResponse = {
 export type DAGPatchBody = {
     is_paused?: boolean | null;
     scheduling_state?: DagSchedulingState | null;
+    is_pause_locked?: boolean | null;
 };
 
 /**
@@ -1079,6 +1082,7 @@ export type DAGResponse = {
     dag_display_name: string;
     is_paused: boolean;
     scheduling_state?: DagSchedulingState;
+    is_pause_locked: boolean;
     is_stale: boolean;
     last_parsed_time: string | null;
     last_parse_duration: number | null;
@@ -3314,6 +3318,7 @@ export type DAGWithLatestDagRunsResponse = {
     dag_display_name: string;
     is_paused: boolean;
     scheduling_state?: DagSchedulingState;
+    is_pause_locked: boolean;
     is_stale: boolean;
     last_parsed_time: string | null;
     last_parse_duration: number | null;
@@ -8128,6 +8133,10 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */

@@ -61,7 +61,7 @@ from sqlalchemy.sql import expression
 from airflow._shared.timezones import timezone
 from airflow.assets.evaluation import AssetEvaluator
 from airflow.configuration import conf as airflow_conf
-from airflow.exceptions import AirflowException
+from airflow.exceptions import AirflowException, DagPauseLockedError
 from airflow.models.asset import AssetDagRunQueue, build_consumed_by_dag_clause
 from airflow.models.base import Base, StringID
 from airflow.models.dagbundle import DagBundleModel
@@ -339,6 +339,7 @@ class DagModel(Base):
     is_paused_at_creation = airflow_conf.getboolean("core", "dags_are_paused_at_creation")
     is_paused: Mapped[bool] = mapped_column(Boolean, default=is_paused_at_creation)
     is_draining: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
+    is_pause_locked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="0")
     # Whether that DAG was seen on the last DagBag load
     is_stale: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     exceeds_max_non_backfill: Mapped[bool] = mapped_column(
@@ -538,6 +539,10 @@ class DagModel(Base):
                 select(cls).where(cls.dag_id == dag_id), of=cls, session=session
             ).execution_options(populate_existing=True)
         ).one()
+        if dag_model.is_pause_locked and dag_model.scheduling_state == DagSchedulingState.ACTIVE:
+            raise DagPauseLockedError(
+                f"Dag {dag_id} is pause-locked; unlock it before draining would change its pause state"
+            )
         dag_model.set_scheduling_state(DagSchedulingState.DRAINING)
 
     def is_rollup_asset(self, *, name: str, uri: str) -> bool:

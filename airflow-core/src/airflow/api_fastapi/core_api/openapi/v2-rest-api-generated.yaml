@@ -4578,7 +4578,10 @@ paths:
         matched regardless of other filters. To match all Dags, pass a wildcard value
         such as
 
-        `~` or `%` for `dag_id_pattern`.'
+        `~` or `%` for `dag_id_pattern`.
+
+
+        Pause-locked Dags are left unchanged when the request changes the pause state.'
       operationId: patch_dags
       security:
       - OAuth2PasswordBearer: []
@@ -4838,6 +4841,12 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPExceptionResponse'
           description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Conflict
         '422':
           description: Validation Error
           content:
@@ -14257,6 +14266,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/DagSchedulingState'
           - type: 'null'
+        is_pause_locked:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Pause Locked
         dag_id:
           type: string
           title: Dag Id
@@ -15492,6 +15506,9 @@ components:
         scheduling_state:
           $ref: '#/components/schemas/DagSchedulingState'
           default: active
+        is_pause_locked:
+          type: boolean
+          title: Is Pause Locked
         is_stale:
           type: boolean
           title: Is Stale
@@ -15738,6 +15755,7 @@ components:
       - dag_id
       - dag_display_name
       - is_paused
+      - is_pause_locked
       - is_stale
       - last_parsed_time
       - last_parse_duration
@@ -15793,6 +15811,11 @@ components:
           anyOf:
           - $ref: '#/components/schemas/DagSchedulingState'
           - type: 'null'
+        is_pause_locked:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Is Pause Locked
       additionalProperties: false
       type: object
       title: DAGPatchBody
@@ -15811,6 +15834,9 @@ components:
         scheduling_state:
           $ref: '#/components/schemas/DagSchedulingState'
           default: active
+        is_pause_locked:
+          type: boolean
+          title: Is Pause Locked
         is_stale:
           type: boolean
           title: Is Stale
@@ -15945,6 +15971,7 @@ components:
       - dag_id
       - dag_display_name
       - is_paused
+      - is_pause_locked
       - is_stale
       - last_parsed_time
       - last_parse_duration

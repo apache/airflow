@@ -88,7 +88,7 @@ from airflow.api_fastapi.core_api.services.public.assets import load_source_regi
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.assets.manager import asset_manager
 from airflow.configuration import conf
-from airflow.exceptions import DagVersionNotFound, ParamValidationError
+from airflow.exceptions import DagPauseLockedError, DagVersionNotFound, ParamValidationError
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -674,6 +674,8 @@ def materialize_asset(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, str(e)) from e
     except DagVersionNotFound as e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(e)) from e
+    except DagPauseLockedError as e:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(e)) from e
 
 
 @assets_router.get(

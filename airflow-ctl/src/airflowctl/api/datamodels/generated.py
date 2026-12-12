@@ -2199,6 +2199,7 @@ class BulkDAGBody(BaseModel):
     )
     is_paused: Annotated[bool | None, Field(title="Is Paused")] = None
     scheduling_state: DagSchedulingState | None = None
+    is_pause_locked: Annotated[bool | None, Field(title="Is Pause Locked")] = None
     dag_id: Annotated[str, Field(title="Dag Id")]
 
 
@@ -2511,6 +2512,7 @@ class DAGPatchBody(BaseModel):
     )
     is_paused: Annotated[bool | None, Field(title="Is Paused")] = None
     scheduling_state: DagSchedulingState | None = None
+    is_pause_locked: Annotated[bool | None, Field(title="Is Pause Locked")] = None
 
 
 class DAGResponse(BaseModel):
@@ -2522,6 +2524,7 @@ class DAGResponse(BaseModel):
     dag_display_name: Annotated[str, Field(title="Dag Display Name")]
     is_paused: Annotated[bool, Field(title="Is Paused")]
     scheduling_state: DagSchedulingState | None = "active"
+    is_pause_locked: Annotated[bool, Field(title="Is Pause Locked")]
     is_stale: Annotated[bool, Field(title="Is Stale")]
     last_parsed_time: Annotated[datetime | None, Field(title="Last Parsed Time")]
     last_parse_duration: Annotated[float | None, Field(title="Last Parse Duration")]
@@ -3775,6 +3778,7 @@ class DAGDetailsResponse(BaseModel):
     dag_display_name: Annotated[str, Field(title="Dag Display Name")]
     is_paused: Annotated[bool, Field(title="Is Paused")]
     scheduling_state: DagSchedulingState | None = "active"
+    is_pause_locked: Annotated[bool, Field(title="Is Pause Locked")]
     is_stale: Annotated[bool, Field(title="Is Stale")]
     last_parsed_time: Annotated[datetime | None, Field(title="Last Parsed Time")]
     last_parse_duration: Annotated[float | None, Field(title="Last Parse Duration")]
