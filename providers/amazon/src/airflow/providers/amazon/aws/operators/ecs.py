@@ -424,10 +424,11 @@ class EcsRunTaskOperator(EcsBaseOperator):
         Additionally, if logs are fetched, the last log message will be pushed to XCom with the key 'return_value'. (default: False)
     :param stop_task_on_failure: If True, attempt to stop the ECS task if the Airflow task fails
         after the ECS task has started. (default: True)
-    :param stop_task_on_kill: If True, stop the ECS task when this operator's
-        ``on_kill`` callback runs. Set to False to leave the ECS task running.
-        Local log fetching is stopped in either case. This does not change
-        ``stop_task_on_failure`` or cancellation after deferral. (default: True)
+    :param cancel_on_kill: If True, stop the ECS task when this operator's
+        ``on_kill`` callback runs or, in deferrable mode, when a user marks the deferred
+        task as failed or success, or clears it (requires Airflow 3.4+).
+        Set to False to leave the ECS task running. Local log fetching is stopped in
+        either case. This does not change ``stop_task_on_failure``. (default: True)
     """
 
     ui_color = "#f0ede4"
@@ -494,7 +495,7 @@ class EcsRunTaskOperator(EcsBaseOperator):
         skip_on_exit_code: int | Container[int] | None = None,
         fail_on_exit_code: int | Container[int] | None = None,
         stop_task_on_failure: bool = True,
-        stop_task_on_kill: bool = True,
+        cancel_on_kill: bool = True,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -545,7 +546,7 @@ class EcsRunTaskOperator(EcsBaseOperator):
             if fail_on_exit_code is not None
             else []
         )
-        self.stop_task_on_kill = stop_task_on_kill
+        self.cancel_on_kill = cancel_on_kill
 
     @staticmethod
     def _get_ecs_task_id(task_arn: str | None) -> str | None:
@@ -596,6 +597,7 @@ class EcsRunTaskOperator(EcsBaseOperator):
                         log_stream=self._get_logs_stream_name(),
                         verify=self.verify,
                         botocore_config=self.botocore_config,
+                        cancel_on_kill=self.cancel_on_kill,
                     ),
                     method_name="execute_complete",
                     # timeout is set to ensure that if a trigger dies, the timeout does not restart
@@ -861,7 +863,7 @@ class EcsRunTaskOperator(EcsBaseOperator):
         if self.task_log_fetcher:
             self.task_log_fetcher.stop()
 
-        if not self.stop_task_on_kill:
+        if not self.cancel_on_kill:
             return
 
         if not self.client or not self.arn:
