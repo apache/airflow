@@ -16,11 +16,19 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { Box } from "@chakra-ui/react";
+import { useState } from "react";
 import { useParams } from "react-router-dom";
 
-import { useDagRunServiceGetDagRun, useDagRunServiceGetUpstreamAssetEvents } from "openapi/queries";
+import {
+  useAssetServiceGetAssetEvents,
+  useDagRunServiceGetDagRun,
+  useDagRunServiceGetUpstreamAssetEvents,
+} from "openapi/queries";
 
 import { AssetEvents as AssetEventsTable } from "src/components/Assets/AssetEvents";
+import type { TableState } from "src/components/DataTable/types";
+import { useConfig } from "src/queries/useConfig";
 
 import { isStatePending, useAutoRefresh } from "src/utils";
 
@@ -28,6 +36,15 @@ export const AssetEvents = () => {
   const { dagId = "", runId = "" } = useParams();
 
   const refetchInterval = useAutoRefresh({ dagId });
+  const pageSize = useConfig("fallback_page_limit") as number;
+  const [createdPage, setCreatedPage] = useState({ runId, pageIndex: 0 });
+  const pageIndex = createdPage.runId === runId ? createdPage.pageIndex : 0;
+  const createdTableState: TableState = {
+    pagination: { pageIndex, pageSize },
+    sorting: [],
+  };
+  const setCreatedTableState = (state: TableState) =>
+    setCreatedPage({ runId, pageIndex: state.pagination.pageIndex });
 
   const { data: dagRun } = useDagRunServiceGetDagRun(
     {
@@ -38,10 +55,40 @@ export const AssetEvents = () => {
     { refetchInterval: (query) => isStatePending(query.state.data?.state) && refetchInterval },
   );
 
-  const { data, isLoading } = useDagRunServiceGetUpstreamAssetEvents({ dagId, dagRunId: runId }, undefined, {
-    enabled: dagRun?.run_type === "asset_triggered",
-    refetchInterval: () => isStatePending(dagRun?.state) && refetchInterval,
-  });
+  const { data: upstreamData, isLoading: isUpstreamLoading } =
+    useDagRunServiceGetUpstreamAssetEvents({ dagId, dagRunId: runId }, undefined, {
+      enabled: dagRun?.run_type === "asset_triggered",
+      refetchInterval: () => isStatePending(dagRun?.state) && refetchInterval,
+    });
 
-  return <AssetEventsTable data={data} isLoading={isLoading} titleKey="common:sourceAssetEvent" />;
+  const { data: createdData, isLoading: isCreatedLoading } = useAssetServiceGetAssetEvents(
+    {
+      limit: pageSize,
+      offset: pageIndex * pageSize,
+      orderBy: ["-timestamp"],
+      sourceDagId: dagId,
+      sourceRunId: runId,
+    },
+    undefined,
+    { refetchInterval: () => isStatePending(dagRun?.state) && refetchInterval },
+  );
+
+  return (
+    <Box>
+      {dagRun?.run_type === "asset_triggered" ? (
+        <AssetEventsTable
+          data={upstreamData}
+          isLoading={isUpstreamLoading}
+          titleKey="common:sourceAssetEvent"
+        />
+      ) : undefined}
+      <AssetEventsTable
+        data={createdData}
+        isLoading={isCreatedLoading}
+        setTableUrlState={setCreatedTableState}
+        tableUrlState={createdTableState}
+        titleKey="common:createdAssetEvent"
+      />
+    </Box>
+  );
 };
