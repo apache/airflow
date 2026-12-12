@@ -6920,6 +6920,7 @@ dependencies = [
     { name = "azure-identity" },
     { name = "azure-keyvault-secrets" },
     { name = "azure-kusto-data" },
+    { name = "azure-mgmt-appcontainers" },
     { name = "azure-mgmt-compute" },
     { name = "azure-mgmt-containerinstance" },
     { name = "azure-mgmt-containerregistry" },
@@ -7007,6 +7008,7 @@ requires-dist = [
     { name = "azure-identity", specifier = ">=1.25.3" },
     { name = "azure-keyvault-secrets", specifier = ">=4.11.0" },
     { name = "azure-kusto-data", specifier = ">=4.1.0,!=5.0.0" },
+    { name = "azure-mgmt-appcontainers", specifier = ">=5.1.0" },
     { name = "azure-mgmt-compute", specifier = ">=38.0.0" },
     { name = "azure-mgmt-containerinstance", specifier = ">=11.0.0" },
     { name = "azure-mgmt-containerregistry", specifier = ">=15.0.0" },
@@ -10569,6 +10571,20 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/13/1b/253859f37d19400c665977701d216d93e71ad07912061691a37afe59844c/azure_kusto_data-6.0.6.tar.gz", hash = "sha256:225321b9d3e9c56f0b46bda6182ffd6cf0e38d721d8ef6638d9a4b2b28fee4e5", size = 40359, upload-time = "2026-11-26T13:57:38.288Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/10/d0/235c74f12b310f68ea6ce1c3be82c707dfd11de50db88bbc2f4280c92069/azure_kusto_data-6.0.6-py3-none-any.whl", hash = "sha256:de9db3e0bc30a317cebe75a7a39ce6deab5b4052ab01f606a6d0977b6a82c2e7", size = 52344, upload-time = "2026-11-26T13:57:36.001Z" },
+]
+
+[[package]]
+name = "azure-mgmt-appcontainers"
+version = "5.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-mgmt-core" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/6c/8d/bbd0672d0fa6c5de6cddee66eb5607842ab6e0f1d56d0dafce2d1af0065c/azure_mgmt_appcontainers-5.1.0.tar.gz", hash = "sha256:d218843a49271cc4a47094bd543d491371dfd9254496a67a37359227631e53c2", size = 305513, upload-time = "2026-09-15T21:22:11.141Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e5/f8/e4c5685d93569b4b08c2e9b1c565ebbc9cc0fbe4bdd79f7d118aefec31c8/azure_mgmt_appcontainers-5.1.0-py3-none-any.whl", hash = "sha256:cf92a58c7bd609199da9530bf43c16e1c2725e4bb9e656c00c36a335e12947cb", size = 269913, upload-time = "2026-09-15T21:22:12.711Z" },
 ]
 
 [[package]]
