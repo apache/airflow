@@ -612,7 +612,7 @@ def _update_import_errors(
             )
 
 
-def _iter_serialized_class_names(data: Any) -> Iterator[str]:
+def _iter_serialized_strings(data: Any) -> Iterator[str]:
     """
     Yield every string in a serialized Dag, which includes every class name it records.
 
@@ -677,9 +677,7 @@ def _reject_other_teams_plugin_classes(
     dag_team_name: str | None = None
     team_looked_up = False
     for dag in dags:
-        used = {
-            name: restricted[name] for name in _iter_serialized_class_names(dag.data) if name in restricted
-        }
+        used = {name: restricted[name] for name in _iter_serialized_strings(dag.data) if name in restricted}
         if used and not team_looked_up:
             dag_team_name = DagBundleModel.get_team_name(bundle_name, session=session)
             team_looked_up = True
@@ -751,6 +749,64 @@ def _reject_invalid_serialized_dags(
     return accepted
 
 
+def _find_nul(value: Any) -> str | None:
+    """Return the text around the first NUL character in a serialized value, escaped, or None."""
+    for text in _iter_serialized_strings(value):
+        if (index := text.find("\x00")) >= 0:
+            return repr(text[max(0, index - 20) : index + 20])
+    return None
+
+
+def _describe_nul(dag: LazyDeserializedDAG) -> str | None:
+    """Say which field of a Dag has a NUL character that PostgreSQL can't store, or return None."""
+    fields = dag.data["dag"]
+    if conf.getboolean("core", "compress_serialized_dags"):
+        # The serialized Dag is stored as bytes, which can hold a NUL. Only the fields that are also
+        # written to text columns can't have one.
+        fields = {
+            name: fields.get(name) for name in ("description", "dag_display_name", "tags", "owner_links")
+        }
+    for name, value in fields.items():
+        if name != "tasks" and (text := _find_nul(value)) is not None:
+            return f"{name!r}: {text}"
+    # Tasks go last: they repeat the Dag's params, which should be reported as the Dag's.
+    for task in fields.get("tasks", ()):
+        task_fields = task[Encoding.VAR]
+        for name, value in task_fields.items():
+            if (text := _find_nul((name, value))) is not None:
+                return f"{name!r} of task {task_fields['task_id']!r}: {text}"
+    return None
+
+
+def _reject_dags_with_nul(
+    bundle_name: str,
+    dags: Collection[LazyDeserializedDAG],
+    import_errors: dict[tuple[str, str], str],
+    *,
+    session: Session,
+) -> list[LazyDeserializedDAG]:
+    """
+    Drop Dags with a NUL character that PostgreSQL can't store, recording an import error for each.
+
+    PostgreSQL refuses NUL in both text and JSONB. The other databases store it, so they keep the Dag.
+    """
+    if get_dialect_name(session) != "postgresql":
+        return list(dags)
+
+    accepted: list[LazyDeserializedDAG] = []
+    for dag in dags:
+        if (location := _describe_nul(dag)) is None:
+            accepted.append(dag)
+            continue
+        error = (
+            f"Dag {dag.dag_id!r} has a NUL character (\\x00), which PostgreSQL can't store, in {location}. "
+            "Remove it from the Dag."
+        )
+        log.warning("Refusing Dag that cannot be stored", dag_id=dag.dag_id, error=error)
+        import_errors[(bundle_name, dag.relative_fileloc)] = error
+    return accepted
+
+
 def reject_unpublishable_dags(
     bundle_name: str,
     dags: Collection[LazyDeserializedDAG],
@@ -762,12 +818,14 @@ def reject_unpublishable_dags(
     Drop the Dags a Dag processor publication cannot store, recording an import error for each.
 
     DB mode's plugin and timetable checks run first, so a refused plugin class is never deserialized
-    and a timetable that raises on load keeps its traceback. ``validate_serialized_dag`` runs last: a
-    Dag processor can publish documents the SDK did not build.
+    and a timetable that raises on load keeps its traceback. ``validate_serialized_dag`` runs next: a
+    Dag processor can publish documents the SDK did not build. The NUL check needs a valid document, so
+    it follows.
     """
     accepted = _reject_other_teams_plugin_classes(bundle_name, dags, import_errors, session=session)
     accepted = _reject_dags_with_unloadable_timetables(bundle_name, accepted, import_errors)
-    return _reject_invalid_serialized_dags(bundle_name, accepted, import_errors)
+    accepted = _reject_invalid_serialized_dags(bundle_name, accepted, import_errors)
+    return _reject_dags_with_nul(bundle_name, accepted, import_errors, session=session)
 
 
 def update_dag_parsing_results_in_db(
@@ -833,6 +891,7 @@ def update_dag_parsing_results_in_db(
     if not dags_checked:
         accepted = _reject_other_teams_plugin_classes(bundle_name, dags, import_errors, session=session)
         accepted = _reject_dags_with_unloadable_timetables(bundle_name, accepted, import_errors)
+        accepted = _reject_dags_with_nul(bundle_name, accepted, import_errors, session=session)
         if len(accepted) != len(dags):
             # A rejected Dag may have no ``dag`` row yet, and dag_warning has a foreign key to it.
             rejected_ids = {dag.dag_id for dag in dags} - {dag.dag_id for dag in accepted}
