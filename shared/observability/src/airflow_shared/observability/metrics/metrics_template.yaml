@@ -784,8 +784,8 @@ metrics:
     description: "Triggers currently failing on a triggerer, that is failed since they last recovered.
     One value per trigger_kind (asset_watcher, callback or task)."
     type: "gauge"
-    legacy_name: "-"
-    name_variables: []
+    legacy_name: "triggers.failing.{hostname}.{trigger_kind}"
+    name_variables: ["hostname", "trigger_kind"]
 
   - name: "ti.scheduled"
     description: "Number of scheduled tasks in a given Dag."
