@@ -2952,6 +2952,27 @@ class TestVariablesOperations:
         response = client.variables.bulk(variables=self.variable_bulk)
         assert response == self.variable_bulk_response
 
+    def test_bulk_leaves_out_unset_variable_fields(self):
+        sent = {}
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            sent.update(json.loads(request.content))
+            return httpx.Response(200, json=json.loads(self.variable_bulk_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        client.variables.bulk(
+            variables=BulkBodyVariableBody(
+                actions=[
+                    BulkCreateActionVariableBody(
+                        action="create",
+                        entities=[VariableBody(key=self.key, value=self.value)],
+                    )
+                ]
+            )
+        )
+
+        assert sent["actions"][0]["entities"] == [{"key": self.key, "value": self.value}]
+
     def test_delete(self):
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == f"/api/v2/variables/{self.key}"

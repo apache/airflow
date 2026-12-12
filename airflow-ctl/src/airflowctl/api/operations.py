@@ -1135,7 +1135,9 @@ class VariablesOperations(BaseOperations):
 
     def bulk(self, variables: BulkBodyVariableBody) -> BulkResponse | ServerResponseError:
         """CRUD multiple variables."""
-        self.response = self.client.patch("variables", json=variables.model_dump(mode="json"))
+        self.response = self.client.patch(
+            "variables", json=variables.model_dump(mode="json", exclude_unset=True)
+        )
         return validate_response(self.response.content, BulkResponse)
 
     def delete(self, variable_key: str) -> str | ServerResponseError:
