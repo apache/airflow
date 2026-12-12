@@ -31,6 +31,7 @@ from moto import mock_aws
 from urllib3.response import HTTPResponse
 
 from airflow.providers.amazon.aws.exceptions import (
+    AthenaQueryNotSucceededError,
     WaiterMaxAttemptsError,
     WaiterTerminalFailure,
 )
@@ -401,13 +402,16 @@ class TestAthenaHook:
     ):
         athena_client.get_query_execution.return_value = {"QueryExecution": {"Status": status}}
 
-        with pytest.raises(RuntimeError) as error:
+        with pytest.raises(AthenaQueryNotSucceededError) as error:
             self._read_arrow_results(method)
 
         assert str(error.value) == (
             f"Cannot read the results of query execution ID {MOCK_DATA['query_execution_id']} "
             f"as Apache Arrow: {state_in_message}"
         )
+        assert error.value.query_execution_id == MOCK_DATA["query_execution_id"]
+        assert error.value.state == status.get("State")
+        assert error.value.reason == status.get("StateChangeReason")
         athena_client.get_query_result_stream.assert_not_called()
 
     @pytest.mark.parametrize("method", ARROW_READ_METHODS)

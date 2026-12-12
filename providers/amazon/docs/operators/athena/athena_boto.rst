@@ -190,8 +190,11 @@ from PyArrow. If the response has no ``Content-Length`` and ends between complet
 PyArrow treats EOF as a valid end of stream because the Arrow IPC end marker is optional.
 A truncated response can therefore yield a partial result in this case.
 
-If the query is not in the ``SUCCEEDED`` state, both methods raise a ``RuntimeError`` that names the
-query execution ID, the state and, for a failed or cancelled query, the reason Athena gives for it.
+If the query is not in the ``SUCCEEDED`` state, both methods raise an ``AthenaQueryNotSucceededError``
+from ``airflow.providers.amazon.aws.exceptions``, a ``RuntimeError`` subclass. Its message names the
+query execution ID, the state and, for a failed or cancelled query, the reason Athena gives for it. Its
+``query_execution_id``, ``state`` and ``reason`` attributes hold the same values, so a caller can tell a
+query that is still ``QUEUED`` or ``RUNNING`` from one that failed.
 For a succeeded query whose results Athena can't
 return as Apache Arrow, such as a query that ran on Athena engine version 3 or in a workgroup that
 stores its results in your own S3 bucket, Athena rejects the call with a

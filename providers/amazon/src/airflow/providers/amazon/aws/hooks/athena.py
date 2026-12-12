@@ -29,7 +29,7 @@ from collections.abc import Collection, Iterator
 from contextlib import closing, contextmanager
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.amazon.aws.exceptions import WaiterTerminalFailure
+from airflow.providers.amazon.aws.exceptions import AthenaQueryNotSucceededError, WaiterTerminalFailure
 from airflow.providers.amazon.aws.hooks.base_aws import AwsBaseHook
 from airflow.providers.amazon.aws.utils.waiter_with_logging import wait
 from airflow.providers.common.compat.sdk import AirflowException, AirflowOptionalProviderFeatureException
@@ -345,8 +345,9 @@ class AthenaHook(AwsBaseHook):
         :raises botocore.exceptions.IncompleteReadError: If botocore detects a short response
             using ``Content-Length``.
         :raises OSError: If PyArrow detects a short record batch body while reading the stream.
-        :raises RuntimeError: If the query is not in the ``SUCCEEDED`` state, or if the loaded
-            Athena model lacks ``GetQueryResultStream``.
+        :raises AthenaQueryNotSucceededError: If the query is not in the ``SUCCEEDED`` state. Its
+            ``state`` and ``reason`` attributes say why.
+        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
         """
         with self.get_query_results_arrow_reader(query_execution_id) as reader:
             return reader.read_all()
@@ -372,8 +373,9 @@ class AthenaHook(AwsBaseHook):
         :raises botocore.exceptions.IncompleteReadError: While reading batches if botocore
             detects a short response using ``Content-Length``.
         :raises OSError: While reading batches if PyArrow detects a short record batch body.
-        :raises RuntimeError: If the query is not in the ``SUCCEEDED`` state, or if the loaded
-            Athena model lacks ``GetQueryResultStream``.
+        :raises AthenaQueryNotSucceededError: If the query is not in the ``SUCCEEDED`` state. Its
+            ``state`` and ``reason`` attributes say why.
+        :raises RuntimeError: If the loaded Athena model lacks ``GetQueryResultStream``.
         """
         try:
             from pyarrow import ipc
@@ -393,10 +395,13 @@ class AthenaHook(AwsBaseHook):
         query_state = status.get("State")
         if query_state not in self.SUCCESS_STATES:
             reason = status.get("StateChangeReason")
-            raise RuntimeError(
+            raise AthenaQueryNotSucceededError(
                 f"Cannot read the results of query execution ID {query_execution_id} as Apache Arrow: "
                 f"the query is in state {query_state}, not SUCCEEDED."
-                + (f" Reason: {reason}" if reason else "")
+                + (f" Reason: {reason}" if reason else ""),
+                query_execution_id,
+                query_state,
+                reason,
             )
         response = client.get_query_result_stream(QueryExecutionId=query_execution_id)
         with closing(response["Body"]) as body:
