@@ -22,7 +22,7 @@ from unittest.mock import ANY
 
 import pendulum
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
@@ -425,7 +425,7 @@ class TestGetGanttDataEndpoint:
         ],
     )
     def test_should_response_404(self, test_client, dag_id, run_id):
-        with assert_queries_count(3):
+        with assert_queries_count(4):
             response = test_client.get(f"/gantt/{dag_id}/{run_id}")
         assert response.status_code == 404
 
@@ -530,6 +530,76 @@ class TestGetGanttDataEndpoint:
 
         assert response.status_code == 200, response.text
         assert [row["try_number"] for row in response.json()["task_instances"]] == expected_tries
+
+    @pytest.mark.parametrize(
+        ("params", "expected_map_indexes"),
+        [
+            pytest.param({}, [], id="no_mapped_task_ids_keeps_mapped_instances_out"),
+            pytest.param({"mapped_task_ids": [MAPPED_TASK_ID]}, [0, 1, 2], id="all_map_indexes"),
+            pytest.param({"mapped_task_ids": [MAPPED_TASK_ID], "map_index_gte": 1}, [1, 2], id="lower_bound"),
+            pytest.param(
+                {"mapped_task_ids": [MAPPED_TASK_ID], "map_index_gte": 1, "map_index_lte": 1},
+                [1],
+                id="page_window",
+            ),
+            pytest.param({"mapped_task_ids": ["not_a_task"]}, [], id="unknown_task_id"),
+        ],
+    )
+    def test_mapped_task_instances_are_opt_in(self, test_client, params, expected_map_indexes):
+        response = test_client.get(f"/gantt/{DAG_ID_2}/run_2", params=params)
+
+        assert response.status_code == 200, response.text
+        rows = response.json()["task_instances"]
+        assert [row["map_index"] for row in rows if row["task_id"] == MAPPED_TASK_ID] == expected_map_indexes
+        assert [row["task_id"] for row in rows if row["map_index"] == -1] == [TASK_ID]
+
+    def test_mapped_task_returns_every_try_ordered_by_map_index(self, test_client, session):
+        first = session.scalar(
+            select(TaskInstance).where(
+                TaskInstance.dag_id == DAG_ID_2,
+                TaskInstance.run_id == "run_2",
+                TaskInstance.task_id == MAPPED_TASK_ID,
+                TaskInstance.map_index == 1,
+            )
+        )
+        first.archive(reason="cleared", session=session)
+        retry = TaskInstance(
+            task=DBDagBag().get_latest_version_of_dag(DAG_ID_2, session=session).get_task(MAPPED_TASK_ID),
+            run_id="run_2",
+            dag_version_id=first.dag_version_id,
+            region_id=first.region_id,
+            region_index=first.region_index,
+        )
+        retry.try_number = 2
+        retry.state = TaskInstanceState.SUCCESS
+        session.add(retry)
+        session.commit()
+
+        response = test_client.get(f"/gantt/{DAG_ID_2}/run_2", params={"mapped_task_ids": [MAPPED_TASK_ID]})
+
+        assert response.status_code == 200, response.text
+        rows = [row for row in response.json()["task_instances"] if row["task_id"] == MAPPED_TASK_ID]
+        assert [(row["map_index"], row["try_number"]) for row in rows] == [(0, 1), (1, 1), (1, 2), (2, 1)]
+
+    def test_run_with_only_mapped_task_instances_is_found(self, test_client, session):
+        session.execute(
+            delete(TaskInstance).where(
+                TaskInstance.dag_id == DAG_ID_2,
+                TaskInstance.run_id == "run_2",
+                TaskInstance.task_id != MAPPED_TASK_ID,
+            )
+        )
+        session.commit()
+
+        response = test_client.get(f"/gantt/{DAG_ID_2}/run_2")
+
+        assert response.status_code == 200, response.text
+        assert response.json()["task_instances"] == []
+
+    def test_negative_map_index_is_rejected(self, test_client):
+        response = test_client.get(f"/gantt/{DAG_ID_2}/run_2", params={"map_index_gte": -1})
+
+        assert response.status_code == 422
 
     def test_filtered_out_existing_run_returns_empty_200(self, test_client):
         with assert_queries_count(4):

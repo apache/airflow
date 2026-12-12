@@ -43,6 +43,10 @@ on:  # yamllint disable-line rule:truthy
         description: "The list of testable providers integrations as JSON array."
         required: true
         type: string
+      testable-providers-integrations-matrix:
+        description: "Matrix include entries for the providers integration jobs as JSON array."
+        required: true
+        type: string
       run-system-tests:
         description: "Run system tests (true/false)"
         required: true
@@ -57,10 +61,6 @@ on:  # yamllint disable-line rule:truthy
         type: string
       skip-providers-tests:
         description: "Skip provider tests (true/false)"
-        required: true
-        type: string
-      run-coverage:
-        description: "Run coverage (true/false)"
         required: true
         type: string
       default-python-version:
@@ -96,7 +96,6 @@ jobs:
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
       JOB_ID: "integration-core-${{ matrix.integration }}"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -129,17 +128,14 @@ jobs:
         run: ./scripts/ci/testing/run_integration_tests_with_retry.sh core "${INTEGRATION}"
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()
 
   tests-providers-integration:
     timeout-minutes: 30
-    if: inputs.testable-providers-integrations != '[]' && inputs.skip-providers-tests != 'true'
-    name: "Integration: providers ${{ matrix.integration }}"
+    if: inputs.testable-providers-integrations != '[]'
+    name: "Integration: providers ${{ matrix.id }}"
     runs-on: ${{ format(fromJSON(inputs.runners)[0], '8+16', '32+64') }}
     strategy:
       fail-fast: false
@@ -147,14 +143,13 @@ jobs:
       # runners are the project's own capacity, so a run there starts the whole matrix at once.
       max-parallel: ${{ contains(inputs.runners, 'runs-on=') && 256 || 20 }}
       matrix:
-        integration: ${{ fromJSON(inputs.testable-providers-integrations) }}
+        include: ${{ fromJSON(inputs.testable-providers-integrations-matrix) }}
     env:
       BACKEND: "postgres"
       BACKEND_VERSION: ${{ inputs.default-postgres-version }}
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
-      JOB_ID: "integration-providers-${{ matrix.integration }}"
+      JOB_ID: "integration-providers-${{ matrix.id }}"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -180,15 +175,14 @@ jobs:
           python: "${{ inputs.default-python-version }}"
           use-uv: ${{ inputs.use-uv }}
           make-mnt-writeable-and-cleanup: true
-      - name: "Integration: providers ${{ matrix.integration }}"
+      - name: "Integration: providers ${{ matrix.id }}"
         env:
           INTEGRATION: "${{ matrix.integration }}"
+          ELASTICSEARCH_VERSION: "${{ matrix.elasticsearch-version }}"
+          OPENSEARCH_VERSION: "${{ matrix.opensearch-version }}"
         run: ./scripts/ci/testing/run_integration_tests_with_retry.sh providers "${INTEGRATION}"
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()
@@ -204,7 +198,6 @@ jobs:
       PYTHON_MAJOR_MINOR_VERSION: "${{ inputs.default-python-version }}"
       JOB_ID: "system"
       SKIP_PROVIDERS_TESTS: "${{ inputs.skip-providers-tests }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage}}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -235,9 +228,6 @@ jobs:
           ./scripts/ci/testing/run_system_tests.sh airflow-core/tests/system/example_empty.py
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: "${{ inputs.default-python-version }}"
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure
         if: failure()

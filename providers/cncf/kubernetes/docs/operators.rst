@@ -1,19 +1,19 @@
  .. Licensed to the Apache Software Foundation (ASF) under one
-  or more contributor license agreements.  See the NOTICE file
-  distributed with this work for additional information
-  regarding copyright ownership.  The ASF licenses this file
-  to you under the Apache License, Version 2.0 (the
-  "License"); you may not use this file except in compliance
-  with the License.  You may obtain a copy of the License at
+    or more contributor license agreements.  See the NOTICE file
+    distributed with this work for additional information
+    regarding copyright ownership.  The ASF licenses this file
+    to you under the Apache License, Version 2.0 (the
+    "License"); you may not use this file except in compliance
+    with the License.  You may obtain a copy of the License at
 
  ..   http://www.apache.org/licenses/LICENSE-2.0
 
  .. Unless required by applicable law or agreed to in writing,
-  software distributed under the License is distributed on an
-  "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
-  KIND, either express or implied.  See the License for the
-  specific language governing permissions and limitations
-  under the License.
+    software distributed under the License is distributed on an
+    "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+    KIND, either express or implied.  See the License for the
+    specific language governing permissions and limitations
+    under the License.
 
 
 .. contents:: Table of Contents
@@ -242,6 +242,19 @@ worker crashed in the narrow window after the pod was created but before its ide
 persisted, the operator falls back to the same label search ``reattach_on_restart`` has always
 used, so a running pod from a prior attempt is still found and reattached to rather than
 duplicated. Once an identity is persisted, subsequent retries skip the label search entirely.
+
+By default, a try interrupted by ``execution_timeout`` deletes the pod (per ``on_finish_action``), so the retry
+starts a fresh pod. To let the retry reattach instead, set ``on_kill_action="keep_pod"``: the pod is left running
+and is not marked as already checked. On the last try no retry follows, so the pod is cleaned up as usual.
+With a ``retry_policy`` set, the pod is cleaned up on timeout as well, since the policy may not retry.
+If the retry never starts, for example because ``dagrun_timeout`` passes during ``retry_delay`` or the task
+is marked failed while up for retry, nothing cleans up the kept pod and it runs until it finishes. Set
+``active_deadline_seconds`` to bound it, long enough for the whole job across tries, since Kubernetes counts it
+from the pod's start and the retry reattaches to the same pod.
+A clear also reattaches to a kept pod: the cleared run finds it like a retry would, and with
+``do_xcom_push=False`` a pod that already succeeded marks the cleared task successful without running it again.
+Delete the pod before clearing to start the work over.
+This applies to sync mode with ``durable=True`` (or ``reattach_on_restart=True`` below Airflow 3.3) only.
 
 To always create a fresh pod on retry rather than reattaching, set ``durable=False``:
 
@@ -866,6 +879,23 @@ When the task is killed, ``on_kill`` deletes the Job (with foreground cascade).
 For discovered pods, deletion is controlled by ``on_kill_action``:
 ``delete_pod`` attempts direct pod deletion and ``keep_pod`` skips it.
 
+XComs of a Job
+^^^^^^^^^^^^^^
+
+With ``wait_until_job_complete=True`` and ``do_xcom_push=True``, each pod writes its XCom to
+``/airflow/xcom/return.json``, as with ``KubernetesPodOperator``. ``return_value`` is the list of these
+values, one per pod (``None`` for a pod that writes nothing). A list with a single value is unwrapped,
+unless ``unwrap_single=False``.
+
+Whatever ``do_xcom_push`` is, the operator also pushes:
+
+* ``job_name`` and ``job_namespace``, when the Job is created;
+* ``job``: the Job as a dictionary, with its ``status`` (the finished Job when
+  ``wait_until_job_complete=True``).
+
+``KubernetesJobOperator`` reads the XComs of the pods it found when the Job started; for
+``KubernetesStartKueueJobOperator``, see :ref:`howto/operator:KubernetesStartKueueJobOperator`.
+
 
 
 .. _howto/operator:KubernetesDeleteJobOperator:
@@ -934,6 +964,71 @@ you to start a Kueue job in a Kubernetes cluster
     :dedent: 4
     :start-after: [START howto_operator_k8s_install_kueue]
     :end-before: [END howto_operator_k8s_install_kueue]
+
+Waiting for the Job
+^^^^^^^^^^^^^^^^^^^
+
+With ``wait_until_job_complete=True``, the operator waits on the Job itself, not on its pods, because
+Kueue controls when the pods exist:
+
+* the Job stays suspended, without pods, until Kueue admits it;
+* Kueue may preempt the Job, suspending it again and deleting its running pods, then admit it again
+  later, any number of times;
+* each admission creates new pods, with new names. Pods that already succeeded are kept and still count
+  for the Job.
+
+Once the Job is finished, logs are read from the pods it has at that time.
+
+The wait has no timeout of its own. If Kueue never admits the Job (for example, ``queue_name`` doesn't
+match a ``LocalQueue`` in the namespace), the task waits forever. Set ``execution_timeout`` to limit the
+wait; it also applies while the task is deferred. On timeout, the task fails and the Job is deleted, so
+Kueue doesn't run it later. ``active_deadline_seconds`` doesn't help here: Kubernetes resets its timer
+each time the Job is suspended.
+
+XComs
+^^^^^
+
+With ``do_xcom_push=True``:
+
+* the XCom of each pod is read while the Job runs, at the first poll after the pod's base container
+  ends. Until then, the XCom sidecar keeps the pod, and so the Job, from finishing;
+* once the Job is finished, only the XComs of pods that are ``Succeeded`` are kept. XComs of failed
+  pods, and of pods deleted by a preemption, are dropped;
+* ``return_value`` is the list of the kept XComs, one per succeeded pod, sorted by pod name. See
+  :ref:`howto/operator:kubernetesjoboperator` for ``unwrap_single`` and the other XComs pushed.
+
+The task fails, rather than return an incomplete list, when the XCom of a succeeded pod could not be
+read: for example, the pod was deleted before the task finished, or its ``return.json`` is not valid
+JSON. A pod that writes no XCom doesn't fail the task: its value is ``None``.
+
+With ``deferrable=True``, the XComs read so far are kept only in the trigger's memory. If the trigger
+restarts while the Job runs (for example, when the triggerer is redeployed), those XComs are lost: their
+sidecars are already stopped, so they can't be read again. If any of those pods succeeded, the task
+fails once the Job is finished, and a retry runs the whole Job again.
+
+Number of values in ``return_value``
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``return_value`` has one value per pod that succeeded:
+
+* by default, one value;
+* with ``completions=N``, ``N`` values;
+* with ``parallelism=M`` and no ``completions`` (work queue), between 1 and ``M`` values.
+
+Values are sorted by pod name, not by the order in which pods ran. If the order matters, set
+``completion_mode="Indexed"``, write ``$JOB_COMPLETION_INDEX`` into the XCom, and sort on it in the
+downstream task:
+
+.. code-block:: bash
+
+    echo "{\"index\": $JOB_COMPLETION_INDEX, \"rows\": 42}" > /airflow/xcom/return.json
+
+Kueue reserves quota for all the pods the Job runs at once, so a high ``parallelism`` can delay admission.
+See the `Kubernetes Job documentation <https://kubernetes.io/docs/concepts/workloads/controllers/job/>`__
+for how ``completions``, ``parallelism`` and ``backoff_limit`` work.
+
+Reference
+^^^^^^^^^
 
 For further information, look at:
 

@@ -1157,6 +1157,21 @@ existing_list = one,two,three
         # A team name matching a registered option does not make the section sensitive either.
         assert not test_conf.is_sensitive_option("sensitive_key=test", "key1")
 
+    @pytest.mark.parametrize(
+        ("section", "key"),
+        [
+            pytest.param("api.section", "sensitive_key", id="dotted-section"),
+            pytest.param("ap\u0131_section", "sensitive_key", id="non-ascii-section"),
+            pytest.param("api_section", "sensitive_key_cmd", id="cmd-fallback"),
+            pytest.param("api_section", "sensitive_key_secret", id="secret-fallback"),
+        ],
+    )
+    def test_is_sensitive_option_resolves_spellings_reading_the_same_env_var(self, section, key):
+        test_conf = AirflowConfigParser()
+        test_conf.sensitive_config_values.add(("api_section", "sensitive_key"))
+
+        assert test_conf.is_sensitive_option(section, key)
+
     def test_team_scoped_sensitive_value_is_hidden_in_as_dict(self):
         """A sensitive option set in a [team=section] section is hidden like the base option is."""
         test_conf = AirflowConfigParser()

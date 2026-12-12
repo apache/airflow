@@ -682,8 +682,9 @@ position, and the SDK passes them in. A ``Task`` class receives both in ``execut
 running task, such as ``context.ti.taskId``, ``context.ti.tryNumber`` and ``context.dagRun.logicalDate``.
 
 A value a method returns, or a ``Task`` class passes to ``client.setXCom``, becomes the task's ``return_value``
-XCom, and is what a downstream task receives. An uncaught exception fails the task, and retries it if the task
-has retries.
+XCom, and is what a downstream task receives. A ``void`` method pushes nothing. Any other method's result is
+pushed, so returning ``null`` stores a null XCom. An uncaught exception fails the task, and retries it if the
+task has retries.
 
 The ``Client``
 ~~~~~~~~~~~~~~
@@ -705,11 +706,13 @@ The ``Client``
      - A ``Connection`` with ``id``, ``type``, ``host``, ``schema``, ``login``, ``password``, ``port`` and
        ``extra``. Throws when the connection does not exist.
    * - ``getXCom(taskId)``
-     - The ``return_value`` XCom of a task in the same Dag run, or ``null`` when it does not exist. Overloads
-       read another key, Dag or run; see the API reference. For the Java types values arrive as, see
-       :ref:`java-sdk/types`.
+     - The ``return_value`` XCom of a task in the same Dag run, or ``null`` when it does not exist. For a mapped
+       task, it is the values of all its instances in a ``List`` ordered by map index. Overloads read another
+       key, Dag, run, or one instance of a mapped task; a map index that selects no task instance reads
+       ``null``. See the API reference. For the Java types values arrive as, see :ref:`java-sdk/types`.
    * - ``setXCom(value)`` / ``setXCom(key, value)``
-     - Publishes an XCom value. The value must be JSON-serializable.
+     - Publishes an XCom value. The value must be JSON-serializable; ``null`` stores a null XCom.
+       See :ref:`java-sdk/types`.
    * - ``getTaskStateStore()``
      - This task instance's key/value store, with ``get``, ``set``, ``delete`` and ``clear``. See
        :ref:`java-sdk/task-state-store`.
@@ -863,8 +866,8 @@ checkpoint. See :doc:`/core-concepts/task-state-store` for the full concept.
   one, ``[state_store] default_retention_days`` applies, where ``0`` means never expire.
 * ``delete`` removes one key, and ``clear`` removes every key of the task instance.
 * ``[workers] state_store_backend`` is not used from Java tasks, so values are always stored in the metadata
-  database. A key written by a Python task through a custom backend reads back as that backend's reference
-  marker.
+  database. A key a Python task's custom backend offloaded reads back as that backend's reference marker. A
+  value the backend kept in the database reads back as-is.
 
 .. _java-sdk/logging:
 
@@ -953,6 +956,8 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
    * - ``dict``
      - object
      - ``Map<String, Object>``
+
+``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle, so Scala values need ``jackson-module-scala`` (Spark bundles already include it). An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string

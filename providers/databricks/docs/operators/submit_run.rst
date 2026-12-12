@@ -210,15 +210,44 @@ stored, so a retry that comes later than that finds nothing and submits a fresh 
 reconnecting, whatever schedule ``airflow state-store clean`` runs on. Size that setting against
 your longest ``retry_delay``.
 
-Clearing a task discards the stored run id by default, so the next attempt submits a fresh run.
-Set ``keep_task_state`` when clearing to keep it instead, and the attempt is then treated the same
-as a retry: for a task whose run already succeeded, it reads the run back and returns immediately
-without submitting a new one. :doc:`apache-airflow:core-concepts/resumable-tasks` lists which
-clear paths discard the id and describes the ``[state_store] clear_on_success`` setting.
+Clearing a task instance from the UI or the REST API (so ``airflowctl`` too) deletes the stored run
+id by default from Airflow 3.4. Every other clear, such as ``airflow tasks clear`` or clearing a
+whole Dag run, does so from Airflow 3.5. To keep it, tick **Keep task state and resume** in the
+Clear dialog, or send ``"keep_task_state": true`` in the request. The **Keep task state on clear**
+UI setting ticks that box by default. From Airflow 3.5, ``airflow tasks clear --keep-task-state``
+keeps it too. The next attempt then reads the stored run id back. In synchronous mode, what the next
+attempt does depends on the state of the Databricks run at that point:
 
-This is most reliable for deferred tasks (``deferrable=True``); clearing a task that's actively
-polling synchronously can cancel the run via ``on_kill`` before the next attempt gets a chance to
-reconnect -- see :doc:`apache-airflow:core-concepts/resumable-tasks` for why.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Run state
+     - Default clear
+     - Clear that keeps task state
+   * - Still running (the task had already failed, or its worker died)
+     - Submits a new run. The first one keeps running.
+     - Reconnects to the running run.
+   * - Succeeded
+     - Submits a new run.
+     - Returns right away without submitting another one.
+   * - Failed or canceled
+     - Submits a new run.
+     - Submits a new run.
+
+With ``deferrable=True``, the operator does not store the run id, so the next attempt submits a new
+run whether or not task state was kept.
+
+With ``[state_store] clear_on_success`` on, the stored run id is deleted when the task succeeds, so
+clearing a succeeded task submits again even when task state is kept.
+
+Keep task state when a run is still running and nothing about the code or inputs changed, so
+you don't pay for two. This assumes the run survives the clear; keeping task state does not
+prevent cancellation via ``on_kill``. See :doc:`apache-airflow:core-concepts/resumable-tasks`
+for the ways of clearing.
+
+Clearing a task that is still running cancels the run via ``on_kill``, also when the task is
+deferred (Airflow 3.3+), so the next attempt finds it canceled.
 
 To opt out and always submit a fresh run on retry, set ``durable=False``:
 
@@ -239,6 +268,42 @@ Durable execution requires Airflow 3.3 or newer, since it relies on the task sta
 3.3, ``durable`` has no effect either way: setting it explicitly only emits a warning, and the
 operator always submits a fresh run on retry, exactly as before this feature existed.
 
+
+Explicit assets
+---------------
+
+Use ``outlets`` to declare the Unity Catalog tables that the submitted run writes to,
+using :class:`~airflow.providers.databricks.assets.databricks.UnityTableIdentity`::
+
+    from airflow.providers.databricks.assets.databricks import UnityTableIdentity
+
+    table = UnityTableIdentity(
+        host="my-workspace.cloud.databricks.com",
+        catalog="main",
+        schema="default",
+        table="my_airflow_table",
+    )
+
+    DatabricksSubmitRunOperator(
+        task_id="spark_jar_task",
+        new_cluster=new_cluster,
+        spark_jar_task={"main_class_name": "com.example.ProcessData"},
+        libraries=[{"jar": "dbfs:/lib/etl-0.1.jar"}],
+        outlets=[table.to_asset()],
+    )
+
+An outlet is a declared output asset. It does not automatically verify that the
+job produced a new table commit.
+
+When ``wait_for_termination=False``, a successful task means that the
+Databricks run was submitted successfully, not that the declared table was
+refreshed. The operator emits a warning when outlets are configured in this mode.
+
+With synchronous or deferrable execution, task success follows successful remote
+completion. A declared outlet does not prove that a new Delta commit was written.
+If downstream tasks need the table to be ready, use ``wait_for_termination=True``
+or ``DatabricksSqlSensor``. Remote failure or cancellation does not produce a
+successful outlet event.
 
 DatabricksSubmitRunDeferrableOperator
 =====================================

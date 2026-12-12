@@ -23,7 +23,6 @@ import {
   useDagRunServiceDeleteDagRun,
   useDagRunServiceGetDagRunsKey,
   UseDagRunServiceGetDagRunKeyFn,
-  UseGanttServiceGetGanttDataKeyFn,
   useTaskInstanceServiceGetHitlDetailsKey,
   useTaskInstanceServiceGetMappedTaskInstanceKey,
   useTaskInstanceServiceGetTaskInstancesKey,
@@ -31,7 +30,12 @@ import {
 
 import { toaster } from "src/system-components";
 
-import { dagListQueryKeys, gridQueryKeys, tiPerAttemptQueryKeys } from "src/queries/gridViewQueryKeys";
+import {
+  dagListQueryKeys,
+  ganttQueryKey,
+  gridQueryKeys,
+  tiPerAttemptQueryKeys,
+} from "src/queries/gridViewQueryKeys";
 import { createErrorToaster } from "src/utils";
 
 type DeleteDagRunParams = {
@@ -62,7 +66,7 @@ export const useDeleteDagRun = ({ dagId, dagRunId, onSuccessConfirm }: DeleteDag
       ...dagListQueryKeys,
       [useTaskInstanceServiceGetTaskInstancesKey],
       [useTaskInstanceServiceGetHitlDetailsKey],
-      UseGanttServiceGetGanttDataKeyFn({ dagId, runId: dagRunId }),
+      ganttQueryKey(dagId, dagRunId),
       [useTaskInstanceServiceGetMappedTaskInstanceKey],
       ...tiPerAttemptQueryKeys,
     ];

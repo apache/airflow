@@ -47,6 +47,13 @@ from airflow.sdk.api.client import Client, TaskInstanceOperations
 from airflow.sdk.api.datamodels._generated import BundleInfo, TaskInstance, TaskInstanceState, TIRunContext
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.coordinators._dag_importer import CoordinatorDagImporter
+from airflow.sdk.coordinators._sidecar import (
+    PythonSidecar,
+    _build_call_handlers,
+    answer_call,
+    read_reply,
+)
+from airflow.sdk.coordinators._sidecar_comms import SidecarCallDone
 from airflow.sdk.coordinators._subprocess import (
     SubprocessCoordinator,
     _accept_connections,
@@ -59,14 +66,8 @@ from airflow.sdk.coordinators._subprocess import (
     _start_server,
     log,
 )
-from airflow.sdk.coordinators._xcom_backend import (
-    XComBackendCall,
-    XComBackendError,
-    XComBackendProcess,
-    XComBackendResult,
-    _HookRunner,
-)
-from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.coordinators._xcom_backend import LoadXCom, PurgeXCom, XComBackendCall, XComBackendError
+from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetXCom,
@@ -783,6 +784,31 @@ class TestSubprocessCoordinatorExecuteTask:
         assert popen_calls, "subprocess.Popen was not called"
         return popen_calls[0], cls_kwargs.get("subprocess_schema_version")
 
+    @pytest.mark.parametrize(
+        ("worker_default", "expected"),
+        [
+            pytest.param("", None, id="unset"),
+            pytest.param("10", 10.0, id="seconds"),
+            pytest.param("1_000", 1000.0, id="as-python-reads-it"),
+        ],
+    )
+    @patch.object(_PopenActivitySubprocess, "start", autospec=True)
+    def test_passes_the_worker_default_execution_timeout(
+        self, mock_start, mock_client, worker_default, expected
+    ):
+        coordinator = _StubSubprocessCoordinator(command=["/runtime"])
+
+        with conf_vars({("core", "default_task_execution_timeout"): worker_default}):
+            coordinator.execute_task(
+                what=_make_ti(),
+                dag_rel_path="dag.py",
+                bundle_info=BundleInfo(name="dags"),
+                client=mock_client,
+                subprocess_logs_to_stdout=False,
+            )
+
+        assert mock_start.call_args.kwargs["default_execution_timeout"] == expected
+
     def test_command_prefix_preserved(self, mock_client):
         cmd, _ = self._captured_popen_cmd(mock_client, command=["/path/to/runtime", "arg1"])
         assert cmd[:2] == ["/path/to/runtime", "arg1"]
@@ -1349,13 +1375,17 @@ class TestPopenActivitySubprocessProcessGroup:
 
 class TestPopenActivitySubprocessExecutionTimeout:
     @pytest.mark.parametrize(
-        ("execution_timeout", "elapsed", "killed"),
+        ("execution_timeout", "worker_default", "elapsed", "sent", "killed"),
         [
-            pytest.param(30.0, 35, True, id="with-timeout"),
-            pytest.param(None, 35, False, id="without-timeout"),
-            pytest.param(0.0, 35, False, id="zero-means-no-timeout"),
-            pytest.param(-30.0, 3, False, id="negative-keeps-grace-period"),
-            pytest.param(-30.0, 6, True, id="negative-has-elapsed"),
+            pytest.param(30.0, None, 35, 30.0, True, id="with-timeout"),
+            pytest.param(None, None, 35, None, False, id="without-timeout"),
+            pytest.param(0.0, None, 35, 0.0, False, id="zero-means-no-timeout"),
+            pytest.param(-30.0, None, 3, -30.0, False, id="negative-keeps-grace-period"),
+            pytest.param(-30.0, None, 6, -30.0, True, id="negative-has-elapsed"),
+            pytest.param(None, 10.0, 14, 10.0, False, id="worker-default-keeps-grace-period"),
+            pytest.param(None, 10.0, 16, 10.0, True, id="worker-default-has-elapsed"),
+            pytest.param(30.0, 10.0, 16, 30.0, False, id="run-context-over-worker-default"),
+            pytest.param(0.0, 10.0, 35, 0.0, False, id="zero-does-not-fall-back"),
         ],
     )
     @patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 5.0)
@@ -1363,7 +1393,15 @@ class TestPopenActivitySubprocessExecutionTimeout:
     @patch.object(_PopenActivitySubprocess, "send_msg", autospec=True)
     @patch("time.monotonic", autospec=True, return_value=1.0)
     def test_arms_execution_timeout_from_run_context(
-        self, mock_monotonic, mock_send_msg, mock_kill, execution_timeout, elapsed, killed
+        self,
+        mock_monotonic,
+        mock_send_msg,
+        mock_kill,
+        execution_timeout,
+        worker_default,
+        elapsed,
+        sent,
+        killed,
     ):
         client = MagicMock()
         client.task_instances.start.return_value = TIRunContext.model_construct(
@@ -1378,6 +1416,7 @@ class TestPopenActivitySubprocessExecutionTimeout:
             client=client,
             comm_server=MagicMock(spec=socket.socket),
             logs_server=MagicMock(spec=socket.socket),
+            default_execution_timeout=worker_default,
         )
 
         proc._on_child_started(
@@ -1387,6 +1426,8 @@ class TestPopenActivitySubprocessExecutionTimeout:
             sentry_integration="",
         )
 
+        startup = mock_send_msg.call_args.args[1]
+        assert startup.ti_context.execution_timeout == sent
         mock_monotonic.return_value += elapsed
         proc._handle_execution_timeout_if_needed()
         assert mock_kill.called is killed
@@ -1433,9 +1474,15 @@ class _LegacyXCom(BaseXCom):
         return f"legacy:{value}"
 
 
+def _answer_in_test_process(xcom: type[BaseXCom], call: Any) -> Any:
+    """Run ``call`` with ``xcom``, and return what the Python sidecar would pass to the call's ``finish``."""
+    outcome = answer_call(_build_call_handlers(xcom)[type(call)], call)
+    return read_reply(call, outcome) if isinstance(outcome, SidecarCallDone) else outcome
+
+
 @attrs.define
 class _InProcessXComBackend:
-    """Runs XCom backend calls in the test process, the way the helper process runs them."""
+    """Runs XCom backend calls in the test process, the way the Python sidecar runs them."""
 
     xcom: type[BaseXCom]
     calls: list[XComBackendCall] = attrs.field(factory=list)
@@ -1443,7 +1490,7 @@ class _InProcessXComBackend:
 
     def send_call(self, call, finish):
         self.calls.append(call)
-        finish(_HookRunner(self.xcom).run(call))
+        finish(_answer_in_test_process(self.xcom, call))
 
     def stop(self):
         pass
@@ -1451,10 +1498,10 @@ class _InProcessXComBackend:
 
 @attrs.define
 class _DeferredXComBackend:
-    """Holds every call until the test answers it, the way the helper process runs one call at a time."""
+    """Holds every call until the test answers it, the way the Python sidecar runs one call at a time."""
 
     xcom: type[BaseXCom]
-    calls: list[tuple[XComBackendCall, Callable[[XComBackendResult], None]]] = attrs.field(factory=list)
+    calls: list[tuple[XComBackendCall, Callable[[Any], None]]] = attrs.field(factory=list)
     can_run_a_call: bool = True
 
     def send_call(self, call, finish):
@@ -1463,7 +1510,7 @@ class _DeferredXComBackend:
     def answer_next(self) -> None:
         """Answer the oldest call that is still waiting."""
         call, finish = self.calls.pop(0)
-        finish(_HookRunner(self.xcom).run(call))
+        finish(_answer_in_test_process(self.xcom, call))
 
     def stop(self):
         pass
@@ -1475,15 +1522,17 @@ class _FakeApi:
 
     responses: dict[tuple[str, str], tuple[int, Any]] = attrs.field(factory=dict)
     requests: list[tuple[str, str, Any]] = attrs.field(factory=list)
+    api_version: str | None = None
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(request.content) if request.content else None
         self.requests.append((request.method, request.url.path, body))
         status, content = self.responses.get((request.method, request.url.path), (200, {}))
         # json=None would send an empty body, but a null XCom item is the body "null".
-        return httpx2.Response(
-            status, content=json.dumps(content), headers={"content-type": "application/json"}
-        )
+        headers = {"content-type": "application/json"}
+        if self.api_version is not None:
+            headers["Airflow-API-Version"] = self.api_version
+        return httpx2.Response(status, content=json.dumps(content), headers=headers)
 
 
 def _sent_body(proc: _PopenActivitySubprocess) -> Any:
@@ -1498,6 +1547,7 @@ def _sent_error(proc: _PopenActivitySubprocess) -> Any:
 
 
 _XCOM_PATH = "/xcoms/tutorial_dag/run_1/task_1/summary"
+_MAP_INDEX_UNRESOLVED_API_VERSION = "2026-10-30"
 
 
 _STORED_SUMMARY = {("GET", _XCOM_PATH): (200, {"key": "summary", "value": "ref://task_1/None/summary"})}
@@ -1544,7 +1594,7 @@ class TestPopenActivitySubprocessXComBackend:
             )
             proc.ti = ti  # type: ignore[assignment]
             proc._open_sockets[proc.stdin] = "requests"
-            proc._xcom_backend = _InProcessXComBackend(xcom)  # type: ignore[assignment]
+            proc._sidecar = _InProcessXComBackend(xcom)  # type: ignore[assignment]
             procs.append(proc)
             return proc
 
@@ -1596,7 +1646,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert api.requests == [("POST", f"/xcoms/tutorial_dag/run_1/task_1/{key}", value)]
-        assert proc._xcom_backend.calls == []
+        assert proc._sidecar.calls == []
 
     def test_set_xcom_fails_when_the_backend_cannot_be_given_the_value(self, make_proc):
         """Sending it to the API server instead would put the payload in the database."""
@@ -1614,6 +1664,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert _RefXCom.stored == {}
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "not.importable.Thing" in error["detail"]["message"]
 
     def test_set_xcom_reports_an_api_rejection_as_an_api_server_error(self, make_proc):
@@ -1682,7 +1733,6 @@ class TestPopenActivitySubprocessXComBackend:
                 "ref://task_1/None/summary",
                 id="default-backend",
             ),
-            pytest.param(_RefXCom, (404, {"detail": "not found"}), None, id="missing"),
         ],
     )
     def test_get_xcom_loads_the_value_through_the_backend(self, make_proc, xcom, response, expected):
@@ -1694,6 +1744,47 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert _sent_body(proc).get("value") == expected
+
+    def test_get_xcom_missing_reads_the_slice_and_sends_none(self, make_proc):
+        """With no map index, a missing value is looked for in the slice too, as a mapped task's values."""
+        api = _FakeApi(
+            {("GET", _XCOM_PATH): (404, {"detail": "not found"}), ("GET", f"{_XCOM_PATH}/slice"): (200, [])},
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
+        )
+        proc = make_proc(_RefXCom, api)
+        proc._handle_request(
+            GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
+        )
+        assert [(method, path) for method, path, _ in api.requests] == [
+            ("GET", _XCOM_PATH),
+            ("GET", f"{_XCOM_PATH}/slice"),
+        ]
+        assert _sent_body(proc).get("value") is None
+
+    @pytest.mark.parametrize(
+        ("xcom", "expected"),
+        [
+            pytest.param(_RefXCom, [serialize((12, 3402.0)), 5], id="loaded"),
+            pytest.param(BaseXCom, ["ref://task_1/None/summary", 5], id="default-backend"),
+        ],
+    )
+    def test_get_xcom_of_a_mapped_task_loads_each_value_through_the_backend(self, make_proc, xcom, expected):
+        _RefXCom.stored["ref://task_1/None/summary"] = (12, 3402.0)
+        api = _FakeApi(
+            {
+                ("GET", _XCOM_PATH): (404, {"detail": "not found"}),
+                ("GET", f"{_XCOM_PATH}/slice"): (200, ["ref://task_1/None/summary", 5]),
+            },
+            api_version=_MAP_INDEX_UNRESOLVED_API_VERSION,
+        )
+        proc = make_proc(xcom, api)
+
+        proc._handle_request(
+            GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
+        )
+
+        # The lang SDK gets the values as one XCom.
+        assert _sent_body(proc) == {"key": "summary", "value": expected, "type": "XComResult"}
 
     @pytest.mark.parametrize(
         ("item", "expected"),
@@ -1715,7 +1806,7 @@ class TestPopenActivitySubprocessXComBackend:
         )
 
         assert _sent_body(proc)["root"] == expected
-        assert proc._xcom_backend.calls == [XComBackendCall(hook="load", key="summary", value=item)]
+        assert proc._sidecar.calls == [LoadXCom(key="summary", row=item)]
 
     def test_requests_that_overlap_each_get_their_own_response(self, make_proc):
         """A runtime can send several XCom requests at once, so a request may start while another runs."""
@@ -1734,7 +1825,7 @@ class TestPopenActivitySubprocessXComBackend:
             ),
         )
         backend = _DeferredXComBackend(_RefXCom)
-        proc._xcom_backend = backend  # type: ignore[assignment]
+        proc._sidecar = backend  # type: ignore[assignment]
 
         for req_id, key in enumerate(("summary", "other")):
             proc._handle_request(
@@ -1863,7 +1954,7 @@ class TestPopenActivitySubprocessXComBackend:
         ],
     )
     # Without the stop, the test waits out this timeout and then fails the try.
-    @patch("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 1.0)
+    @patch("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 1.0)
     @patch.object(_PopenActivitySubprocess, "kill", autospec=True)
     @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
@@ -1881,7 +1972,7 @@ class TestPopenActivitySubprocessXComBackend:
         error,
     ):
         proc = make_proc(xcom, _FakeApi(_STORED_SUMMARY))
-        backend = proc._xcom_backend = _DeferredXComBackend(xcom)  # type: ignore[assignment]
+        backend = proc._sidecar = _DeferredXComBackend(xcom)  # type: ignore[assignment]
         if answers:
             mock_service.side_effect = lambda _, max_wait_time: backend.answer_next()
         mock_heartbeat.side_effect = _stop_the_task(stop)
@@ -1907,7 +1998,7 @@ class TestPopenActivitySubprocessXComBackend:
             pytest.param(_FailingPurgeXCom, True, id="purge-failed"),
         ],
     )
-    @patch("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 1.0)
+    @patch("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 1.0)
     @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
     @patch.object(
         _PopenActivitySubprocess,
@@ -1920,7 +2011,7 @@ class TestPopenActivitySubprocessXComBackend:
     ):
         # The runtime crashed, or was killed after too many failed heartbeats, so it never ran.
         proc = make_proc(xcom, _FakeApi(_STORED_SUMMARY))
-        backend = proc._xcom_backend = _DeferredXComBackend(xcom)  # type: ignore[assignment]
+        backend = proc._sidecar = _DeferredXComBackend(xcom)  # type: ignore[assignment]
         if answers:
             mock_service.side_effect = lambda _, max_wait_time: backend.answer_next()
         ti_context = make_ti_context().model_copy(update={"xcom_keys_to_clear": ["summary"]})
@@ -1946,6 +2037,7 @@ class TestPopenActivitySubprocessXComBackend:
         assert ("DELETE", _XCOM_PATH, None) in api.requests
         error = _sent_error(proc)
         assert error["error"] == ErrorType.XCOM_BACKEND_ERROR.value
+        assert error["detail"]["exception_type"] == "XComBackendError"
         assert "purge refused" in error["detail"]["message"]
 
     @pytest.mark.parametrize(
@@ -1986,7 +2078,7 @@ class TestPopenActivitySubprocessXComBackend:
 
         assert api_request in api.requests
         assert {
-            "event": "The runtime exited before its XCom request was answered",
+            "event": "The runtime exited before its request was answered",
             "request_id": 1,
             "level": "warning",
             "logger": "task",
@@ -1994,14 +2086,14 @@ class TestPopenActivitySubprocessXComBackend:
             "loc": ANY,
         } in captured_logs
 
-    @patch.object(XComBackendProcess, "start", autospec=True)
-    def test_starts_one_backend_process_for_the_task(self, mock_start, make_proc):
+    @patch.object(PythonSidecar, "start", autospec=True)
+    def test_starts_one_sidecar_for_the_task(self, mock_start, make_proc):
         proc = make_proc(_RefXCom, _FakeApi())
-        proc._xcom_backend = None
-        backend_call = XComBackendCall(hook="load", key="summary", value=1)
+        proc._sidecar = None
+        backend_call = LoadXCom(key="summary", row=1)
 
-        proc._call_xcom_backend(backend_call, lambda result: (result, {}), req_id=1)
-        proc._call_xcom_backend(backend_call, lambda result: (result, {}), req_id=2)
+        proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=1)
+        proc._call_sidecar(backend_call, lambda result: (result, {}), req_id=2)
 
         assert mock_start.call_count == 1
         assert mock_start.call_args.kwargs == {
@@ -2011,39 +2103,37 @@ class TestPopenActivitySubprocessXComBackend:
             "selector": proc.selector,
         }
 
-    @patch.object(XComBackendProcess, "start", autospec=True)
-    def test_replaces_a_backend_process_that_cannot_answer(self, mock_start, make_proc):
+    @patch.object(PythonSidecar, "start", autospec=True)
+    def test_replaces_a_sidecar_that_cannot_answer(self, mock_start, make_proc):
         """A call queued on a process that has exited would wait for an answer that never comes."""
         proc = make_proc(_RefXCom, _FakeApi())
-        dead = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
+        dead = proc._sidecar = MagicMock(spec=PythonSidecar)
         dead.can_run_a_call = False
 
-        proc._call_xcom_backend(
-            XComBackendCall(hook="load", key="summary", value=1), lambda result: (result, {}), req_id=1
-        )
+        proc._call_sidecar(LoadXCom(key="summary", row=1), lambda result: (result, {}), req_id=1)
 
         dead.stop.assert_called_once_with()
         assert mock_start.call_count == 1
-        assert proc._xcom_backend is not dead
+        assert proc._sidecar is not dead
 
-    def test_stops_a_backend_process_that_does_not_answer_a_waited_call(self, make_proc, monkeypatch):
+    def test_stops_a_sidecar_that_does_not_answer_a_waited_call(self, make_proc, monkeypatch):
         """The process is still running the call, so what it does next is unknown."""
-        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._XCOM_BACKEND_CALL_TIMEOUT", 0.0)
+        monkeypatch.setattr("airflow.sdk.coordinators._subprocess._SIDECAR_CALL_TIMEOUT", 0.0)
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
+        backend = proc._sidecar = MagicMock(spec=PythonSidecar)
         backend.can_run_a_call = True
 
         with pytest.raises(XComBackendError, match="did not answer in time"):
-            proc._run_xcom_backend_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         backend.stop.assert_called_once_with()
-        assert proc._xcom_backend is None
+        assert proc._sidecar is None
 
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
     def test_heartbeats_while_it_waits_for_a_call(self, mock_heartbeat, make_proc):
         """The server already runs the task, so a slow call must not let its heartbeat lapse."""
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
+        backend = proc._sidecar = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
         waits: list[float] = []
 
         def service(self, max_wait_time):
@@ -2054,15 +2144,15 @@ class TestPopenActivitySubprocessXComBackend:
         with patch.object(
             _PopenActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service
         ):
-            proc._run_xcom_backend_call(XComBackendCall(hook="purge", key="summary", value=1))
+            proc._run_sidecar_call(PurgeXCom(key="summary", row=1))
 
         assert waits == [MIN_HEARTBEAT_INTERVAL, MIN_HEARTBEAT_INTERVAL]
         assert mock_heartbeat.call_count == 2
 
     @patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True, side_effect=RuntimeError("boom"))
-    def test_stops_the_backend_process_when_the_task_process_is_done(self, mock_monitor, make_proc):
+    def test_stops_the_sidecar_when_the_task_process_is_done(self, mock_monitor, make_proc):
         proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._xcom_backend = MagicMock(spec=XComBackendProcess)
+        backend = proc._sidecar = MagicMock(spec=PythonSidecar)
 
         with pytest.raises(RuntimeError, match="boom"):
             proc._monitor_subprocess()
@@ -2297,6 +2387,28 @@ class TestExecuteTaskLaunchFailure:
             "does not support."
         )
         assert raised.value.retryable is False
+        mock_client.task_instances.start.assert_not_called()
+
+    @pytest.mark.usefixtures("artifact_bundle")
+    @conf_vars({("core", "default_task_execution_timeout"): "abc"})
+    @patch.object(_PopenActivitySubprocess, "start", autospec=True)
+    def test_fails_without_a_retry_for_a_worker_default_execution_timeout_that_is_not_a_number(
+        self, mock_start, mock_client
+    ):
+        coordinator = _StubSubprocessCoordinator(command=["/runtime"])
+
+        with pytest.raises(TaskLaunchError, match="default_task_execution_timeout") as raised:
+            coordinator.execute_task(
+                what=_make_ti(),
+                dag_rel_path="dag.py",
+                bundle_info=BundleInfo(name="dags"),
+                client=mock_client,
+                subprocess_logs_to_stdout=False,
+            )
+
+        assert raised.value.retryable is False
+        assert isinstance(raised.value.__cause__, AirflowConfigException)
+        mock_start.assert_not_called()
         mock_client.task_instances.start.assert_not_called()
 
     @pytest.mark.usefixtures("artifact_bundle")

@@ -23,7 +23,7 @@ Write Apache Airflow Dags in TypeScript, and run them on Node.js.
 
 > **Note**
 > Language SDK support is **experimental**: the API may change. The package requires
-> **Node 22+** and is **ESM-only**.
+> **Node 22.12+**. It is published as ES modules, and `require()` also works.
 
 ## Quick Start
 

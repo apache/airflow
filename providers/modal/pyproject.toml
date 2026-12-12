@@ -25,7 +25,7 @@ build-backend = "flit_core.buildapi"
 
 [project]
 name = "apache-airflow-providers-modal"
-version = "0.1.0"
+version = "0.2.0"
 description = "Provider package apache-airflow-providers-modal for Apache Airflow"
 readme = "README.rst"
 license = "Apache-2.0"
@@ -59,8 +59,10 @@ requires-python = ">=3.11"
 # After you modify the dependencies, and rebuild your Breeze CI image with ``breeze ci-image build``
 dependencies = [
     "apache-airflow>=3.0.0",
-    "apache-airflow-providers-common-compat>=1.12.0",  # use next version
-    "modal>=1.5.0",
+    "apache-airflow-providers-common-compat>=1.23.0",
+    # modal 1.7.0 removed client-secret OAuth, which this provider's connections use. Remove the cap
+    # after the private-key OAuth support is released; tracked at https://github.com/apache/airflow/issues/78281
+    "modal>=1.5.5,<1.7.0",
 ]
 
 [dependency-groups]
@@ -98,8 +100,8 @@ apache-airflow-providers-common-sql = {workspace = true}
 apache-airflow-providers-standard = {workspace = true}
 
 [project.urls]
-"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-modal/0.1.0"
-"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-modal/0.1.0/changelog.html"
+"Documentation" = "https://airflow.apache.org/docs/apache-airflow-providers-modal/0.2.0"
+"Changelog" = "https://airflow.apache.org/docs/apache-airflow-providers-modal/0.2.0/changelog.html"
 "Bug Tracker" = "https://github.com/apache/airflow/issues"
 "Source Code" = "https://github.com/apache/airflow"
 "Slack Chat" = "https://s.apache.org/airflow-slack"

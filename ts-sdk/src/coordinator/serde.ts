@@ -43,12 +43,14 @@ import type { JsonValue } from "../sdk/client-types.js";
 import {
   DOWNSTREAM_JOIN_SUFFIX,
   getDagEdgeLabellings,
+  getDagLoops,
   getDagTaskGroups,
   getDagTaskInputs,
   getDagTaskRecords,
   isTaskRef,
   UPSTREAM_JOIN_SUFFIX,
   type Dag,
+  type LoopRecord,
   type RecordedInputs,
   type TaskGroupRecord,
   type TaskRecord,
@@ -245,7 +247,7 @@ function serializeTask(
 ): SerializedValue {
   const data: Record<string, SerializedValue> = {
     task_id: taskId,
-    task_type: TASK_TYPE,
+    task_type: record.operator?.taskType ?? TASK_TYPE,
     _task_module: TASK_MODULE,
     language: TASK_LANGUAGE,
     // Python's operator serializer always emits this — its list value never
@@ -258,11 +260,18 @@ function serializeTask(
     // runtime, as `@task.stub` does on the Python side. `get_arg_bindings` reads
     // nothing without it.
     is_stub: true,
+    // Python's serializer always writes it, and core reads it unguarded: a loop's
+    // `terminal_is_mapped` is this flag of its terminal task. No TypeScript task
+    // is mapped.
+    _needs_expansion: false,
   };
   const label = `task "${taskId}" of Dag "${dagId}"`;
   if (record.operator) {
-    // Names the provider operator it mirrors, so the UI labels it as one.
-    data["_operator_name"] = record.operator.operatorName;
+    // Names the provider operator it mirrors, so the UI labels it as one. Python leaves it out
+    // when it is the task type.
+    if (record.operator.operatorName !== data["task_type"]) {
+      data["_operator_name"] = record.operator.operatorName;
+    }
     Object.assign(data, record.operator.serialize?.(label));
   }
   const bindings = serializeArgBindings(inputs, label);
@@ -322,7 +331,7 @@ function serializeTaskGroups(dag: Dag, graph: DagGraph): SerializedValue {
     .filter((group) => group.parentGroupId === undefined)
     .map((group) => group.groupId);
 
-  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph);
+  return taskGroupObject(null, rootTaskIds, rootGroupIds, groups, graph, getDagLoops(dag));
 }
 
 /** One group object: the root when `groupId` is null, otherwise a nested one. */
@@ -332,6 +341,7 @@ function taskGroupObject(
   childGroupIds: readonly string[],
   groups: ReadonlyMap<string, TaskGroupRecord>,
   graph: DagGraph,
+  loops: ReadonlyMap<string, LoopRecord>,
 ): SerializedValue {
   const children: Record<string, SerializedValue> = {};
   for (const taskId of taskIds) {
@@ -341,10 +351,11 @@ function taskGroupObject(
     const child = groups.get(childId)!;
     children[childId] = [
       "taskgroup",
-      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph),
+      taskGroupObject(childId, child.taskIds, child.childGroupIds, groups, graph, loops),
     ];
   }
   const own = groupId === null ? undefined : graph.groupEdges.get(groupId);
+  const loop = groupId === null ? undefined : loops.get(groupId);
   return {
     // The local segment: Python's TaskGroup stores the id it was given, and
     // rebuilds the qualified one from where the group sits in the tree.
@@ -359,6 +370,23 @@ function taskGroupObject(
     downstream_group_ids: sorted(own?.downstreamGroups),
     upstream_task_ids: sorted(own?.upstreamTasks),
     downstream_task_ids: sorted(own?.downstreamTasks),
+    ...(loop && { loop: serializeLoop(loop, graph) }),
+  };
+}
+
+/**
+ * The four fields that make a group a loop, as Python's `serialize_task_group` writes them.
+ */
+function serializeLoop(loop: LoopRecord, graph: DagGraph): SerializedValue {
+  const terminals = graph.loopTerminals.get(loop.groupId) ?? [];
+  if (terminals.length !== 1) {
+    throw new Error(`The body of loop "${loop.groupId}" has to end in exactly one task`);
+  }
+  return {
+    max_iterations: loop.maxIterations,
+    has_until: loop.hasUntil,
+    terminal_task_id: terminals[0]!,
+    gate_task_id: loop.gateTaskId,
   };
 }
 
@@ -402,8 +430,8 @@ function serializeTimetable(schedule: unknown, dagId: string): SerializedValue {
   if (!isCronExpression(expression)) {
     throw new Error(
       `schedule ${JSON.stringify(schedule)} for Dag "${dagId}" is not a cron expression or a ` +
-        `preset (${Object.keys(CRON_PRESETS).join(", ")}, @once, @continuous); a schedule the ` +
-        "scheduler cannot parse would leave the Dag unschedulable",
+        `preset (${[...new Set([...Object.keys(CRON_PRESETS), ...CRON_ALIASES])].join(", ")}, @once, ` +
+        "@continuous); a schedule the scheduler cannot parse would leave the Dag unschedulable",
     );
   }
   // TODO: honour [scheduler] create_cron_data_intervals, which switches Python
@@ -432,8 +460,33 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
 };
 
 /**
+ * Aliases croniter accepts in any case, such as `@Daily`. Python passes a
+ * schedule `cron_presets` does not expand to croniter unchanged, so it stores
+ * them unexpanded and so does this.
+ */
+const CRON_ALIASES: ReadonlySet<string> = new Set([
+  "@midnight",
+  "@hourly",
+  "@daily",
+  "@weekly",
+  "@monthly",
+  "@yearly",
+  "@annually",
+]);
+
+/**
+ * One value in a cron field: a number, `*`, `?`, croniter's `L` and `W`
+ * qualifiers, its random `R` with or without a range such as `R(0-29)`, or a
+ * three-letter month or weekday name.
+ */
+const CRON_VALUE = String.raw`(?:\d+[LW]?|[LW]\d+|[*?LWR]|R\(\d+-\d+\)|[A-Z]{3})`;
+
+/** One comma-separated item of a cron field: values joined by `-`, `/` or `#`. */
+const CRON_ITEM = new RegExp(`^${CRON_VALUE}(?:[-/#]${CRON_VALUE})*$`, "i");
+
+/**
  * Whether `expression` has the shape croniter accepts: five or six
- * space-separated fields of cron characters.
+ * space-separated fields of cron characters, or an `@` alias.
  *
  * A shape check, not a parse: croniter validates the ranges, and repeating that
  * here would be a second implementation to keep in step. What it does catch is
@@ -441,11 +494,10 @@ const CRON_PRESETS: Readonly<Record<string, string>> = {
  * the scheduler then fails to build a timetable for.
  */
 function isCronExpression(expression: string): boolean {
+  if (CRON_ALIASES.has(expression.toLowerCase())) return true;
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5 && fields.length !== 6) return false;
-  return fields.every(
-    (field) => /^[\d*,\-/?LW#]+$/i.test(field) || /^[A-Z]{3}(-[A-Z]{3})?$/i.test(field),
-  );
+  return fields.every((field) => field.split(",").every((item) => CRON_ITEM.test(item)));
 }
 
 function simpleTimetable(type: string): SerializedValue {

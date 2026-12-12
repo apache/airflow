@@ -39,6 +39,24 @@ metrics:
     legacy_name: "-"
     name_variables: ["job_name"]
 
+  - name: "job_start"
+    description: "Number of started jobs."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "job_end"
+    description: "Number of ended jobs."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "job_heartbeat_failure"
+    description: "Number of failed job heartbeats through the metadata database or Execution API."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "operator_failures"
     description: "Operator ``{operator_name}`` failures."
     type: "counter"
@@ -70,6 +88,22 @@ metrics:
     description: "Number of times a ResumableJobMixin operator found a stored run ID
     whose job was in a terminal (failed) state and submitted a fresh job. Metric with operator,
     dag_id and task_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "resumable_job.resumed"
+    description: "Number of times a ResumableJobMixin operator found a stored run ID
+    whose job had failed and resumed it instead of submitting a fresh job.
+    Metric with operator, dag_id and task_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "resumable_job.resume_reply_lost"
+    description: "Number of times a ResumableJobMixin operator's resume raised, but a status
+    check showed the job had resumed anyway, so it watched that job instead of submitting a fresh one.
+    Metric with operator, dag_id and task_id tagging."
     type: "counter"
     legacy_name: "-"
     name_variables: []
@@ -283,9 +317,17 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "scheduler.executor_health_check.stalled"
+    description: "Number of times an executor's health check was reported as stalled: its
+    get_health() call hadn't returned after several check intervals. Metric with executor
+    and team_name tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "scheduler.critical_section_busy"
     description: "Count of times a scheduler process tried to get a lock on the critical
-    section (needed to send tasks to the executor) and found it locked by another process."
+    section (needed to move tasks to the queued state) and found it locked by another process."
     type: "counter"
     legacy_name: "-"
     name_variables: []
@@ -333,6 +375,13 @@ metrics:
     type: "counter"
     legacy_name: "dag.serialization.version_updated.{dag_id}.{bundle_name}"
     name_variables: ["dag_id", "bundle_name"]
+
+  - name: "dag.auto_paused"
+    description: "Number of Dags automatically paused due to consecutive failures exceeding
+      the configured threshold. Metric with dag_id tagging."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
 
   - name: "celery.task_timeout_error"
     description: "Number of ``AirflowTaskTimeout`` errors raised when publishing Task to Celery Broker."
@@ -529,8 +578,8 @@ metrics:
   - name: "common_ai.tool_calls"
     description: "Number of calls to a toolset of the common.ai provider. Metric with toolset
     (the toolset class), framework (``pydantic_ai``, ``strands``, ``adk``, ``langchain``,
-    ``anthropic``, ``openai_agents``, ``claude_agent_sdk`` or ``none``) and outcome (``executed``,
-    ``failed`` or ``replayed``) tagging."
+    ``anthropic``, ``openai_agents``, ``claude_agent_sdk``, ``openai_codex`` or ``none``) and outcome
+    (``executed``, ``failed`` or ``replayed``) tagging."
     type: "counter"
     legacy_name: "-"
     name_variables: ["toolset", "framework", "outcome"]
@@ -612,6 +661,25 @@ metrics:
 
   - name: "scheduler.tasks.starving"
     description: "Number of tasks that cannot be scheduled because of no open slot in pool"
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "scheduler.asset_partitions.pass_loops"
+    description: "Number of scheduler loops one scheduler took to evaluate every pending partition-driven
+    Dag run of a Dag that can be scheduled (not paused, draining or stale) once. 1 when they all fit in
+    one loop; otherwise about the number pending when the pass started divided by the number one loop
+    takes from the rotation, which is the per-loop batch less the new runs it evaluates first. The runs
+    added during a pass wait for the next one. Consecutive passes can differ by one loop. Emitted per
+    completed pass."
+    type: "gauge"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "scheduler.asset_partitions.oldest_pending_age"
+    description: "Seconds since the oldest pending partition-driven Dag run that one scheduler evaluated
+    in its last completed pass was queued. Emitted per completed pass in which the scheduler claimed a
+    run, and as 0 once the rotation has none left to evaluate."
     type: "gauge"
     legacy_name: "-"
     name_variables: []
@@ -742,6 +810,12 @@ metrics:
     description: "Number of deferred tasks in a given Dag."
     type: "gauge"
     legacy_name: "ti.deferred.{queue}.{dag_id}.{task_id}"
+    name_variables: ["queue", "dag_id", "task_id"]
+
+  - name: "ti.awaiting_input"
+    description: "Number of tasks waiting for human input in a given Dag."
+    type: "gauge"
+    legacy_name: "ti.awaiting_input.{queue}.{dag_id}.{task_id}"
     name_variables: ["queue", "dag_id", "task_id"]
 
   - name: "ol.event.size"
@@ -929,6 +1003,13 @@ metrics:
   - name: "scheduler.executor_heartbeat_duration"
     description: "Milliseconds spent in ``executor.heartbeat()`` per scheduler loop iteration, tagged
       by executor class name so each configured executor is reported separately."
+    type: "timer"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "scheduler.asset_partitions.pass_duration"
+    description: "Milliseconds one scheduler took to evaluate every pending partition-driven Dag run of
+    a Dag that can be scheduled (not paused, draining or stale) once. Emitted per completed pass."
     type: "timer"
     legacy_name: "-"
     name_variables: []
