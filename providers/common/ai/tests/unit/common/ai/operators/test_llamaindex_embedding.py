@@ -299,10 +299,35 @@ class TestEmbeddingOperatorVectorStore:
         result, _ = _embed_and_record(
             documents=[{"text": "Revenue grew.", "metadata": {"file_name": "a.txt"}}],
             vector_store=lambda: store,
+            return_vectors=True,
         )
 
         assert [row["text"] for row in store.rows] == ["Revenue grew."]
         assert [row["embedding"] for row in store.rows] == [chunk["vector"] for chunk in result["chunks"]]
+
+    @pytest.mark.parametrize(
+        ("with_store", "return_vectors", "has_vectors"),
+        [
+            pytest.param(True, None, False, id="store-default"),
+            pytest.param(True, True, True, id="store-asked-for-vectors"),
+            pytest.param(False, None, True, id="no-store-default"),
+            pytest.param(False, False, False, id="no-store-asked-for-none"),
+        ],
+    )
+    def test_the_output_has_vectors_unless_a_store_holds_them(self, with_store, return_vectors, has_vectors):
+        store = MemoryVectorStore()
+        extra = {"vector_store": lambda: store} if with_store else {}
+
+        result, _ = _embed_and_record(
+            documents=[{"text": "Revenue grew.", "metadata": {"file_name": "a.txt"}}],
+            return_vectors=return_vectors,
+            **extra,
+        )
+
+        [chunk] = result["chunks"]
+        assert ("vector" in chunk) is has_vectors
+        assert chunk["text"] == "Revenue grew."
+        assert chunk["metadata"] == {"file_name": "a.txt"}
 
     def test_each_chunk_is_stored_under_its_documents_id_which_is_not_embedded(self):
         store = MemoryVectorStore()

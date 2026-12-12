@@ -144,6 +144,10 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     :param durable_batch_size: Number of chunks embedded, and kept, per batch when
         ``durable`` is on. A retry re-embeds only the batches an earlier attempt did not
         finish. Must be above 0.
+    :param return_vectors: Whether each chunk in the output carries its ``vector``. By
+        default it does unless ``vector_store`` is given, since the store already holds the
+        vectors and they make the output large: over 30 KB of JSON per chunk at 1,536
+        dimensions.
     """
 
     template_fields: Sequence[str] = (
@@ -172,6 +176,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         vector_store: Callable[[], BasePydanticVectorStore] | None = None,
         durable: bool = False,
         durable_batch_size: int = 100,
+        return_vectors: bool | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -198,6 +203,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         self.vector_store = vector_store
         self.durable = durable
         self.durable_batch_size = durable_batch_size
+        self.return_vectors = return_vectors
 
     def execute(self, context: Context) -> dict[str, Any]:
         try:
@@ -273,14 +279,15 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         # flag the ``.text`` access; ``node.embedding`` is populated by the
         # pre-embed step above for every node.
         text_nodes = cast("list[TextNode]", nodes)
-        chunks = [
-            {
-                "text": node.text,
-                "metadata": node.metadata,
-                "vector": node.embedding,
-            }
-            for node in text_nodes
-        ]
+        # A store already holds the vectors, and in XCom each one is over 30 KB of JSON at
+        # 1,536 dimensions, so by default they are only returned when there is no store.
+        return_vectors = self.vector_store is None if self.return_vectors is None else self.return_vectors
+        chunks: list[dict[str, Any]] = []
+        for node in text_nodes:
+            chunk: dict[str, Any] = {"text": node.text, "metadata": node.metadata}
+            if return_vectors:
+                chunk["vector"] = node.embedding
+            chunks.append(chunk)
 
         return {
             "document_count": len(llama_docs),

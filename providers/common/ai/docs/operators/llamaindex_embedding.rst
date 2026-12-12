@@ -130,7 +130,8 @@ package, such as ``llama-index-vector-stores-postgres``:
     )
 
 ``LlamaIndexRetrievalOperator`` searches the same store when it is given the same function. The
-store must keep each chunk's text, as the database stores do. LlamaIndex's in-memory
+operator's output then leaves out the vectors (see `Output`_). The store must keep each chunk's
+text, as the database stores do. LlamaIndex's in-memory
 ``SimpleVectorStore`` does not, so it is refused. ``vector_store`` and ``persist_dir`` cannot be
 used together.
 
@@ -262,6 +263,9 @@ Parameters
        (default): off. See `Resuming after a failure`_.
    * - ``durable_batch_size``
      - Chunks embedded and kept per batch when ``durable`` is on (default 100).
+   * - ``return_vectors``
+     - Whether each chunk in the output carries its ``vector``. By default it does
+       unless ``vector_store`` is given. See `Output`_.
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
@@ -286,3 +290,8 @@ Returns a dict with::
 (LlamaIndex's ``MetadataMode.EMBED``, the same content ``VectorStoreIndex``
 embeds), without the keys left out of it, while ``text`` is the raw chunk text
 without metadata. ``metadata`` has every key, including those left out.
+
+With ``vector_store``, the chunks have no ``vector`` unless ``return_vectors=True``:
+the store already holds the vectors, and each one is over 30 KB of JSON at 1,536
+dimensions, so a few thousand chunks would put tens of megabytes into XCom.
+``return_vectors=False`` leaves them out without a store too.
