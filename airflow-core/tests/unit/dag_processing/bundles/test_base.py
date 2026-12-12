@@ -34,6 +34,7 @@ from airflow.dag_processing.bundles.base import (
     BundleUsageTrackingManager,
     BundleVersion,
     BundleVersionLock,
+    TrackedBundleVersionInfo,
     get_bundle_storage_root_path,
 )
 
@@ -310,6 +311,20 @@ class TestBundleUsageTrackingManager:
                 assert len(lock_files) == expected_remaining
                 bundle_folders = list(b.versions_dir.iterdir())
                 assert len(bundle_folders) == expected_remaining
+
+    @patch("airflow.dag_processing.bundles.base.get_bundle_tracking_dir", autospec=True)
+    def test_tracking_file_removed_when_version_dir_is_missing(self, mock_get_dir, tmp_path):
+        mock_get_dir.return_value = tmp_path
+        bundle = FakeBundle(version="old", name="abc")
+        with BundleVersionLock(bundle_name="abc", bundle_version="old"):
+            pass
+        (lock_file,) = tmp_path.iterdir()
+        info = TrackedBundleVersionInfo(lock_file_path=lock_file, version="old", dt=tz.datetime(2025, 1, 1))
+        assert not bundle.path.exists()
+
+        BundleUsageTrackingManager._remove_stale_bundle(bundle_name="abc", info=info)
+
+        assert not lock_file.exists()
 
 
 class TestBundleVersion:
