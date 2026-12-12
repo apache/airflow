@@ -4471,7 +4471,8 @@
                                         "boolean",
                                         "null",
                                         "number",
-                                        "string"
+                                        "string",
+                                        "array"
                                     ]
                                 }
                             }
