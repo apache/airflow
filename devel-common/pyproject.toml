@@ -41,7 +41,10 @@ dependencies = [
     "wheel>=0.42.0",
     "yamllint>=1.33.0",
     "python-on-whales>=0.70.0",
-    "apache-airflow-devel-common[basic]"
+    "apache-airflow-devel-common[basic]",
+    "apache-airflow-shared-module-loading",
+    "apache-airflow-shared-observability",
+    "apache-airflow-shared-secrets-masker",
 ]
 
 [project.optional-dependencies]
