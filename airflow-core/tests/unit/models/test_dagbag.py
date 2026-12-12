@@ -30,6 +30,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag, _CacheEntry
 from airflow.models.dagbundle import DagBundleModel
+from airflow.models.dagrun import DagRun
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import DAG
@@ -204,6 +205,36 @@ class TestDBDagBag:
         result = self.db_dag_bag.get_dag("v1", session=self.session)
 
         assert result is None
+
+    @pytest.mark.parametrize(
+        ("bundle_version", "created_dag_version_id", "expected_version_id"),
+        [
+            pytest.param(None, "created", "latest", id="unversioned"),
+            pytest.param("1.0", None, "latest", id="created-version-deleted"),
+            pytest.param("1.0", "created", "created", id="versioned"),
+        ],
+    )
+    @patch.object(DBDagBag, "_get_dag", autospec=True)
+    @patch.object(DagVersion, "get_latest_version", autospec=True)
+    def test_get_dag_for_run_uses_given_latest_version_id(
+        self,
+        mock_get_latest_version,
+        mock_get_dag,
+        bundle_version,
+        created_dag_version_id,
+        expected_version_id,
+    ):
+        dag_run = MagicMock(
+            spec=DagRun, bundle_version=bundle_version, created_dag_version_id=created_dag_version_id
+        )
+
+        result = self.db_dag_bag.get_dag_for_run(dag_run, session=self.session, latest_version_id="latest")
+
+        assert result is mock_get_dag.return_value
+        mock_get_dag.assert_called_once_with(
+            self.db_dag_bag, version_id=expected_version_id, session=self.session
+        )
+        mock_get_latest_version.assert_not_called()
 
     def test_get_dag_reflects_in_place_version_update_end_to_end(self):
         """End-to-end regression: an in-place version update must be re-read, not served stale.

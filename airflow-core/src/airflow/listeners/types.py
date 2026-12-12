@@ -43,3 +43,9 @@ class AssetEvent:
     source_aliases: list[SerializedAssetAlias]
     partition_key: str | None
     partition_date: datetime | None = None
+    source_watcher_name: str | None = None  # Only set for events emitted by an asset watcher.
+    source_trigger_classpath: str | None = None  # Only set for events emitted by an asset watcher.
+    # Keyword-only: the existing fields keep their positions, the new required fields are passed by keyword.
+    id: int = attrs.field(kw_only=True)
+    timestamp: datetime = attrs.field(kw_only=True)
+    asset_id: int = attrs.field(kw_only=True)

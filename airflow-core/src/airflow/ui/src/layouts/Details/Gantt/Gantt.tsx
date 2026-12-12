@@ -30,6 +30,7 @@ import {
   GANTT_ROW_OFFSET_PX,
   GANTT_TOP_PADDING_PX,
 } from "src/layouts/Details/Grid/constants";
+import { useMappedRows } from "src/layouts/Details/Grid/useMappedRows";
 import { flattenNodes } from "src/layouts/Details/Grid/utils";
 
 import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
@@ -43,7 +44,12 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries";
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import { GanttTimeline } from "./GanttTimeline";
-import { buildGanttRowSegments, computeGanttTimeRangeMs, transformGanttData } from "./utils";
+import {
+  buildGanttRowSegments,
+  computeGanttTimeRangeMs,
+  transformGanttData,
+  transformMappedGanttData,
+} from "./utils";
 
 const GANTT_STANDALONE_VIRTUALIZER_PADDING_START_PX = GANTT_TOP_PADDING_PX + GANTT_AXIS_HEIGHT_PX;
 
@@ -130,17 +136,42 @@ export const Gantt = ({
   const gridTiSummaries = summariesByRunId.get(runId);
   const summariesLoading = Boolean(runId && selectedRun && !summariesByRunId.has(runId));
 
+  const { flatNodes } = flattenNodes(dagStructure, openGroupIds);
+  const { rows } = useMappedRows({
+    dagId,
+    flatNodes,
+    runs: runId ? [{ run_id: runId, state: selectedRun?.state }] : [],
+  });
+
+  // Expanded mapped tasks come with every try of the map indexes listed, like an unmapped task.
+  const mappedRows = rows.filter((row) => row.mapParent !== undefined);
+  const mappedTaskIds = [...new Set(mappedRows.map((row) => row.mapParent ?? ""))];
+  const listedMapIndexes = mappedRows.map((row) => row.mapIndex ?? 0);
+
   const { data: ganttData, isLoading: ganttLoading } = useGanttServiceGetGanttData(
-    { dagId, endDateGte, endDateLte, runId, startDateGte, startDateLte },
+    {
+      dagId,
+      endDateGte,
+      endDateLte,
+      ...(mappedTaskIds.length > 0
+        ? {
+            mapIndexGte: Math.min(...listedMapIndexes),
+            mapIndexLte: Math.max(...listedMapIndexes),
+            mappedTaskIds,
+          }
+        : {}),
+      runId,
+      startDateGte,
+      startDateLte,
+    },
     undefined,
     {
       enabled: Boolean(dagId) && Boolean(runId) && Boolean(selectedRun),
+      placeholderData: (previous) => previous,
       refetchInterval: (query) =>
         query.state.data?.task_instances.some((ti) => isStatePending(ti.state)) ? refetchInterval : false,
     },
   );
-
-  const { flatNodes } = flattenNodes(dagStructure, openGroupIds);
 
   const { setMode } = useNavigation({
     onToggleGroup: toggleGroupId,
@@ -150,16 +181,19 @@ export const Gantt = ({
 
   const isLoading = runsLoading || structureLoading || summariesLoading || ganttLoading;
 
-  const allTries = ganttData?.task_instances ?? [];
+  const allTries = (ganttData?.task_instances ?? []).filter((ti) => ti.map_index === -1);
+  const mappedTries = (ganttData?.task_instances ?? []).filter((ti) => ti.map_index !== -1);
   const gridSummaries = gridTiSummaries?.task_instances ?? [];
 
   const ganttDataItems =
     isLoading || runId === "" ? [] : transformGanttData({ allTries, flatNodes, gridSummaries });
 
-  const rowSegments = buildGanttRowSegments(flatNodes, ganttDataItems);
+  const mappedDataItems = isLoading ? [] : transformMappedGanttData({ mappedRows, mappedTries });
+  const allDataItems = [...ganttDataItems, ...mappedDataItems];
+  const rowSegments = buildGanttRowSegments(rows, allDataItems);
 
   const { maxMs, minMs } = computeGanttTimeRangeMs({
-    ganttItems: ganttDataItems,
+    ganttItems: allDataItems,
     selectedRun,
     selectedTimezone,
   });
@@ -176,7 +210,7 @@ export const Gantt = ({
     Boolean(selectedRun) && dagId ? (
       <GanttTimeline
         dagId={dagId}
-        flatNodes={flatNodes}
+        flatNodes={rows}
         gridSummaries={gridSummaries}
         maxMs={maxMs}
         minMs={minMs}

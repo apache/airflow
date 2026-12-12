@@ -46,6 +46,12 @@ from airflow.providers.common.compat.sdk import BaseHook
 pydantic_ai.BANNER_ENABLED = False
 
 OutputT = TypeVar("OutputT")
+# Providers that take no credential from the connection and authenticate with the worker's ambient
+# OAuth login (Codex CLI ``auth.json`` / ChatGPT sign-in). pydantic-ai-slim 2.77.0 gave them a
+# ``base_url``, so a connection's Host would redirect that login unless the connection opts in.
+_AMBIENT_OAUTH_PROVIDERS = frozenset({"openai-codex", "openai-chatgpt"})
+_ALLOW_AMBIENT_OAUTH_HOST = "allow_ambient_oauth_host"
+
 P = ParamSpec("P")
 R = TypeVar("R")
 
@@ -68,7 +74,8 @@ class ModelReadinessBackendFactory(Protocol):
     Builds the :class:`ModelReadinessBackend` for :meth:`PydanticAIHook.ensure_model_ready`.
 
     Called with the ``model_name`` without its provider prefix and the connection host as
-    ``base_url`` (``None`` when the connection has no host). ``OllamaBackend`` is one.
+    ``base_url`` (``None`` when the connection has no host). ``OllamaBackend`` and
+    ``LMStudioBackend`` are ready-made ones.
     See :ref:`self_hosted_models_readiness_backend`.
     """
 
@@ -626,6 +633,18 @@ class PydanticAIHook(BaseHook):
             self._logged_explicit_credentials = True
 
             def _provider_factory(pname: str) -> Any:
+                if (
+                    pname in _AMBIENT_OAUTH_PROVIDERS
+                    and "base_url" in _kwargs
+                    and extra.get(_ALLOW_AMBIENT_OAUTH_HOST) is not True
+                ):
+                    raise ValueError(
+                        f"Connection '{self.llm_conn_id}' sets Host for a '{pname}' model. That provider "
+                        "authenticates with the worker's own OAuth login, not with the connection, so "
+                        "the host would receive that login. Clear Host, or set "
+                        f'"{_ALLOW_AMBIENT_OAUTH_HOST}": true in Extra if the worker\'s login is meant '
+                        "to be sent to it."
+                    )
                 try:
                     return infer_provider_class(pname)(**_kwargs)
                 except TypeError as e:
@@ -660,7 +679,7 @@ class PydanticAIHook(BaseHook):
                 f"ensure_model_ready has no built-in readiness backend for '{model_name}' on "
                 f"connection '{self.llm_conn_id}'; only Ollama is built in. Pass backend_factory= a "
                 "callable taking model_name= and base_url= that returns an object with load(); "
-                "OllamaBackend is available for a model that Ollama serves."
+                "OllamaBackend and LMStudioBackend are available for models that Ollama and LM Studio serve."
             )
         conn, _ = self._get_conn_and_extra()
         base_url = conn.host or None
@@ -681,7 +700,8 @@ class PydanticAIHook(BaseHook):
         Opt-in, blocks the worker slot, and loads only this hook's own connection. Details and
         limits: :ref:`self_hosted_models_ensure_model_ready`.
 
-        :param timeout: Seconds to wait for the load request, passed to the backend as is.
+        :param timeout: Seconds to wait for the load request, passed to the backend as is. A backend
+            may spend it over several requests.
         :param backend_factory: Callable that takes the keyword arguments ``model_name`` (the
             resolved name without its provider prefix) and ``base_url`` (the connection host, or
             ``None``) and returns an object with ``load()`` (see ModelReadinessBackend). When
@@ -689,7 +709,9 @@ class PydanticAIHook(BaseHook):
             raises ``ValueError``. See :ref:`self_hosted_models_readiness_backend`.
         :raises ValueError: If *timeout* is not a positive finite number or no model is configured;
             also from the default ``OllamaBackend`` when neither the connection host nor the
-            ``OLLAMA_BASE_URL`` environment variable is set.
+            ``OLLAMA_BASE_URL`` environment variable is set, and from ``LMStudioBackend`` when the
+            connection has no host, the model list has an unexpected shape, or no listed model has a
+            ``key`` equal to the model name.
         :raises NotImplementedError: If *backend_factory* is not given and the model's provider
             prefix has no built-in backend (only ``ollama`` has one).
         :raises TimeoutError: If a request times out.
