@@ -77,6 +77,35 @@ connection is read then, not each time the Dag file is parsed.
 Pass either ``index_persist_dir`` or ``vector_store``. Each chunk's ``metadata`` comes back as it
 went in, including its ``document_id``.
 
+Filtering by metadata
+---------------------
+
+Pass ``filters`` to search only the chunks whose metadata matches, such as one company's
+filings for two years:
+
+.. code-block:: python
+
+    retrieve = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query="{{ params.question }}",
+        embed_model="text-embedding-3-small",
+        vector_store=filings_store,
+        filters={"ticker": "AAPL", "fiscal_year": [2024, 2025]},
+    )
+
+Each key names a metadata field. A single value must equal the field, and a list matches any of
+its values. A chunk must match every key. Filters work with ``vector_store`` and with
+``index_persist_dir``, and can name any field the chunks carry, including ``document_id``.
+
+- Give each value the type the metadata holds: a year stored as a number is filtered with a
+  number. Jinja renders a templated value as a string, so pass numbers from a task's output, or
+  set ``render_template_as_native_obj=True`` on the Dag.
+- A key must be letters, digits and underscores, and a string value can't contain a quote or a
+  backslash. Filters reach the store's own query language, and some stores write them into
+  their query text as they are, so the task fails without retrying on anything else. This
+  matters when a value comes from a user or a model, such as a ticker read from a question.
+- When no chunk matches, the output has no chunks and the task log has a warning.
+
 Bring-your-own embedding model
 ------------------------------
 
@@ -128,6 +157,10 @@ Parameters
        the model, and the input. Only pass trusted values.
    * - ``top_k``
      - Number of top similarity results to return (default 5).
+   * - ``filters``
+     - Search only the chunks whose metadata matches: ``{field: value}`` for an equal value,
+       ``{field: [values]}`` for any of them. A chunk must match every key. Templated. See
+       `Filtering by metadata`_.
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
