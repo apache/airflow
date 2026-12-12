@@ -846,6 +846,12 @@ model — Airflow does not enforce these natively.
       * - ``AIRFLOW__KEYCLOAK_AUTH_MANAGER__CLIENT_SECRET``
         - keycloak
         - Client secret
+      * - ``AIRFLOW__OPENSEARCH_CONFIGS__HTTP_AUTH``
+        - opensearch
+        - Http auth
+      * - ``AIRFLOW__OPENSEARCH__HOST``
+        - opensearch
+        - Host
       * - ``AIRFLOW__OPENSEARCH__PASSWORD``
         - opensearch
         - Password
