@@ -21,6 +21,7 @@ import logging
 from unittest import mock
 
 import pytest
+import tenacity
 from sqlalchemy.exc import InternalError, OperationalError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -28,6 +29,20 @@ from airflow.utils.retries import retry_db_transaction
 
 
 class TestRetries:
+    def test_retry_db_transaction_preserves_before_sleep_override(self):
+        before_sleep = mock.Mock()
+        mock_session = mock.MagicMock()
+        op_error = OperationalError(statement=mock.ANY, params=mock.ANY, orig=mock.ANY)
+
+        @retry_db_transaction(retries=2, before_sleep=before_sleep, wait=tenacity.wait_none())
+        def test_function(session):
+            raise op_error
+
+        with pytest.raises(OperationalError):
+            test_function(session=mock_session)
+
+        before_sleep.assert_called_once()
+
     def test_retry_db_transaction_with_passing_retries(self):
         """Test that retries can be passed to decorator"""
         mock_obj = mock.MagicMock()
