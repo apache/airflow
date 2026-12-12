@@ -107,7 +107,8 @@ Project Structure
 
 - ``/src/main.tsx`` entry point for the UI
 - ``/src/router.tsx`` the router for the UI, update this to add new pages or routes
-- ``/src/theme.ts`` the theme for the UI, update this to change the colors, fonts, etc.
+- ``/libs/flo`` Flo, the UI's component layer over Chakra: colors, scales and shared components. See ``libs/flo/README.md``
+- ``/src/theme.ts`` the recipes of components not yet in Flo, merged over Flo's theme
 - ``/src/queryClient.ts`` the query client for the UI, update this to change the default options for the API requests
 
 
@@ -153,7 +154,7 @@ Before committing your changes, it's best to quickly test your code with the fol
 
 **Styles in Chakra**
 
-Avoid using raw hex colors. Use the theme file for all styling.
+Avoid raw colors, spacing, radii and font sizes: lint rejects new ones outside Flo. Use Flo's tokens for all styling.
 
 Try to use `Chakra's semantic tokens <https://www.chakra-ui.com/docs/theming/colors#semantic-tokens/>`__ for colors whenever possible.
 For example, instead of using ``red.500``, use ``red.focusRing`` or for text, use ``fg.error``.

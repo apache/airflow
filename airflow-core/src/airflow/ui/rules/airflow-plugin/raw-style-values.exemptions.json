@@ -1,0 +1,248 @@
+{
+  "src/assets/AirflowPin.tsx": {
+    "#00ad46": 1,
+    "#00c7d4": 1,
+    "#017cee": 1,
+    "#04d659": 1,
+    "#0cb6ff": 1,
+    "#11e1ee": 1,
+    "#4a4848": 1,
+    "#e43921": 1,
+    "#ff7557": 1
+  },
+  "src/components/AnsiRenderer.tsx": {
+    "rgb( )": 2
+  },
+  "src/components/Assets/AssetEvent.tsx": {
+    "13": 1
+  },
+  "src/components/DurationChart.tsx": {
+    "oklch(0.5 0 0)": 3
+  },
+  "src/components/FilterBar/filters/DateInput.tsx": {
+    "0.25": 1
+  },
+  "src/components/Graph/AliasNode.tsx": {
+    "5": 1
+  },
+  "src/components/Graph/AssetConditionNode.tsx": {
+    "4": 1
+  },
+  "src/components/Graph/AssetNode.tsx": {
+    "5": 1
+  },
+  "src/components/Graph/AssetWatcherNode.tsx": {
+    "5": 1
+  },
+  "src/components/Graph/DagNode.tsx": {
+    "5": 1
+  },
+  "src/components/Graph/DefaultNode.tsx": {
+    "5": 1
+  },
+  "src/components/Graph/DownloadButton.tsx": {
+    "0.1": 1
+  },
+  "src/components/Graph/SegmentedStateBar.tsx": {
+    "2px": 2
+  },
+  "src/components/Graph/TaskNode.tsx": {
+    "5": 5
+  },
+  "src/components/Graph/nodeColors.ts": {
+    "#000000": 1
+  },
+  "src/components/JsonEditor.tsx": {
+    "14": 1,
+    "8px": 1
+  },
+  "src/components/ReactMarkdown.tsx": {
+    "0.75rem": 1
+  },
+  "src/components/ReactMarkdownBlocks.tsx": {
+    "1em": 1
+  },
+  "src/components/RenderedJsonField.tsx": {
+    "13": 1
+  },
+  "src/components/SlowestTaskInstancesChart.tsx": {
+    "3": 1,
+    "oklch(0.5 0 0)": 3
+  },
+  "src/components/SmoothOperator/Atmosphere.tsx": {
+    "rgba(0, 0, 0, 0.62)": 1,
+    "rgba(0, 0, 0, 0.8)": 1,
+    "rgba(255, 214, 170, 0.05)": 1,
+    "rgba(255, 214, 170, 0.13)": 1
+  },
+  "src/components/SmoothOperator/Player.tsx": {
+    "rgba(0, 0, 0, 0.6)": 1
+  },
+  "src/components/SmoothOperator/Record.tsx": {
+    "#000": 1,
+    "#0b0b0c": 1,
+    "#19181a": 1,
+    "#1b191c": 2,
+    "#26232a": 1,
+    "#3b383d": 1,
+    "#6f6b72": 2,
+    "#ece8ea": 1,
+    "rgba(0, 0, 0, 0.55)": 1,
+    "rgba(0, 0, 0, 0.7)": 4,
+    "rgba(255, 232, 205, 0.08)": 2,
+    "rgba(255, 232, 205, 0.10)": 1,
+    "rgba(255, 232, 205, 0.12)": 1,
+    "rgba(255, 232, 205, 0.14)": 1,
+    "rgba(255, 232, 205, 0.18)": 1,
+    "rgba(255, 232, 205, 0.42)": 1
+  },
+  "src/components/SmoothOperator/SmoothOperator.tsx": {
+    "#000": 3,
+    "0.6em": 1,
+    "1.5rem": 1,
+    "oklch(0.28 0.035 251)": 1,
+    "oklch(0.63 0.042 252)": 1,
+    "rgba(0, 0, 0, 0.64)": 1,
+    "rgba(199, 207, 216, 0.3)": 1,
+    "rgba(214, 38, 48, 0.45)": 1,
+    "rgba(42, 10, 14, 0.5)": 1
+  },
+  "src/components/SmoothOperator/stage.ts": {
+    "#0b0607": 1,
+    "#2a0a0e": 1,
+    "#a8927e": 1,
+    "#f1e4d0": 1,
+    "#ffb877": 1,
+    "rgba(0, 0, 0, 0.4)": 2,
+    "rgba(0, 0, 0, 0.55)": 2,
+    "rgba(0, 199, 212, 0)": 1,
+    "rgba(0, 199, 212, 0.55)": 1,
+    "rgba(214, 38, 48, 0.55)": 1,
+    "rgba(240, 96, 120, 0.3)": 1,
+    "rgba(255, 170, 92, 0.32)": 1
+  },
+  "src/components/TaskInstanceTooltip.tsx": {
+    "2px": 1
+  },
+  "src/components/TrendCountButton.tsx": {
+    "4": 2
+  },
+  "src/components/renderStructuredLog.tsx": {
+    "10px": 1,
+    "20em": 1,
+    "5px": 1
+  },
+  "src/context/colorMode/useMonacoTheme.ts": {
+    "#000000": 1
+  },
+  "src/layouts/Details/Gantt/GanttTimeline.tsx": {
+    "3px": 1,
+    "rgba(255,255,255,0.4)": 2
+  },
+  "src/layouts/Details/Graph/components/FitViewOnLayout.tsx": {
+    "0.1": 1
+  },
+  "src/layouts/Details/Grid/Bar.tsx": {
+    "2px": 1,
+    "5px": 1
+  },
+  "src/layouts/Details/Grid/GridButton.tsx": {
+    "2": 2,
+    "2px": 4
+  },
+  "src/layouts/Details/Grid/GridTI.tsx": {
+    "4": 2
+  },
+  "src/mocks/handlers/dag.ts": {
+    "#000": 1,
+    "#ffefeb": 1
+  },
+  "src/pages/Dag/Backfills/BackfillsFilters.tsx": {
+    "4px": 1
+  },
+  "src/pages/Dag/Calendar/CalendarCell.tsx": {
+    "10px": 1,
+    "2px": 2,
+    "9px": 1,
+    "rgba(0, 0, 0, 0.7)": 1
+  },
+  "src/pages/Dag/Calendar/CalendarLegend.tsx": {
+    "14px": 1,
+    "2px": 1
+  },
+  "src/pages/Dag/Calendar/CalendarTooltip.tsx": {
+    "16px": 2
+  },
+  "src/pages/Dag/Calendar/HourlyCalendarView.tsx": {
+    "1px": 1
+  },
+  "src/pages/Dag/Calendar/LegendIcon.tsx": {
+    "2px": 2
+  },
+  "src/pages/Dag/Code/Code.tsx": {
+    "14": 1,
+    "14px": 4
+  },
+  "src/pages/Dag/Code/CodeDiffViewer.tsx": {
+    "14": 1,
+    "14px": 1
+  },
+  "src/pages/Dag/Code/FileLocation.tsx": {
+    "8": 1,
+    "13px": 1
+  },
+  "src/pages/Dag/Overview/Overview.tsx": {
+    "4": 2
+  },
+  "src/pages/Dag/Overview/TaskLogPreview.tsx": {
+    "4": 1
+  },
+  "src/pages/Dag/Tasks/TaskFilters/TaskFilters.tsx": {
+    "5px": 1
+  },
+  "src/pages/DagsList/DagCard.tsx": {
+    "8": 1
+  },
+  "src/pages/DagsList/DagFolderTree/DagFolderTree.tsx": {
+    "4px": 1
+  },
+  "src/pages/DagsList/RecentRuns.tsx": {
+    "12px": 1,
+    "4px": 1
+  },
+  "src/pages/Dashboard/HistoricalMetrics/DagRunMetrics.tsx": {
+    "5": 1
+  },
+  "src/pages/Dashboard/HistoricalMetrics/MetricSection.tsx": {
+    "5": 2
+  },
+  "src/pages/Dashboard/HistoricalMetrics/TaskInstanceMetrics.tsx": {
+    "5": 1
+  },
+  "src/pages/MappedTaskInstance/Details.tsx": {
+    "2px": 1
+  },
+  "src/pages/MappedTaskInstance/Header.tsx": {
+    "2px": 1
+  },
+  "src/pages/Pools/PoolBarCard.tsx": {
+    "8": 1
+  },
+  "src/pages/Task/Overview/LoopHistoryChart.tsx": {
+    "4": 1,
+    "oklch(0.5 0 0)": 2
+  },
+  "src/pages/Task/Overview/Overview.tsx": {
+    "4": 1
+  },
+  "src/pages/TaskInstance/Logs/TaskLogHeader.tsx": {
+    "4px": 1,
+    "8px": 1
+  },
+  "src/pages/TaskInstance/RenderedTemplates.tsx": {
+    "3.5em": 1
+  },
+  "src/system-components/SegmentedControl.tsx": {
+    "8": 1
+  }
+}
