@@ -316,6 +316,18 @@ class TestConnIdCredentialResolution:
         assert p.conn_id == "my_conn"
         assert p.exists() is True
 
+    def test_explicit_conn_id_takes_precedence_over_uri(self):
+        uri_fs = _FakeRemoteFileSystem(conn_id="uri_conn")
+        explicit_fs = _FakeRemoteFileSystem(conn_id="explicit_conn")
+        attach(protocol="ffs2", conn_id="uri_conn", fs=uri_fs)
+        attach(protocol="ffs2", conn_id="explicit_conn", fs=explicit_fs)
+
+        p = ObjectStoragePath("ffs2://uri_conn@bucket/key.txt", conn_id="explicit_conn")
+
+        assert p.conn_id == "explicit_conn"
+        assert p.fs is explicit_fs
+        assert (p / "child").conn_id == "explicit_conn"
+
     def test_from_upath_injects_fs_when_no_cache(self, fake_fs_with_conn):
         """_from_upath must inject authenticated fs into a fresh UPath with no _fs_cached."""
         # Simulate _from_upath called as an instance method with a fresh UPath that has
