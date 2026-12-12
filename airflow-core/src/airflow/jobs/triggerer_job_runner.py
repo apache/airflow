@@ -152,7 +152,7 @@ from airflow.sdk.execution_time.supervisor import WatchedSubprocess, make_buffer
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, DiscrimatedTriggerEvent, TriggerEvent
-from airflow.triggers.shared_stream import SharedStreamManager
+from airflow.triggers.shared_stream import AckTimeout, SharedStreamManager
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.log.task_log_address import prepare_task_log_contexts, render_task_log_filename
@@ -2350,6 +2350,7 @@ class TriggerRunner:
                         trigger_id=trigger_id,
                         trigger=event_trigger,
                         key=shared_key,
+                        subscriber_task=asyncio.current_task(),
                     )
                     event_stream = event_trigger.filter_shared_stream(shared_stream)
                 else:
@@ -2374,7 +2375,13 @@ class TriggerRunner:
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
-                # A trigger can be cancelled for three reasons:
+                # Normal cancellations are discarded by cleanup_finished_triggers. A stalled
+                # watcher must instead be recorded as failed so the supervisor can restart it.
+                if e.args and isinstance(e.args[0], AckTimeout):
+                    span.set_status(Status(StatusCode.ERROR), description=str(e.args[0]))
+                    raise e.args[0] from e
+
+                # Other cancellations come from three sources:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
                 #   - The trigger was reassigned to another triggerer (see
                 #     TriggerRunnerSupervisor.update_triggers); the new owner keeps running it.
