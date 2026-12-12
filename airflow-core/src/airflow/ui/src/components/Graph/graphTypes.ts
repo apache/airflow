@@ -26,8 +26,8 @@ import Edge from "./Edge";
 import { JoinNode } from "./JoinNode";
 import { TaskNode } from "./TaskNode";
 
-export const opacityStyle = (isFiltered: boolean | undefined) => ({
-  opacity: isFiltered ? 0.2 : 1,
+export const opacityStyle = (isFiltered: boolean | undefined, isFaded = false) => ({
+  opacity: isFiltered ? 0.2 : isFaded ? 0.6 : 1,
   transition: "opacity 0.2s",
 });
 

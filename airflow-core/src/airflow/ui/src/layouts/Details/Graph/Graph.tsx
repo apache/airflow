@@ -31,7 +31,7 @@ import { findGroupAncestorIds } from "src/layouts/Details/Grid/utils";
 import { flattenGraphNodes } from "src/layouts/Details/Grid/utils.ts";
 
 import type { Direction } from "src/components/Graph/DirectionDropdown";
-import { edgeTypes, nodeTypes } from "src/components/Graph/graphTypes";
+import { edgeTypes, nodeTypes, opacityStyle } from "src/components/Graph/graphTypes";
 import { getGatePathEdgeIdsForSelection, type CustomNodeProps } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
@@ -48,6 +48,7 @@ import { getReactFlowThemeStyle } from "src/theme";
 
 import { FitViewOnLayout } from "./components/FitViewOnLayout";
 import { GraphControls } from "./components/GraphControls";
+import { useAssetConditionStatus } from "./hooks/useAssetConditionStatus";
 import { useFilteredNodesAndEdges } from "./hooks/useFilteredNodesAndEdges";
 import { useGraphSearchParams } from "./hooks/useGraphSearchParams";
 import { useGraphFilteredNodes } from "./useGraphFilteredNodes";
@@ -166,6 +167,14 @@ export const Graph = () => {
   });
   const gridTISummaries = runId ? summariesByRunId.get(runId) : undefined;
 
+  const assetConditionStatus = useAssetConditionStatus({
+    dagId,
+    dagRun,
+    edges: dagDepEdges,
+    nodes: dagDepNodes,
+    runId,
+  });
+
   const isNodeSelected = (nodeId: string) =>
     nodeId === taskId || nodeId === groupId || nodeId === `dag:${dagId}`;
 
@@ -175,12 +184,15 @@ export const Graph = () => {
 
     return {
       ...node,
+      ...(assetConditionStatus?.fadedNodeIds.has(node.id) ? { style: opacityStyle(false, true) } : {}),
       data: {
         ...node.data,
+        conditionStatus: assetConditionStatus?.conditions.get(node.id),
         isSelected: isNodeSelected(node.id),
         mappedInstances: mappedResults.find((result) => result.taskId === node.id)?.data?.task_instances,
         mappedTotal:
           mappedResults.find((result) => result.taskId === node.id)?.data?.total_entries ?? undefined,
+        queuedEventTimestamp: assetConditionStatus?.queuedEvents.get(node.id),
         taskInstance,
       },
     };
@@ -196,16 +208,39 @@ export const Graph = () => {
     taskId,
   });
 
+  // The Dag is always selected on its own graph, which would light up every input of its
+  // conditions. Once their status is known, the used edges show that path instead.
+  const isGatePathSelected = (nodeId: string) =>
+    assetConditionStatus === undefined
+      ? isNodeSelected(nodeId)
+      : nodeId !== `dag:${dagId}` && isNodeSelected(nodeId);
   const gatePathEdgeIds = data
-    ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isNodeSelected)
+    ? getGatePathEdgeIdsForSelection(data.nodes, data.edges, isGatePathSelected)
     : new Set<string>();
+  const usedEdgeIds = assetConditionStatus?.usedEdgeIds;
+  const fadedEdgeIds = assetConditionStatus?.fadedEdgeIds;
   const edges =
-    gatePathEdgeIds.size > 0
-      ? filteredEdges.map((edge) =>
-          gatePathEdgeIds.has(edge.id)
-            ? { ...edge, data: { ...edge.data, rest: { ...edge.data?.rest, isSelected: true } } }
-            : edge,
-        )
+    gatePathEdgeIds.size > 0 || (usedEdgeIds?.size ?? 0) > 0
+      ? filteredEdges.map((edge) => {
+          const isSelected = gatePathEdgeIds.has(edge.id);
+          const isUsed = usedEdgeIds?.has(edge.id) ?? false;
+          const isFaded = fadedEdgeIds?.has(edge.id) ?? false;
+
+          return isSelected || isUsed || isFaded
+            ? {
+                ...edge,
+                data: {
+                  ...edge.data,
+                  rest: {
+                    ...edge.data?.rest,
+                    isFaded,
+                    isSelected: isSelected || edge.data?.rest.isSelected,
+                    isUsed,
+                  },
+                },
+              }
+            : edge;
+        })
       : filteredEdges;
 
   const selectedNodeId = taskId ?? groupId;

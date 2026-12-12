@@ -54,7 +54,7 @@ const CustomEdge = ({ data, source, target }: Props) => {
   const edgeStrokeColor = isSelected ? (rest.edgeType === "data" ? dataEdgeColor : blueColor) : strokeColor;
 
   return (
-    <g {...opacityStyle(rest.isFiltered)}>
+    <g {...opacityStyle(rest.isFiltered, rest.isFaded)}>
       {rest.labels?.map(({ height, id, text, width, x, y }) => {
         if (y === undefined || x === undefined) {
           return undefined;
@@ -81,7 +81,7 @@ const CustomEdge = ({ data, source, target }: Props) => {
           key={section.id}
           stroke={edgeStrokeColor}
           strokeDasharray={rest.isSetupTeardown ? "10,5" : undefined}
-          strokeWidth={isSelected ? 3 : 1}
+          strokeWidth={isSelected ? 3 : rest.isUsed ? 2.5 : 1}
           x={(point: ElkPoint) => point.x}
           y={(point: ElkPoint) => point.y}
         />

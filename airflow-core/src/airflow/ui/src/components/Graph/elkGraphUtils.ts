@@ -17,6 +17,7 @@
  * under the License.
  */
 import type { ElkNode, ElkExtendedEdge, ElkShape } from "elkjs";
+import i18next from "i18next";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
@@ -77,15 +78,17 @@ export type GenerateElkProps = {
 // on every call (once per node per layout run).
 const canvasContext = document.createElement("canvas").getContext("2d");
 
-const getTextWidth = (text: string, font: string) => {
+const measureText = (text: string, font: string) => {
   if (canvasContext) {
     canvasContext.font = font;
 
-    return Math.max(200, canvasContext.measureText(text).width);
+    return canvasContext.measureText(text).width;
   }
 
-  return Math.max(200, text.length * 9);
+  return text.length * 9;
 };
+
+const getTextWidth = (text: string, font: string) => Math.max(200, measureText(text, font));
 
 // ---------------------------------------------------------------------------
 // Edge helpers
@@ -402,7 +405,12 @@ export const generateElkGraph = ({
       width = 10;
       height = 10;
     } else if (node.type === "asset-condition") {
-      width = 30;
+      const conditionLabel = i18next.t(
+        node.asset_condition_type === "and-gate" ? "expression.all" : "expression.any",
+      );
+
+      // Padding, border, 18px icon and gap around a bold xs "Any 10/10" label and count.
+      width = Math.ceil(26 + measureText(`${conditionLabel} 10/10`, font.replace(/\d+px/u, "12px")) + 12);
       height = 30;
     }
 

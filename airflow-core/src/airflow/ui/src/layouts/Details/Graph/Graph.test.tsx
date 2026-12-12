@@ -17,10 +17,14 @@
  * under the License.
  */
 import { render } from "@testing-library/react";
+import { ReactFlow } from "@xyflow/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { useDagRunServiceGetDagRun, useStructureServiceStructureData } from "openapi/queries";
 
+import { useAssetConditionStatus } from "src/layouts/Details/Graph/hooks/useAssetConditionStatus";
+
+import type { EdgeData } from "src/components/Graph/reactflowUtils";
 import { useGraphLayout } from "src/components/Graph/useGraphLayout";
 
 import { useGroups } from "src/context/groups";
@@ -57,6 +61,10 @@ vi.mock("src/queries/useDependencyGraph", () => ({
 
 vi.mock("src/components/Graph/useGraphLayout", () => ({
   useGraphLayout: vi.fn(() => ({ data: { edges: [], nodes: [] } })),
+}));
+
+vi.mock("src/layouts/Details/Graph/hooks/useAssetConditionStatus", () => ({
+  useAssetConditionStatus: vi.fn(() => undefined),
 }));
 
 vi.mock("src/queries/useGridTISummaries.ts", () => ({
@@ -252,5 +260,91 @@ describe("Graph", () => {
     );
     vi.mocked(useGroups).mockReturnValue(collapsedGroups as unknown as ReturnType<typeof useGroups>);
     vi.mocked(useMappedTaskInstances).mockReturnValue([]);
+  });
+});
+
+const GATE = "dag:test_dag-and-gate-0";
+const flowNode = (id: string, type: string) => ({
+  data: { id, label: id, type },
+  id,
+  position: { x: 0, y: 0 },
+  type,
+});
+const flowEdge = (source: string, target: string) => ({
+  data: { rest: { id: `${source}-${target}`, sources: [source], targets: [target] } },
+  id: `${source}-${target}`,
+  source,
+  target,
+  type: "custom",
+});
+
+const renderGraph = (status: ReturnType<typeof useAssetConditionStatus>) => {
+  mockParams = { dagId: "test_dag" };
+  vi.mocked(useGraphLayout).mockReturnValue({
+    data: {
+      edges: [flowEdge("asset:1", GATE), flowEdge("asset:2", GATE), flowEdge(GATE, "dag:test_dag")],
+      nodes: [
+        flowNode("dag:test_dag", "dag"),
+        flowNode(GATE, "asset-condition"),
+        flowNode("asset:1", "asset"),
+        flowNode("asset:2", "asset"),
+      ],
+    },
+    isPending: false,
+  } as unknown as ReturnType<typeof useGraphLayout>);
+  vi.mocked(useAssetConditionStatus).mockReturnValue(status);
+
+  render(<Graph />, { wrapper: Wrapper });
+
+  const props = vi.mocked(ReactFlow).mock.lastCall?.[0];
+  const edgeRest = (id: string) =>
+    (props?.edges?.find((edge) => edge.id === id)?.data as EdgeData | undefined)?.rest;
+
+  return { edgeRest, props };
+};
+
+describe("Graph asset condition status", () => {
+  it("highlights every input of the Dag's condition while its status is unknown", () => {
+    const { edgeRest } = renderGraph(undefined);
+
+    expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isSelected: true });
+  });
+
+  it("bolds only the used inputs once the status is known", () => {
+    const { edgeRest, props } = renderGraph({
+      conditions: new Map([[GATE, { met: 1, satisfied: false, total: 2 }]]),
+      fadedEdgeIds: new Set(),
+      fadedNodeIds: new Set(),
+      queuedEvents: new Map([["asset:1", "2026-12-01T00:00:00Z"]]),
+      usedEdgeIds: new Set([`asset:1-${GATE}`]),
+    });
+
+    expect(edgeRest(`asset:1-${GATE}`)).toMatchObject({ isSelected: false, isUsed: true });
+    expect(edgeRest(`asset:2-${GATE}`)?.isSelected).toBeFalsy();
+    expect(edgeRest(`asset:2-${GATE}`)?.isUsed).toBeFalsy();
+    expect(props?.nodes?.find((node) => node.id === GATE)?.data.conditionStatus).toEqual({
+      met: 1,
+      satisfied: false,
+      total: 2,
+    });
+    expect(props?.nodes?.find((node) => node.id === "asset:1")?.data.queuedEventTimestamp).toBe(
+      "2026-12-01T00:00:00Z",
+    );
+  });
+
+  it("fades the inputs that met nothing", () => {
+    const { edgeRest, props } = renderGraph({
+      conditions: new Map([[GATE, { met: 1, satisfied: true, total: 2 }]]),
+      fadedEdgeIds: new Set([`asset:2-${GATE}`]),
+      fadedNodeIds: new Set(["asset:2"]),
+      queuedEvents: new Map(),
+      usedEdgeIds: new Set([`asset:1-${GATE}`, `${GATE}-dag:test_dag`]),
+    });
+    const nodeStyle = (id: string) => props?.nodes?.find((node) => node.id === id)?.style;
+
+    expect(edgeRest(`asset:2-${GATE}`)).toMatchObject({ isFaded: true, isUsed: false });
+    expect(edgeRest(`asset:1-${GATE}`)).toMatchObject({ isFaded: false, isUsed: true });
+    expect(nodeStyle("asset:2")).toMatchObject({ opacity: 0.6 });
+    expect(nodeStyle("asset:1")).toBeUndefined();
   });
 });
