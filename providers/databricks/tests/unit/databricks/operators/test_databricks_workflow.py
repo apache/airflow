@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -704,6 +704,7 @@ class TestDatabricksRepairFailedOperator:
     ):
         hook = mock_databricks_hook.return_value
         hook.get_run_state.side_effect = [FAILED, RUNNING, SUCCEEDED]
+        hook.get_latest_repair_id.return_value = None
 
         make_operator(max_repair_attempts=2).execute(repair_context)
 
@@ -711,14 +712,20 @@ class TestDatabricksRepairFailedOperator:
         assert hook.get_run_state.call_count == 3
 
     @patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
-    def test_raises_when_repairs_run_out(self, mock_time, mock_databricks_hook, make_operator, repair_context):
+    def test_raises_when_repairs_run_out(
+        self, mock_time, mock_databricks_hook, make_operator, repair_context
+    ):
         hook = mock_databricks_hook.return_value
         hook.get_run_state.side_effect = [FAILED, FAILED, FAILED]
+        hook.get_latest_repair_id.side_effect = [None, 555]
 
         with pytest.raises(DatabricksRunRepairError, match="still failing after 2 repair attempt"):
             make_operator(max_repair_attempts=2).execute(repair_context)
 
-        assert hook.repair_run.call_count == 2
+        assert hook.repair_run.call_args_list == [
+            call({"run_id": 789, "rerun_all_failed_tasks": True}),
+            call({"run_id": 789, "rerun_all_failed_tasks": True, "latest_repair_id": 555}),
+        ]
 
     def test_raises_without_launch_metadata(self, mock_databricks_hook, make_operator, repair_context):
         repair_context["ti"].xcom_pull.return_value = None

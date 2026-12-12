@@ -362,7 +362,12 @@ class DatabricksRepairFailedOperator(BaseOperator):
                 )
             attempts += 1
             self.log.info("Repairing run %s (attempt %s of %s)", run_id, attempts, self.max_repair_attempts)
-            hook.repair_run({"run_id": run_id, "rerun_all_failed_tasks": True})
+            repair_json: dict[str, Any] = {"run_id": run_id, "rerun_all_failed_tasks": True}
+            # Databricks rejects a repair of an already repaired run unless it names the latest repair.
+            latest_repair_id = hook.get_latest_repair_id(run_id)
+            if latest_repair_id is not None:
+                repair_json["latest_repair_id"] = latest_repair_id
+            hook.repair_run(repair_json)
             state = self._wait_for_terminal_state(hook, run_id)
         self.log.info("Databricks run %s succeeded after %s repair attempt(s)", run_id, attempts)
 
