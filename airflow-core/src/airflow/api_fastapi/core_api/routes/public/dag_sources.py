@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Response, status
-from sqlalchemy import select
+from sqlalchemy import false, select
 
 from airflow.api_fastapi.app import get_auth_manager
 from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity
@@ -84,11 +84,13 @@ def get_dag_source(
     content = dag_version.dag_code.source_code
     dag_model = dag_version.dag_model
     if dag_model is not None and dag_model.relative_fileloc:
+        # Stale Dags are left out: they are no longer defined in the source file.
         file_dag_ids = set(
             session.scalars(
                 select(DagModel.dag_id).where(
                     DagModel.relative_fileloc == dag_model.relative_fileloc,
                     DagModel.bundle_name == dag_model.bundle_name,
+                    DagModel.is_stale == false(),
                 )
             ).all()
         )
