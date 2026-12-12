@@ -191,6 +191,23 @@ ARG_KEEP_UNCONFIGURED_BUNDLES = Arg(
     ),
     action="store_true",
 )
+ARG_DAG_BUNDLE_NAME = Arg(("bundle_name",), metavar="BUNDLE_NAME", help="Name of the configured Dag bundle")
+ARG_DAG_BUNDLE_SOURCE = Arg(
+    ("source",),
+    metavar="SOURCE",
+    help=(
+        "What to publish, as the bundle type defines it; for ManifestLocalDagBundle, "
+        "a local directory containing the Dag files"
+    ),
+)
+ARG_EXPECTED_CURRENT_BUNDLE_VERSION = Arg(
+    ("--expected-current-version",),
+    default=None,
+    help=(
+        "Publish only if this is still the bundle's current version, so that an "
+        "out-of-order deployment cannot replace a newer release. Omit it for the first release."
+    ),
+)
 ARG_START_DATE = Arg(
     ("-s", "--start-date"),
     help=(
@@ -1270,6 +1287,29 @@ BACKFILL_COMMANDS = (
         ),
     ),
 )
+DAG_BUNDLES_COMMANDS = (
+    ActionCommand(
+        name="publish",
+        help="Publish a new release of a Dag bundle",
+        description=(
+            "Publish SOURCE as the new current release of a Dag bundle whose class implements "
+            "PublishableDagBundle. For ManifestLocalDagBundle, SOURCE is a local directory that is "
+            "copied into an immutable, content-addressed snapshot under the bundle's published_root "
+            "before the bundle's release reference points at it. The previous release is unchanged "
+            "if publication fails before replacing the reference. If the final disk sync fails after "
+            "replacement, the new release may already be active; check the current reference before "
+            "retrying. Does not use the metadata database."
+        ),
+        func=lazy_load_command("airflow.cli.commands.dag_bundle_command.dag_bundle_publish"),
+        args=(
+            ARG_DAG_BUNDLE_NAME,
+            ARG_DAG_BUNDLE_SOURCE,
+            ARG_EXPECTED_CURRENT_BUNDLE_VERSION,
+            ARG_OUTPUT,
+            ARG_VERBOSE,
+        ),
+    ),
+)
 DAGS_COMMANDS = (
     ActionCommand(
         name="details",
@@ -2227,6 +2267,11 @@ core_commands: list[CLICommand] = [
         name="backfill",
         help="Manage backfills",
         subcommands=BACKFILL_COMMANDS,
+    ),
+    GroupCommand(
+        name="dag-bundles",
+        help="Manage Dag bundles",
+        subcommands=DAG_BUNDLES_COMMANDS,
     ),
     GroupCommand(
         name="partitions",

@@ -66,6 +66,14 @@ class BundleManifestRefDurabilityError(BundleManifestError):
         )
 
 
+class BundleManifestLockReleaseError(BundleManifestError):
+    """
+    Raised when the publication lock cannot be released after the guarded publication completed.
+
+    Whatever the guarded block committed stands; only the release of the lock failed.
+    """
+
+
 class ArtifactStoreConflictError(BundleManifestError):
     """
     Raised by a compare-and-swap write, such as ``write_ref``, when another publisher wrote first.
