@@ -515,7 +515,10 @@ class SerializedDagModel(Base):
                 return (
                     isinstance(new, list)
                     and len(new) == len(stored)
-                    and all(_matches_stored(new_item, stored_item) for new_item, stored_item in zip(new, stored))
+                    and all(
+                        _matches_stored(new_item, stored_item)
+                        for new_item, stored_item in zip(new, stored, strict=True)
+                    )
                 )
             return new == stored
 
