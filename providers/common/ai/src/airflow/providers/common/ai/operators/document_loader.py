@@ -259,7 +259,9 @@ class DocumentLoaderOperator(BaseOperator):
     :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
         the source file to every document's metadata, so a pipeline can skip unchanged
         files and spot duplicates. They are computed from the bytes read to parse the file,
-        so they cost no extra read. Defaults to ``False``.
+        so they cost no extra read. A file that parses to no documents, such as an empty or
+        header-only CSV, has no document to carry them, so its hash is not recorded.
+        Defaults to ``False``.
     """
 
     template_fields: Sequence[str] = (

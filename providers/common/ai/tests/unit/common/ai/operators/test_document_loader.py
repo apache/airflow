@@ -16,12 +16,15 @@
 # under the License.
 from __future__ import annotations
 
+import csv
 import hashlib
+import importlib.util
 import io
 import json
 import logging
 import re
 import types
+import zipfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -297,6 +300,10 @@ class TestJsonLinesParser:
 
 class _PypdfDependencyError(Exception):
     """Stands in for ``pypdf.errors.DependencyError``."""
+
+
+class _PypdfReadError(Exception):
+    """Stands in for ``pypdf.errors.PdfReadError``."""
 
 
 def _make_mock_pypdf_module(mock_reader):
@@ -1379,12 +1386,86 @@ class TestOutputShape:
         assert result[0]["text"] == "log line"
 
 
+# A file that each parser cannot read, and the error the loader gets from it.
+_CORRUPT_FILES = [
+    pytest.param("notes.txt", b"total \xa35", ValueError, id="text"),  # "£5" in Latin-1, not UTF-8
+    pytest.param(
+        "rows.csv",
+        # An unclosed quote pulls the rest of the file into one field, past the reader's limit.
+        b'name,notes\na,"unclosed\n' + b"b,fine\n" * 20_000,
+        csv.Error,
+        id="csv",
+    ),
+    pytest.param("items.json", b"{not json", json.JSONDecodeError, id="json"),
+    pytest.param("items.jsonl", b'{"a": 1}\n{not json\n', ValueError, id="jsonl"),
+    pytest.param("report.pdf", b"%PDF-1.7 truncated", _PypdfReadError, id="pdf"),
+    pytest.param(
+        "memo.docx",
+        b"not a docx",
+        zipfile.BadZipFile,
+        id="docx",
+        marks=pytest.mark.skipif(importlib.util.find_spec("docx") is None, reason="needs the 'docx' extra"),
+    ),
+]
+
+
 class TestOnFileError:
     @pytest.fixture
     def files(self, tmp_path):
         (tmp_path / "good.txt").write_text("fine")
         (tmp_path / "bad.json").write_text("{not json")
         return tmp_path
+
+    @staticmethod
+    def _pypdf_that_cannot_read():
+        # pypdf is an optional extra and not a dev dependency, so a stand-in reads the PDF. The
+        # other parsers never import it.
+        modules = _make_mock_pypdf_module(None)
+        modules["pypdf"].PdfReader.side_effect = _PypdfReadError("EOF marker not found")
+        return patch.dict("sys.modules", modules)
+
+    @pytest.mark.parametrize(("file_name", "content", "error"), _CORRUPT_FILES)
+    def test_raise_raises_each_parsers_error(self, tmp_path, file_name, content, error):
+        f = tmp_path / file_name
+        f.write_bytes(content)
+
+        with self._pypdf_that_cannot_read():
+            with pytest.raises(error) as exc_info:
+                DocumentLoaderOperator(task_id="test", source_path=str(f)).execute({})
+
+        assert type(exc_info.value) is error
+
+    @pytest.mark.parametrize(("file_name", "content", "error"), _CORRUPT_FILES)
+    def test_fail_fails_without_retrying_for_each_parser(self, tmp_path, file_name, content, error):
+        f = tmp_path / file_name
+        f.write_bytes(content)
+
+        with self._pypdf_that_cannot_read():
+            with pytest.raises(AirflowFailException) as exc_info:
+                DocumentLoaderOperator(task_id="test", source_path=str(f), on_file_error="fail").execute({})
+
+        assert str(f) in str(exc_info.value)
+        assert type(exc_info.value.__cause__) is error
+
+    @pytest.mark.parametrize(("file_name", "content", "error"), _CORRUPT_FILES)
+    def test_skip_leaves_out_and_reports_a_corrupt_file_for_each_parser(
+        self, tmp_path, file_name, content, error
+    ):
+        (tmp_path / "good.md").write_text("fine")
+        f = tmp_path / file_name
+        f.write_bytes(content)
+        ti = MagicMock(spec=["xcom_push"])
+
+        with self._pypdf_that_cannot_read():
+            documents = DocumentLoaderOperator(
+                task_id="test", source_path=str(tmp_path), on_file_error="skip"
+            ).execute({"ti": ti})
+
+        assert [doc["text"] for doc in documents] == ["fine"]
+        ti.xcom_push.assert_called_once()
+        (skipped,) = ti.xcom_push.call_args.kwargs["value"]
+        assert skipped["file_path"] == str(f)
+        assert skipped["error"].startswith(f"{error.__name__}(")
 
     def test_skip_keeps_going_and_reports_the_file(self, files, caplog):
         ti = MagicMock(spec=["xcom_push"])
