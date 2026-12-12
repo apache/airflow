@@ -35,6 +35,7 @@ from airflow.dag_processing.bundles.base import (
     BundleVersion,
     BundleVersionLock,
     get_bundle_storage_root_path,
+    get_bundle_tracking_file,
 )
 
 from tests_common.test_utils.config import conf_vars
@@ -255,6 +256,10 @@ class FakeBundle(BaseDagBundle):
     def refresh(self) -> None: ...
 
 
+class VersionedFakeBundle(FakeBundle):
+    supports_versioning = True
+
+
 class TestBundleUsageTrackingManager:
     @pytest.mark.parametrize(
         ("threshold_hours", "min_versions", "when_hours", "expected_remaining"),
@@ -310,6 +315,100 @@ class TestBundleUsageTrackingManager:
                 assert len(lock_files) == expected_remaining
                 bundle_folders = list(b.versions_dir.iterdir())
                 assert len(bundle_folders) == expected_remaining
+
+    @staticmethod
+    def _add_stale_version(bundle_name: str, version: str) -> FakeBundle:
+        bundle = FakeBundle(version=version, name=bundle_name)
+        bundle.path.mkdir(parents=True)
+        with time_machine.travel(tz.datetime(2025, 1, 1), tick=False):
+            with BundleVersionLock(bundle_name=bundle_name, bundle_version=version):
+                pass
+        return bundle
+
+    @pytest.mark.usefixtures("isolate_bundle_storage")
+    @conf_vars({("dag_processor", "stale_bundle_cleanup_min_versions"): "0"})
+    def test_error_on_one_version_does_not_stop_other_versions(self, caplog):
+        broken = self._add_stale_version("abc", "broken")
+        ok = self._add_stale_version("abc", "ok")
+        original = BundleUsageTrackingManager._remove_stale_bundle
+
+        def remove(bundle_name, info):
+            if info.version == "broken":
+                raise PermissionError("permission denied")
+            original(bundle_name=bundle_name, info=info)
+
+        with patch.object(
+            BundleUsageTrackingManager, "_remove_stale_bundle", autospec=True, side_effect=remove
+        ):
+            BundleUsageTrackingManager().remove_stale_bundle_versions_for_bundle(bundle_name="abc")
+
+        assert broken.path.exists()
+        assert not ok.path.exists()
+        assert {
+            "event": "error removing stale bundle version. bundle_name=abc bundle_version=broken",
+            "log_level": "error",
+        } in caplog
+
+    @pytest.mark.usefixtures("isolate_bundle_storage")
+    @conf_vars({("dag_processor", "stale_bundle_cleanup_min_versions"): "0"})
+    def test_error_reading_tracking_files_is_logged(self, caplog):
+        self._add_stale_version("abc", "v1")
+
+        with patch.object(
+            BundleUsageTrackingManager,
+            "_find_all_tracking_files",
+            autospec=True,
+            side_effect=OSError("io error"),
+        ):
+            BundleUsageTrackingManager().remove_stale_bundle_versions_for_bundle(bundle_name="abc")
+
+        assert {
+            "event": "error reading bundle tracking files. bundle_name=abc",
+            "log_level": "error",
+        } in caplog
+
+    @pytest.mark.usefixtures("isolate_bundle_storage")
+    @conf_vars({("dag_processor", "stale_bundle_cleanup_min_versions"): "0"})
+    def test_unreadable_tracking_file_does_not_stop_other_versions(self, caplog):
+        ok = self._add_stale_version("abc", "ok")
+        get_bundle_tracking_file(bundle_name="abc", version="unreadable").mkdir()
+
+        BundleUsageTrackingManager().remove_stale_bundle_versions_for_bundle(bundle_name="abc")
+
+        assert not ok.path.exists()
+        assert {
+            "event": "could not read bundle tracking file bundle_name=abc version=unreadable",
+            "log_level": "error",
+        } in caplog
+
+    @pytest.mark.usefixtures("isolate_bundle_storage")
+    @conf_vars({("dag_processor", "stale_bundle_cleanup_min_versions"): "0"})
+    def test_error_on_one_bundle_does_not_stop_other_bundles(self):
+        bundle_a = self._add_stale_version("bundle-a", "old")
+        bundle_b = self._add_stale_version("bundle-b", "old")
+        original = BundleUsageTrackingManager._remove_stale_bundle
+
+        def remove(bundle_name, info):
+            if bundle_name == "bundle-a":
+                raise OSError("io error")
+            original(bundle_name=bundle_name, info=info)
+
+        with (
+            patch(
+                "airflow.dag_processing.bundles.manager.DagBundlesManager", autospec=True
+            ) as mock_bundles_manager,
+            patch.object(
+                BundleUsageTrackingManager, "_remove_stale_bundle", autospec=True, side_effect=remove
+            ),
+        ):
+            mock_bundles_manager.return_value.get_all_dag_bundles.return_value = [
+                VersionedFakeBundle(name="bundle-a"),
+                VersionedFakeBundle(name="bundle-b"),
+            ]
+            BundleUsageTrackingManager().remove_stale_bundle_versions()
+
+        assert bundle_a.path.exists()
+        assert not bundle_b.path.exists()
 
 
 class TestBundleVersion:

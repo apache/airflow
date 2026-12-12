@@ -134,7 +134,13 @@ class BundleUsageTrackingManager:
         for file in tracking_dir.iterdir():
             log.debug("found bundle tracking file, path=%s", file)
             version = file.name
-            dt_str = file.read_text()
+            try:
+                dt_str = file.read_text()
+            except OSError:
+                log.exception(
+                    "could not read bundle tracking file bundle_name=%s version=%s", bundle_name, version
+                )
+                continue
             dt = self._parse_dt(val=dt_str)
             if not dt:
                 log.error(
@@ -201,14 +207,30 @@ class BundleUsageTrackingManager:
             )
 
     def remove_stale_bundle_versions_for_bundle(self, bundle_name: str):
-        """Remove one bundle's stale versions without constructing the bundle."""
+        """
+        Remove one bundle's stale versions without constructing the bundle.
+
+        Errors are logged and not raised, so that one bad version does not block cleanup of
+        the other versions, and one bad bundle does not block cleanup of the other bundles.
+        """
         log.info("checking bundle for stale versions. bundle_name=%s", bundle_name)
-        found = self._find_all_tracking_files(bundle_name=bundle_name)
+        try:
+            found = self._find_all_tracking_files(bundle_name=bundle_name)
+        except Exception:
+            log.exception("error reading bundle tracking files. bundle_name=%s", bundle_name)
+            return
         if not found:
             return
         candidates = self._find_candidates(found)
         for info in candidates:
-            self._remove_stale_bundle(bundle_name=bundle_name, info=info)
+            try:
+                self._remove_stale_bundle(bundle_name=bundle_name, info=info)
+            except Exception:
+                log.exception(
+                    "error removing stale bundle version. bundle_name=%s bundle_version=%s",
+                    bundle_name,
+                    info.version,
+                )
 
     def remove_stale_bundle_versions(self):
         """
