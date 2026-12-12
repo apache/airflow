@@ -218,6 +218,12 @@ _ADRQ_DELETE_CHUNK_SIZE = 500
 # others (TaskInstance._reset_orphaned_attempts), each task instance binding one parameter in the IN list.
 _ADOPTED_TI_UPDATE_CHUNK_SIZE = 250
 
+# Max number of unreferenced triggers deleted per cleanup run. The trigger table grows with deferred
+# tasks, asset watchers and callbacks, so a wave of them falling unreferenced at once would otherwise
+# be one unbounded DELETE holding locks on trigger while the scheduler's main loop waits on it. The
+# remainder follows on later runs of the same timer.
+_UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE = 500
+
 # Caps how many dag_ids the cap log lists and how many per-Dag audit rows
 # are written per callback run. The backlog's distinct dag_id count is unbounded, so
 # writing it straight into a log field or one DB row per Dag without a cap risks
@@ -5704,17 +5710,30 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     @provide_session
     def _remove_unreferenced_triggers(self, *, session: Session = NEW_SESSION) -> None:
         """Remove triggers that are no longer used by anything."""
-        session.execute(
-            delete(Trigger)
-            .where(
-                ~exists(
-                    select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)
-                ),
-                ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
-                ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
-            )
-            .execution_options(synchronize_session="fetch")
+        unreferenced = (
+            ~exists(select(AssetWatcherModel.trigger_id).where(AssetWatcherModel.trigger_id == Trigger.id)),
+            ~exists(select(Callback.trigger_id).where(Callback.trigger_id == Trigger.id)),
+            ~exists(select(TaskInstance.trigger_id).where(TaskInstance.trigger_id == Trigger.id)),
         )
+        # Picking the ids first is what bounds the delete, since MySQL cannot select from the table
+        # it deletes from. skip_locked lets a second scheduler's cleanup take a different batch
+        # rather than block on this one's row locks and then delete nothing, and the same predicates
+        # are reused in the DELETE so it still stands on its own if a trigger picks up a reference
+        # between the two statements.
+        unreferenced_ids = session.scalars(
+            with_row_locks(
+                select(Trigger.id).where(*unreferenced).limit(_UNREFERENCED_TRIGGER_DELETE_CHUNK_SIZE),
+                of=Trigger,
+                session=session,
+                skip_locked=True,
+            )
+        ).all()
+        if unreferenced_ids:
+            session.execute(
+                delete(Trigger)
+                .where(Trigger.id.in_(unreferenced_ids), *unreferenced)
+                .execution_options(synchronize_session="fetch")
+            )
 
     def _report_partition_cap_backlog(self) -> None:
         """Log and audit the Dags in the pending partitioned Dag run backlog above the per-tick cap."""
