@@ -58,9 +58,10 @@ from airflow.dag_processing.collection import (
     DagPublicationValidationError,
     _reject_other_teams_plugin_classes,
     is_source_discovery_failed,
+    lock_publication_bundles,
+    reject_dags_owned_by_other_bundles,
     reject_unpublishable_dags,
     update_dag_parsing_results_in_db,
-    validate_dag_bundle_ownership,
 )
 from airflow.jobs.job import Job
 from airflow.models.asset import remove_references_to_deleted_dags
@@ -195,9 +196,7 @@ def publish_parse_result(
         if body.dispatch_sequence <= receipt.dispatch_sequence:
             raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "publication_superseded"})
 
-    bundle = session.scalar(
-        select(DagBundleModel).where(DagBundleModel.name == body.bundle_name).with_for_update(key_share=True)
-    )
+    bundle = lock_publication_bundles(body.bundle_name, [dag.dag_id for dag in dags], session=session)
     if bundle is None or not bundle.active:
         raise HTTPException(status.HTTP_409_CONFLICT, detail={"reason": "bundle_inactive"})
     if body.bundle_revision != bundle.parse_revision or (
@@ -207,19 +206,16 @@ def publish_parse_result(
     # The check before the locks may have read a team that a reassignment has since replaced. On MySQL
     # the bundle lock waits for that reassignment to commit, so the team read here is current.
     dags = _reject_other_teams_plugin_classes(body.bundle_name, dags, import_errors, session=session)
-    accepted_ids = {dag.dag_id for dag in dags}
     existing = session.scalars(
         select(DagModel)
         .where(DagModel.dag_id.in_(dag_ids))
         .order_by(DagModel.dag_id)
         .with_for_update(key_share=True)
     ).all()
-    try:
-        validate_dag_bundle_ownership(existing, body.bundle_name, session=session)
-    except DagBundleOwnershipError as error:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT, detail={"reason": "dag_owned_by_another_bundle"}
-        ) from error
+    dags = reject_dags_owned_by_other_bundles(
+        body.bundle_name, dags, existing, import_errors, session=session
+    )
+    accepted_ids = {dag.dag_id for dag in dags}
 
     # Dags missing from an accepted result, or dropped from it as invalid, go stale in the same
     # transaction: a dropped Dag that moved within a container would otherwise keep its old row live.

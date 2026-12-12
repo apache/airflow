@@ -145,6 +145,10 @@ class DagVersionNotFound(AirflowNotFoundException):
     """Raised when a requested DagVersion is not found."""
 
 
+class DagRunBundleNotConfiguredError(ValueError):
+    """Raised when a Dag run's bundle is no longer configured after its Dag moved to another bundle."""
+
+
 class DagNotPartitionedError(ValueError):
     """Raise when a partition_key is supplied for a Dag that is not partitioned."""
 

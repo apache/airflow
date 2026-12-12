@@ -31,7 +31,7 @@ from sqlalchemy.orm import Mapped, joinedload, mapped_column, relationship
 
 from airflow._shared.timezones import timezone
 from airflow.dag_processing.bundles.manager import DagBundlesManager
-from airflow.exceptions import DagVersionNotFound
+from airflow.exceptions import DagRunBundleNotConfiguredError, DagVersionNotFound
 from airflow.models.base import Base, StringID
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, with_row_locks
@@ -40,6 +40,8 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
+    from airflow.models.dag import DagModel
+    from airflow.models.dagrun import DagRun
     from airflow.models.serialized_dag import SerializedDagModel
     from airflow.models.taskinstance import TaskInstance
 
@@ -429,11 +431,43 @@ def _resolve_version_data(
     return None
 
 
+def get_run_bundle_name(dag_run: DagRun, dag_model: DagModel, *, require_configured: bool = True) -> str:
+    """
+    Return the bundle a Dag run executes from.
+
+    A run pinned to a bundle version executes from the bundle of the version it was created from, so
+    a Dag that moved to another bundle keeps such runs on the bundle that has that version. When that
+    bundle is no longer configured, raise rather than look for the old version in the new bundle,
+    unless ``require_configured`` is False: an executor callback imported from an installed package
+    runs even when its worker cannot initialize the bundle. An unpinned run follows the latest bundle
+    state, which is in the Dag's current bundle.
+    """
+    current = dag_model.bundle_name
+    dag_version = dag_run.created_dag_version
+    if (
+        dag_run.bundle_version is None
+        or dag_version is None
+        or dag_version.bundle_name is None
+        or dag_version.bundle_name == current
+    ):
+        return current
+    if require_configured and not DagBundlesManager.is_bundle_configured(dag_version.bundle_name):
+        raise DagRunBundleNotConfiguredError(
+            f"Dag run {dag_run.run_id!r} of Dag {dag_run.dag_id!r} was created from bundle "
+            f"{dag_version.bundle_name!r}, which is no longer configured. The Dag now belongs to bundle "
+            f"{current!r}: clear the run with 'run on latest version' to run it from there."
+        )
+    return dag_version.bundle_name
+
+
 def _resolve_ti_callback_bundle_info(
     ti: TaskInstance,
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     """Resolve bundle metadata for task callbacks and emails using the run's execution bundle."""
-    bundle_name = ti.dag_version.bundle_name if ti.dag_version else ti.dag_model.bundle_name
+    # The task instance's own DagVersion can name another bundle than the one its task ran from: a
+    # move leaves an unpinned run's task instances on the old bundle's version until the scheduler
+    # next moves them to the latest. Callers send the request even for a bundle no longer configured.
+    bundle_name = get_run_bundle_name(ti.dag_run, ti.dag_model, require_configured=False)
     # A code-only update can advance the DagVersion's bundle while the run stays pinned.
     bundle_version = ti.dag_run.bundle_version
     version_data = _resolve_version_data(ti.dag_run.created_dag_version, ti.dag_run.bundle_version)

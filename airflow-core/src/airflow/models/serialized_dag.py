@@ -692,13 +692,19 @@ class SerializedDagModel(Base):
                 dag.dag_id, DagWriteMetadata(last_updated=None, dag_hash=None, dag_version=None)
             )
 
-        # Never throttle a new bundle version: DagModel and DagCode already point at it.
+        # Never throttle a new bundle version: DagModel and DagCode already point at it. Nor a move to
+        # another bundle, which can keep the bundle version: runs created meanwhile would look for the
+        # Dag in the old bundle, named by the latest DagVersion.
+        bundle_moved = (
+            _prefetched.dag_version is not None and _prefetched.dag_version.bundle_name != bundle_name
+        )
         if (
             min_update_interval is not None
             and _prefetched.last_updated is not None
             and (timezone.utcnow() - timedelta(seconds=min_update_interval)) < _prefetched.last_updated
             and _prefetched.dag_version is not None
             and _prefetched.dag_version.bundle_version == bundle_version
+            and not bundle_moved
         ):
             return False
 
@@ -797,8 +803,16 @@ class SerializedDagModel(Base):
                     )
                 )
             )
+        # A run of a Dag with no tasks has no task instances on the version it was created from, yet
+        # runs from the bundle that version names, so a move must not rewrite that version.
+        has_run_to_keep = bool(
+            bundle_moved
+            and dag_version
+            and not has_task_instances
+            and session.scalar(select(exists().where(DagRun.created_dag_version_id == dag_version.id)))
+        )
 
-        if dag_version and not has_task_instances:
+        if dag_version and not has_task_instances and not has_run_to_keep:
             # This is for dynamic DAGs that the hashes changes often. We should update
             # the serialized dag, the dag_version and the dag_code instead of a new version
             # if the dag_version is not associated with any task instances
