@@ -208,7 +208,7 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 # run_trigger() drops it locally without invoking on_kill()
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
 # Private sentinel passed as the cancel message when a trigger is paused or unassigned, so
-# run_trigger() invokes on_kill() while logging the pause/unassignment distinctly
+# run_trigger() drops it without invoking on_kill() and logs the pause distinctly
 _PAUSED_CANCEL_MSG = "__airflow_paused__"
 
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
@@ -539,7 +539,7 @@ class messages:
         to_cancel: set[int]
         # Triggers whose row now belongs to another triggerer; the runner drops them without on_kill()
         to_release: set[int] = Field(default_factory=set)
-        # Triggers whose row is paused or unassigned; the runner invokes on_kill()
+        # Triggers whose row is paused or unassigned; the runner drops them without on_kill()
         to_pause: set[int] = Field(default_factory=set)
         # Seqs of shared-stream trigger events the supervisor has persisted
         # since the previous sync; the runner releases the matching broker
@@ -1323,23 +1323,26 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self._events_for_redelivery += 1
                 continue
             # Tell the model to wake up its tasks
-            self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
+            persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned, i.e. the event was
-            # persisted; a raise above leaves the seq unconfirmed so the
-            # bound shared-stream advance fails out and the broker redelivers.
-            if entry.persist_seq is not None:
+            # persisted; a raise above, or an event discarded because every watcher
+            # is paused, leaves the seq unconfirmed so the bound shared-stream
+            # advance fails out and the broker redelivers. An override that predates
+            # the return value returns None, which still confirms.
+            if entry.persist_seq is not None and persisted is not False:
                 self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
 
-    def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> None:
-        """Record that a trigger fired an event."""
+    def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> bool:
+        """Record that a trigger fired an event; return False if every watcher discarded it as paused."""
         callbacks: list[Callable[[], None]] = []
-        Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
+        persisted = Trigger.submit_event(trigger_id=trigger_id, event=event, callback_sink=callbacks)
         # Listeners run after commit so they do not hold row locks, and do not see
         # asset events that are rolled back.
         for callback in callbacks:
             callback()
+        return persisted
 
     def clean_unused(self) -> None:
         """Remove triggers that are no longer needed, retrying database errors in a new transaction."""
@@ -1875,7 +1878,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.releasing_triggers.update(reassigned)
             if unassigned:
                 log.info(
-                    "Triggers were paused or unassigned, invoking on_kill",
+                    "Triggers were paused or unassigned, dropping them without on_kill",
                     triggers=unassigned,
                 )
                 self.pausing_triggers.update(unassigned)
@@ -2085,7 +2088,7 @@ class TriggerRunner:
     # Inbound queue of triggers reassigned to another triggerer (dropped locally; on_kill() skipped)
     to_release: deque[int]
 
-    # Inbound queue of triggers paused or unassigned (on_kill() runs)
+    # Inbound queue of triggers paused or unassigned (dropped locally; on_kill() skipped)
     to_pause: deque[int]
 
     # time.monotonic() at which each id's cancel/release was delivered to its task. The supervisor
@@ -2674,7 +2677,8 @@ class TriggerRunner:
                 #     TriggerRunnerSupervisor.update_triggers); the new owner keeps running it.
                 #   - The triggerer is shutting down, here cancel_triggers() is not
                 #     involved — the shutdown path cancels tasks directly without a message.
-                # Only the first two cases should invoke on_kill().
+                # Only the first case should invoke on_kill(): a paused watcher may resume, or
+                # another triggerer may already run it again, so its external work must survive.
                 #
                 # For timeout, raise immediately without calling on_kill().
                 if timeout := timeout_after:
@@ -2687,11 +2691,12 @@ class TriggerRunner:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
                     )
-                elif e.args and e.args[0] in (_PAUSED_CANCEL_MSG, _USER_ACTION_CANCEL_MSG):
-                    if e.args[0] == _PAUSED_CANCEL_MSG:
-                        await self.log.ainfo("Trigger paused or unassigned, invoking on_kill", name=name)
-                    else:
-                        await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
+                elif e.args and e.args[0] == _PAUSED_CANCEL_MSG:
+                    await self.log.ainfo(
+                        "Trigger paused or unassigned, dropping it without on_kill", name=name
+                    )
+                elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
+                    await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
                         await asyncio.wait_for(trigger.on_kill(), timeout=_ON_CANCEL_TIMEOUT)
                     except TimeoutError:

@@ -1005,15 +1005,9 @@ def patch_asset_watcher(
             f"Asset watcher with asset_id: {asset_id} and trigger_id: {trigger_id} was not found",
         )
 
+    # Only the watcher row is written; the triggerer that owns the trigger releases it once it is
+    # paused (Trigger.release_paused), so concurrent pauses of watchers sharing it cannot race.
     watcher.is_paused = patch_body.is_paused
-
-    if patch_body.is_paused:
-        all_watchers = session.scalars(
-            select(AssetWatcherModel).where(AssetWatcherModel.trigger_id == watcher.trigger_id)
-        ).all()
-        if all(w.is_paused for w in all_watchers):
-            watcher.trigger.triggerer_id = None
-
     session.flush()
 
     return AssetWatcherResponse(

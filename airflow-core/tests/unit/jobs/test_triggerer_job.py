@@ -4549,8 +4549,10 @@ class TestTriggerRunner:
             "name": "mock_name",
         } in cap_structlog
 
-    def test_run_trigger_invokes_on_kill_when_trigger_paused(self, session, cap_structlog) -> None:
-        """on_kill() is called when the trigger was paused or unassigned so open resources close."""
+    def test_run_trigger_skips_on_kill_and_runs_cleanup_when_trigger_paused(
+        self, session, cap_structlog
+    ) -> None:
+        """A paused trigger releases local resources through cleanup() without cancelling external work."""
         trigger_runner = TriggerRunner()
         trigger_runner.triggers = {
             1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
@@ -4563,9 +4565,10 @@ class TestTriggerRunner:
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
 
-        mock_trigger.on_kill.assert_called_once()
+        mock_trigger.on_kill.assert_not_called()
+        mock_trigger.cleanup.assert_awaited_once()
         assert {
-            "event": "Trigger paused or unassigned, invoking on_kill",
+            "event": "Trigger paused or unassigned, dropping it without on_kill",
             "log_level": "info",
             "name": "mock_name",
         } in cap_structlog
@@ -6296,7 +6299,7 @@ def test_update_triggers_distinguishes_pause_from_reassignment_log(supervisor_bu
         "new_owners": {2: 99},
     } in cap_structlog
     assert {
-        "event": "Triggers were paused or unassigned, invoking on_kill",
+        "event": "Triggers were paused or unassigned, dropping them without on_kill",
         "triggers": [3],
     } in cap_structlog
 
@@ -6867,6 +6870,24 @@ def test_handle_events_records_persist_confirmations(jobless_supervisor, event_c
     ]
     assert list(jobless_supervisor.persisted_event_seqs) == [7]
     assert len(jobless_supervisor.events) == 0
+
+
+def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher(
+    jobless_supervisor, asset_watcher_trigger_id
+):
+    """An event queued before its only watcher was paused is not confirmed, so the broker redelivers it."""
+    jobless_supervisor.events.append(TriggerEventEntry(asset_watcher_trigger_id, TriggerEvent(True), 7))
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=True)
+        )
+
+    jobless_supervisor.handle_events()
+
+    assert list(jobless_supervisor.persisted_event_seqs) == []
+    assert _count_committed_asset_events() == 0
 
 
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):

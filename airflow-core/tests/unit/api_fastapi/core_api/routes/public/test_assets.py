@@ -3878,7 +3878,7 @@ class TestPatchAssetWatcher:
         assert db_watcher.is_paused is False
 
     @provide_session
-    def test_patch_asset_watcher_clears_triggerer_id_when_all_paused(self, test_client, *, session):
+    def test_patch_asset_watcher_leaves_trigger_owner_to_the_triggerer(self, test_client, *, session):
         assets = _create_assets_with_watchers(session=session, num=1)
         asset = assets[0]
         watcher = asset.watchers[0]
@@ -3893,33 +3893,11 @@ class TestPatchAssetWatcher:
             f"/assets/{asset.id}/watchers/{watcher.trigger_id}",
             json={"is_paused": True},
         )
-        assert response.status_code == 200
-        session.expire_all()
-        reloaded_trigger = session.get(Trigger, trigger.id)
-        assert reloaded_trigger.triggerer_id is None
 
-    @provide_session
-    def test_patch_asset_watcher_keeps_triggerer_id_when_other_watcher_unpaused(
-        self, test_client, *, session
-    ):
-        assets = _create_assets_with_watchers(session=session, num=2)
-        asset1, asset2 = assets
-        job = Job(job_type="TriggererJob")
-        session.add(job)
-        session.flush()
-        shared_trigger = asset1.watchers[0].trigger
-        shared_trigger.triggerer_id = job.id
-        asset2.watchers[0].trigger_id = shared_trigger.id
-        session.commit()
-
-        response = test_client.patch(
-            f"/assets/{asset1.id}/watchers/{asset1.watchers[0].trigger_id}",
-            json={"is_paused": True},
-        )
         assert response.status_code == 200
+        assert response.json()["status"] == "paused"
         session.expire_all()
-        reloaded_trigger = session.get(Trigger, shared_trigger.id)
-        assert reloaded_trigger.triggerer_id == job.id
+        assert session.get(Trigger, trigger.id).triggerer_id == job.id
 
     def test_patch_asset_watcher_not_found(self, test_client):
         response = test_client.patch(
