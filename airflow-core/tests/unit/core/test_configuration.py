@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 import re
 import textwrap
@@ -27,11 +28,13 @@ from io import StringIO
 from unittest import mock
 from unittest.mock import patch
 
+import jsonschema
 import pytest
 
 from airflow.configuration import (
     AirflowConfigException,
     AirflowConfigParser,
+    _default_config_file_path,
     _show_airflow_deprecation_warnings,
     conf,
     ensure_secrets_loaded,
@@ -40,6 +43,7 @@ from airflow.configuration import (
     get_airflow_home,
     get_all_expansion_variables,
     initialize_secrets_backends,
+    retrieve_configuration_description,
     run_command,
     write_default_airflow_configuration_if_needed,
 )
@@ -1886,6 +1890,24 @@ sql_alchemy_conn=sqlite://test
                 "key_with_both_deprecation",
             ]:
                 assert not airflow_cfg.has_option("test_deprecated_section", deprecated_key)
+
+    @pytest.mark.parametrize(
+        ("section", "option"),
+        [
+            ("logging", "color_log_error_keywords"),
+            ("logging", "color_log_warning_keywords"),
+            ("scheduler", "ignore_first_depends_on_past_by_default"),
+        ],
+    )
+    def test_unused_config_options_are_deprecated(self, section, option):
+        config_description = retrieve_configuration_description(include_providers=False)
+        option_meta = config_description[section]["options"][option]
+        assert option_meta["version_deprecated"] == "3.5.0"
+        assert option_meta["deprecation_reason"].strip() == "This parameter is no longer used."
+
+        with open(_default_config_file_path("config.yml.schema.json")) as schema_file:
+            schema = json.load(schema_file)
+        jsonschema.validate(config_description, schema)
 
 
 def test_provider_deprecation_warning_attributed_to_user_code_is_shown():
