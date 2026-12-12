@@ -37,6 +37,7 @@ const trigger = (id: number, ...scheduledDagIds: Array<Array<string>>) =>
       asset_id: index,
       asset_name: `asset_${index}`,
       asset_uri: `s3://bucket/asset_${index}`,
+      is_paused: false,
       scheduled_dag_ids: dagIds,
       watcher_name: `watcher_${id}_${index}`,
     })),

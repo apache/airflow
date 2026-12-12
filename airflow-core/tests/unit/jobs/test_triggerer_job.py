@@ -71,6 +71,7 @@ from airflow.executors.workloads.trigger import RunTrigger
 from airflow.jobs.job import Job
 from airflow.jobs.triggerer_job_runner import (
     _CANCEL_REDELIVERY_DELAY,
+    _PAUSED_CANCEL_MSG,
     _REASSIGNED_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
     TRIGGER_RECOVERY_UPTIME,
@@ -3719,27 +3720,54 @@ class TestTriggerRunner:
             "name": "mock_name",
         } in cap_structlog
 
+    def test_run_trigger_invokes_on_kill_when_trigger_paused(self, session, cap_structlog) -> None:
+        """on_kill() is called when the trigger was paused or unassigned so open resources close."""
+        trigger_runner = TriggerRunner()
+        trigger_runner.triggers = {
+            1: {"task": MagicMock(spec=asyncio.Task), "is_watcher": False, "name": "mock_name", "events": 0}
+        }
+        mock_trigger = MagicMock(spec=BaseTrigger)
+        mock_trigger.run.side_effect = asyncio.CancelledError(_PAUSED_CANCEL_MSG)
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
+        mock_trigger.task_instance.map_index = -1
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(trigger_runner.run_trigger(1, mock_trigger))
+
+        mock_trigger.on_kill.assert_called_once()
+        assert {
+            "event": "Trigger paused or unassigned, invoking on_kill",
+            "log_level": "info",
+            "name": "mock_name",
+        } in cap_structlog
+
     @pytest.mark.asyncio
     async def test_cancel_triggers_uses_distinct_messages_for_user_action_and_reassignment(self) -> None:
         trigger_runner = TriggerRunner()
         user_task = MagicMock(spec=asyncio.Task)
         reassigned_task = MagicMock(spec=asyncio.Task)
+        paused_task = MagicMock(spec=asyncio.Task)
         trigger_runner.triggers = {
             1: {"task": user_task, "is_watcher": False, "name": "user", "events": 0},
             2: {"task": reassigned_task, "is_watcher": False, "name": "moved", "events": 0},
+            3: {"task": paused_task, "is_watcher": False, "name": "paused", "events": 0},
         }
         trigger_runner.to_cancel.append(1)
         trigger_runner.to_release.append(2)
-        # An id the runner no longer knows about is ignored on both queues.
-        trigger_runner.to_cancel.append(3)
-        trigger_runner.to_release.append(4)
+        trigger_runner.to_pause.append(3)
+        # An id the runner no longer knows about is ignored on all queues.
+        trigger_runner.to_cancel.append(4)
+        trigger_runner.to_release.append(5)
+        trigger_runner.to_pause.append(6)
 
         await trigger_runner.cancel_triggers()
 
         user_task.cancel.assert_called_once_with(_USER_ACTION_CANCEL_MSG)
         reassigned_task.cancel.assert_called_once_with(_REASSIGNED_CANCEL_MSG)
+        paused_task.cancel.assert_called_once_with(_PAUSED_CANCEL_MSG)
         assert not trigger_runner.to_cancel
         assert not trigger_runner.to_release
+        assert not trigger_runner.to_pause
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -3851,13 +3879,14 @@ class TestTriggerRunner:
         trigger_runner = TriggerRunner()
         trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
         trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
-            to_create=[], to_cancel={1}, to_release={2}
+            to_create=[], to_cancel={1}, to_release={2}, to_pause={3}
         )
 
         await trigger_runner.sync_state_to_supervisor([])
 
         assert list(trigger_runner.to_cancel) == [1]
         assert list(trigger_runner.to_release) == [2]
+        assert list(trigger_runner.to_pause) == [3]
 
     def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
         self, session, cap_structlog, mocker
@@ -5418,13 +5447,39 @@ def test_update_triggers_splits_cancel_set_by_row_existence(supervisor_builder, 
     fetch_assignments.assert_called_once()
 
 
+def test_update_triggers_distinguishes_pause_from_reassignment_log(supervisor_builder, mocker, cap_structlog):
+    supervisor = supervisor_builder()
+    supervisor.running_triggers = {1, 2, 3, 4}
+    mocker.patch.object(
+        TriggerRunnerSupervisor,
+        "fetch_trigger_assignments",
+        autospec=True,
+        return_value={2: 99, 3: None},
+    )
+
+    supervisor.update_triggers({4})
+
+    assert supervisor.releasing_triggers == {2}
+    assert supervisor.pausing_triggers == {3}
+    assert supervisor.cancelling_triggers == {1}
+    assert {
+        "event": "Triggers were reassigned to another triggerer, releasing them without on_kill",
+        "new_owners": {2: 99},
+    } in cap_structlog
+    assert {
+        "event": "Triggers were paused or unassigned, invoking on_kill",
+        "triggers": [3],
+    } in cap_structlog
+
+
 def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_builder, mocker):
     supervisor = supervisor_builder()
     send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
     log = MagicMock(spec=FilteringBoundLogger)
-    supervisor.running_triggers = {1, 2}
+    supervisor.running_triggers = {1, 2, 3}
     supervisor.cancelling_triggers = {1}
     supervisor.releasing_triggers = {2}
+    supervisor.pausing_triggers = {3}
 
     supervisor._handle_request(messages.TriggerStateChanges(), log=log, req_id=1)
 
@@ -5432,11 +5487,13 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
     assert isinstance(resp, messages.TriggerStateSync)
     assert resp.to_cancel == {1}
     assert resp.to_release == {2}
+    assert resp.to_pause == {3}
 
-    # The runner reporting them finished clears both tracking sets.
-    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2]), log=log, req_id=2)
+    # The runner reporting them finished clears all tracking sets.
+    supervisor._handle_request(messages.TriggerStateChanges(finished=[1, 2, 3]), log=log, req_id=2)
     assert supervisor.cancelling_triggers == set()
     assert supervisor.releasing_triggers == set()
+    assert supervisor.pausing_triggers == set()
     assert supervisor.running_triggers == set()
 
 
