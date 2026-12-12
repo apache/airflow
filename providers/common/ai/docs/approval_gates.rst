@@ -232,6 +232,10 @@ task.  A retry re-runs the LLM and re-notifies with the regenerated output.  Wha
 reopened review shows depends on the Airflow version, as described under
 `What each answer does`_.
 
+``AgentOperator`` does not take ``approval_notifiers``. It takes
+``tool_approval_notifiers`` for a pause before a tool call (:doc:`tool_approval`) and
+``hitl_notifiers`` for an output waiting for review (:doc:`hitl_review`).
+
 The default ``body`` contains the rendered prompt and the output.  Where either
 is sensitive, template only ``{{ task.subject }}`` and a link to the review
 into channels outside Airflow's auth boundary.

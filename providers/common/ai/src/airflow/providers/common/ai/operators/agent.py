@@ -89,6 +89,12 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_summary,
     log_run_usage,
 )
+from airflow.providers.common.ai.utils.notifiers import (
+    check_notifier_templates,
+    normalize_notifiers,
+    render_notifiers,
+    send_notifications,
+)
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
     dump_output_to_json,
@@ -145,6 +151,7 @@ if TYPE_CHECKING:
     from airflow.providers.common.ai.durable.base import DurableStorageProtocol
     from airflow.providers.common.ai.durable.capability import _GivenIds
     from airflow.providers.common.ai.utils.hitl_review import AgentSessionData
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.providers.common.compat.sdk import TaskInstanceKey
     from airflow.sdk import Context
     from airflow.sdk.execution_time.context import TaskStateStoreAccessor
@@ -752,6 +759,14 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
+    :param hitl_notifiers: Notifiers called each time an output starts waiting for a
+        review, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the text of the review's
+        Required Actions form on Airflow 3.3+, which does not contain the output. A template
+        with a syntax error or an unknown filter fails the task when it starts, and one that
+        cannot render fails it before the output is shown; a delivery that raises, or on
+        Airflow 3.2.1+ takes more than 30 seconds, is logged and the review stays open.
+        Only called with ``enable_hitl_review=True``.
 
     **Per-tool approval** (Airflow 3.3+):
 
@@ -782,6 +797,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         approve-on-timeout.
     :param tool_approval_assigned_users: Users allowed to decide. ``None`` (default)
         leaves it to anyone who can act on the task's Required Actions.
+    :param tool_approval_notifiers: Notifiers called each time the task pauses for an
+        approval, so the reviewer learns about it without watching the UI. Their templates
+        can read ``{{ task.subject }}`` and ``{{ task.body }}``, the request as the Required
+        Actions page shows it, with the tool arguments already masked. A template with a
+        syntax error or an unknown filter fails the task when it starts, and one that cannot
+        render fails it before it asks; a delivery that raises, or takes more than 30
+        seconds, is logged and the task keeps waiting.
 
     :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
         dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
@@ -834,10 +856,12 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 10.0,
+        hitl_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
         serialize_output: bool = False,
         tool_approval_timeout: timedelta | None = None,
         on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
         tool_approval_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
+        tool_approval_notifiers: BaseNotifier | Iterable[BaseNotifier] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -932,6 +956,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.max_hitl_iterations = max_hitl_iterations
         self.hitl_timeout = hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
+        self.hitl_notifiers = normalize_notifiers(hitl_notifiers, param="hitl_notifiers")
 
         if on_tool_approval_timeout not in ("fail", "deny"):
             raise ValueError(
@@ -945,6 +970,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.on_tool_approval_timeout = on_tool_approval_timeout
         self.tool_approval_assigned_users = normalize_assigned_users(
             tool_approval_assigned_users, param="tool_approval_assigned_users"
+        )
+        self.tool_approval_notifiers = normalize_notifiers(
+            tool_approval_notifiers, param="tool_approval_notifiers"
         )
 
     def _durable_problem(self) -> str | None:
@@ -1589,6 +1617,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     def execute(self, context: Context) -> Any:
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        # A notifier template with a syntax error or an unknown filter fails here, before the
+        # agent has run, and not at the first pause.
+        check_notifier_templates([*self.hitl_notifiers, *self.tool_approval_notifiers], dag=self.get_dag())
         self._decide_durable(context)
         self._refuse_live_run_over_journal(context)
 
@@ -1793,12 +1824,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             for call in calls
         )
         pause_number = self._approval_pause_number + 1
+        # Numbered, so each pause of a run looks different on the Required Actions page.
+        subject = f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})"
+        body = f"The agent wants to run:\n\n{pending}"
+        # What notifier templates read as ``{{ task.subject }}`` and ``{{ task.body }}``.
+        self.subject = subject
+        self.body = body
+        # Before the request exists: on Airflow 3.3 a task instance asks once per Dag run, and a
+        # template mistake found after asking would use that request up.
+        notifications = render_notifiers(self.tool_approval_notifiers, context, task=self)
         upsert_hitl_detail(
             ti_id=context["task_instance"].id,
             options=[LLMApprovalMixin.APPROVE, LLMApprovalMixin.REJECT],
-            # Numbered, so each pause of a run looks different on the Required Actions page.
-            subject=f"Approve {pending_names} for task `{self.task_id}` (request {pause_number})",
-            body=f"The agent wants to run:\n\n{pending}",
+            subject=subject,
+            body=body,
             defaults=[LLMApprovalMixin.REJECT] if self.on_tool_approval_timeout == "deny" else None,
             multiple=False,
             params={
@@ -1823,6 +1862,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if not _REPEAT_APPROVAL_SUPPORTED:
             # Only once the request exists: a failed request must not block the retry from asking.
             context["task_state_store"].set(_TOOL_APPROVAL_REQUESTED_KEY, True, retention=NEVER_EXPIRE)
+        send_notifications(notifications)
         self.log.info("Waiting for approval of %s", pending_names)
         raise TaskAwaitingInput(
             method_name=resume_with,

@@ -158,6 +158,8 @@ Enable the review loop with ``enable_hitl_review=True``:
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
   task parks instead. Default ``10``.
+- ``hitl_notifiers``: A notifier, or a list of them, called each time an output
+  starts waiting for a review. See `Notify the reviewer`_.
 
 **Accessing the chat UI**: The chat loads as a React plugin on the task
 instance page. Use the **HITL Review** extra link on the task instance, or
@@ -170,6 +172,60 @@ navigate to
     :language: python
     :start-after: [START howto_operator_agent_hitl_review]
     :end-before: [END howto_operator_agent_hitl_review]
+
+Notify the reviewer
+-------------------
+
+Airflow sends no notification when an output is ready, so a reviewer who is not
+watching the task's **HITL Review** tab does not know it is waiting. Pass
+``hitl_notifiers`` a notifier, or a list of them:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_review_notifiers]
+    :end-before: [END howto_agent_hitl_review_notifiers]
+
+Any notifier that implements ``notify()`` works here. The operator renders a copy of the
+notifier and calls ``notify()`` on it, so a notifier that implements only ``async_notify()``, or
+does its work in an overridden ``__call__``, sends nothing. The example's ``LogNotifier`` writes
+its message to
+the task log, so it runs without a Slack or SMTP connection:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
+    :language: python
+    :start-after: [START howto_agent_hitl_log_notifier]
+    :end-before: [END howto_agent_hitl_log_notifier]
+
+The notifiers are called each time an output starts waiting for a review.
+Their templates read ``{{ task.subject }}`` and ``{{ task.body }}``. The subject names
+the task. The body is the instructions shown on the review's Required Actions form on
+Airflow 3.3+. Both are the same every round and neither contains the output. The
+example sends
+``{{ ti.log_url }}``, a link to the task instance, where the reviewer reads the output.
+Set ``[api] base_url`` to the address reviewers open, or the link points at
+``localhost:8080``. On Airflow 3.3+, the message appears in the task log just before
+the task parks:
+
+.. code-block:: text
+
+    Review the output of task `summarize_with_review`
+    Review at http://localhost:8080/dags/example_agent_hitl_review_notifiers/runs/manual__2026-12-01T20%3A23%3A46.226532%2B00%3A00/tasks/summarize_with_review?try_number=1
+    Waiting for review of iteration 1.
+    Pausing task as AWAITING_INPUT.
+
+On Airflow 3.3+, a *Request changes* sent from the Required Actions page without
+feedback leaves the same round waiting and notifies again.
+
+The templates are compiled when the task starts, so one that does not compile, with a
+syntax error or in most cases an unknown filter, fails the task before the agent runs.
+They are rendered before each output is shown to the reviewer, and one that cannot
+render fails the task then. Sending happens after: a notifier that raises there is
+logged as ``Notifier <notifier> failed; the request stays open``, the remaining
+notifiers still run, and the output still waits for review. On Airflow 3.2.1 and later
+each notifier gets 30 seconds. One that has not returned by then is logged and the
+review goes on without waiting for it, so a message still being sent may not arrive.
+Before 3.2.1 the task waits for the notifier, so set a timeout on the notifier's own
+client.
 
 .. _hitl-review-durable:
 

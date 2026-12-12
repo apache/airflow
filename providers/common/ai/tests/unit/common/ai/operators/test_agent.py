@@ -35,6 +35,7 @@ from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 from uuid import UUID
 
 import pytest
+from jinja2 import TemplateError
 from pydantic import BaseModel, ConfigDict, Field, HttpUrl
 from pydantic_ai import Agent, DeferredToolRequests, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import (
@@ -139,6 +140,7 @@ from unit.common.ai.durable.capabilities import (
     ToolsetRebuiltForRun,
 )
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.notifiers import RecordingNotifier
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
 from unit.common.ai.tool_parts import is_tool_retry
 
@@ -5162,3 +5164,45 @@ class TestAgentOperatorMasksToolOutput:
         op._build_agent()
 
         assert hook.create_agent.call_args.kwargs["toolsets"] == [sql]
+
+
+class TestNotifierChecks:
+    def test_a_notifier_template_may_use_a_filter_the_dag_defines(self):
+        with DAG("d", user_defined_filters={"shout": str.upper}):
+            op = AgentOperator(
+                task_id="t",
+                prompt="p",
+                llm_conn_id="llm",
+                tool_approval_notifiers=RecordingNotifier(message="{{ task.subject | shout }}"),
+            )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            hook.get_hook.side_effect = RuntimeError("got as far as building the agent")
+            with pytest.raises(RuntimeError, match="got as far as building the agent"):
+                op.execute(MagicMock())
+
+    @pytest.mark.parametrize(
+        "notifiers",
+        [
+            pytest.param("tool_approval_notifiers", id="tool-approval"),
+            pytest.param(
+                "hitl_notifiers",
+                id="review",
+                marks=pytest.mark.skipif(not AIRFLOW_V_3_1_PLUS, reason="Review needs Airflow 3.1+."),
+            ),
+        ],
+    )
+    def test_a_notifier_template_that_cannot_compile_fails_before_the_agent_runs(self, notifiers):
+        op = AgentOperator(
+            task_id="t",
+            prompt="p",
+            llm_conn_id="llm",
+            enable_hitl_review=notifiers == "hitl_notifiers",
+            **{notifiers: RecordingNotifier(message="{{ task.subject | no_such_filter }}")},
+        )
+
+        with patch("airflow.providers.common.ai.operators.agent.PydanticAIHook", autospec=True) as hook:
+            with pytest.raises(TemplateError):
+                op.execute(MagicMock())
+
+        hook.get_hook.assert_not_called()

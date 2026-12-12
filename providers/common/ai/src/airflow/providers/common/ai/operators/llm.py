@@ -55,6 +55,7 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_summary,
     log_run_usage,
 )
+from airflow.providers.common.ai.utils.notifiers import normalize_notifiers
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
     dump_output_to_json,
@@ -63,7 +64,6 @@ from airflow.providers.common.ai.utils.output_type import (
 from airflow.providers.common.ai.utils.prompt import describe_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.ai.utils.usage_budget import copy_run_usage, subtract_run_usage
-from airflow.providers.common.compat.notifier import BaseNotifier
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -89,6 +89,7 @@ if TYPE_CHECKING:
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.usage import UsageLimits
 
+    from airflow.providers.common.compat.notifier import BaseNotifier
     from airflow.sdk import Context
     from airflow.sdk.execution_time.hitl import HITLUser
 
@@ -340,19 +341,7 @@ class LLMOperator(CancellableAgentRunMixin, BaseOperator, LLMApprovalMixin, Usag
         self.fail_on_reject = fail_on_reject
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = self._may_review and not fail_on_reject
-        if approval_notifiers is None:
-            approval_notifiers = []
-        elif isinstance(approval_notifiers, BaseNotifier):
-            approval_notifiers = [approval_notifiers]
-        elif isinstance(approval_notifiers, str) or not isinstance(approval_notifiers, Iterable):
-            raise TypeError(
-                "approval_notifiers must be a BaseNotifier or an iterable of BaseNotifier instances, "
-                f"got {approval_notifiers!r}"
-            )
-        self.approval_notifiers = list(approval_notifiers)
-        for notifier in self.approval_notifiers:
-            if not isinstance(notifier, BaseNotifier):
-                raise TypeError(f"approval_notifiers must contain BaseNotifier instances, got {notifier!r}")
+        self.approval_notifiers = normalize_notifiers(approval_notifiers, param="approval_notifiers")
         assigned_users = normalize_assigned_users(approval_assigned_users, param="approval_assigned_users")
         if assigned_users and not AIRFLOW_V_3_1_PLUS:
             raise AirflowOptionalProviderFeatureException("approval_assigned_users needs Airflow 3.1+.")
