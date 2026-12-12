@@ -587,8 +587,8 @@ class LoadDatasetOperator(BaseOperator):
         metadata = {
             "repository_id": self.path if is_hub_repo else None,
             "revision": revision,
-            "source_config_name": self.name,
-            "source_split": self.split,
+            "configuration": self.name,
+            "split": self.split,
         }
         result = _save(dataset, self.output_uri, metadata, storage_conn_id=self.storage_conn_id)
         self._load_result = result
@@ -775,8 +775,8 @@ class StreamDatasetOperator(BaseOperator):
             "url": f"https://huggingface.co/datasets/{self.repo_id}",
             "source_repository_id": self.path if is_hub_repo else None,
             "source_revision": revision,
-            "source_config_name": self.name,
-            "source_split": self.split,
+            "configuration": self.name,
+            "split": self.split,
             "streaming": True,
         }
         self._publication_result = result
@@ -800,7 +800,7 @@ class StreamDatasetOperator(BaseOperator):
                 "source_config_name": publication.get("source_config_name", publication.get("configuration")),
                 "source_split": publication.get("source_split", publication.get("split")),
             }.items():
-                if value is not None:
+                if key == "source_revision" or value is not None:
                     extra[key] = value
             events[self.published_asset].extra = extra
 
@@ -857,7 +857,7 @@ class MapDatasetOperator(BaseOperator):
                     "source_config_name": source.get("source_config_name", source.get("configuration")),
                     "source_split": source.get("source_split", source.get("split")),
                 }.items()
-                if value is not None
+                if key in source
             }
             result = _save(mapped, self.output_uri, provenance, storage_conn_id=self.storage_conn_id)
             self._map_result = result

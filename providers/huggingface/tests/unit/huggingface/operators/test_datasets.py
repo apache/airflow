@@ -174,12 +174,13 @@ def test_stream_operator_lazily_transforms_filters_and_publishes_with_asset_even
     assert push_kwargs["private"] is True
     assert "huggingface-stream-publish:" in push_kwargs["commit_message"]
     assert result["source_revision"] == "pinned-stream-sha"
-    assert result["source_config_name"] == "en"
-    assert result["source_split"] == "train"
+    assert result["configuration"] == "en"
+    assert result["split"] == "train"
     assert result["commit_sha"] == commit.oid
     assert result["streaming"] is True
     assert event.extra["commit_sha"] == commit.oid
     assert event.extra["source_config_name"] == "en"
+    assert event.extra["source_revision"] == "pinned-stream-sha"
 
 
 def test_stream_operator_recovers_prior_commit_without_reloading_stream():

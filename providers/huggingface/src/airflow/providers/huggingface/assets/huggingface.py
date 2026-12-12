@@ -54,32 +54,21 @@ def create_asset(*, repo_id: str, extra: dict | None = None):
 @cache
 def _provenance_facet_cls():
     """Build the custom facet lazily so openlineage isn't a hard import."""
+    import attrs
     from openlineage.client.generated.base import DatasetFacet
 
+    @attrs.define
     class HuggingFaceDatasetFacet(DatasetFacet):
-        def __init__(
-            self,
-            repository_id: str | None = None,
-            source_repository_id: str | None = None,
-            source_revision: str | None = None,
-            commit_sha: str | None = None,
-            commit_url: str | None = None,
-            fingerprint: str | None = None,
-            source_config_name: str | None = None,
-            source_split: str | None = None,
-            row_count: int | None = None,
-            file_format: str | None = None,
-        ) -> None:
-            self.repository_id = repository_id
-            self.source_repository_id = source_repository_id
-            self.source_revision = source_revision
-            self.commit_sha = commit_sha
-            self.commit_url = commit_url
-            self.fingerprint = fingerprint
-            self.source_config_name = source_config_name
-            self.source_split = source_split
-            self.row_count = row_count
-            self.file_format = file_format
+        repository_id: str | None = None
+        source_repository_id: str | None = None
+        source_revision: str | None = None
+        commit_sha: str | None = None
+        commit_url: str | None = None
+        fingerprint: str | None = None
+        source_config_name: str | None = None
+        source_split: str | None = None
+        row_count: int | None = None
+        file_format: str | None = None
 
         @staticmethod
         def _get_schema() -> str:
