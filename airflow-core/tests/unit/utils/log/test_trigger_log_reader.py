@@ -39,6 +39,7 @@ from airflow.utils.log import trigger_log_reader
 from airflow.utils.log.file_task_handler import FileTaskHandler
 from airflow.utils.log.trigger_log import get_trigger_log_dir
 from airflow.utils.log.trigger_log_reader import (
+    _get_dead_jobs_on_live_hosts,
     _get_last_dead_jobs_on_live_hosts,
     _get_triggerer_job_ends,
     _get_triggerer_job_ids,
@@ -150,6 +151,14 @@ def triggerer_job_ends():
 def dead_jobs_on_live_hosts():
     with mock.patch.object(
         trigger_log_reader, "_get_last_dead_jobs_on_live_hosts", autospec=True, return_value={}
+    ) as jobs:
+        yield jobs
+
+
+@pytest.fixture(autouse=True)
+def all_dead_jobs_on_live_hosts():
+    with mock.patch.object(
+        trigger_log_reader, "_get_dead_jobs_on_live_hosts", autospec=True, return_value={}
     ) as jobs:
         yield jobs
 
@@ -459,6 +468,125 @@ def test_a_task_trigger_log_is_named_as_the_task_log_handler_names_it(
     assert _events(messages) == ["on job 3", "live on job 4"]
     assert fetch.call_args.args[1] == f"{TRY_LOG}.trg.4.log"
     no_remote.assert_called_once_with(f"{TRY_LOG}.trg.", tail_lines=10)
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_reads_killed_triggerers_files_through_the_restarted_triggerer(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [5, 4, 3]
+    all_dead_jobs_on_live_hosts.return_value = {4: "trig-a", 3: "trig-a"}
+    served = {
+        _url(f"{TRY_LOG}.trigger.3.log"): [_line(1, "job 3")],
+        _url(f"{TRY_LOG}.trigger.4.log"): [_line(2, "job 4")],
+        _url(f"{TRY_LOG}.trigger.5.log"): [_line(3, "job 5")],
+    }
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(*served[url]) if url in served else _response(404, "")
+    )
+
+    messages = _read(trigger=task_trigger((5, "trig-a")))
+
+    assert _events(messages) == ["job 3", "job 4", "job 5"]
+    assert messages[0].sources == [
+        _url(f"{TRY_LOG}.trigger.5.log"),
+        _url(f"{TRY_LOG}.trigger.4.log"),
+        _url(f"{TRY_LOG}.trigger.3.log"),
+    ]
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_skips_dead_job_query_when_only_owner_ran(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [4]
+    fetch.return_value = _live(_line(1, "job 4"))
+
+    messages = _read(trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages) == ["job 4"]
+    all_dead_jobs_on_live_hosts.assert_not_called()
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_skips_older_triggerer_when_ended_before_tail(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts, triggerer_job_ends
+):
+    triggerer_jobs.return_value = [4, 3]
+    all_dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+    triggerer_job_ends.return_value = {3: _at(1)}
+    fetch.return_value = _live(_line(2, "job 4, a"), _line(3, "job 4, b"))
+
+    messages = _read(tail_lines=2, trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages) == ["job 4, a", "job 4, b"]
+    assert fetch.call_count == 1
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_reports_unreadable_killed_triggerers_file(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [4, 3]
+    all_dead_jobs_on_live_hosts.return_value = {3: "trig-a"}
+
+    def answer(url, relative_path, **_):
+        if url == _url(f"{TRY_LOG}.trigger.3.log"):
+            raise requests.ConnectionError("refused")
+        return _live(_line(2, "job 4"))
+
+    fetch.side_effect = answer
+
+    messages = _read(trigger=task_trigger((4, "trig-a")))
+
+    assert _events(messages)[0] == "job 4"
+    assert _events(messages)[1].startswith(f"Could not read {_url(f'{TRY_LOG}.trigger.3.log')}:")
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+def test_a_task_trigger_skips_host_after_first_failed_dead_job_fetch(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [5, 4, 3, 2]
+    all_dead_jobs_on_live_hosts.return_value = {4: "trig-b", 3: "trig-b", 2: "trig-a"}
+
+    def answer(url, relative_path, **_):
+        if url.startswith("http://trig-b:"):
+            raise requests.ConnectionError("timed out")
+        if url == _url(f"{TRY_LOG}.trigger.2.log"):
+            return _live(_line(1, "job 2"))
+        return _live(_line(2, "job 5"))
+
+    fetch.side_effect = answer
+
+    messages = _read(trigger=task_trigger((5, "trig-a")))
+
+    assert _events(messages)[:2] == ["job 2", "job 5"]
+    unread_notices = [e for e in _events(messages) if e.startswith("Could not read ")]
+    assert len(unread_notices) == 1
+    assert "http://trig-b:" in unread_notices[0]
+    trig_b_calls = [
+        call.args[0] for call in fetch.call_args_list if call.args[0].startswith("http://trig-b:")
+    ]
+    assert len(trig_b_calls) == 1
+
+
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+@mock.patch.object(trigger_log_reader, "READ_MAX_JOBS", 3)
+def test_a_task_trigger_is_looked_for_on_at_most_the_newest_triggerer_jobs(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [100, 99, 98, 97]
+    all_dead_jobs_on_live_hosts.return_value = {98: "trig-a"}
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(_line(1, "job 98")) if url == _url(f"{TRY_LOG}.trigger.98.log") else _live(_line(2, "job 100"))
+    )
+
+    messages = _read(trigger=task_trigger((100, "trig-a")))
+
+    assert triggerer_jobs.call_args.kwargs["limit"] == 4
+    assert _events(messages) == ["job 98", "job 100"]
+    assert messages[0].sources[-1] == "Logs of triggerer jobs before 98 were not looked for."
 
 
 def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
@@ -794,8 +922,12 @@ def test_the_last_job_to_stop_on_each_host_a_live_triggerer_runs_on_is_found(ses
     found = _get_last_dead_jobs_on_live_hosts(
         [job.id for job in (restarted, killed, killed_before, alive_elsewhere, killed_alone)], session=session
     )
+    all_found = _get_dead_jobs_on_live_hosts(
+        [job.id for job in (restarted, killed, killed_before, alive_elsewhere, killed_alone)], session=session
+    )
 
     assert found == {killed.id: "trig-a"}
+    assert all_found == {killed.id: "trig-a", killed_before.id: "trig-a"}
     session.rollback()
 
 
