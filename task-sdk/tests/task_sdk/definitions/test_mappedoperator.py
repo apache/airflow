@@ -1079,6 +1079,20 @@ def test_setters(setter_name: str, old_value: object, new_value: object) -> None
     assert getattr(op, setter_name) == new_value
 
 
+@pytest.mark.parametrize("from_default_args", [False, True])
+def test_partial_wait_for_downstream_sets_depends_on_past(from_default_args):
+    # An unmapped operator and @task.expand() both do this; the scheduler only
+    # checks wait_for_downstream when depends_on_past is set.
+    if from_default_args:
+        with DAG("test-dag", default_args={"wait_for_downstream": True}):
+            op = MockOperator.partial(task_id="a", arg1="a").expand(arg2=["a", "b"])
+    else:
+        op = MockOperator.partial(task_id="a", arg1="a", wait_for_downstream=True).expand(arg2=["a", "b"])
+
+    assert op.wait_for_downstream
+    assert op.depends_on_past
+
+
 def test_mapped_operator_in_task_group_no_duplicate_prefix():
     """Test that task_id doesn't get duplicated prefix when unmapping a mapped operator in a task group."""
     from airflow.sdk.definitions.taskgroup import TaskGroup
