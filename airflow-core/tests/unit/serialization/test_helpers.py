@@ -221,6 +221,17 @@ def test_serialize_template_field_object_with_serialize_method():
     assert result == {"kind": "custom", "values": [1, 2, 3]}
 
 
+def test_serialize_template_field_class_with_serialize_method():
+    """A class (not an instance) with a ``serialize`` method is rendered as a callable, not called."""
+
+    class WithSerialize:
+        def serialize(self):
+            return {"kind": "instance"}
+
+    result = serialize_template_field({"cls": WithSerialize}, "field")
+    assert result == {"cls": f"<callable {WithSerialize.__module__}.{WithSerialize.__qualname__}>"}
+
+
 def test_serialize_template_field_object_with_getattr_no_serialize():
     """Objects with custom __getattr__ but no real serialize attribute must fall through to str()."""
 

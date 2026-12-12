@@ -2251,8 +2251,9 @@ def _serialize_template_field(
             serialized_set = [serialize_object(e) for e in obj]
             return sorted(serialized_set, key=lambda x: (type(x).__name__, str(x)))
 
-        # Use inspect.getattr_static to bypass any custom __getattr__ / metaclass magic
-        if callable(inspect.getattr_static(obj, "serialize", None)):
+        # Use inspect.getattr_static to bypass any custom __getattr__ / metaclass magic.
+        # Skip classes: their ``serialize`` is an unbound method, so calling it would raise TypeError.
+        if not isinstance(obj, type) and callable(inspect.getattr_static(obj, "serialize", None)):
             return serialize_object(obj.serialize())
 
         # Kubernetes client objects (V1Pod, V1Container, ...) expose their content via to_dict().
