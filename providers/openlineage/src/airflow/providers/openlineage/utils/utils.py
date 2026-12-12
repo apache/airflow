@@ -38,6 +38,7 @@ from openlineage.client.facet_v2 import (
     ownership_job,
     parent_run,
     tags_job,
+    tags_run,
 )
 from openlineage.client.utils import RedactMixin
 from openlineage.client.uuid import generate_static_uuid
@@ -295,8 +296,9 @@ def build_task_event_run_facets(
     )
 
     return {
-        **(additional_run_facets or {}),
-        **get_user_provided_run_facets(task_instance, ti_state),
+        **merge_run_facets(
+            additional_run_facets or {}, get_user_provided_run_facets(task_instance, ti_state)
+        ),
         **get_task_parent_run_facet(
             parent_run_id=parent_run_id,
             parent_job_name=parent_job_name or dag.dag_id,
@@ -754,11 +756,30 @@ def get_airflow_mapped_task_facet(task_instance: TaskInstance) -> dict[str, Any]
     return {}
 
 
+def merge_run_facets(
+    run_facets: dict[str, RunFacet], additional_run_facets: dict[str, RunFacet]
+) -> dict[str, RunFacet]:
+    """Merge run facets, appending tags while retaining last-wins precedence for other facets."""
+    merged = {**run_facets, **additional_run_facets}
+    tags = run_facets.get("tags")
+    additional_tags = additional_run_facets.get("tags")
+    if additional_tags is None:
+        if tags is None:
+            merged.pop("tags", None)
+        else:
+            merged["tags"] = tags
+    elif isinstance(tags, tags_run.TagsRunFacet) and isinstance(additional_tags, tags_run.TagsRunFacet):
+        merged["tags"] = attrs.evolve(
+            additional_tags, tags=[*(tags.tags or []), *(additional_tags.tags or [])]
+        )
+    return merged
+
+
 def get_user_provided_run_facets(ti: TaskInstance, ti_state: TaskInstanceState) -> dict[str, RunFacet]:
-    custom_facets = {}
+    custom_facets: dict[str, RunFacet] = {}
 
     # Append custom run facets by executing the custom_run_facet functions.
-    for custom_facet_func in conf.custom_run_facets():
+    for custom_facet_func in sorted(conf.custom_run_facets()):
         try:
             func: Callable[[TaskInstance, TaskInstanceState], dict[str, RunFacet]] | None = (
                 try_import_from_string(custom_facet_func)
@@ -771,7 +792,16 @@ def get_user_provided_run_facets(ti: TaskInstance, ti_state: TaskInstanceState) 
                 continue
             facets: dict[str, RunFacet] | None = func(ti, ti_state)
             if facets and isinstance(facets, dict):
-                duplicate_facet_keys = [facet_key for facet_key in facets if facet_key in custom_facets]
+                duplicate_facet_keys = [
+                    facet_key
+                    for facet_key in facets
+                    if facet_key in custom_facets
+                    and not (
+                        facet_key == "tags"
+                        and isinstance(custom_facets[facet_key], tags_run.TagsRunFacet)
+                        and isinstance(facets[facet_key], tags_run.TagsRunFacet)
+                    )
+                ]
                 if duplicate_facet_keys:
                     log.warning(
                         "Duplicate OpenLineage custom facets key(s) found: `%s` from function `%s`; "
@@ -784,7 +814,7 @@ def get_user_provided_run_facets(ti: TaskInstance, ti_state: TaskInstanceState) 
                     tuple(facets),
                     custom_facet_func,
                 )
-                custom_facets.update(facets)
+                custom_facets = merge_run_facets(custom_facets, facets)
         except Exception as exc:
             log.warning(
                 "Error processing custom facet function `%s`; will ignore it. Error was: %s: %s",

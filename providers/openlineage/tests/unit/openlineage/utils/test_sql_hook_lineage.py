@@ -16,17 +16,25 @@
 # under the License.
 from __future__ import annotations
 
+import json
 import logging
+import os
+from copy import deepcopy
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from unittest import mock
 from uuid import uuid4
 
 import pytest
+from openlineage.client import OpenLineageClient
 from openlineage.client.event_v2 import Dataset as OpenLineageDataset
-from openlineage.client.facet_v2 import external_query_run, sql_job
+from openlineage.client.facet_v2 import external_query_run, sql_job, tags_run
+from openlineage.client.transport.file import FileConfig, FileTransport
 
 from airflow.providers.common.sql.hooks.lineage import SqlJobHookLineageExtra
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 from airflow.providers.openlineage.extractors.base import OperatorLineage
+from airflow.providers.openlineage.plugins.adapter import OpenLineageAdapter, SecretsMasker
 from airflow.providers.openlineage.sqlparser import SQLParser
 from airflow.providers.openlineage.utils.emission_policy import DatasetFilter, Rule
 from airflow.providers.openlineage.utils.sql_hook_lineage import (
@@ -457,3 +465,66 @@ class TestCreateOlEventPair:
                 assert not parent_facet.root.job.facets
             else:
                 assert parent_facet.root.job.facets["jobType"].jobType == "DAG"
+
+
+@pytest.mark.enable_redact
+@pytest.mark.parametrize("is_successful", [True, False], ids=["complete", "fail"])
+@mock.patch.dict(os.environ, {}, clear=True)
+@mock.patch(f"{_MODULE}.SQLParser.create_namespace", autospec=True, return_value="postgres://host/db")
+@mock.patch(f"{_MODULE}.get_sql_parser_for_hook", autospec=True)
+@mock.patch(f"{_MODULE}.get_openlineage_facets_with_sql", autospec=True)
+@mock.patch(f"{_MODULE}.get_openlineage_listener", autospec=True)
+def test_sql_event_pair_preserves_source_tags(
+    mock_listener, mock_facets, _mock_parser, _mock_namespace, tmp_path, is_successful
+):
+    config_path = tmp_path / "openlineage.json"
+    config_path.write_text("{}")
+    os.environ["OPENLINEAGE_CONFIG"] = str(config_path)
+    events_path = tmp_path / "events.jsonl"
+    client = OpenLineageClient(
+        transport=FileTransport(FileConfig(log_file_path=str(events_path), append=True)),
+        config={"tags": {"run": {"configured": "present"}}},
+    )
+    masker = SecretsMasker()
+    masker.add_mask("isolated-query-secret")
+    mock_listener.return_value = SimpleNamespace(adapter=OpenLineageAdapter(client, secrets_masker=masker))
+    facet = tags_run.TagsRunFacet(
+        tags=[tags_run.TagsRunFacetFields("custom", "isolated-query-secret", "CUSTOM")]
+    )
+    facets = {"tags": facet}
+    before = deepcopy(facets)
+    mock_facets.return_value = OperatorLineage(run_facets=facets)
+    logical_date = datetime(2024, 1, 1, tzinfo=UTC)
+    dag_run = SimpleNamespace(logical_date=logical_date, clear_number=0, conf={})
+    ti = SimpleNamespace(
+        dag_id="dag",
+        task_id="task",
+        try_number=1,
+        map_index=-1,
+        logical_date=logical_date,
+        dag_run=dag_run,
+        get_template_context=lambda: {"dag_run": dag_run},
+    )
+    hook = SimpleNamespace(
+        get_conn_id=lambda: "my_conn",
+        get_connection=lambda _: mock.sentinel.connection,
+        get_openlineage_database_info=lambda _: mock.sentinel.database_info,
+    )
+    extra = SimpleNamespace(
+        context=hook, value={SqlJobHookLineageExtra.VALUE__SQL_STATEMENT.value: "SELECT 1"}
+    )
+    try:
+        emit_lineage_from_sql_extras(task_instance=ti, sql_extras=[extra], is_successful=is_successful)
+    finally:
+        client.close()
+
+    events = [json.loads(line) for line in events_path.read_text().splitlines()]
+    assert [event["eventType"] for event in events] == ["START", "COMPLETE" if is_successful else "FAIL"]
+    assert events[0]["run"]["runId"] == events[1]["run"]["runId"]
+    for event in events:
+        tags = event["run"]["facets"]["tags"]["tags"]
+        assert {"key": "custom", "value": "***", "source": "CUSTOM"} in tags
+        assert tags.count({"key": "configured", "value": "present", "source": "USER"}) == 1
+        assert sum(tag["key"] == "openlineage_client_version" for tag in tags) == 1
+    assert facets == before
+    assert facets["tags"] is facet

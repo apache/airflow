@@ -87,3 +87,25 @@ You can also utilize ``extraEnv`` and ``extraEnvFrom`` if you need the name or v
      '{{ .Release.Name }}-airflow-variables':
        data: |
          AIRFLOW_VAR_HELLO_MESSAGE: "Hi!"
+
+Pod fields in component environment variables
+---------------------------------------------
+
+Use ``valueFrom.fieldRef`` in a component's ``env`` list to expose pod fields through the Kubernetes Downward API.
+This is supported by ``apiServer``, ``scheduler``, ``triggerer``, ``dagProcessor``, ``flower``, ``createUserJob``,
+``cleanup``, ``databaseCleanup``, ``workers.celery``, and ``workers.kubernetes``.
+Set the required ``fieldPath`` and, optionally, ``apiVersion``:
+
+.. code-block:: yaml
+   :caption: override.yaml
+
+   scheduler:
+     env:
+       - name: POD_NAME
+         valueFrom:
+           fieldRef:
+             fieldPath: metadata.name
+             apiVersion: v1
+
+These component environment settings do not support ``valueFrom.resourceFieldRef``.
+They do not change the global ``env`` setting or enable OpenLineage worker-identity collection automatically.

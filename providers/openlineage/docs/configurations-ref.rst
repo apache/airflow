@@ -137,6 +137,16 @@ Example content of config YAML file:
     Detailed description, together with example config files, can be found `in Python client documentation <https://openlineage.io/docs/client/python/configuration#transports>`_.
 
 
+Environment variables
+---------------------
+
+You can configure the OpenLineage Python client to include selected environment variables in the
+``environmentVariables`` run facet. For example, it can collect ``POD_NAME`` if that variable is set
+in the process emitting the event. See `Attaching environment variables
+<https://openlineage.io/docs/client/python/configuration#attaching-environment-variables>`_ for
+configuration details.
+
+
 .. _configuration_custom_facets:openlineage:
 
 Custom Facets
@@ -154,6 +164,13 @@ Steps to be taken,
 2. Register the functions using the ``custom_run_facets`` Airflow configuration.
 
 Airflow OpenLineage listener will automatically execute these functions during the lineage event generation and append their return values to the run facet in the lineage event.
+
+When operator facets and custom facet functions provide ``tags`` as ``TagsRunFacet`` objects,
+the provider combines their tag lists without removing duplicates, starting with operator tags
+and then applying custom functions in lexical import-path order, not configuration-string order.
+For other run-facet collisions, the lexically later function wins; its tag-facet metadata also wins.
+Run tags configured in the OpenLineage Python client are applied afterward, using the client's
+tag-key precedence rules.
 
 Writing a custom facet function
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -231,7 +248,8 @@ a string of semicolon separated full import path to the functions.
     - The custom facet functions are executed both at the START and COMPLETE/FAIL of the TaskInstance and added to the corresponding OpenLineage event.
     - When creating conditions on TaskInstance state, you should use second argument provided (``TaskInstanceState``) that will contain the state the task should be in. This may vary from ti.current_state() as the OpenLineage listener may get called before the TaskInstance's state is updated in Airflow database.
     - When path to a single function is registered more than once, it will still be executed only once.
-    - When duplicate custom facet keys are returned by multiple functions registered, the result of random function result will be added to the lineage event. Please avoid using duplicate facet keys as it can produce unexpected behaviour.
+    - Functions run in lexical import-path order. For duplicate run-facet keys, the lexically later
+      function wins, except that ``TagsRunFacet`` tag lists are combined in that order without deduplication.
 
 
 .. _configuration_backwards_compatibility:openlineage:

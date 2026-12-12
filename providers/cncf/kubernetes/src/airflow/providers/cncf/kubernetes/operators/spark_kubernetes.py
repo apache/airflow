@@ -73,6 +73,8 @@ class SparkKubernetesOperator(KubernetesPodOperator):
     :param random_name_suffix: If True, adds a random suffix to the pod name
     """
 
+    _supports_openlineage_pod_tags = False
+
     template_fields = ["application_file", "namespace", "template_spec", "kubernetes_conn_id"]
     template_fields_renderers = {"template_spec": "py"}
     template_ext = ("yaml", "yml", "json")

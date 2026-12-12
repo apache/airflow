@@ -22,6 +22,7 @@ import enum
 import pathlib
 import pickle
 import threading
+from copy import deepcopy
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest import mock
@@ -31,7 +32,7 @@ from uuid import UUID, uuid4
 import attrs
 import pendulum
 import pytest
-from openlineage.client.facet_v2 import parent_run
+from openlineage.client.facet_v2 import parent_run, tags_run
 from sqlalchemy.orm.exc import DetachedInstanceError
 from uuid6 import uuid7
 
@@ -91,6 +92,7 @@ from airflow.providers.openlineage.utils.utils import (
     get_user_provided_run_facets,
     is_dag_run_asset_triggered,
     is_valid_uuid,
+    merge_run_facets,
     translate_airflow_asset,
 )
 from airflow.providers.standard.operators.empty import EmptyOperator
@@ -103,6 +105,7 @@ from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.compat import BashOperator, OperatorSerialization, PythonOperator
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import create_scheduler_dag
 from tests_common.test_utils.mock_operators import MockOperator
 from tests_common.test_utils.taskinstance import create_task_instance
@@ -2387,6 +2390,59 @@ def test_get_task_groups_details_no_task_groups():
     assert _get_task_groups_details(dag, edge_map=_build_labeled_edge_map(dag)) == {}
 
 
+@pytest.mark.parametrize("left_kind", ["absent", "none", "valid"])
+@pytest.mark.parametrize("right_kind", ["absent", "none", "valid"])
+def test_merge_run_facets_treats_none_tags_as_absent(left_kind, right_kind):
+    left_tags = [
+        tags_run.TagsRunFacetFields("shared", "duplicate", "TEST"),
+        tags_run.TagsRunFacetFields("left", "operator", "TEST"),
+    ]
+    right_tags = [
+        tags_run.TagsRunFacetFields("shared", "duplicate", "TEST"),
+        tags_run.TagsRunFacetFields("right", "custom", "TEST"),
+    ]
+    left = {"collision": "operator", "left_only": "left"}
+    right = {"collision": "custom", "right_only": "right"}
+    if left_kind != "absent":
+        left["tags"] = tags_run.TagsRunFacet(tags=left_tags) if left_kind == "valid" else None
+    if right_kind != "absent":
+        right["tags"] = tags_run.TagsRunFacet(tags=right_tags) if right_kind == "valid" else None
+    before = deepcopy((left, right))
+
+    merged = merge_run_facets(left, right)
+
+    expected_tags = (left_tags if left_kind == "valid" else []) + (
+        right_tags if right_kind == "valid" else []
+    )
+    assert {key: value for key, value in merged.items() if key != "tags"} == {
+        "collision": "custom",
+        "left_only": "left",
+        "right_only": "right",
+    }
+    if expected_tags:
+        assert merged["tags"].tags == expected_tags
+    else:
+        assert "tags" not in merged
+    assert (left, right) == before
+
+
+@pytest.mark.parametrize("none_first", [False, True])
+@patch(
+    "airflow.providers.openlineage.conf.custom_run_facets", autospec=True, return_value=["first", "second"]
+)
+@patch(f"{_UTILS}.try_import_from_string", autospec=True)
+def test_get_user_provided_run_facets_preserves_tags_next_to_none(mock_import, mock_config, none_first):
+    tags = tags_run.TagsRunFacet(tags=[tags_run.TagsRunFacetFields("team", "analytics", "CUSTOM")])
+    first, second = ({"tags": None}, {"tags": tags}) if none_first else ({"tags": tags}, {"tags": None})
+    mock_import.side_effect = [lambda *_: first, lambda *_: second]
+    before = deepcopy((first, second))
+
+    result = get_user_provided_run_facets(SimpleNamespace(), TaskInstanceState.RUNNING)
+
+    assert result["tags"].tags == tags.tags
+    assert (first, second) == before
+
+
 @patch("airflow.providers.openlineage.conf.custom_run_facets", return_value=set())
 def test_get_user_provided_run_facets_with_no_function_definition(mock_custom_facet_funcs):
     if AIRFLOW_V_3_0_PLUS:
@@ -2531,6 +2587,51 @@ def test_get_user_provided_run_facets_with_duplicate_facet_keys(mock_custom_face
     assert len(result) == 1
     assert result["additional_run_facet"].name == f"test-lineage-namespace-{TaskInstanceState.RUNNING}"
     assert result["additional_run_facet"].cluster == "TEST_test-dag.test-task"
+
+
+@conf_vars(
+    {
+        ("openlineage", "custom_run_facets"): (
+            "unit.openlineage.utils.custom_facet_fixture.get_task_tags;"
+            "unit.openlineage.utils.custom_facet_fixture.get_dag_tags;"
+            "unit.openlineage.utils.custom_facet_fixture.get_task_tags"
+        )
+    }
+)
+def test_get_user_provided_run_facets_combines_tags():
+    facets = get_user_provided_run_facets(
+        SimpleNamespace(dag_id="test-dag", task_id="test-task"), TaskInstanceState.RUNNING
+    )
+    assert [(tag.key, tag.value, tag.source) for tag in facets["tags"].tags] == [
+        ("dag", "test-dag", "CUSTOM"),
+        ("task", "test-task", "CUSTOM"),
+    ]
+
+
+@patch("airflow.providers.openlineage.conf.custom_run_facets", autospec=True, return_value=("z", "a"))
+@patch(f"{_UTILS}.try_import_from_string", autospec=True)
+def test_get_user_provided_run_facets_applies_lexical_precedence(mock_import, _mock_config):
+    first = tags_run.TagsRunFacet(
+        tags=[tags_run.TagsRunFacetFields("shared", "duplicate", "CUSTOM")], producer="https://a.example"
+    )
+    last = tags_run.TagsRunFacet(
+        tags=[tags_run.TagsRunFacetFields("shared", "duplicate", "CUSTOM")], producer="https://z.example"
+    )
+    functions = {
+        "a": lambda *_: {"tags": first, "collision": "a"},
+        "z": lambda *_: {"tags": last, "collision": "z"},
+    }
+    mock_import.side_effect = functions.__getitem__
+
+    facets = get_user_provided_run_facets(SimpleNamespace(), TaskInstanceState.RUNNING)
+
+    assert mock_import.call_args_list == [mock.call("a"), mock.call("z")]
+    assert facets["tags"].tags == [*first.tags, *last.tags]
+    assert facets["tags"]._producer == "https://z.example"
+    assert facets["tags"]._schemaURL == (
+        "https://openlineage.io/spec/facets/1-0-0/TagsRunFacet.json#/$defs/TagsRunFacet"
+    )
+    assert facets["collision"] == "z"
 
 
 @patch(
@@ -5588,14 +5689,20 @@ def test_get_dag_run_dag_and_task_from_ti_af2():
     ti.get_template_context.assert_not_called()
 
 
+@pytest.mark.parametrize("missing_tags", [None, "operator", "custom", "both"])
 @patch(f"{_UTILS}.get_processing_engine_facet", return_value={"processing_engine": "pe"})
 @patch(f"{_UTILS}.get_airflow_debug_facet", return_value={"debug": "d"})
 @patch(f"{_UTILS}.get_airflow_run_facet", return_value={"airflow": "af"})
 @patch(f"{_UTILS}.get_task_parent_run_facet", return_value={"parent": "p"})
 @patch(f"{_UTILS}.get_user_provided_run_facets", return_value={"user": "u"})
 def test_build_task_event_run_facets_composes_all_sections(
-    mock_user, mock_parent, mock_airflow, mock_debug, mock_pe
+    mock_user, mock_parent, mock_airflow, mock_debug, mock_pe, missing_tags
 ):
+    operator_tag = tags_run.TagsRunFacetFields("operator", "operator-value", "OPERATOR")
+    custom_tag = tags_run.TagsRunFacetFields("custom", "custom-value", "CUSTOM")
+    mock_user.return_value["tags"] = (
+        None if missing_tags in ("custom", "both") else tags_run.TagsRunFacet(tags=[custom_tag])
+    )
     dag = MagicMock(dag_id="my_dag")
     dag_run = MagicMock(
         conf={"k": "v"},
@@ -5610,8 +5717,20 @@ def test_build_task_event_run_facets_composes_all_sections(
         task_uuid="uuid",
         ti_state=TaskInstanceState.RUNNING,
         parent_run_id="pid",
+        additional_run_facets={
+            "tags": None
+            if missing_tags in ("operator", "both")
+            else tags_run.TagsRunFacet(tags=[operator_tag])
+        },
     )
-    assert set(facets) == {"user", "parent", "airflow", "debug", "processing_engine", "nominalTime"}
+    expected_tags = ([] if missing_tags in ("operator", "both") else [operator_tag]) + (
+        [] if missing_tags in ("custom", "both") else [custom_tag]
+    )
+    expected_keys = {"user", "parent", "airflow", "debug", "processing_engine", "nominalTime"}
+    if expected_tags:
+        expected_keys.add("tags")
+        assert facets["tags"].tags == expected_tags
+    assert set(facets) == expected_keys
     # defaults flow through to downstream helpers
     mock_parent.assert_called_once_with(parent_run_id="pid", parent_job_name="my_dag", dr_conf={"k": "v"})
     assert facets["nominalTime"].nominalStartTime == "2024-01-01T00:00:00+00:00"
