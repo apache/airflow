@@ -2146,7 +2146,7 @@ class TestAnswerParkedReview:
         ("assignees", "status_code", "state"),
         [
             pytest.param([{"id": "test", "name": "test"}], 200, "scheduled", id="assigned"),
-            pytest.param([{"id": "alice", "name": "Alice"}], 403, "awaiting_input", id="not-assigned"),
+            pytest.param([{"id": "alice", "name": "test"}], 403, "awaiting_input", id="not-assigned"),
         ],
     )
     def test_only_an_assigned_user_answers(

@@ -368,7 +368,8 @@ Session lifecycle
 - **approved** / **rejected**: Terminal. The review has ended.
 
 On Airflow 3.3+ the plugin also refuses (409) an action when the task's request for
-the round has already been answered, for example on the Required Actions page.
+the round has already been answered, for example on the Required Actions page. It
+also refuses (403) an action from a user that ``hitl_assigned_users`` does not name.
 
 Chat UI
 -------

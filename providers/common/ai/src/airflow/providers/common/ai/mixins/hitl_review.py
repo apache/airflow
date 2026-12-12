@@ -204,13 +204,17 @@ class HITLReviewMixin:
     - ``enable_hitl_review`` (``bool``)
     - ``hitl_timeout`` (``timedelta | None``)
     - ``hitl_poll_interval`` (``float``, seconds)
-    - ``hitl_assigned_users`` (``list[HITLUser]``)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
 
     And must implement :meth:`regenerate_with_feedback`. To park between rounds on Airflow 3.3+,
     it also implements :meth:`dump_review_state` and :meth:`load_review_state`; without them the
     review polls, as on older Airflow.
+
+    ``hitl_assigned_users`` (``list[HITLUser]``) is optional. Its default, an empty list, lets
+    any user with the permission respond.
     """
+
+    hitl_assigned_users: list[HITLUser] = []
 
     def _parks_between_rounds(self) -> bool:
         """Whether the review parks between rounds; it needs Airflow 3.3+ and a saved conversation."""
