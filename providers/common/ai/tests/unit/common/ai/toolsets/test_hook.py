@@ -42,6 +42,7 @@ from airflow.providers.common.ai.toolsets.hook import (
     _extract_description,
     _introspect_signature,
     _parse_param_docs,
+    _parse_return_doc,
 )
 from airflow.providers.common.ai.utils.tool_definition import (
     _SUPPORTS_RETURN_SCHEMA,
@@ -1045,3 +1046,52 @@ class TestHookToolsetPinnedArguments:
             asyncio.run(ts.call_tool("copy", {"key": "k"}, ctx=ctx, tool=tools["copy"]))
 
         assert [call[2]["tags"] for call in hook.calls] == [{"a": "1"}, {"a": "1"}]
+
+
+class TestReturnDescription:
+    @pytest.mark.parametrize(
+        ("docstring", "expected"),
+        [
+            pytest.param(
+                "Do it.\n\n:param x: An x.\n:return: the content of the key\n",
+                "the content of the key",
+                id="sphinx_return",
+            ),
+            pytest.param("Do it.\n\n:returns: the keys\n", "the keys", id="sphinx_returns"),
+            pytest.param(
+                "Do it.\n\n:return: the whole object,\n    decoded as UTF-8.\n\nExample:\n    x = 1\n",
+                "the whole object, decoded as UTF-8.",
+                id="sphinx_continuation_stops_at_dedented_text",
+            ),
+            pytest.param(
+                "Do it.\n\nArgs:\n    x: An x.\n\nReturns:\n    The matched keys,\n    newest first.\n",
+                "The matched keys, newest first.",
+                id="google",
+            ),
+            pytest.param("Do it.\n\n:param x: An x.\n", "", id="no_return_field"),
+            pytest.param("", "", id="empty"),
+        ],
+    )
+    def test_parse_return_doc(self, docstring, expected):
+        assert _parse_return_doc(docstring) == expected
+
+    @staticmethod
+    def _description(hook, method):
+        ts = HookToolset(hook, allowed_methods=[method])
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))[method].tool_def.description
+
+    def test_the_return_description_follows_the_summary(self):
+        class Hook:
+            def read_key(self, key: str) -> str:
+                """
+                Read a key from S3.
+
+                :param key: S3 key.
+                :return: the content of the key
+                """
+                return key
+
+        assert self._description(Hook(), "read_key") == "Read a key from S3. Returns: the content of the key"
+
+    def test_a_docstring_without_a_return_field_is_unchanged(self):
+        assert self._description(_FakeHook(), "read_file") == "Read a file from storage."

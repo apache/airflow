@@ -254,6 +254,8 @@ class HookToolset(AirflowToolset):
 
             json_schema, encoded_params = _introspect_signature(method)
             description = _extract_description(method)
+            if return_doc := _parse_return_doc(method.__doc__ or ""):
+                description = f"{description} Returns: {return_doc}"
             param_docs = _parse_param_docs(method.__doc__ or "")
             properties = json_schema["properties"]
 
@@ -502,6 +504,8 @@ def _extract_description(method: Callable[..., Any]) -> str:
 # Matches Sphinx-style `:param name:` and Google-style `name:` under an ``Args:`` block.
 _SPHINX_PARAM_RE = re.compile(r"^(\s*):param\s+(\w+):(.*)$")
 _GOOGLE_ARGS_RE = re.compile(r"^\s{2,}(\w+)\s*(?:\(.+?\))?:\s*(.+)", re.MULTILINE)
+_SPHINX_RETURN_RE = re.compile(r"^(\s*):returns?:(.*)$")
+_GOOGLE_RETURNS_RE = re.compile(r"^\s*Returns:\s*$")
 
 
 def _parse_param_docs(docstring: str) -> dict[str, str]:
@@ -542,6 +546,27 @@ def _parse_param_docs(docstring: str) -> dict[str, str]:
                 params[m.group(1)] = " ".join(m.group(2).split())
 
     return params
+
+
+def _parse_return_doc(docstring: str) -> str:
+    """Parse the return description from a Sphinx ``:return:`` or Google ``Returns:`` section."""
+    # Same rule as ``_parse_param_docs``: the description runs on through the lines indented
+    # deeper than the field, so text after it at the docstring's own indentation is left out.
+    lines = inspect.cleandoc(docstring).splitlines()
+    for i, line in enumerate(lines):
+        if match := _SPHINX_RETURN_RE.match(line):
+            first, indent = match.group(2), len(match.group(1))
+        elif _GOOGLE_RETURNS_RE.match(line):
+            first, indent = "", len(line) - len(line.lstrip())
+        else:
+            continue
+        parts = [first]
+        for following in lines[i + 1 :]:
+            if following.strip() and len(following) - len(following.lstrip()) <= indent:
+                break
+            parts.append(following)
+        return " ".join(" ".join(parts).split())
+    return ""
 
 
 def _drop_properties(schema: dict[str, Any], names: Iterable[str]) -> None:
