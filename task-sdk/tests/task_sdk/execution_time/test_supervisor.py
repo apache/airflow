@@ -2311,6 +2311,19 @@ class TestWatchedSubprocessKill:
         # Validate that `_check_subprocess_exit` is called
         mock_process.wait.assert_called_once_with(timeout=0)
 
+    def test_service_subprocess_waits_on_process_when_no_sockets_registered(
+        self, watched_subprocess, mock_process
+    ):
+        """When all sockets are unregistered, wait on the process directly instead of selector.select()."""
+        watched_subprocess.selector.get_map.return_value = {}
+        mock_process.wait.return_value = 0
+
+        exit_code = watched_subprocess._service_subprocess(max_wait_time=5.0)
+
+        assert exit_code == 0
+        watched_subprocess.selector.select.assert_not_called()
+        mock_process.wait.assert_called_once_with(timeout=5.0)
+
     def test_max_wait_time_prevents_cpu_spike(self, watched_subprocess, mock_process, monkeypatch):
         """Test that max_wait_time calculation prevents CPU spike when heartbeat timeout is reached."""
         # Mock the configuration to reproduce the CPU spike scenario
