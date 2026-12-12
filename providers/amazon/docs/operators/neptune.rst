@@ -41,7 +41,7 @@ Operators
 Start a Neptune database cluster
 ================================
 
-To start a existing Neptune database cluster, you can use
+To start an existing Neptune database cluster, you can use
 :class:`~airflow.providers.amazon.aws.operators.neptune.StartNeptuneDbClusterOperator`.
 This operator can be run in deferrable mode by passing ``deferrable=True`` as a parameter. This requires
 the aiobotocore module to be installed.
