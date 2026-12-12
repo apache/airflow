@@ -49,6 +49,7 @@ from airflow.executors.base_executor import BaseExecutor
 from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookException, PodReconciliationError
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     ADOPTED,
+    CONNECTION_TEST_POD_ANNOTATION_KEY,
     POD_EXECUTOR_DONE_KEY,
     TASK_INSTANCE_ID_ANNOTATION,
     TASK_INSTANCE_ID_LABEL,
@@ -56,6 +57,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     KubernetesJob,
     KubernetesResults,
     get_callback_id,
+    get_connection_test_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.cncf.kubernetes.kube_config import KubeConfig
@@ -83,8 +85,9 @@ if AIRFLOW_V_3_0_PLUS:
     from airflow.executors.workloads import ExecuteTask
 
 if AIRFLOW_V_3_3_PLUS:
-    from airflow.executors.workloads import ExecuteCallback
+    from airflow.executors.workloads import ExecuteCallback, TestConnection
     from airflow.models.callback import CallbackKey
+    from airflow.models.connection_test import ConnectionTestKey, ConnectionTestState
     from airflow.utils.state import CallbackState
 
 if AIRFLOW_V_3_4_PLUS:
@@ -143,10 +146,11 @@ class KubernetesExecutor(BaseExecutor):
 
     if AIRFLOW_V_3_4_PLUS:
         supported_workload_types: frozenset[WorkloadType] = frozenset(
-            {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK}
+            {WorkloadType.EXECUTE_TASK, WorkloadType.EXECUTE_CALLBACK, WorkloadType.TEST_CONNECTION}
         )
     elif AIRFLOW_V_3_3_PLUS:
         supports_callbacks: bool = True
+        supports_connection_test: bool = True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -441,11 +445,12 @@ class KubernetesExecutor(BaseExecutor):
                     queue,
                 )
 
-        if not self._is_callback_key(key):
+        if self._is_task_key(key):
             self.event_buffer[key] = (TaskInstanceState.QUEUED, self.scheduler_job_id)
         job = KubernetesJob(key, command, kube_executor_config, pod_template_file, coordinator_kube_image)
-        # Requeuing after a pre-execution failure checks the TaskInstance row, which callbacks don't have.
-        if not self._is_callback_key(key):
+        # Requeuing after a pre-execution failure checks the TaskInstance row, which callbacks and
+        # connection tests don't have.
+        if self._is_task_key(key):
             self.pod_launch_attempts[key] = _PodLaunchAttempt(job=job)
         self.task_queue.put(job)
 
@@ -462,6 +467,14 @@ class KubernetesExecutor(BaseExecutor):
     @staticmethod
     def _is_callback_key(key: WorkloadKey) -> bool:
         return AIRFLOW_V_3_3_PLUS and isinstance(key, CallbackKey)
+
+    @staticmethod
+    def _is_connection_test_key(key: WorkloadKey) -> bool:
+        return AIRFLOW_V_3_3_PLUS and isinstance(key, ConnectionTestKey)
+
+    @classmethod
+    def _is_task_key(cls, key: WorkloadKey) -> bool:
+        return not (cls._is_callback_key(key) or cls._is_connection_test_key(key))
 
     def _process_workloads(self, workload_items: Sequence[workloads.All]) -> None:
         for workload in workload_items:
@@ -488,6 +501,17 @@ class KubernetesExecutor(BaseExecutor):
                     del self.executor_queues[WorkloadType.EXECUTE_CALLBACK][key]
                 else:
                     del self.queued_callbacks[key]
+            elif AIRFLOW_V_3_3_PLUS and isinstance(workload, TestConnection):
+                command = [workload]
+                key = workload.key
+                # The queue only selects a coordinator image, and the test needs the Airflow worker image.
+                queue = None
+                executor_config = {}
+
+                if AIRFLOW_V_3_4_PLUS:
+                    del self.executor_queues[WorkloadType.TEST_CONNECTION][key]
+                else:
+                    del self.queued_connection_tests[key]  # type: ignore[attr-defined]
             else:
                 raise RuntimeError(f"{type(self)} cannot handle workloads of type {type(workload)}")
 
@@ -506,6 +530,11 @@ class KubernetesExecutor(BaseExecutor):
         immutable task instance id and launch ownership here prevents an obsolete workload from creating
         a stale worker pod.
         """
+        if self._is_connection_test_key(task.key):
+            # ``fail_connection_test`` takes a reaped test out of ``running`` but cannot take its job
+            # out of ``task_queue``.
+            return task.key in self.running
+
         if not AIRFLOW_V_3_0_PLUS or not task.command or not isinstance(task.command[0], ExecuteTask):
             return True
 
@@ -881,7 +910,7 @@ class KubernetesExecutor(BaseExecutor):
         if (
             self.supports_task_instance_uuid
             and not isinstance(key, TaskInstanceUuid)
-            and not self._is_callback_key(key)
+            and self._is_task_key(key)
             and state != "completed"
         ):
             self.log.warning("Ignoring pod %s/%s without a task instance UUID", namespace, pod_name)
@@ -1015,6 +1044,9 @@ class KubernetesExecutor(BaseExecutor):
                 # Callbacks don't have a TaskInstance row. The scheduler only applies this result to a
                 # callback still QUEUED or RUNNING, so a state the supervisor already reported wins.
                 state = CallbackState.SUCCESS
+            elif self._is_connection_test_key(key):
+                # The supervisor reports the result of the test itself; the scheduler only drains this.
+                state = ConnectionTestState.SUCCESS
             else:
                 state = self._get_task_instance_state(key, session=session)
 
@@ -1190,6 +1222,24 @@ class KubernetesExecutor(BaseExecutor):
             tis_to_flush.extend(_iter_tis_to_flush())
             return tis_to_flush
 
+    def fail_connection_test(self, key) -> None:
+        dispatched = key in self.running
+        super().fail_connection_test(key)
+        self.task_publish_retries.pop(key, None)
+        if not dispatched:
+            # Another scheduler may be tracking this test, and its watcher does not report a Pending
+            # pod that is deleted, so that scheduler would keep the test in ``running``.
+            return
+        if TYPE_CHECKING:
+            assert self.kube_scheduler
+        # A pod that is already created would otherwise run a test the scheduler has failed, or
+        # wait in Pending with nothing left to time it out.
+        try:
+            for pod in self._list_pods({"label_selector": f"{CONNECTION_TEST_POD_ANNOTATION_KEY}={key}"}):
+                self.kube_scheduler.delete_pod(pod_name=pod.metadata.name, namespace=pod.metadata.namespace)
+        except (ApiException, *TRANSIENT_CONNECTION_ERRORS) as e:
+            self.log.warning("Failed to delete the pod of reaped connection test %s. Reason: %s", key, e)
+
     def revoke_task(self, *, ti: TaskInstance):
         """
         Revoke task that may be running.
@@ -1271,6 +1321,9 @@ class KubernetesExecutor(BaseExecutor):
         if get_callback_id(pod_metadata.annotations):
             # Callbacks are not adopted, matching the other executors that run them.
             self.log.debug("Not adopting callback pod %s", pod_name)
+            return
+        if get_connection_test_id(pod_metadata.annotations):
+            self.log.debug("Not adopting connection-test pod %s", pod_name)
             return
         self.log.info("attempting to adopt pod %s", pod_name)
         ti_key = annotations_to_key(cast("dict[str, str]", pod_metadata.annotations))
@@ -1436,6 +1489,9 @@ class KubernetesExecutor(BaseExecutor):
                 # that the callback finished. The scheduler ignores it for a callback already terminal.
                 state = CallbackState.SUCCESS
                 self.running.add(ti_id)
+            elif connection_test_id := get_connection_test_id(pod.metadata.annotations):
+                # Only cleaned up: the supervisor in the pod has already reported the result.
+                ti_id = ConnectionTestKey(id=connection_test_id)
             else:
                 task_id = task_instance_id_from_pod(pod) if self.supports_task_instance_uuid else None
                 ti_id = TaskInstanceUuid(task_id) if task_id else annotations_to_key(pod.metadata.annotations)

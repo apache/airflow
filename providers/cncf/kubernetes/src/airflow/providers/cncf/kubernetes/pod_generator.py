@@ -45,6 +45,7 @@ from airflow.providers.cncf.kubernetes.exceptions import PodMutationHookExceptio
 from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types import (
     CALLBACK_POD_ANNOTATION_KEY,
     CALLBACK_WORKLOAD_TYPE_KEY,
+    CONNECTION_TEST_POD_ANNOTATION_KEY,
 )
 from airflow.providers.cncf.kubernetes.kubernetes_helper_functions import (
     POD_NAME_MAX_LENGTH,
@@ -66,11 +67,13 @@ log = logging.getLogger(__name__)
 MAX_LABEL_LEN = 63
 
 
-def workload_to_command_args(workload: workloads.ExecuteTask | workloads.ExecuteCallback) -> list[str]:
+def workload_to_command_args(
+    workload: workloads.ExecuteTask | workloads.ExecuteCallback | workloads.TestConnection,
+) -> list[str]:
     """
     Convert a workload object to Task SDK command arguments.
 
-    :param workload: The ExecuteTask or ExecuteCallback workload to convert
+    :param workload: The ExecuteTask, ExecuteCallback or TestConnection workload to convert
     :return: List of command arguments for the Task SDK
     """
     ser_input = workload.model_dump_json()
@@ -478,19 +481,74 @@ class PodGenerator:
         with_mutation_hook: bool = False,
     ) -> k8s.V1Pod:
         """Create a Pod that runs an ``ExecuteCallback`` workload."""
+        return cls._construct_non_task_pod(
+            workload_type="callback",
+            workload_id=callback_id,
+            annotations={CALLBACK_POD_ANNOTATION_KEY: callback_id},
+            labels={},
+            kube_image=kube_image,
+            args=args,
+            base_worker_pod=base_worker_pod,
+            namespace=namespace,
+            scheduler_job_id=scheduler_job_id,
+            with_mutation_hook=with_mutation_hook,
+        )
+
+    @classmethod
+    def construct_connection_test_pod(
+        cls,
+        *,
+        connection_test_id: str,
+        kube_image: str,
+        args: list[str],
+        base_worker_pod: k8s.V1Pod,
+        namespace: str,
+        scheduler_job_id: str,
+        with_mutation_hook: bool = False,
+    ) -> k8s.V1Pod:
+        """Create a Pod that runs a ``TestConnection`` workload."""
+        return cls._construct_non_task_pod(
+            workload_type="connection-test",
+            workload_id=connection_test_id,
+            annotations={CONNECTION_TEST_POD_ANNOTATION_KEY: connection_test_id},
+            labels={CONNECTION_TEST_POD_ANNOTATION_KEY: connection_test_id},
+            kube_image=kube_image,
+            args=args,
+            base_worker_pod=base_worker_pod,
+            namespace=namespace,
+            scheduler_job_id=scheduler_job_id,
+            with_mutation_hook=with_mutation_hook,
+        )
+
+    @classmethod
+    def _construct_non_task_pod(
+        cls,
+        *,
+        workload_type: str,
+        workload_id: str,
+        annotations: dict[str, str],
+        labels: dict[str, str],
+        kube_image: str,
+        args: list[str],
+        base_worker_pod: k8s.V1Pod,
+        namespace: str,
+        scheduler_job_id: str,
+        with_mutation_hook: bool,
+    ) -> k8s.V1Pod:
         pod_id = add_unique_suffix(
-            name=f"callback-{callback_id.replace('-', '')[:8]}", max_len=POD_NAME_MAX_LENGTH
+            name=f"{workload_type}-{workload_id.replace('-', '')[:8]}", max_len=POD_NAME_MAX_LENGTH
         )
         dynamic_pod = k8s.V1Pod(
             metadata=k8s.V1ObjectMeta(
                 namespace=namespace,
-                annotations={CALLBACK_POD_ANNOTATION_KEY: callback_id},
+                annotations=annotations,
                 name=pod_id,
                 labels={
                     "kubernetes_executor": "True",
                     "airflow_version": airflow_version.replace("+", "-"),
                     "airflow-worker": make_safe_label_value(str(scheduler_job_id)),
-                    CALLBACK_WORKLOAD_TYPE_KEY: "callback",
+                    CALLBACK_WORKLOAD_TYPE_KEY: workload_type,
+                    **labels,
                 },
             ),
             spec=k8s.V1PodSpec(
