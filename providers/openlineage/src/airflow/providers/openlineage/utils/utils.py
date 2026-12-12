@@ -1106,6 +1106,11 @@ class DagRunInfo(InfoJsonEncodable):
                     info["deadline_time"] = deadline_time.isoformat()
                 if (missed := getattr(d, "missed", None)) is not None:
                     info["missed"] = missed
+                # A task deadline names its task, and its mapped instance when it covers just one.
+                if (task_id := getattr(d, "task_id", None)) is not None:
+                    info["task_id"] = task_id
+                    if (map_index := getattr(d, "map_index", None)) is not None:
+                        info["map_index"] = map_index
                 try:
                     # deadline_alert is a lazy-loaded ORM relationship that may
                     # trigger a DB query; keep it isolated so a detached-session

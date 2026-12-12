@@ -57,6 +57,7 @@ def get_bundle() -> VersionBundle:
         AddParamsToSupervisorTIRunContext,
         AddRegionToGetXCom,
         AddReturnsDagResultToSupervisorTIRunContext,
+        AddRunIdToGetPreviousTI,
         AddXComBackendErrorType,
         MakeSupervisorVariableValueNonNullable,
     )
@@ -76,6 +77,7 @@ def get_bundle() -> VersionBundle:
             AddMappedStubArgBindingsToSupervisorTIRunContext,
             AddParamsToSupervisorTIRunContext,
             AddReturnsDagResultToSupervisorTIRunContext,
+            AddRunIdToGetPreviousTI,
         ),
         Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(

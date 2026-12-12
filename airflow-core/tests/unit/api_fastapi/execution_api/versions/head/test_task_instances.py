@@ -6978,6 +6978,26 @@ class TestGetPreviousTI:
         assert data["run_id"] == "run1"
         assert data["state"] == State.SUCCESS
 
+    def test_get_previous_ti_with_run_id_filter(self, client, session, create_task_instance):
+        create_task_instance(
+            task_id="test_task",
+            state=State.RUNNING,
+            logical_date=timezone.datetime(2025, 1, 1),
+            run_id="run1",
+        )
+        create_task_instance(
+            task_id="test_task",
+            state=State.SUCCESS,
+            logical_date=timezone.datetime(2025, 1, 2),
+            run_id="run2",
+        )
+        session.commit()
+
+        response = client.get("/execution/task-instances/previous/dag/test_task", params={"run_id": "run1"})
+
+        assert response.status_code == 200
+        assert (response.json()["run_id"], response.json()["state"]) == ("run1", State.RUNNING)
+
     def test_get_previous_ti_reports_no_region_for_a_task_outside_any_region(
         self, client, session, create_task_instance
     ):

@@ -508,6 +508,7 @@ export type DagId13 = string;
 export type TaskId5 = string;
 export type LogicalDate5 = string | null;
 export type MapIndex2 = number;
+export type RunId8 = string | null;
 export type Type46 = "GetPreviousTI";
 export type DagId14 = string;
 export type MapIndex3 = number | null;
@@ -518,7 +519,7 @@ export type RunIds1 = string[] | null;
 export type States1 = string[] | null;
 export type Type47 = "GetTICount";
 export type DagId15 = string;
-export type RunId8 = string;
+export type RunId9 = string;
 export type Type48 = "GetTaskBreadcrumbs";
 export type TiId5 = string;
 export type TryNumber1 = number;
@@ -542,7 +543,7 @@ export type Type53 = "GetVariableKeys";
 export type PreviousIteration = boolean;
 export type Key11 = string;
 export type DagId17 = string;
-export type RunId9 = string;
+export type RunId10 = string;
 export type TaskId6 = string;
 export type MapIndex5 = number | null;
 export type IncludePriorDates = boolean;
@@ -552,20 +553,20 @@ export type Type54 = "GetXCom";
 export type PreviousIteration1 = boolean;
 export type Key12 = string;
 export type DagId18 = string;
-export type RunId10 = string;
+export type RunId11 = string;
 export type TaskId7 = string;
 export type Type55 = "GetXComCount";
 export type PreviousIteration2 = boolean;
 export type Key13 = string;
 export type DagId19 = string;
-export type RunId11 = string;
+export type RunId12 = string;
 export type TaskId8 = string;
 export type Offset1 = number;
 export type Type56 = "GetXComSequenceItem";
 export type PreviousIteration3 = boolean;
 export type Key14 = string;
 export type DagId20 = string;
-export type RunId12 = string;
+export type RunId13 = string;
 export type TaskId9 = string;
 export type Start = number | null;
 export type Stop = number | null;
@@ -609,7 +610,7 @@ export type Type63 = "PrevSuccessfulDagRunResult";
 export type Type64 = "PreviousDagRunResult";
 export type TaskId10 = string;
 export type DagId21 = string;
-export type RunId13 = string;
+export type RunId14 = string;
 export type LogicalDate6 = string | null;
 export type StartDate5 = string | null;
 export type EndDate4 = string | null;
@@ -655,7 +656,7 @@ export type ExpiresAt = string | null;
 export type Type77 = "SetTaskStateStore";
 export type Key19 = string;
 export type DagId22 = string;
-export type RunId14 = string;
+export type RunId15 = string;
 export type TaskId11 = string;
 export type MapIndex7 = number | null;
 export type DagResult1 = boolean;
@@ -1688,6 +1689,7 @@ export interface GetPreviousTI {
   logical_date?: LogicalDate5;
   map_index?: MapIndex2;
   state?: TaskInstanceState | null;
+  run_id?: RunId8;
   type?: Type46;
 }
 /**
@@ -1710,7 +1712,7 @@ export interface GetTICount {
  */
 export interface GetTaskBreadcrumbs {
   dag_id: DagId15;
-  run_id: RunId8;
+  run_id: RunId9;
   type?: Type48;
 }
 /**
@@ -1770,7 +1772,7 @@ export interface GetXCom {
   previous_iteration?: PreviousIteration;
   key: Key11;
   dag_id: DagId17;
-  run_id: RunId9;
+  run_id: RunId10;
   task_id: TaskId6;
   map_index?: MapIndex5;
   include_prior_dates?: IncludePriorDates;
@@ -1788,7 +1790,7 @@ export interface GetXComCount {
   previous_iteration?: PreviousIteration1;
   key: Key12;
   dag_id: DagId18;
-  run_id: RunId10;
+  run_id: RunId11;
   task_id: TaskId7;
   type?: Type55;
 }
@@ -1800,7 +1802,7 @@ export interface GetXComSequenceItem {
   previous_iteration?: PreviousIteration2;
   key: Key13;
   dag_id: DagId19;
-  run_id: RunId11;
+  run_id: RunId12;
   task_id: TaskId8;
   offset: Offset1;
   type?: Type56;
@@ -1813,7 +1815,7 @@ export interface GetXComSequenceSlice {
   previous_iteration?: PreviousIteration3;
   key: Key14;
   dag_id: DagId20;
-  run_id: RunId12;
+  run_id: RunId13;
   task_id: TaskId9;
   start: Start;
   stop: Stop;
@@ -1921,7 +1923,7 @@ export interface PreviousDagRunResult {
 export interface PreviousTIResponse {
   task_id: TaskId10;
   dag_id: DagId21;
-  run_id: RunId13;
+  run_id: RunId14;
   logical_date?: LogicalDate6;
   start_date?: StartDate5;
   end_date?: EndDate4;
@@ -2078,7 +2080,7 @@ export interface SetXCom {
   key: Key19;
   value: JsonValue;
   dag_id: DagId22;
-  run_id: RunId14;
+  run_id: RunId15;
   task_id: TaskId11;
   map_index?: MapIndex7;
   dag_result?: DagResult1;

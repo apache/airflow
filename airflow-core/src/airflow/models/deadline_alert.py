@@ -21,12 +21,12 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import JSON, ForeignKey, String, Text, Uuid, select
+from sqlalchemy import JSON, Boolean, ForeignKey, String, Text, Uuid, false, select
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Mapped, mapped_column
 
 from airflow._shared.timezones import timezone
-from airflow.models import Base
+from airflow.models.base import Base
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime
@@ -47,6 +47,11 @@ class DeadlineAlert(Base):
         Uuid(), ForeignKey("serialized_dag.id", ondelete="CASCADE"), nullable=False
     )
 
+    # Set when the alert is for tasks rather than for the whole Dag run. Tasks with the same alert share
+    # its row, and each task lists the UUIDs of its alerts.
+    is_task_alert: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
     name: Mapped[str | None] = mapped_column(String(250), nullable=True)
     description: Mapped[str | None] = mapped_column(Text, nullable=True)
     reference: Mapped[dict] = mapped_column(JSON, nullable=False)

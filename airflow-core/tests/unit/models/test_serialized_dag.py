@@ -1207,6 +1207,162 @@ class TestSerializedDagModel:
         old_alert = session.scalar(select(DAM).where(DAM.serialized_dag_id == orig_serdag.id))
         assert old_alert is not None
 
+    @staticmethod
+    def _task_deadline_dag(dag_id, interval=timedelta(minutes=5)):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=interval,
+            callback=AsyncCallback(empty_callback_for_deadline),
+        )
+        with DAG(dag_id=dag_id, deadline=alert) as dag:
+            EmptyOperator(task_id="watched", deadline=alert)
+            EmptyOperator(task_id="unwatched")
+            BashOperator.partial(task_id="mapped", deadline=[alert, alert]).expand(bash_command=["echo 1"])
+        return dag
+
+    @staticmethod
+    def _stored_deadline_ids(serdag):
+        tasks = {task["__var"]["task_id"]: task["__var"] for task in serdag.data["dag"]["tasks"]}
+        assert "deadline" not in tasks["unwatched"]
+        return {
+            None: serdag.data["dag"]["deadline"],
+            "watched": tasks["watched"]["deadline"],
+            "mapped": tasks["mapped"]["partial_kwargs"]["deadline"],
+        }
+
+    def test_write_dag_stores_task_alerts_as_rows(self, testing_dag_bundle, session):
+        """Tasks with the same alert share one deadline_alert row, kept apart from the Dag's own alert."""
+        dag_id = "test_task_deadline_rows"
+        sync_dag_to_db(self._task_deadline_dag(dag_id), session=session)
+        session.commit()
+
+        serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id))
+        rows = session.scalars(select(DAM).where(DAM.serialized_dag_id == serdag.id)).all()
+        (dag_alert,) = (row for row in rows if not row.is_task_alert)
+        (task_alert,) = (row for row in rows if row.is_task_alert)
+        assert self._stored_deadline_ids(serdag) == {
+            None: [str(dag_alert.id)],
+            "watched": [str(task_alert.id)],
+            "mapped": [str(task_alert.id)] * 2,
+        }
+        # The stored form, with UUIDs for the task alerts too, satisfies the schema.
+        DagSerialization.validate_schema(serdag.data)
+
+    def test_write_dag_reuses_unchanged_task_alerts(self, testing_dag_bundle, session):
+        """Writing the same Dag again keeps its task alert rows and writes nothing."""
+        dag_id = "test_task_deadline_reuse"
+        dag = self._task_deadline_dag(dag_id)
+        sync_dag_to_db(dag, session=session)
+        session.commit()
+        alert_ids = set(session.scalars(select(DAM.id)))
+
+        assert not SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        assert set(session.scalars(select(DAM.id))) == alert_ids
+
+    def test_write_dag_regenerates_alerts_when_a_task_alert_changes(self, testing_dag_bundle, session):
+        """A changed task alert gives every alert of the Dag a new row, as a changed Dag alert does."""
+        dag_id = "test_task_deadline_changed"
+        sync_dag_to_db(self._task_deadline_dag(dag_id), session=session)
+        session.commit()
+        old_ids = set(session.scalars(select(DAM.id)))
+
+        dag = self._task_deadline_dag(dag_id)
+        dag.get_task("watched").deadline = [
+            DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=10),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            )
+        ]
+        assert SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        rows = session.scalars(select(DAM)).all()
+        assert len(rows) == 3
+        assert old_ids.isdisjoint(row.id for row in rows)
+        # The Dag was updated in place, so load it afresh rather than from the session.
+        session.expunge_all()
+        serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id))
+        (watched_id,) = self._stored_deadline_ids(serdag)["watched"]
+        watched = next(row for row in rows if str(row.id) == watched_id)
+        assert watched.interval["__data__"] == 600
+
+    def test_write_dag_stops_sharing_an_alert_one_task_renames(self, testing_dag_bundle, session):
+        """Renaming the alert of one task gives it its own row instead of renaming the shared one."""
+        dag_id = "test_task_deadline_renamed"
+        sync_dag_to_db(self._task_deadline_dag(dag_id), session=session)
+        session.commit()
+        old_ids = set(session.scalars(select(DAM.id)))
+
+        dag = self._task_deadline_dag(dag_id)
+        dag.get_task("watched").deadline = [
+            DeadlineAlert(
+                name="renamed",
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(minutes=5),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            )
+        ]
+        assert SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        rows = session.scalars(select(DAM)).all()
+        assert old_ids.isdisjoint(row.id for row in rows)
+        assert sorted((row.is_task_alert, str(row.name)) for row in rows) == [
+            (False, "None"),
+            (True, "None"),
+            (True, "renamed"),
+        ]
+
+    def test_write_dag_writes_task_alerts_for_a_new_version(self, testing_dag_bundle, session):
+        """A new Dag version gets its own task alert row; the old version keeps its rows."""
+        dag_id = "test_task_deadline_new_version"
+        dag = self._task_deadline_dag(dag_id)
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        # Task instances on the current version force write_dag to insert a new row.
+        scheduler_dag.create_dagrun(
+            run_id="test1",
+            run_after=DEFAULT_DATE,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+            data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+        )
+        session.commit()
+
+        EmptyOperator(task_id="added", dag=dag)
+        assert SDM.write_dag(LazyDeserializedDAG.from_dag(dag), bundle_name="testing", session=session)
+        session.commit()
+
+        old_serdag, new_serdag = session.scalars(
+            select(SDM).where(SDM.dag_id == dag_id).order_by(SDM.created_at)
+        ).all()
+        for serdag in (old_serdag, new_serdag):
+            rows = session.scalars(select(DAM).where(DAM.serialized_dag_id == serdag.id)).all()
+            assert {
+                str(alert_id)
+                for alert_ids in self._stored_deadline_ids(serdag).values()
+                for alert_id in alert_ids
+            } == {str(row.id) for row in rows}
+            assert len(rows) == 2
+        assert set(self._stored_deadline_ids(old_serdag)["watched"]).isdisjoint(
+            self._stored_deadline_ids(new_serdag)["watched"]
+        )
+
+    def test_write_dag_resolves_task_alert_uuids_of_a_stored_dag(self, testing_dag_bundle, session):
+        """A Dag rebuilt from its stored data, which lists task alert UUIDs, writes without a change."""
+        dag_id = "test_task_deadline_stored_form"
+        sync_dag_to_db(self._task_deadline_dag(dag_id), session=session)
+        session.commit()
+        serdag = session.scalar(select(SDM).where(SDM.dag_id == dag_id))
+
+        assert not SDM.write_dag(
+            LazyDeserializedDAG(data=copy.deepcopy(serdag.data)), bundle_name="testing", session=session
+        )
+
     def test_write_dag_hashes_the_dag_once_when_inserting(self, testing_dag_bundle, session):
         """The hash computed for change detection is reused for the new row rather than recomputed."""
         dag_id = "test_hash_once_insert"

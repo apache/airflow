@@ -38,6 +38,7 @@ from airflow.models.team import Team
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
+from airflow.sdk.serde import serialize
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -1827,6 +1828,28 @@ class TestDagDetails(TestDagEndpoint):
         assert "is_favorite" in body
         assert isinstance(body["is_favorite"], bool)
         assert body["is_favorite"] is False
+
+    @pytest.mark.parametrize("as_list", [False, True], ids=["single-alert", "alert-list"])
+    @_ALWAYS_RESERIALIZE
+    def test_dag_details_shows_task_deadline_alerts_in_default_args(self, dag_maker, test_client, as_list):
+        dag_id = "test_dag_with_task_deadline"
+        alert = _deadline_alert(DeadlineReference.DAGRUN_QUEUED_AT, hours=2)
+        with dag_maker(
+            dag_id,
+            schedule=None,
+            start_date=DAG1_START_DATE,
+            default_args={"deadline": [alert] if as_list else alert},
+        ):
+            EmptyOperator(task_id="task1")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get(f"/dags/{dag_id}/details")
+
+        assert response.status_code == 200
+        deadline = response.json()["default_args"]["deadline"]
+        (shown,) = deadline if as_list else [deadline]
+        assert shown["reference"]["reference_type"] == "DagRunQueuedAtDeadline"
+        assert shown["interval"] == serialize(timedelta(hours=2))
 
     @mock.patch(
         "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",

@@ -2081,7 +2081,9 @@ class TestDagRun:
 
         dag_run.update_state(session=session)
 
-        mock_prune.assert_called_once_with(session=session, conditions={DagRun.id: dag_run.id})
+        mock_prune.assert_called_once_with(
+            session=session, conditions={DagRun.id: dag_run.id, Deadline.task_id: None}
+        )
         assert dag_run.state == DagRunState.SUCCESS
 
     @mock.patch.object(Deadline, "prune_deadlines")

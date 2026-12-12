@@ -684,6 +684,12 @@ def clear_task_instances(
                         session,
                         evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
                     )
+                    if execution_dag.has_task_deadlines:
+                        execution_dag._process_task_deadline_alerts(
+                            dr,
+                            session,
+                            evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                        )
 
             if reset_dag_runs and was_finished and dag_run_state == DagRunState.QUEUED:
                 dr.last_scheduling_decision = None

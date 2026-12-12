@@ -1081,6 +1081,10 @@ class BaseExecutor(LoggingMixin):
                 optional_kwargs["dag_id"] = workload.callback.data.get("dag_id")
                 for key in ("run_id", "deadline_id", "deadline_time"):
                     optional_kwargs[key] = deadline_context.get(key)
+                # Only for task deadlines, so Dag deadline callbacks still run on an older Task SDK.
+                if task_id := deadline_context.get("task_id"):
+                    optional_kwargs["deadline_task_id"] = task_id
+                    optional_kwargs["deadline_map_index"] = deadline_context.get("map_index")
                 optional_kwargs["multi_team"] = bool(deadline_context.get("multi_team"))
             return supervise_callback(
                 id=workload.callback.id,

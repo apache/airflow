@@ -1083,6 +1083,21 @@ class TestTaskInstanceOperations:
 
         assert result.task_instance.map_index == 0
 
+    def test_get_previous_with_run_id_filter(self):
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            if request.url.path == "/task-instances/previous/test_dag/test_task":
+                assert request.url.params == httpx2.QueryParams(map_index="-1", run_id="the_run")
+                return httpx2.Response(
+                    status_code=200,
+                    json={"task_id": "test_task", "dag_id": "test_dag", "run_id": "the_run", "try_number": 1},
+                )
+            return httpx2.Response(status_code=422)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.task_instances.get_previous(dag_id="test_dag", task_id="test_task", run_id="the_run")
+
+        assert result.task_instance.run_id == "the_run"
+
     def test_get_previous_not_found(self):
         """Test get_previous when no previous TI exists returns None."""
 
