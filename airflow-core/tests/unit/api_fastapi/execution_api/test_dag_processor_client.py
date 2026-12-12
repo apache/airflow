@@ -73,6 +73,7 @@ from tests_common.test_utils.db import (
     clear_db_teams,
     clear_db_variables,
 )
+from unit.api_fastapi.execution_api import _stall_watchdog
 
 pytestmark = pytest.mark.db_test
 
@@ -89,6 +90,11 @@ def clean_db():
     yield
     clear_db_jobs()
     clear_db_variables()
+
+
+@pytest.fixture(autouse=True)
+def stall_watchdog(request):
+    _stall_watchdog.start(request.node.nodeid)
 
 
 @pytest.fixture(autouse=True)
@@ -316,7 +322,10 @@ def test_finite_processor_resolves_lost_claim_before_exit(
         assert claims == [f"/execution/jobs/{job_id}/requested-work/{kind}/claim"] * 2
 
 
-def test_lost_registration_and_completion_responses_over_http(api_url, provision_token, session, monkeypatch):
+@pytest.mark.parametrize("attempt", range(20))
+def test_lost_registration_and_completion_responses_over_http(
+    api_url, provision_token, session, monkeypatch, attempt
+):
     monkeypatch.setattr(Client._request_with_retry.retry, "wait", wait_none())
     transport = LostAcknowledgmentTransport("/jobs", "/complete", "/parse-token", "/parse-results")
     session.merge(DagBundleModel(name="bundle-a"))
