@@ -143,7 +143,7 @@ PIP package                                 Version required
 ``ray[default]``                            ``>=2.55.0; python_version >= "3.14" and python_version < "3.15"``
 ``google-cloud-bigquery-storage``           ``>=2.39.0; python_version < "3.13"``
 ``google-cloud-bigquery-storage``           ``>=2.39.0; python_version >= "3.13"``
-``google-cloud-alloydb``                    ``>=0.10.0``
+``google-cloud-alloydb``                    ``>=0.11.0``
 ``google-cloud-automl``                     ``>=2.20.0``
 ``google-cloud-bigquery``                   ``>=3.41.0``
 ``google-cloud-bigquery-datatransfer``      ``>=3.23.0``
@@ -169,9 +169,9 @@ PIP package                                 Version required
 ``google-cloud-pubsub``                     ``>=2.39.0``
 ``google-cloud-redis``                      ``>=2.21.0``
 ``google-cloud-secret-manager``             ``>=2.29.0``
-``google-cloud-spanner``                    ``>=3.67.0``
+``google-cloud-spanner``                    ``>=3.68.0``
 ``google-cloud-speech``                     ``>=2.40.0``
-``google-cloud-storage``                    ``>=3.11.0``
+``google-cloud-storage``                    ``>=3.12.0``
 ``google-cloud-storage-transfer``           ``>=1.21.0``
 ``google-cloud-tasks``                      ``>=2.22.0``
 ``google-cloud-texttospeech``               ``>=2.36.0``
