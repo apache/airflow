@@ -85,9 +85,9 @@ No single layer is sufficient on its own. They work together.
        agent: ``toolsets``, ``agent_params``, or any capability, including your own.
        That covers ``AgentOperator``, the other LLM operators, an agent you build with
        ``PydanticAIHook.create_agent``, and one you build with ``Agent(...)`` and give
-       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, DataFusion, MCP,
-       sandbox and managed-agent toolsets apply it wherever they run, including in a Pydantic AI agent
-       you build yourself.
+       ``MaskingCapability`` (see :doc:`frameworks/pydantic_ai`). The SQL, hook, object storage, HTTP,
+       DataFusion, MCP, sandbox and managed-agent toolsets apply it wherever they run, including in a
+       Pydantic AI agent you build yourself.
      - Masks only secrets Airflow has registered, such as connection passwords and
        sensitive connection extras. A credential that exists only in the data itself is
        not recognized. Not masked: prompts, model output, errors raised while validating
@@ -106,6 +106,21 @@ No single layer is sufficient on its own. They work together.
        real limit, so scope its role or key to the prefix you pass as ``path``. On a
        filesystem that follows symlinks on the server side, such as SFTP, the path check
        cannot see where a link leads.
+   * - **HttpToolset: one fixed GET endpoint**
+     - The agent can call one ``GET`` endpoint on the host of the connection and fill in only
+       the query parameters ``query_schema`` declares. Every limit in it (``enum``,
+       ``pattern``, ranges) is enforced when the agent calls the tool, before the request is sent,
+       and a keyword the toolset cannot enforce is refused when the Dag is parsed. The method, path, headers and request
+       options are not the model's to set. Redirects are never followed, and the wait for the
+       connection and for each read of the response is limited to 30 seconds unless you change
+       ``timeout``.
+     - The host and credentials come from the connection, so what that connection can reach is
+       the real limit: scope its credentials. The response body goes to the model, and text
+       from a server you do not control can try to instruct it. ``timeout`` is not a limit on
+       the whole request: a server that keeps sending slowly can take longer. A header value the
+       server echoes back is masked only when Airflow's secrets masker treats the header name
+       as sensitive, which depends on the Airflow version; keep credentials in the connection.
+       See :ref:`howto/toolset:http:headers`.
    * - **HookToolset: explicit allow-list**
      - Only methods listed in ``allowed_methods`` are exposed as tools.
        Auto-discovery is not supported. Methods are validated at Dag parse
@@ -252,7 +267,8 @@ database user with the minimum privileges required.
 ^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 - List only the methods the agent needs. Never expose ``run()`` or
-  ``get_connection()``: these give broad access.
+  ``get_connection()``: these give broad access. To let an agent call an HTTP endpoint, use
+  :doc:`toolsets/http` instead of exposing ``HttpHook.run()``.
 - Prefer read-only methods (``list_*``, ``get_*``, ``describe_*``).
 - The agent controls arguments. If a method accepts a ``path`` parameter,
   the agent can pass any path the hook has access to, unless the Dag author pins it with

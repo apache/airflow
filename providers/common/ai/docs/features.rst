@@ -116,6 +116,10 @@ checklist.
    * - :doc:`ObjectStorageToolset <toolsets/object_storage>`
      - Lists and reads files under one object storage path.
      - None
+   * - :doc:`HttpToolset <toolsets/http>`
+     - Calls one fixed HTTP ``GET`` endpoint of an HTTP connection, with only the query
+       parameters you declare.
+     - ``http``
    * - :doc:`MCPToolset <toolsets/mcp>`
      - Gives the agent the tools of an MCP server.
      - ``mcp``

@@ -46,6 +46,10 @@ with is resolved in the worker and is not part of any of that.
        It cannot write.
      - ``path``, the root every requested path is checked against;
        ``max_read_bytes``, ``max_output_bytes``
+   * - :doc:`HttpToolset <http>`
+     - One fixed HTTP ``GET`` endpoint on an HTTP connection, returning the response body
+     - ``endpoint``, ``query_schema`` (the only arguments the model may pass), ``headers``,
+       ``max_response_bytes``
    * - :doc:`DataFusionToolset <datafusion>`
      - SQL over Parquet, CSV and Avro files and Iceberg tables, run in the worker
      - The tables you register in ``datasource_configs``, ``allow_writes`` (off by
@@ -91,6 +95,7 @@ toolset to log its calls, the other converts a toolset for a LangChain agent.
     Airflow hooks as tools <hook>
     SQL databases <sql>
     Files on object storage <object_storage>
+    HTTP endpoints <http>
     Files with DataFusion <datafusion>
     MCP servers <mcp>
     Agent Skills <skills>
@@ -109,6 +114,7 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         AgentSkillsToolset,
         DataFusionToolset,
         HookToolset,
+        HttpToolset,
         ManagedAgentToolset,
         MCPToolset,
         ObjectStorageToolset,
@@ -116,9 +122,10 @@ Every toolset imports from the ``airflow.providers.common.ai.toolsets`` package 
         SQLToolset,
     )
 
-``SQLToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional extras. If the
-extra is not installed, they raise ``AirflowOptionalProviderFeatureException``. For
-``SQLToolset`` and ``DataFusionToolset`` this happens on the first access to the name.
+``SQLToolset``, ``HttpToolset``, ``DataFusionToolset`` and ``MCPToolset`` depend on optional
+extras. If the extra is not installed, they raise ``AirflowOptionalProviderFeatureException``.
+For ``SQLToolset``, ``HttpToolset`` and ``DataFusionToolset`` this happens on the first
+access to the name.
 ``MCPToolset`` imports without its extra; it raises only when the toolset first connects
 to the MCP server.
 
@@ -165,6 +172,9 @@ Start with what you have
      - ``HookToolset``
    * - A question that is a query, against a DBAPI database
      - ``SQLToolset``
+   * - One read-only endpoint of a service that has an HTTP connection, where the model
+       fills in a few query parameters you declare
+     - ``HttpToolset``
    * - Files on an object store that the agent should read the way a person would:
        browse a directory, open a report, look at the first rows of a Parquet file
      - ``ObjectStorageToolset``
@@ -182,7 +192,7 @@ Start with what you have
    * - Reasoning that should happen on the vendor's own infrastructure
      - ``ManagedAgentToolset`` over a vendor hook that implements the managed-agent contract
 
-The hook, SQL, object storage, DataFusion, MCP, Agent Skills and managed-agent guides each have a
+The hook, SQL, object storage, HTTP, DataFusion, MCP, Agent Skills and managed-agent guides each have a
 *When to choose it* section giving the case for choosing it, what it cannot do, an
 example that exists in this repository, and where its credentials and its work come
 from. :doc:`../sandbox/index` carries the same section for ``SandboxToolset``.
@@ -213,6 +223,10 @@ making on purpose rather than inheriting.
      - ``conn_id``; with ``conn_id=None``, the store's default credentials, such as
        the worker's AWS role
      - Worker process, against the store
+   * - ``HttpToolset``
+     - ``http_conn_id``: the connection's login, password and extras, as for any
+       ``HttpHook``
+     - Worker process, against the connection's host
    * - ``DataFusionToolset``
      - ``conn_id`` on each ``DataSourceConfig``
      - Worker process (embedded engine)
@@ -254,10 +268,10 @@ before it finish first, and tools emitted after it start only once it returns.
 A slow call on any of those four therefore holds up the rest of that step, not
 just its own toolset. Expect this from all four; it is not a reason to prefer
 one of them. ``ManagedAgentToolset`` sets ``sequential=False``
-deliberately, because the wait it introduces is remote. ``ObjectStorageToolset``
-leaves it unset, so its calls are not barriers, but each of them still waits for a
-hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion and object storage
-toolsets run their blocking work in worker threads under one lock per task process.
+deliberately, because the wait it introduces is remote. ``ObjectStorageToolset`` and
+``HttpToolset`` leave it unset, so their calls are not barriers, but each of them still waits
+for a hook, SQL or DataFusion call in progress: the hook, SQL, DataFusion, HTTP and object
+storage toolsets run their blocking work in worker threads under one lock per task process.
 ``MCPToolset`` and ``AgentSkillsToolset`` define no tools of their own: they pass
 through whatever the upstream toolset declares, so the setting is not theirs to
 make.
@@ -285,6 +299,9 @@ the call. What counts differs by toolset:
 - ``ObjectStorageToolset`` counts invalid arguments only. A path that does not exist or
   cannot be read goes back to the model as a failed result without using the budget;
   bound repeated failed reads with ``usage_limits``.
+- ``HttpToolset`` counts invalid arguments, including a value outside the ``enum``,
+  ``pattern`` or range of its ``query_schema``, a response that is not ``2xx``, and a
+  response it cannot read as text. Failing to reach the server fails the run straight away.
 - ``AgentSkillsToolset`` counts a failed call to a skills tool, such as a resource name
   that does not exist.
 

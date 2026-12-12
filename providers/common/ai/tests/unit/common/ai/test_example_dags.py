@@ -48,3 +48,11 @@ def test_example_dag_file_loads(name):
     human_steps = {"analyst_input", "review_report"}
     expected = human_steps if AIRFLOW_V_3_1_PLUS else set()
     assert human_steps & set(dagbag.dags[f"{name}_analysis"].task_ids) == expected
+
+
+def test_http_toolset_example_dag_file_loads():
+    with conf_vars({("core", "load_examples"): "False"}):
+        dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / "example_http_toolset.py"))
+
+    assert dagbag.import_errors == {}
+    assert sorted(dagbag.dag_ids) == ["example_http_toolset"]

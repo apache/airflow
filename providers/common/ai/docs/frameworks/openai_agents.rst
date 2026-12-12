@@ -269,7 +269,8 @@ it:
 
 :ref:`hook-toolset-restricted` shows a hook that passes these checks: ``S3Hook`` with
 ``list_keys`` and ``read_key`` and the bucket pinned. The same toolset works in
-``AirflowTools(...)``.
+``AirflowTools(...)``. For an HTTP endpoint, use :doc:`../toolsets/http`, which fixes the
+method, the endpoint and every request option, instead of ``HttpHook.run``.
 
 To offer the model only some of a toolset's tools, wrap the toolset with ``.filtered()``
 before you pass it in. These tools are every ``SQLToolset`` tool except ``query``:
