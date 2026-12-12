@@ -589,6 +589,11 @@ class TestSecretsMasker:
             ("api_key", {"other": "innoent"}, set()),
             (None, {"password": ""}, set()),
             (None, "", set()),
+            # json.loads() hands a numeric secret over as an int or a float
+            (None, {"apikey": 1234567890}, {"1234567890"}),
+            ("apikey", 1234567890, {"1234567890"}),
+            # bool is not a secret, and a pattern for it would rewrite unrelated log text
+            (None, {"apikey": True}, set()),
         ],
     )
     def test_mask_secret(self, name, value, expected_mask):
@@ -597,6 +602,21 @@ class TestSecretsMasker:
 
         filt.add_mask(value, name)
         assert filt.patterns == expected_mask
+
+    @pytest.mark.parametrize(
+        ("value", "line", "expected"),
+        [
+            (1234567890, "called with api_key=1234567890", "called with api_key=***"),
+            (98765.4321, "called with api_key=98765.4321", "called with api_key=***"),
+        ],
+    )
+    def test_numeric_secret_under_sensitive_key_is_redacted(self, value, line, expected):
+        filt = SecretsMasker()
+        configure_secrets_masker_for_test(filt)
+
+        filt.add_mask({"api_key": value})
+
+        assert filt.redact(line) == expected
 
     @pytest.mark.parametrize(
         ("patterns", "name", "value", "expected"),
