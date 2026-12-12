@@ -489,6 +489,10 @@ class TestBaseChartTest:
             "CustomExecutor",
             "my.org.CustomExecutor",
             "CeleryExecutor,CustomExecutor",
+            "my_local_exec:LocalExecutor,my_celery_exec:CeleryExecutor",
+            "LocalExecutor,short_name:my.custom.module.ExecutorClass",
+            "global_celery_exec:CeleryExecutor;team1=team_celery_exec:CeleryExecutor",
+            "test.alias:LocalExecutor",
         ],
     )
     def test_supported_executor(self, executor):
@@ -505,6 +509,9 @@ class TestBaseChartTest:
             "Executor",  # class name must include more than just Executor
             "ExecutorCustom",  # class name must end with Executor
             "Customexecutor",  # lowercase Executor is disallowed
+            "a:b:LocalExecutor",  # only one alias per executor
+            "my alias:LocalExecutor",  # alias must not contain spaces
+            "team1=LocalExecutor",  # require at least one global executor
         ],
     )
     def test_unsupported_executor(self, invalid_executor):
