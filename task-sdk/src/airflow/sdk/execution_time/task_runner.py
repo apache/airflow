@@ -3146,6 +3146,11 @@ def _run_task_state_change_callbacks(
     for i, callback in enumerate(getattr(task, kind)):
         try:
             create_executable_runner(callback, context_get_outlet_events(context), logger=log).run(context)
+        except AirflowFailException:
+            # This is an explicit request for a terminal failure, not an ordinary
+            # callback error. Let the caller turn it into a FAILED state so that a
+            # retry decision already made for the task is overridden.
+            raise
         except Exception:
             log.exception("Failed to run task callback", kind=kind, index=i, callback=callback)
 
@@ -3553,9 +3558,22 @@ def finalize(
             except Exception:
                 log.exception("Failed to set rendered fields during finalization", ti=ti, task=ti.task)
 
+    def _run_state_change_callbacks(kind: str) -> None:
+        """Run callbacks, turning an explicit AirflowFailException into FAILED without retry."""
+        nonlocal state, error
+        try:
+            _run_task_state_change_callbacks(task, kind, context, log)  # type: ignore[arg-type]
+        except AirflowFailException as e:
+            log.error("Task callback requested immediate failure", kind=kind, error=e)
+            # The terminal state has already been sent by run(); send a corrected
+            # one so the supervisor records FAILED instead of UP_FOR_RETRY.
+            SUPERVISOR_COMMS.send(msg=_terminal_failure(ti))
+            ti.state = state = TaskInstanceState.FAILED
+            error = e
+
     log.debug("Running finalizers", ti=ti)
     if state == TaskInstanceState.SUCCESS:
-        _run_task_state_change_callbacks(task, "on_success_callback", context, log)
+        _run_state_change_callbacks("on_success_callback")
         try:
             get_listener_manager().hook.on_task_instance_success(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
@@ -3563,7 +3581,7 @@ def finalize(
         except Exception:
             log.exception("error calling listener", hook="on_task_instance_success", task_state=state)
     elif state == TaskInstanceState.SKIPPED:
-        _run_task_state_change_callbacks(task, "on_skipped_callback", context, log)
+        _run_state_change_callbacks("on_skipped_callback")
         try:
             get_listener_manager().hook.on_task_instance_skipped(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
@@ -3571,7 +3589,7 @@ def finalize(
         except Exception:
             log.exception("error calling listener", hook="on_task_instance_skipped", task_state=state)
     elif state == TaskInstanceState.UP_FOR_RETRY:
-        _run_task_state_change_callbacks(task, "on_retry_callback", context, log)
+        _run_state_change_callbacks("on_retry_callback")
         try:
             get_listener_manager().hook.on_task_instance_failed(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
@@ -3581,7 +3599,7 @@ def finalize(
         if error and task.email_on_retry and task.email:
             _send_error_email_notification(task, ti, context, error, log)
     elif state == TaskInstanceState.FAILED:
-        _run_task_state_change_callbacks(task, "on_failure_callback", context, log)
+        _run_state_change_callbacks("on_failure_callback")
         try:
             get_listener_manager().hook.on_task_instance_failed(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
