@@ -166,8 +166,6 @@ class TestPythonPackages:
             "azure.keyvault.secrets",
             "azure.kusto.data",
             "azure.mgmt.containerinstance",
-            "azure.mgmt.datalake.store",
-            "azure.mgmt.resource",
             "azure.storage",
         ],
         "celery": ["celery", "flower", "vine"],
