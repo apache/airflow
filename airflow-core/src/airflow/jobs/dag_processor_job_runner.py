@@ -200,6 +200,8 @@ class DagProcessorJobRunner(BaseJobRunner, LoggingMixin):
             self.log.exception("Exception when executing DagProcessorJob")
             raise
         finally:
+            if getattr(self.processor, "_exit_signal", None) is not None:
+                self.log.info("Exiting gracefully upon receiving signal %s", self.processor._exit_signal)
             try:
                 self.processor.terminate()
             finally:
