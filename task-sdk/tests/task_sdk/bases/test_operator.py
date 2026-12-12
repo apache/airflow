@@ -782,6 +782,10 @@ class TestBaseOperator:
                 {},
             )
 
+    def test_sla_warning_points_at_deadline(self):
+        with pytest.warns(UserWarning, match=r"The sla parameter is ignored.*Use deadline="):
+            BaseOperator(task_id="op1", sla=timedelta(hours=1))
+
     def test_string_template_field_attr_is_converted_to_list(self):
         """Verify template_fields attribute is converted to a list if declared as a string."""
 

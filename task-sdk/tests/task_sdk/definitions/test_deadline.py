@@ -327,3 +327,54 @@ class TestVariableInterval:
         with pytest.warns(DeprecationWarning, match="VariableInterval.resolve"):
             with pytest.raises(ValueError, match=match):
                 interval.resolve()
+
+
+class TestTaskDeadline:
+    ALERT = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+        interval=timedelta(hours=1),
+        callback=TEST_DEADLINE_CALLBACK,
+    )
+
+    def test_single_alert_is_wrapped_in_a_list(self):
+        from airflow.sdk import BaseOperator
+
+        assert BaseOperator(task_id="t", deadline=self.ALERT).deadline == [self.ALERT]
+
+    def test_list_of_alerts(self):
+        from airflow.sdk import BaseOperator
+
+        alerts = [self.ALERT, self.ALERT]
+        assert BaseOperator(task_id="t", deadline=alerts).deadline == alerts
+
+    @pytest.mark.parametrize("deadline", [None, []])
+    def test_no_alert(self, deadline):
+        from airflow.sdk import BaseOperator
+
+        assert BaseOperator(task_id="t", deadline=deadline).deadline is None
+
+    @pytest.mark.parametrize("deadline", [timedelta(hours=1), ["not an alert"]])
+    def test_rejects_non_alerts(self, deadline):
+        from airflow.sdk import BaseOperator
+
+        with pytest.raises(TypeError, match="deadline must be a DeadlineAlert"):
+            BaseOperator(task_id="t", deadline=deadline)
+
+    def test_default_args(self):
+        from airflow.sdk import DAG, BaseOperator
+
+        with DAG("d", schedule=None, default_args={"deadline": self.ALERT}):
+            op = BaseOperator(task_id="t")
+        assert op.deadline == [self.ALERT]
+
+    def test_mapped_operator(self):
+        from airflow.sdk import DAG, BaseOperator
+
+        class Op(BaseOperator):
+            def __init__(self, value, **kwargs):
+                super().__init__(**kwargs)
+                self.value = value
+
+        with DAG("d", schedule=None):
+            mapped = Op.partial(task_id="t", deadline=self.ALERT).expand(value=[1, 2])
+        assert mapped.deadline == [self.ALERT]

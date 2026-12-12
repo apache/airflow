@@ -19,8 +19,10 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import functools
 import itertools
+import json
 import operator
 import re
 import weakref
@@ -62,7 +64,11 @@ from airflow.serialization.decoders import (
     decode_timetable,
     resolve_deadline_alert_interval,
 )
-from airflow.serialization.definitions.deadline import DeadlineAlertFields, SerializedReferenceModels
+from airflow.serialization.definitions.deadline import (
+    DeadlineAlertFields,
+    SerializedReferenceModels,
+    SerializedVariableInterval,
+)
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
@@ -73,7 +79,6 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
-    import datetime
     from collections.abc import Collection, Iterable, Sequence
     from typing import Any, Literal
     from uuid import UUID
@@ -309,6 +314,10 @@ class SerializedDAG:
             isinstance(group, SerializedLoopTaskGroup)
             for group in self.task_group.get_task_group_dict().values()
         )
+
+    @property
+    def has_task_deadlines(self) -> bool:
+        return any(task.deadline for task in self.task_dict.values())
 
     def has_task(self, task_id: str) -> bool:
         return task_id in self.task_dict
@@ -753,21 +762,114 @@ class SerializedDAG:
             session=session,
         )
 
-        if params_dag.deadline:
-            evaluation_timings: tuple[str, ...] = (
-                DAGRUN_CREATED_TIMING,
-                DAGRUN_QUEUED_TIMING,
-            )
-            if orm_dagrun.state == DagRunState.RUNNING:
-                evaluation_timings += (DAGRUN_EXECUTION_STARTED_TIMING,)
+        evaluation_timings: tuple[str, ...] = (
+            DAGRUN_CREATED_TIMING,
+            DAGRUN_QUEUED_TIMING,
+        )
+        if orm_dagrun.state == DagRunState.RUNNING:
+            evaluation_timings += (DAGRUN_EXECUTION_STARTED_TIMING,)
 
+        if params_dag.deadline:
             self._process_dagrun_deadline_alerts(
                 orm_dagrun,
                 session,
                 evaluation_timings=evaluation_timings,
             )
 
+        if params_dag.has_task_deadlines:
+            params_dag._process_task_deadline_alerts(
+                orm_dagrun, session, evaluation_timings=evaluation_timings
+            )
+
         return orm_dagrun
+
+    def _process_task_deadline_alerts(
+        self, orm_dagrun: DagRun, session: Session, *, evaluation_timings: Collection[str]
+    ) -> None:
+        """
+        Create the deadlines of this Dag's tasks that are relative to the DagRun, for the given timings.
+
+        Each one covers the whole task, so a mapped task gets a single deadline for all its instances.
+
+        :param orm_dagrun: The DagRun the deadlines belong to
+        :param session: Database session
+        :param evaluation_timings: Lifecycle timings eligible for evaluation
+        """
+        team_name = (
+            DagModel.get_team_name(self.dag_id, session=session)
+            if airflow_conf.getboolean("core", "multi_team")
+            else None
+        )
+        # Tasks often share a reference (for example through default_args), so evaluate each
+        # reference and each Variable once per run instead of once per task.
+        reference_times: dict[str, datetime.datetime | None] = {}
+        intervals: dict[str, datetime.timedelta] = {}
+        for task in self.task_dict.values():
+            for alert in task.deadline or ():
+                try:
+                    if not isinstance(alert.reference, SerializedReferenceModels.TYPES.DAGRUN):
+                        continue
+                    if alert.reference.evaluation_timing not in evaluation_timings:
+                        continue
+                    interval = alert.interval
+                    if isinstance(interval, SerializedVariableInterval):
+                        if interval.key not in intervals:
+                            intervals[interval.key] = interval.resolve(session=session)
+                        interval = intervals[interval.key]
+                    reference_key = json.dumps(
+                        alert.reference.serialize_reference(), sort_keys=True, default=str
+                    )
+                    if reference_key not in reference_times:
+                        reference_times[reference_key] = alert.reference.evaluate_with(
+                            session=session,
+                            interval=datetime.timedelta(0),
+                            dagrun=orm_dagrun,
+                            dag_id=self.dag_id,
+                            run_id=orm_dagrun.run_id,
+                        )
+                    reference_time = reference_times[reference_key]
+                    deadline_time = None if reference_time is None else reference_time + interval
+                    if deadline_time is None:
+                        log.warning(
+                            "skipping task deadline alert because the deadline reference evaluated to None",
+                            dag_id=self.dag_id,
+                            run_id=orm_dagrun.run_id,
+                            task_id=task.task_id,
+                            reference_type=alert.reference.reference_name,
+                        )
+                        continue
+                    session.add(
+                        Deadline(
+                            deadline_time=deadline_time,
+                            callback=alert.callback,
+                            dagrun_id=orm_dagrun.id,
+                            deadline_alert_id=None,
+                            dag_id=self.dag_id,
+                            bundle_name=orm_dagrun.dag_model.bundle_name,
+                            task_id=task.task_id,
+                        )
+                    )
+                    stats.incr(
+                        "deadline_alerts.deadline_created",
+                        tags=prune_dict(
+                            {"dag_id": self.dag_id, "task_id": task.task_id, "team_name": team_name}
+                        ),
+                    )
+                except Exception as exc:
+                    if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                        raise
+                    log.exception(
+                        "skipping task deadline alert because creating its deadline failed",
+                        dag_id=self.dag_id,
+                        run_id=orm_dagrun.run_id,
+                        task_id=task.task_id,
+                    )
+                    stats.incr(
+                        "deadline_alerts.deadline_creation_failed",
+                        tags=prune_dict(
+                            {"dag_id": self.dag_id, "task_id": task.task_id, "team_name": team_name}
+                        ),
+                    )
 
     def _process_dagrun_deadline_alerts(
         self,

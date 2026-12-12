@@ -62,6 +62,7 @@ from airflow.sdk.definitions._internal.decorators import fixup_decorator_warning
 from airflow.sdk.definitions._internal.node import validate_key
 from airflow.sdk.definitions._internal.setup_teardown import SetupTeardownContext
 from airflow.sdk.definitions._internal.types import NOTSET, validate_instance_args
+from airflow.sdk.definitions.deadline import DeadlineAlert
 from airflow.sdk.definitions.edges import EdgeModifier
 from airflow.sdk.definitions.mappedoperator import (
     ITERATION_CONCURRENCY_REJECTED,
@@ -320,6 +321,7 @@ if TYPE_CHECKING:
         pool: str = ...,
         pool_slots: int = ...,
         execution_timeout: timedelta | None = ...,
+        deadline: DeadlineAlert | list[DeadlineAlert] | None = ...,
         max_retry_delay: None | timedelta | float = ...,
         retry_delay: timedelta | float = ...,
         retry_exponential_backoff: float = ...,
@@ -423,6 +425,8 @@ else:
         partial_kwargs["max_retry_delay"] = BaseOperator._convert_max_retry_delay(
             partial_kwargs.get("max_retry_delay", None)
         )
+        if "deadline" in partial_kwargs:
+            partial_kwargs["deadline"] = BaseOperator._convert_deadline(partial_kwargs["deadline"])
 
         for k in ("execute", "failure", "success", "retry", "skipped"):
             partial_kwargs[attr] = _collect_from_input(partial_kwargs.get(attr := f"on_{k}_callback"))
@@ -794,10 +798,12 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         way to limit concurrency for certain tasks
     :param pool_slots: the number of pool slots this task should use (>= 1)
         Values less than 1 are not allowed.
-    :param sla: DEPRECATED - The SLA feature is removed in Airflow 3.0, to be replaced with a
-        new implementation in Airflow >=3.1.
+    :param sla: DEPRECATED - The SLA feature is removed in Airflow 3.0 and this parameter is ignored.
+        Use ``deadline`` instead.
     :param execution_timeout: max time allowed for the execution of
         this task instance, if it goes beyond it will raise and fail.
+    :param deadline: a ``DeadlineAlert``, or a list of them, whose callback runs if this task has not
+        finished successfully by the deadline. The task keeps running.
     :param on_failure_callback: a function or list of functions to be called when a task instance
         of this task fails. a context dictionary is passed as a single
         parameter to this function. Context contains references to related
@@ -925,6 +931,7 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
     pool: str = DEFAULT_POOL_NAME
     pool_slots: int = DEFAULT_POOL_SLOTS
     execution_timeout: timedelta | None = DEFAULT_TASK_EXECUTION_TIMEOUT
+    deadline: list[DeadlineAlert] | None = None
     on_execute_callback: Sequence[TaskStateChangeCallback] = ()
     on_failure_callback: Sequence[TaskStateChangeCallback] = ()
     on_success_callback: Sequence[TaskStateChangeCallback] = ()
@@ -1091,6 +1098,7 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         pool_slots: int = DEFAULT_POOL_SLOTS,
         sla: timedelta | None = None,
         execution_timeout: timedelta | None = DEFAULT_TASK_EXECUTION_TIMEOUT,
+        deadline: DeadlineAlert | list[DeadlineAlert] | None = None,
         on_execute_callback: None | TaskStateChangeCallback | Collection[TaskStateChangeCallback] = None,
         on_failure_callback: None | TaskStateChangeCallback | list[TaskStateChangeCallback] = None,
         on_success_callback: None | TaskStateChangeCallback | Collection[TaskStateChangeCallback] = None,
@@ -1178,6 +1186,8 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
             )
         self.execution_timeout = execution_timeout
 
+        self.deadline = self._convert_deadline(deadline)
+
         self.on_execute_callback = _collect_from_input(on_execute_callback)
         self.on_failure_callback = _collect_from_input(on_failure_callback)
         self.on_success_callback = _collect_from_input(on_success_callback)
@@ -1202,7 +1212,9 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
             raise ValueError(f"pool slots for {self.task_id}{dag_str} cannot be less than 1")
         if sla is not None:
             warnings.warn(
-                "The SLA feature is removed in Airflow 3.0, replaced with Deadline Alerts in >=3.1",
+                "The sla parameter is ignored: the SLA feature is removed in Airflow 3.0. Use deadline= "
+                "with a DeadlineAlert instead, see "
+                "https://airflow.apache.org/docs/apache-airflow/stable/howto/sla-to-deadlines.html",
                 stacklevel=2,
             )
 
@@ -1414,6 +1426,20 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         elif dag.task_dict.get(self.task_id) is not self:
             dag.add_task(self)
         return dag
+
+    @staticmethod
+    def _convert_deadline(deadline: Any) -> list[DeadlineAlert] | None:
+        if isinstance(deadline, DeadlineAlert):
+            return [deadline]
+        if deadline is None:
+            return None
+        try:
+            alerts = list(deadline)
+        except TypeError:
+            alerts = [deadline]
+        if not all(isinstance(alert, DeadlineAlert) for alert in alerts):
+            raise TypeError(f"deadline must be a DeadlineAlert or a list of them, got: {deadline!r}")
+        return alerts or None
 
     @staticmethod
     def _convert_retries(retries: Any) -> int | None:

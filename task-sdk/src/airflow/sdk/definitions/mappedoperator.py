@@ -65,6 +65,7 @@ if TYPE_CHECKING:
         OperatorExpandArgument,
         OperatorExpandKwargsArgument,
     )
+    from airflow.sdk.definitions.deadline import DeadlineAlert
     from airflow.sdk.definitions.iterableoperator import IterableOperator
     from airflow.sdk.definitions.operator_resources import Resources
     from airflow.sdk.definitions.param import ParamsDict
@@ -619,6 +620,10 @@ class MappedOperator(AbstractOperator):
     @execution_timeout.setter
     def execution_timeout(self, value: datetime.timedelta | None) -> None:
         self.partial_kwargs["execution_timeout"] = value
+
+    @property
+    def deadline(self) -> list[DeadlineAlert] | None:
+        return self.partial_kwargs.get("deadline")
 
     @property
     def max_retry_delay(self) -> datetime.timedelta | None:

@@ -52,6 +52,7 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions._internal.node import DAGNode as TaskSDKDAGNode
     from airflow.sdk.definitions.operator_resources import Resources
     from airflow.serialization.definitions.dag import SerializedDAG
+    from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
     from airflow.task.trigger_rule import TriggerRule
     from airflow.ti_deps.deps.base_ti_dep import BaseTIDep
     from airflow.triggers.base import StartTriggerArgs
@@ -326,6 +327,10 @@ class SerializedMappedOperator(DAGNode):
     @property
     def execution_timeout(self) -> datetime.timedelta | None:
         return self._get_partial_kwargs_or_operator_default("execution_timeout")
+
+    @property
+    def deadline(self) -> list[SerializedDeadlineAlert] | None:
+        return self._get_partial_kwargs_or_operator_default("deadline")
 
     @property
     def inlets(self) -> list[Any]:

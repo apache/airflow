@@ -87,6 +87,7 @@ from airflow.security import permissions
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.definitions.deadline import SerializedReferenceModels
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.notset import NOTSET
 from airflow.serialization.definitions.operatorlink import XComOperatorLink
@@ -1642,6 +1643,7 @@ class TestStringifiedDAGs:
             "_pre_execute_hook": None,
             "_task_display_name": None,
             "allow_nested_operators": True,
+            "deadline": None,
             "depends_on_past": False,
             "do_xcom_push": True,
             "doc": None,
@@ -3329,6 +3331,38 @@ def test_task_execution_timeout_serde(execution_timeout):
 
     deserialized = BaseSerialization.deserialize(serialized)
     assert deserialized.execution_timeout == task.execution_timeout
+
+
+@pytest.mark.parametrize("mapped", [False, True])
+def test_task_deadline_serde(mapped):
+    from airflow.providers.standard.operators.bash import BashOperator
+    from airflow.sdk import AsyncCallback, DeadlineAlert, DeadlineReference
+
+    alert = DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+        interval=timedelta(hours=1),
+        callback=AsyncCallback("classpath.notify", kwargs={"text": "late"}),
+        name="late",
+    )
+    with DAG("test_task_deadline", schedule=None, start_date=datetime(2020, 1, 1)) as dag:
+        if mapped:
+            BashOperator.partial(task_id="watched", deadline=alert).expand(bash_command=["a", "b"])
+            BashOperator.partial(task_id="unwatched").expand(bash_command=["a", "b"])
+        else:
+            BashOperator(task_id="watched", bash_command="a", deadline=alert)
+            BashOperator(task_id="unwatched", bash_command="a")
+
+    serialized = DagSerialization.to_dict(dag)
+    deserialized = DagSerialization.from_dict(serialized)
+
+    [decoded] = deserialized.get_task("watched").deadline
+    assert decoded.reference == SerializedReferenceModels.DagRunLogicalDateDeadline()
+    assert decoded.interval == timedelta(hours=1)
+    assert decoded.callback.serialize() == alert.callback.serialize()
+    assert decoded.name == "late"
+    assert deserialized.get_task("unwatched").deadline is None
+    assert deserialized.has_task_deadlines
+    assert DagSerialization.to_dict(dag) == serialized
 
 
 def test_taskflow_expand_serde():

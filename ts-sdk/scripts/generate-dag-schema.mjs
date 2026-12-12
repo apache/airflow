@@ -130,6 +130,7 @@ export const UNEXPRESSIBLE_TASK_FIELDS = {
   inlets: "an array of assets, which the SDK does not model yet",
   outlets: "an array of assets, which the SDK does not model yet",
   start_trigger_args: "an object; deferrable-operator machinery",
+  deadline: "an array; task deadlines, which the SDK does not model yet",
 };
 
 /**
