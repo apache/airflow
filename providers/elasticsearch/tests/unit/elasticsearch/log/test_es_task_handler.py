@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
@@ -932,6 +933,392 @@ class TestElasticsearchRemoteLogIO:
 
     def test_read_returns_no_logs_when_ti_is_none(self):
         assert self.elasticsearch_io.read("executor_callbacks/dag/run/cb", None) == ([], [])
+
+
+def _watcher_line(event: str, timestamp: str | None, trigger_id: int = 5) -> str:
+    fields = {"event": event, "level": "info", "trigger_id": trigger_id}
+    if timestamp is not None:
+        fields["timestamp"] = timestamp
+    return json.dumps(fields)
+
+
+class TestElasticsearchRemoteLogIOTriggerLogs:
+    """An asset watcher's own log: no task instance, stored and read by trigger id."""
+
+    LOG_DIR = "triggers/trigger_id=5/triggerer_job_id=2"
+    # A triggerer without a job names its directory after its supervisor's id.
+    SUPERVISOR_ID = "0f8e8b5c-2d4a-4c1e-9b7a-3e6f1d2c4b5a"
+    SUPERVISOR_LOG_DIR = f"triggers/trigger_id=5/triggerer_job_id={SUPERVISOR_ID}"
+
+    @pytest.fixture(autouse=True)
+    def _setup_tests(self, tmp_path):
+        self.base = tmp_path
+        self.elasticsearch_io = ElasticsearchRemoteLogIO(
+            write_to_es=True,
+            write_stdout=False,
+            delete_local_copy=False,
+            host="http://user:secret@localhost:9200",
+            base_log_folder=tmp_path,
+        )
+        self.elasticsearch_io.client = Mock(spec=elasticsearch.Elasticsearch)
+
+    def _write(self, relative_path: str, *lines: str) -> Path:
+        path = self.base / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{line}\n" for line in lines))
+        return path
+
+    def _upload(self, path) -> list[dict]:
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True
+        ) as mock_bulk:
+            self.elasticsearch_io.upload(path, None)
+        if not mock_bulk.called:
+            return []
+        return mock_bulk.call_args.args[1]
+
+    @pytest.mark.parametrize(
+        "name", ["trigger.log", "trigger.held.log", "rotated/trigger.log", "rotated/trigger.000003.log"]
+    )
+    def test_upload_stores_watcher_lines_by_trigger_and_triggerer_job(self, name):
+        self._write(
+            f"{self.LOG_DIR}/{name}",
+            _watcher_line("polling", "2026-11-16T10:00:00.000001Z"),
+            _watcher_line("got event", "2026-11-16T10:00:01.5+00:00"),
+        )
+
+        actions = self._upload(f"{self.LOG_DIR}/{name}")
+
+        assert [action["_index"] for action in actions] == ["airflow-logs", "airflow-logs"]
+        assert [action["_source"]["event"] for action in actions] == ["polling", "got event"]
+        for action in actions:
+            assert action["_source"]["trigger_id"] == 5
+            assert action["_source"]["triggerer_job_id"] == 2
+            assert "triggerer_supervisor_id" not in action["_source"]
+            assert action["_source"]["log_id"] == self.LOG_DIR
+        # Offsets are the lines' times, so lines of several files sort together.
+        assert [action["_source"]["offset"] for action in actions] == [
+            1_794_823_200_000_001_000,
+            1_794_823_201_500_000_000,
+        ]
+
+    def test_upload_of_triggerer_without_job_stores_its_supervisor_id(self):
+        self._write(
+            f"{self.SUPERVISOR_LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z")
+        )
+
+        [action] = self._upload(f"{self.SUPERVISOR_LOG_DIR}/trigger.log")
+
+        assert action["_source"]["trigger_id"] == 5
+        # Not in triggerer_job_id: an index that mapped it as a number would refuse the line.
+        assert action["_source"]["triggerer_supervisor_id"] == self.SUPERVISOR_ID
+        assert "triggerer_job_id" not in action["_source"]
+        assert action["_source"]["log_id"] == self.SUPERVISOR_LOG_DIR
+
+    def test_upload_of_absolute_path_inside_log_folder(self):
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        assert len(self._upload(path)) == 1
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            "triggerer_callbacks/dag/run/1/callback.log",
+            "triggers/trigger_id=5/trigger.log",
+            "triggers/trigger_id=x/triggerer_job_id=2/trigger.log",
+            "dag_id=d/run_id=r/task_id=t/attempt=1.log",
+        ],
+    )
+    def test_upload_skips_other_logs_without_task_instance(self, relative_path):
+        self._write(relative_path, _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        assert self._upload(relative_path) == []
+
+    def test_upload_skips_watcher_path_outside_log_folder(self, tmp_path_factory):
+        outside = tmp_path_factory.mktemp("elsewhere") / self.LOG_DIR / "trigger.log"
+        outside.parent.mkdir(parents=True)
+        outside.write_text(_watcher_line("polling", "2026-11-16T10:00:00Z") + "\n")
+
+        assert self._upload(outside) == []
+
+    def test_upload_of_missing_file_writes_nothing(self):
+        assert self._upload(f"{self.LOG_DIR}/trigger.log") == []
+
+    def test_lines_sent_again_get_the_same_ids(self):
+        first = [
+            _watcher_line("polling", "2026-11-16T10:00:00Z"),
+            _watcher_line("polling", "2026-11-16T10:00:01Z"),
+        ]
+        self._write(f"{self.LOG_DIR}/trigger.log", *first)
+        ids_first = [action["_id"] for action in self._upload(f"{self.LOG_DIR}/trigger.log")]
+
+        # The same file, with a line more, sent again (e.g. by the next triggerer to start on this disk).
+        self._write(f"{self.LOG_DIR}/trigger.log", *first, _watcher_line("done", "2026-11-16T10:00:02Z"))
+        ids_second = [action["_id"] for action in self._upload(f"{self.LOG_DIR}/trigger.log")]
+
+        assert len(set(ids_first)) == 2
+        assert ids_second[:2] == ids_first
+        assert ids_second[2] not in ids_first
+
+    def test_same_line_of_another_triggerer_job_is_another_document(self):
+        line = _watcher_line("polling", "2026-11-16T10:00:00Z")
+        self._write(f"{self.LOG_DIR}/trigger.log", line)
+        self._write("triggers/trigger_id=5/triggerer_job_id=3/trigger.log", line)
+
+        [first] = self._upload(f"{self.LOG_DIR}/trigger.log")
+        [second] = self._upload("triggers/trigger_id=5/triggerer_job_id=3/trigger.log")
+
+        assert first["_id"] != second["_id"]
+
+    def test_repeated_lines_without_time_are_all_kept_in_order(self):
+        self._write(
+            f"{self.LOG_DIR}/trigger.log",
+            _watcher_line("start", "2026-11-16T10:00:00Z"),
+            "not json",
+            "not json",
+            _watcher_line("end", "2026-11-16T09:59:59Z"),  # a clock that went back
+        )
+
+        actions = self._upload(f"{self.LOG_DIR}/trigger.log")
+
+        assert len({action["_id"] for action in actions}) == 4
+        offsets = [action["_source"]["offset"] for action in actions]
+        assert offsets == sorted(offsets)
+        assert len(set(offsets)) == 4
+
+    def test_upload_to_stdout_adds_trigger_fields(self, capsys):
+        self.elasticsearch_io.write_to_es = False
+        self.elasticsearch_io.write_stdout = True
+        self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        assert self._upload(f"{self.LOG_DIR}/trigger.log") == []
+
+        [entry] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert entry["trigger_id"] == 5
+        assert entry["triggerer_job_id"] == 2
+        assert entry["log_id"] == self.LOG_DIR
+
+    @pytest.mark.parametrize(("success", "removed"), [(True, True), (False, False)])
+    def test_delete_local_copy_after_upload(self, success, removed):
+        self.elasticsearch_io.delete_local_copy = True
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        with patch.object(self.elasticsearch_io, "_write_to_es", autospec=True, return_value=success):
+            self.elasticsearch_io.upload(path, None)
+
+        assert path.parent.exists() is not removed
+
+    def test_write_to_es_sends_ids(self):
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True
+        ) as mock_bulk:
+            assert self.elasticsearch_io._write_to_es([{"event": "a"}, {"event": "b"}], ["id-a", "id-b"])
+
+        assert mock_bulk.call_args.args[1] == [
+            {"_index": "airflow-logs", "_source": {"event": "a"}, "_id": "id-a"},
+            {"_index": "airflow-logs", "_source": {"event": "b"}, "_id": "id-b"},
+        ]
+
+    def test_read_one_triggerer_job(self):
+        self.elasticsearch_io.index_patterns = "airflow-logs-*"
+        stored = {"trigger_id": 5, "log_id": self.LOG_DIR, "triggerer_job_id": 2}
+        # Newest first, as asked for.
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(
+            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", **stored, "offset": 2},
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", **stored, "offset": 1},
+        )
+
+        sources, logs = self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
+
+        self.elasticsearch_io.client.search.assert_called_once_with(
+            index="airflow-logs-*",
+            query={"bool": {"filter": [{"term": {"trigger_id": 5}}, {"term": {"triggerer_job_id": 2}}]}},
+            sort=[{"offset": {"order": "desc", "unmapped_type": "long"}}],
+            size=self.elasticsearch_io.MAX_LINE_PER_PAGE,
+        )
+        assert sources == ["http://localhost:9200"]
+        [log] = logs
+        assert [json.loads(line) for line in log.split("\n")] == [
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5},
+            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", "trigger_id": 5},
+        ]
+
+    @pytest.mark.parametrize("log_dir", [LOG_DIR, SUPERVISOR_LOG_DIR, "triggers/trigger_id=5"])
+    def test_read_returns_a_line_as_it_was_written(self, log_dir):
+        # Core drops a line it also read from a triggerer's disk only if every field but its time is the same.
+        written = {
+            "timestamp": "2026-11-16T10:00:00.123456Z",
+            "event": "polling",
+            "level": "info",
+            "logger": "airflow.triggers.watcher",
+            "filename": "watcher.py",
+            "lineno": 12,
+            "trigger_id": 5,
+            "n": 1,
+        }
+        upload_dir = self.LOG_DIR if log_dir == "triggers/trigger_id=5" else log_dir
+        self._write(f"{upload_dir}/trigger.log", json.dumps(written))
+        [action] = self._upload(f"{upload_dir}/trigger.log")
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(action["_source"])
+
+        _, [log] = self.elasticsearch_io.read(f"{log_dir}/", None)
+
+        assert json.loads(log) == written
+
+    def test_read_of_a_line_that_was_not_json(self):
+        self._write(f"{self.LOG_DIR}/trigger.log", "not json")
+        [action] = self._upload(f"{self.LOG_DIR}/trigger.log")
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(action["_source"])
+
+        _, [log] = self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
+
+        # JSON still, or core would take it for a notice from the store.
+        assert json.loads(log) == {"event": "not json", "trigger_id": 5}
+
+    @pytest.mark.parametrize("tail_lines", [1, 200, 10_000])
+    def test_read_asks_for_the_newest_tail_lines(self, tail_lines):
+        # Core reads each triggerer on its own, and keeps the newest tail_lines of them all.
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response()
+
+        self.elasticsearch_io.read(f"{self.LOG_DIR}/", None, tail_lines=tail_lines)
+
+        assert self.elasticsearch_io.client.search.call_args.kwargs["size"] == tail_lines
+
+    @pytest.mark.parametrize(
+        ("write_to_es", "write_stdout", "stores"),
+        [(True, False, True), (False, True, True), (True, True, True), (False, False, False)],
+    )
+    def test_stores_watcher_logs_when_it_writes_them_somewhere(self, write_to_es, write_stdout, stores):
+        # Core then sends a watcher's files as to a handler that stores files, also when the watcher leaves.
+        self.elasticsearch_io.write_to_es = write_to_es
+        self.elasticsearch_io.write_stdout = write_stdout
+
+        assert self.elasticsearch_io.stores_watcher_logs is stores
+
+    def test_a_file_written_to_stdout_counts_as_stored(self, capsys):
+        # Core tells a stored file by its removal with delete_local_copy, as it uploads a link to the file.
+        self.elasticsearch_io.write_to_es = False
+        self.elasticsearch_io.write_stdout = True
+        self.elasticsearch_io.delete_local_copy = True
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z"))
+
+        self.elasticsearch_io.upload(path, None)
+
+        assert not path.parent.exists()
+        assert json.loads(capsys.readouterr().out)["event"] == "polling"
+
+    def test_a_copy_with_other_settings_stores_with_the_same_client(self, tmp_path_factory):
+        # As core uploads a watcher's file: through a copy that uploads a link to it from another folder.
+        self.elasticsearch_io.index_patterns = "watcher-logs-*"
+        storing = copy.copy(self.elasticsearch_io)
+        storing.base_log_folder = tmp_path_factory.mktemp("upload")
+        storing.delete_local_copy = True
+        link = storing.base_log_folder / self.LOG_DIR / "trigger.log"
+        link.parent.mkdir(parents=True)
+        link.write_text(_watcher_line("polling", "2026-11-16T10:00:00Z") + "\n")
+
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.helpers.bulk", autospec=True
+        ) as mock_bulk:
+            storing.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        assert mock_bulk.call_args.args[0] is self.elasticsearch_io.client
+        assert not link.exists()
+        assert storing.index_patterns == "watcher-logs-*"
+        assert self.elasticsearch_io.base_log_folder == self.base
+        assert self.elasticsearch_io.delete_local_copy is False
+
+    def test_read_whole_trigger_keeps_to_watcher_lines(self):
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5, "offset": 1},
+        )
+
+        self.elasticsearch_io.read("triggers/trigger_id=5/", None)
+
+        assert self.elasticsearch_io.client.search.call_args.kwargs["query"] == {
+            "bool": {
+                "filter": [
+                    {"term": {"trigger_id": 5}},
+                    {
+                        "bool": {
+                            "should": [
+                                {"exists": {"field": "triggerer_job_id"}},
+                                {"exists": {"field": "triggerer_supervisor_id"}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
+                ]
+            }
+        }
+
+    def test_read_one_triggerer_without_job(self):
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response(
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5, "offset": 1},
+        )
+
+        _, [log] = self.elasticsearch_io.read(f"{self.SUPERVISOR_LOG_DIR}/", None)
+
+        assert self.elasticsearch_io.client.search.call_args.kwargs["query"] == {
+            "bool": {
+                "filter": [
+                    {"term": {"trigger_id": 5}},
+                    {"match_phrase": {"triggerer_supervisor_id": self.SUPERVISOR_ID}},
+                ]
+            }
+        }
+        assert json.loads(log)["event"] == "polling"
+
+    def test_read_passes_no_task_instance_to_index_patterns_callable(self):
+        self.elasticsearch_io.index_patterns_callable = "some.module.patterns"
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response()
+        called_with = []
+
+        def patterns(ti):
+            called_with.append(ti)
+            return "watcher-logs-*"
+
+        with patch(
+            "airflow.providers.elasticsearch.log.es_task_handler.import_string",
+            autospec=True,
+            return_value=patterns,
+        ):
+            self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
+
+        assert called_with == [None]
+        assert self.elasticsearch_io.client.search.call_args.kwargs["index"] == "watcher-logs-*"
+
+    def test_read_with_nothing_stored(self):
+        self.elasticsearch_io.client.search.return_value = _build_es_search_response()
+
+        assert self.elasticsearch_io.read(f"{self.LOG_DIR}/", None) == ([], [])
+
+    def test_read_with_no_index_yet(self):
+        self.elasticsearch_io.client.search.side_effect = elasticsearch.exceptions.NotFoundError(
+            404, "index_not_found_exception", {}
+        )
+
+        assert self.elasticsearch_io.read(f"{self.LOG_DIR}/", None) == ([], [])
+
+    def test_read_error_reaches_the_caller(self):
+        # Core reports a remote log store that failed, and stops asking it for older triggerer jobs.
+        self.elasticsearch_io.client.search.side_effect = elasticsearch.exceptions.ConnectionError("down")
+
+        with pytest.raises(elasticsearch.exceptions.ConnectionError):
+            self.elasticsearch_io.read(f"{self.LOG_DIR}/", None)
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            "triggers/trigger_id=5",  # without the slash, it would also be the start of trigger_id=50
+            "triggers/trigger_id=5/triggerer_job_id=2/trigger.log",
+            "triggers/",
+            "triggerer_callbacks/dag/run/1/callback.log",
+        ],
+    )
+    def test_read_other_paths_without_task_instance(self, relative_path):
+        assert self.elasticsearch_io.read(relative_path, None) == ([], [])
+        self.elasticsearch_io.client.search.assert_not_called()
 
 
 class TestFormatErrorDetail:

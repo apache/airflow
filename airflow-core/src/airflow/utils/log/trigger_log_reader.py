@@ -826,7 +826,9 @@ def _read_remote_streams(relative_path: str, *, tail_lines: int) -> tuple[list[s
         kwargs = {"tail_lines": tail_lines} if _accepts_tail_lines(stream_method) else {}
         sources, logs = stream_method(relative_path, None, **kwargs)
         return list(sources), list(logs or [])
-    sources, logs = remote_io.read(relative_path, None)
+    # A handler that returns a store's newest lines, rather than whole files, needs to know how many.
+    kwargs = {"tail_lines": tail_lines} if _accepts_tail_lines(remote_io.read) else {}
+    sources, logs = remote_io.read(relative_path, None, **kwargs)
     return list(sources), [_get_compatible_log_stream([log]) for log in logs or []]
 
 
