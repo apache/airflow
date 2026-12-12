@@ -168,6 +168,7 @@ jobs:
       contents: read
       packages: write
     env:
+      STAGING_TAG_SUFFIX: "run-${{ github.run_id }}-${{ github.run_attempt }}"
       AIRFLOW_VERSION: ${{ inputs.airflowVersion }}
       PYTHON_MAJOR_MINOR_VERSION: ${{ inputs.pythonVersion }}
       SKIP_LATEST: ${{ inputs.skipLatest == 'true' && '--skip-latest' || '' }}

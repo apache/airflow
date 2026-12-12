@@ -359,14 +359,15 @@ Publishing staged Production images
 
 The release workflow does not build or merge the images in Docker Hub. It builds them in a staging
 repository in GitHub Container Registry and merges them there with ``--staged-digests-folder``, which
-records the digest of each merged image and skips the aliases. Only then, in a job that needs a release
+tags each merged image with a suffix unique to the run, records its digest and skips the aliases. Only then, in a job that needs a release
 manager's approval, it copies the images from the staging repository to Docker Hub, by the recorded
 digests, and creates the aliases:
 
 .. code-block:: bash
 
      breeze release-management merge-prod-images --airflow-version 3.0.0 --metadata-folder dist \
-         --dockerhub-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged
+         --dockerhub-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged \
+         --staging-tag-suffix run-1
      breeze release-management publish-prod-images --airflow-version 3.0.0 \
          --staging-repo ghcr.io/apache/airflow/release-staging --staged-digests-folder staged
 

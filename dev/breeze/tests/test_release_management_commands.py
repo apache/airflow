@@ -712,19 +712,41 @@ def test_merge_prod_images_staged_records_digests_and_skips_aliases(
             str(metadata_folder),
             "--staged-digests-folder",
             str(staged_folder),
+            "--staging-tag-suffix",
+            "run-7-1",
         ],
         catch_exceptions=False,
     )
 
     assert result.exit_code == 0
+    staged_image = f"{STAGING_REPO}:slim-3.4.1-python3.13-run-7-1"
+    assert mock_run_command.call_args_list[0].args[0][-2:] == ["-t", staged_image]
     mock_run_command.assert_called_with(
-        ["regctl", "image", "digest", f"{STAGING_REPO}:slim-3.4.1-python3.13"], capture_output=True, text=True
+        ["regctl", "image", "digest", staged_image], capture_output=True, text=True
     )
     assert (
         release_management_commands.read_staged_digest(staged_folder, "slim-3.4.1-python3.13")
         == STAGED_DIGEST
     )
     mock_alias_images.assert_not_called()
+
+
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_needs_a_staging_tag_suffix(mock_run_command, tmp_path):
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--metadata-folder",
+            str(tmp_path),
+            "--staged-digests-folder",
+            str(tmp_path / "staged"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    mock_run_command.assert_not_called()
 
 
 @pytest.mark.parametrize(

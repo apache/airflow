@@ -2704,6 +2704,12 @@ def release_prod_images(
     help="Stage the merged images: write their digests to this folder for publish-prod-images and leave "
     "out the version and latest aliases, which are created when the images are published.",
 )
+@click.option(
+    "--staging-tag-suffix",
+    envvar="STAGING_TAG_SUFFIX",
+    help="Suffix of the tags the images are staged with, unique to the run (e.g. run-123-1). Required "
+    "with --staged-digests-folder.",
+)
 @option_verbose
 def merge_prod_images(
     airflow_version: str,
@@ -2713,7 +2719,11 @@ def merge_prod_images(
     skip_latest: bool,
     metadata_folder: Path,
     staged_digests_folder: Path | None,
+    staging_tag_suffix: str | None,
 ):
+    if staged_digests_folder and not staging_tag_suffix:
+        console_print("[error]--staged-digests-folder needs --staging-tag-suffix.[/]")
+        sys.exit(1)
     perform_environment_checks()
     check_remote_ghcr_io_commands()
     check_docker_buildx_plugin()
@@ -2728,9 +2738,14 @@ def merge_prod_images(
         metadata_files = list(
             metadata_folder.rglob(f"metadata-{airflow_version}-{image_prefix}linux*-{python}.json")
         )
-        image_name = f"{dockerhub_repo}:{image_prefix}{airflow_version}-python{python}"
-        import json
-
+        tag = f"{image_prefix}{airflow_version}-python{python}"
+        # A staged image gets a tag only this run writes, so the digest read back from it is this run's
+        # image. Runs for the same version could otherwise move a shared tag between merge and read.
+        image_name = (
+            f"{dockerhub_repo}:{tag}-{staging_tag_suffix}"
+            if staged_digests_folder
+            else f"{dockerhub_repo}:{tag}"
+        )
         metadata_array = [json.loads(file.read_text()) for file in metadata_files]
         digests_to_merge = [
             dockerhub_repo + "@" + metadata_content["containerimage.digest"]
@@ -2751,7 +2766,7 @@ def merge_prod_images(
         ]
         run_command(imagetool_command)
         if staged_digests_folder:
-            write_staged_digest(staged_digests_folder, image_name)
+            write_staged_digest(staged_digests_folder, tag, image_name)
     if staged_digests_folder:
         return
     alias_images(
@@ -2767,12 +2782,8 @@ def get_staged_digest_file(staged_digests_folder: Path, tag: str) -> Path:
     return staged_digests_folder / f"staged-{tag}.json"
 
 
-def write_staged_digest(staged_digests_folder: Path, image_name: str) -> None:
-    """Record the digest a staged image was merged to, so the image published is the one built in this run.
-
-    Its tag in the staging repository can be moved by a later run before the images are published.
-    """
-    tag = image_name.rpartition(":")[2]
+def write_staged_digest(staged_digests_folder: Path, tag: str, image_name: str) -> None:
+    """Record the digest the image of ``tag`` was staged as, under the run-unique ``image_name``."""
     if get_dry_run():
         digest = "sha256:dry-run"
     else:
