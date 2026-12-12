@@ -322,7 +322,7 @@ class TestEmbeddingOperatorVectorStore:
         assert embedded == ["page_number: 1\n\nPage one.", "page_number: 2\n\nPage two.", "Other filing."]
         assert [chunk["metadata"] for chunk in result["chunks"]] == [doc["metadata"] for doc in documents]
 
-    def test_a_document_without_an_id_gets_a_new_one_on_every_run(self):
+    def test_a_document_without_an_id_is_added_again_on_every_run(self):
         store = MemoryVectorStore()
         documents = [{"text": "No ID.", "metadata": {}}]
 
@@ -331,6 +331,64 @@ class TestEmbeddingOperatorVectorStore:
 
         first, second = (row["metadata"]["ref_doc_id"] for row in store.rows)
         assert first != second
+        assert store.delete_calls == []
+
+    def test_a_new_run_replaces_the_chunks_of_each_document_it_has_an_id_for(self):
+        store = MemoryVectorStore()
+
+        def run(*documents):
+            _embed_and_record(documents=list(documents), vector_store=lambda: store)
+
+        run(
+            {"text": "Revenue grew.", "metadata": {"document_id": "aapl", "page_number": 1}},
+            {"text": "Risks rose.", "metadata": {"document_id": "aapl", "page_number": 2}},
+            {"text": "Cloud grew.", "metadata": {"document_id": "msft"}},
+        )
+        store.delete_calls.clear()
+        run({"text": "Revenue grew 5%.", "metadata": {"document_id": "aapl", "page_number": 1}})
+
+        # The pages that share an ID are deleted once, and a document this run does not name
+        # keeps its chunks.
+        assert store.delete_calls == ["aapl"]
+        assert sorted(row["text"] for row in store.rows) == ["Cloud grew.", "Revenue grew 5%."]
+
+    def test_a_retry_after_a_failed_add_stores_each_chunk_once(self, monkeypatch):
+        monkeypatch.setattr("airflow.providers.common.ai.operators.llamaindex_embedding._ADD_BATCH_SIZE", 1)
+
+        class FailsOnceStore(MemoryVectorStore):
+            failed: bool = False
+
+            def add(self, nodes, **kwargs):
+                # The first attempt stores one chunk, then loses the database.
+                if self.rows and not self.failed:
+                    self.failed = True
+                    raise ConnectionError("the database went away")
+                return super().add(nodes, **kwargs)
+
+        store = FailsOnceStore()
+        documents = [{"text": f"Page {i}.", "metadata": {"document_id": "aapl"}} for i in range(3)]
+
+        with pytest.raises(ConnectionError):
+            _embed_and_record(documents=documents, vector_store=lambda: store)
+        assert [row["text"] for row in store.rows] == ["Page 0."]
+
+        _embed_and_record(documents=documents, vector_store=lambda: store)
+
+        assert [row["text"] for row in store.rows] == ["Page 0.", "Page 1.", "Page 2."]
+
+    def test_a_store_that_cannot_delete_fails_without_retrying_and_adds_nothing(self):
+        class AppendOnlyStore(MemoryVectorStore):
+            def delete(self, ref_doc_id, **kwargs):
+                raise NotImplementedError
+
+        store = AppendOnlyStore()
+
+        with pytest.raises(AirflowFailException, match="cannot delete chunks by document ID"):
+            _embed_and_record(
+                documents=[{"text": "Page.", "metadata": {"document_id": "aapl"}}], vector_store=lambda: store
+            )
+
+        assert store.rows == []
 
     def test_chunks_are_added_in_batches(self, monkeypatch):
         monkeypatch.setattr("airflow.providers.common.ai.operators.llamaindex_embedding._ADD_BATCH_SIZE", 2)

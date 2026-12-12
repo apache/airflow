@@ -32,6 +32,7 @@ from airflow.providers.common.ai.durable.journal import build_task_storage
 from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     conf,
@@ -59,8 +60,8 @@ _UNRECORDED = "Durable: could not record how many batches this attempt keeps, so
 # a 64-character hash adds noise to the vector and takes room from the chunk's text.
 _BOOKKEEPING_METADATA_KEYS = ("content_sha256", "file_size", "has_text")
 # The metadata key that names the source a document came from. It becomes the ``ref_doc_id`` of
-# each of the document's chunks, the ID a vector store deletes a document's chunks by. LlamaIndex
-# writes the same ID under this name into a vector store's metadata.
+# each of the document's chunks, the ID a vector store deletes a document's chunks by, so a new
+# run replaces them. LlamaIndex writes the same ID under this name into a vector store's metadata.
 _DOCUMENT_ID_KEY = "document_id"
 # Chunks per call to the vector store's ``add``, as LlamaIndex's own index inserts them.
 _ADD_BATCH_SIZE = 2048
@@ -91,9 +92,9 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         typically from ``DocumentLoaderOperator`` or a ``@task``. Templated,
         so binding via ``my_loader.output`` (XCom direct) resolves to the
         native ``list[dict]`` before ``execute`` runs. A ``document_id`` in a
-        document's metadata becomes the ``ref_doc_id`` of each of its chunks, the
-        ID a vector store deletes them by; without one, the ``ref_doc_id`` is a new
-        random ID on every run.
+        document's metadata becomes the ``ref_doc_id`` of each of its chunks, and
+        with ``vector_store`` they replace the chunks the store holds under that ID;
+        without one, the ``ref_doc_id`` is a new random ID on every run.
     :param embed_model: Either:
 
         * a string model name (e.g. ``"text-embedding-3-small"``) -- the
@@ -130,7 +131,9 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     :param vector_store: A function that takes no arguments and returns the LlamaIndex
         vector store to add the chunks to, such as a ``PGVectorStore``. The operator
         calls it when the task runs, so a connection read inside it is read then, not
-        when the Dag file is parsed. The store must keep each chunk's text. Install the
+        when the Dag file is parsed. The chunks of a document with a ``document_id``
+        replace the ones the store holds under that ID; other documents' chunks are
+        added. The store must keep each chunk's text. Install the
         ``llama-index-vector-stores-*`` package for the store. Not with ``persist_dir``.
     :param durable: Whether a retry reuses the batches an earlier attempt already
         embedded instead of embedding them again. Off by default. On Airflow 3.3+ the
@@ -256,10 +259,9 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             self._persist(index, self.persist_dir)
 
         if vector_store is not None:
-            # The nodes carry their vectors already, so the store only writes them.
-            for start in range(0, len(nodes), _ADD_BATCH_SIZE):
-                vector_store.add(nodes[start : start + _ADD_BATCH_SIZE])
-            self.log.info("Added %d chunks to %s", len(nodes), type(vector_store).__name__)
+            # Each ID once, though several documents, such as the pages of one file, can share it.
+            replaced = list(dict.fromkeys(filter(None, (_document_id(doc.metadata) for doc in llama_docs))))
+            self._replace_in_store(vector_store, replaced, nodes)
 
         if storage is not None and batch_keys:
             # Only now has every step a retry could replay succeeded.
@@ -286,6 +288,34 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             "persist_dir": self.persist_dir,
             "chunks": chunks,
         }
+
+    def _replace_in_store(
+        self, store: BasePydanticVectorStore, document_ids: list[str], nodes: Sequence[BaseNode]
+    ) -> None:
+        """
+        Delete what the store holds under each of ``document_ids``, then add ``nodes``.
+
+        A re-run, or a changed document, then replaces a document's chunks instead of adding a
+        second copy, and a retry after a failed add stores each chunk once. The delete comes
+        after every chunk is embedded, so a failed embedding call leaves the store as it was.
+        """
+        for document_id in document_ids:
+            try:
+                store.delete(document_id)
+            except NotImplementedError as e:
+                raise AirflowFailException(
+                    f"{type(store).__name__} cannot delete chunks by document ID, so the chunks of a "
+                    "document with a document_id cannot replace the ones it holds."
+                ) from e
+        # The nodes carry their vectors already, so the store only writes them.
+        for start in range(0, len(nodes), _ADD_BATCH_SIZE):
+            store.add(nodes[start : start + _ADD_BATCH_SIZE])
+        self.log.info(
+            "Added %d chunks to %s, replacing the chunks it held for %d documents",
+            len(nodes),
+            type(store).__name__,
+            len(document_ids),
+        )
 
     def _resolve_embed_model(self) -> BaseEmbedding:
         """
@@ -464,6 +494,12 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
 _MODEL_SETTINGS = ("model_name", "dimensions", "api_base", "api_version", "additional_kwargs")
 
 
+def _document_id(metadata: dict[str, Any]) -> str | None:
+    """Return the ``document_id`` in a document's metadata, or ``None`` without one."""
+    document_id = metadata.get(_DOCUMENT_ID_KEY)
+    return None if document_id in (None, "") else str(document_id)
+
+
 def _use_document_ids(llama_docs: list[Document], nodes: Sequence[BaseNode]) -> None:
     """
     Point each chunk at its document's ``document_id``, so a vector store can delete by it.
@@ -476,9 +512,7 @@ def _use_document_ids(llama_docs: list[Document], nodes: Sequence[BaseNode]) -> 
     from llama_index.core.schema import NodeRelationship, RelatedNodeInfo
 
     document_ids = {
-        doc.id_: str(document_id)
-        for doc in llama_docs
-        if (document_id := doc.metadata.get(_DOCUMENT_ID_KEY)) not in (None, "")
+        doc.id_: document_id for doc in llama_docs if (document_id := _document_id(doc.metadata)) is not None
     }
     for node in nodes:
         source = node.relationships.get(NodeRelationship.SOURCE)

@@ -46,6 +46,7 @@ class MemoryVectorStore(BasePydanticVectorStore):
     stores_text: bool = True
     _rows: list[dict[str, Any]] = PrivateAttr(default_factory=list)
     _add_calls: list[int] = PrivateAttr(default_factory=list)
+    _delete_calls: list[str] = PrivateAttr(default_factory=list)
 
     @property
     def client(self) -> None:
@@ -59,6 +60,11 @@ class MemoryVectorStore(BasePydanticVectorStore):
     def add_calls(self) -> list[int]:
         """How many chunks each call to ``add`` was given."""
         return self._add_calls
+
+    @property
+    def delete_calls(self) -> list[str]:
+        """The document ID each call to ``delete`` was given."""
+        return self._delete_calls
 
     def add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> list[str]:
         self._add_calls.append(len(nodes))
@@ -74,6 +80,7 @@ class MemoryVectorStore(BasePydanticVectorStore):
         return [node.node_id for node in nodes]
 
     def delete(self, ref_doc_id: str, **kwargs: Any) -> None:
+        self._delete_calls.append(ref_doc_id)
         self._rows = [row for row in self._rows if row["metadata"]["ref_doc_id"] != ref_doc_id]
 
     def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
