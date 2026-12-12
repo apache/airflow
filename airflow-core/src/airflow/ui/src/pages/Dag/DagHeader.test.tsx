@@ -59,15 +59,22 @@ const dagWithVersion = {
 } as unknown as DAGDetailsResponse;
 
 describe("Dag header description", () => {
-  it("shows the Dag description alongside its name", () => {
-    const description = "Synchronizes the inventory feed every night.";
+  it("keeps a long Dag name in the heading and shows its description after the stats", () => {
+    const name = "nightly_inventory_reconciliation_for_all_regional_distribution_centers";
+    const description =
+      "Reconciles inventory across all regional distribution centers after the nightly warehouse imports, " +
+      "checks for discrepancies, and publishes a summary for the morning operations team.";
 
-    render(<Header dag={{ ...dagWithVersion, description }} />, { wrapper: Wrapper });
+    render(<Header dag={{ ...dagWithVersion, dag_display_name: name, description }} />, { wrapper: Wrapper });
 
     const header = within(screen.getByTestId("header-card"));
+    const heading = header.getByRole("heading", { name });
+    const details = header.getByText(description);
 
-    expect(header.getByRole("heading", { name: dagWithVersion.dag_display_name })).toBeVisible();
-    expect(header.getByText(description)).toBeVisible();
+    expect(heading).toBeVisible();
+    expect(details).toBeVisible();
+    expect(header.getByText("Latest Dag Version")).toAppearBefore(details);
+    expect(heading).toAppearBefore(details);
   });
 });
 
