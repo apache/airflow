@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import logging
 import math
 import os
@@ -1296,6 +1297,7 @@ class TestSchedulerJob:
             any_order=True,
         )
 
+    @time_machine.travel(DEFAULT_DATE, tick=False)
     def test_enqueue_executor_callbacks_only_selects_pending_state(self, dag_maker, session):
         def test_callback():
             pass
@@ -1324,6 +1326,7 @@ class TestSchedulerJob:
         session.flush()
 
         scheduler_job = Job()
+        scheduler_job.id = 42
         self.job_runner = SchedulerJobRunner(job=scheduler_job)
 
         # Verify initial state before calling _enqueue_executor_callbacks
@@ -1332,11 +1335,123 @@ class TestSchedulerJob:
         self.job_runner._enqueue_executor_callbacks(session)
         # PENDING should progress to QUEUED after _enqueue_executor_callbacks
         assert session.get(ExecutorCallback, pending_callback.id).state == CallbackState.QUEUED
+        assert pending_callback.queued_at == DEFAULT_DATE
+        assert pending_callback.queued_by_job_id == 42
 
         # Other callbacks should remain in their original states
         assert session.get(ExecutorCallback, scheduled_callback.id).state == CallbackState.SCHEDULED
         assert session.get(ExecutorCallback, queued_callback.id).state == CallbackState.QUEUED
         assert session.get(ExecutorCallback, running_callback.id).state == CallbackState.RUNNING
+        assert scheduled_callback.queued_at is None
+        assert running_callback.queued_by_job_id is None
+
+    @staticmethod
+    def _create_executor_callback(dag_run, *, state, queued_at, queued_by_job_id):
+        def test_callback():
+            pass
+
+        callback = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        callback.state = state
+        callback.queued_at = queued_at
+        callback.queued_by_job_id = queued_by_job_id
+        callback.data["dag_id"] = dag_run.dag_id
+        return callback
+
+    @time_machine.travel(DEFAULT_DATE, tick=False)
+    def test_get_callbacks_stuck_in_queued(self, dag_maker, session):
+        with dag_maker(dag_id="test_stuck_callbacks"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        timeout = timedelta(seconds=300)
+        old = timezone.utcnow() - timeout - timedelta(seconds=1)
+        create = functools.partial(self._create_executor_callback, dag_run)
+        stuck = create(state=CallbackState.QUEUED, queued_at=old, queued_by_job_id=42)
+        not_yet_timed_out = create(
+            state=CallbackState.QUEUED, queued_at=timezone.utcnow() - timeout, queued_by_job_id=42
+        )
+        other_scheduler = create(state=CallbackState.QUEUED, queued_at=old, queued_by_job_id=43)
+        running = create(state=CallbackState.RUNNING, queued_at=old, queued_by_job_id=42)
+        session.add_all([stuck, not_yet_timed_out, other_scheduler, running])
+        session.flush()
+
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0)
+        job_runner._task_queued_timeout = 300
+
+        assert list(job_runner._get_callbacks_stuck_in_queued(session)) == [stuck]
+
+    @pytest.mark.parametrize(
+        ("db_state", "revoke_side_effect", "expected_state", "expected_output", "expect_revoke"),
+        [
+            pytest.param(
+                CallbackState.QUEUED,
+                None,
+                CallbackState.FAILED,
+                "Callback was in queued state for longer than 300 seconds",
+                True,
+                id="revoked",
+            ),
+            pytest.param(
+                CallbackState.QUEUED,
+                NotImplementedError,
+                CallbackState.QUEUED,
+                None,
+                True,
+                id="executor_cannot_revoke",
+            ),
+            pytest.param(
+                CallbackState.RUNNING, None, CallbackState.RUNNING, None, False, id="started_running"
+            ),
+        ],
+    )
+    @time_machine.travel(DEFAULT_DATE, tick=False)
+    @mock.patch.object(SchedulerJobRunner, "_get_callbacks_stuck_in_queued", autospec=True)
+    def test_handle_callbacks_stuck_in_queued(
+        self,
+        mock_get_callbacks_stuck_in_queued,
+        dag_maker,
+        session,
+        mock_executors,
+        db_state,
+        revoke_side_effect,
+        expected_state,
+        expected_output,
+        expect_revoke,
+    ):
+        with dag_maker(dag_id="test_stuck_callbacks"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+        stuck = self._create_executor_callback(
+            dag_run,
+            state=db_state,
+            queued_at=timezone.utcnow() - timedelta(seconds=301),
+            queued_by_job_id=42,
+        )
+        session.add(stuck)
+        session.flush()
+        # The row is selected as QUEUED and the supervisor starts it before the handler writes.
+        mock_get_callbacks_stuck_in_queued.return_value = [stuck]
+        mock_executors[0].revoke_workload.side_effect = revoke_side_effect
+
+        scheduler_job = Job()
+        scheduler_job.id = 42
+        job_runner = SchedulerJobRunner(job=scheduler_job, num_runs=0, executors=mock_executors)
+        job_runner._task_queued_timeout = 300
+        job_runner._handle_callbacks_stuck_in_queued(session=session)
+
+        if expect_revoke:
+            mock_executors[0].revoke_workload.assert_called_once_with(stuck)
+        else:
+            mock_executors[0].revoke_workload.assert_not_called()
+        assert stuck.state == expected_state
+        assert stuck.output == expected_output
 
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
@@ -6037,6 +6152,21 @@ class TestSchedulerJob:
 
         call_regular_interval.assert_any_call(
             mock.ANY, 60.0, self.job_runner._asset_partition_wait_monitor.check, non_fatal=True
+        )
+
+    @conf_vars({("scheduler", "task_queued_timeout_check_interval"): "123"})
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_stuck_callback_sweep_runs_on_the_queued_timeout_check_interval(self, call_regular_interval):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(
+            mock.ANY, 123.0, self.job_runner._handle_callbacks_stuck_in_queued, non_fatal=True
         )
 
     @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)

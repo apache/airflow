@@ -41,7 +41,7 @@ from airflow.executors.workloads.base import BundleInfo
 from airflow.executors.workloads.callback import CallbackDTO
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.executors.workloads.types import TaskInstanceUuid
-from airflow.models.callback import CallbackFetchMethod
+from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
 from airflow.settings import Session
 from airflow.utils.state import State
 
@@ -1055,16 +1055,17 @@ class TestLocalExecutorBookkeeping:
         assert executor.event_buffer == {}
         assert executor.slots_available == 1
 
+    @pytest.mark.parametrize("kind", ["task", "callback"])
     @pytest.mark.parametrize(
         ("stage", "worker_terminated"),
         [("queued", False), ("dispatched", False), ("started", True)],
     )
-    def test_revoke_task_clears_workload_at_every_stage(
-        self, stage, worker_terminated, local_executor_with_mock_worker
+    def test_revoke_clears_workload_at_every_stage(
+        self, kind, stage, worker_terminated, local_executor_with_mock_worker
     ):
         executor, proc = local_executor_with_mock_worker
-        workload = _make_task_workload()
-        key = executor.get_task_key(workload.ti)
+        workload = _make_workload(kind)
+        key = executor.get_workload_key(workload)
         executor.queue_workload(workload, session=mock.create_autospec(Session, instance=True))
         if stage != "queued":
             executor.heartbeat()
@@ -1073,7 +1074,11 @@ class TestLocalExecutorBookkeeping:
             executor.sync()
             assert executor._worker_tasks == {proc.pid: key}
 
-        executor.revoke_task(ti=workload.ti)
+        if kind == "task":
+            executor.revoke_task(ti=workload.ti)
+        else:
+            callback = mock.create_autospec(ExecutorCallback, instance=True, key=key)
+            executor.revoke_callback(callback=callback)
 
         assert not executor.executor_queues[workload.type]
         assert not executor.running

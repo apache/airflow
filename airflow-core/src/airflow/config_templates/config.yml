@@ -3039,6 +3039,10 @@ scheduler:
       description: |
         Amount of time a task can be in the queued state before being retried or set to failed.
 
+        An executor callback, such as a Deadline Alert callback, that stays queued for longer than this
+        is set to failed and is not retried. This only applies to executors that can remove a queued
+        callback.
+
         This value also sets the lifetime of the workload JWT token that is sent with the task
         to an executor queue, so a task waiting in the queue can still authenticate to the
         Execution API until its queue-starvation deadline.
@@ -3048,7 +3052,7 @@ scheduler:
       default: "600.0"
     task_queued_timeout_check_interval:
       description: |
-        How often to check for tasks that have been in the queued state for
+        How often to check for tasks and executor callbacks that have been in the queued state for
         longer than ``[scheduler] task_queued_timeout``.
       version_added: 2.6.0
       type: float
