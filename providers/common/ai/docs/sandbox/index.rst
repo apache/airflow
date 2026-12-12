@@ -266,9 +266,11 @@ you picked in advance; the opening of this page lists what to use instead.
   to, and that one does (:ref:`sandbox-attach`).
 - **A file the agent built leaves through** ``exports`` **or a task**, never through
   the model's context, which is text-only and capped (:ref:`sandbox-results`).
-- **An agent's sandbox gets a credential from a connection only when a task provisions
-  the sandbox and the agent attaches to it**, which needs Modal, and anything injected is
-  readable by the model (:ref:`sandbox-credentials`).
+- **A credential comes in through** ``SandboxSpec.env``. ``AgentOperator`` renders
+  values in a directly supplied spec at run time. A function passed as ``spec``
+  (:ref:`sandbox-callable-spec`) or a task that provisions a sandbox for attachment can
+  read the connection itself. Anything injected is readable by the model
+  (:ref:`sandbox-credentials`).
 - **It cannot be combined with durable execution.** ``durable=True`` raises, and by
   default the operator turns durable execution off for that task and logs why. HITL
   review and per-tool approval work only when the toolset is attached to a sandbox

@@ -1081,8 +1081,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         toolset's repr -- which for pydantic-ai's dataclass toolsets embeds function
         addresses -- into the Dag hash and the rendered-fields view. Instead, each leaf
         toolset that opts in (``SQLToolset``, ``MCPToolset``, ``HookToolset``, and
-        ``SandboxToolset`` for the handle it attaches to) is rendered here, found with
-        pydantic-ai's ``visit_and_replace`` inside
+        ``SandboxToolset``) is rendered here, found with pydantic-ai's
+        ``visit_and_replace`` inside
         ``.prefixed()`` / ``.filtered()`` wrappers, ``Toolset`` capabilities, and a
         ``toolsets`` list passed through ``agent_params``. A ``Toolset`` capability
         backed by a callable factory is resolved per run and is not rendered.

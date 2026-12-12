@@ -251,14 +251,28 @@ If the model only needs to query a system, not hold its key, use a
 :class:`~airflow.providers.common.ai.toolsets.hook.HookToolset`. They run the hook in
 the task and return only the result.
 
-``SandboxSpec`` is not templated, and it is built when the Dag file is parsed. To pass
-a secret from a connection or a secrets backend, create the sandbox in a task, where
-the lookup runs at run time, and attach the agent to it, which needs Modal
-(:ref:`sandbox-attach`). Where you can, use the secret in that task to fetch the data,
-write the data into the sandbox, and give the sandbox no secret at all.
+The values in ``SandboxSpec.env`` are Jinja templates that ``AgentOperator`` renders
+when the task runs, on the worker, the same way it renders ``attach_to``. A secret from
+a connection or a parameter is read then, not when the Dag file is parsed. This is for a
+sandbox the toolset provisions itself, so it works with every backend, including those
+that cannot be attached to; an attached toolset takes no spec. In this example, on
+``sbx``, the sandbox reaches only the API's hostname. ``sbx`` writes ``env`` to a file
+inside the sandbox that every process in it can read, so give it a credential scoped to
+this one job:
 
-Without an agent, the same task does the whole job. In outline, letting the sandbox
-reach only the API's address:
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_env_template]
+    :end-before: [END howto_sandbox_spec_env_template]
+
+These templates apply to a ``SandboxSpec`` passed directly. Only the values are
+rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
+rendered values are not stored with the task's rendered fields. Where you can, use the
+secret in a task to fetch the data, write the data into the sandbox, and give the
+sandbox no secret at all.
+
+Without an agent, there is no need for a toolset. In a ``@task``, create the sandbox
+with the spec yourself. In outline:
 
 .. code-block:: python
 
@@ -277,8 +291,67 @@ reach only the API's address:
         finally:
             backend.destroy(sandbox)
 
-Values must be strings; convert them with ``str()`` yourself. Modal refuses anything
-else before creating the sandbox:
+.. _sandbox-callable-spec:
+
+Choose the spec at run time
+---------------------------
+
+When a field other than an environment value has to depend on the run, such as the
+host the sandbox may reach chosen by a parameter, pass a function as ``spec`` instead of a
+``SandboxSpec``. ``AgentOperator`` calls it when the task runs, on the worker, with the
+task context as its only argument, and provisions the sandbox with the
+``SandboxSpec`` it returns. This works with every backend, including those that cannot
+be attached to:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable]
+    :end-before: [END howto_sandbox_spec_callable]
+
+On ``sbx`` the allowlist narrows a host policy that is already ``deny-all``, so declare
+``host_network_policy="deny-all"``, the same as for a ``SandboxSpec`` given directly.
+Without it, a function returning a spec with ``allow_egress_to`` or
+``block_network=True`` fails the task before anything is created. ``sbx`` has no
+per-sandbox ``block_network``, so returning ``block_network=False`` on a ``deny-all``
+host does not open the network: the sandbox stays offline, while the model is still told
+it has outbound network access and may spend turns on commands that fail.
+
+The function can read anything the context holds, including a connection. Here, on
+OpenSandbox, it hands the sandbox a credential and lets it reach only the API's
+hostname:
+
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
+    :language: python
+    :start-after: [START howto_sandbox_spec_callable_credential]
+    :end-before: [END howto_sandbox_spec_callable_credential]
+
+How it behaves:
+
+- The function is called when the task is first rendered on the worker, never when the
+  Dag file is parsed. Rendering the same operator object again keeps the first result and
+  does not call the function again. Mapped task instances each call it with their own
+  context.
+- The ``env`` it returns is used as is. It is not rendered as a Jinja template, so a
+  value that contains ``{{`` reaches the sandbox unchanged.
+- The ``env`` keys and values must be strings, as for a ``SandboxSpec`` given directly
+  (see below).
+- It must return a ``SandboxSpec`` without an ``owner``. A result that is not a
+  ``SandboxSpec`` fails the task with an error naming the function and the type it
+  returned; a spec with an ``owner`` is refused.
+- A backend that cannot enforce a field of the returned spec still refuses it when the
+  toolset provisions the sandbox, before anything is created.
+- The task log records the network policy the function chose (``block_network``,
+  ``allow_egress_to``, ``allow_egress_to_cidrs``), never ``env``.
+- A function cannot be combined with ``attach_to``, and it is not supported for a
+  toolset inside a capability that is itself built by a function. Only ``AgentOperator``
+  calls it: used anywhere else, the run fails with an error saying so.
+
+Whichever way you pass the spec, ``env`` keys and values must be strings; convert them
+with ``str()`` yourself. A value a template or a function leaves as ``None``, such as the
+password of a connection that has none, counts too. ``SandboxToolset`` refuses anything
+else before creating the sandbox, with an error naming the keys and never the values.
+An empty string is passed through as it is. In a task that creates the sandbox itself,
+Modal makes the same refusal:
 
 .. code-block:: text
 
@@ -353,7 +426,10 @@ to:
 - keep the files after a failed run;
 - let a second run, such as :ref:`HITL review <howto:hitl_review>`, see the first
   run's files;
-- give the sandbox a secret from a connection.
+- do work in the sandbox before the agent runs, or after it ends, such as loading
+  input or collecting results (this needs a backend that can be attached to, such as
+  Modal). To choose ``block_network`` or another field from a param, you do not need
+  this: :ref:`pass a function as spec <sandbox-callable-spec>`.
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_sandbox_toolset.py
     :language: python
