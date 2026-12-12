@@ -1142,10 +1142,17 @@ class TestSchedulerJob:
             and str(retired_coordinates) in record.message
             for record in caplog.records
         )
-        assert any(
-            "Discarding executor event" in record.message
+        discard_records = [
+            record
+            for record in caplog.records
+            if "Discarding executor event" in record.message
             and str(retired_id) in record.message
             and str(retired_coordinates) in record.message
+        ]
+        assert len(discard_records) == 1
+        assert discard_records[0].levelno == logging.INFO
+        assert not any(
+            "Discarding executor event" in record.message and record.levelno >= logging.WARNING
             for record in caplog.records
         )
         if include_current:
@@ -1209,11 +1216,13 @@ class TestSchedulerJob:
 
         returned = runner._process_executor_events(executor=executor, session=session)
 
-        discarded = any("Discarding executor event" in record.message for record in caplog.records)
+        discard_records = [
+            record for record in caplog.records if "Discarding executor event" in record.message
+        ]
         if ti_fate == "live":
             assert returned == 0
             assert executor.event_buffer == {key: (State.RUNNING, "external-id")}
-            assert not discarded
+            assert not discard_records
 
             runner._process_executor_events(executor=executor, session=session)
 
@@ -1221,7 +1230,13 @@ class TestSchedulerJob:
             assert ti.external_executor_id == "external-id"
         else:
             assert not executor.event_buffer
-            assert discarded
+            assert len(discard_records) == 1
+            expected_level = logging.INFO if ti_fate == "archived" else logging.WARNING
+            assert discard_records[0].levelno == expected_level
+            if ti_fate == "archived":
+                assert "superseded task instance" in discard_records[0].message
+            else:
+                assert "no longer exists" in discard_records[0].message
 
     @mock.patch("airflow.jobs.scheduler_job_runner.TaskCallbackRequest")
     @mock.patch("airflow._shared.observability.metrics.stats._get_backend")
