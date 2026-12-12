@@ -40,6 +40,7 @@ from collections.abc import AsyncIterator
 from concurrent.futures import Future, wait
 from pathlib import Path
 from socket import socket, socketpair
+from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest import mock
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -754,8 +755,6 @@ def jobless_supervisor(mocker):
 @pytest.fixture
 def blocked_log_upload_pool(jobless_supervisor):
     """Occupy every log upload worker, with one trigger log upload queued behind them."""
-    from types import SimpleNamespace
-
     release_uploads = threading.Event()
     max_workers = jobless_supervisor._log_upload_executor._max_workers
     workers_started = [threading.Event() for _ in range(max_workers)]
@@ -764,8 +763,15 @@ def blocked_log_upload_pool(jobless_supervisor):
         started.set()
         release_uploads.wait(timeout=10)
 
+    # One worker runs a real pending upload, so a forced kill reports it in flight.
+    in_flight_factory = MagicMock(spec=TriggerLoggingFactory)
+    in_flight_factory.log_path = "inflight/path.log"
+    in_flight_factory.upload_to_remote.side_effect = lambda: blocked_upload(workers_started[0])
+    jobless_supervisor.logger_cache[9] = in_flight_factory
+    jobless_supervisor.finalize_trigger_log(9)
     workers = [
-        jobless_supervisor._log_upload_executor.submit(blocked_upload, started) for started in workers_started
+        jobless_supervisor._log_upload_executor.submit(blocked_upload, started)
+        for started in workers_started[1:]
     ]
     for started in workers_started:
         assert started.wait(timeout=10)
@@ -3676,7 +3682,7 @@ def test_kill_with_sigkill_drops_queued_log_uploads(jobless_supervisor, blocked_
         "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
         count=1,
         log_paths=["some/path.log"],
-        in_flight_uploads=0,
+        in_flight_uploads=1,
     )
     blocked_log_upload_pool.factory.upload_to_remote.assert_not_called()
 
@@ -3698,7 +3704,7 @@ def test_kill_with_sigkill_while_main_thread_holds_pending_uploads_lock(
         "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
         count=1,
         log_paths=["some/path.log"],
-        in_flight_uploads=0,
+        in_flight_uploads=1,
     )
 
 
