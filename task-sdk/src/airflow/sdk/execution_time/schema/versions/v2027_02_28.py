@@ -34,6 +34,7 @@ from cadwyn_core import (
     RequestInfo,
     ResponseInfo,
     VersionChange,
+    VersionChangeWithSideEffects,
     convert_request_to_next_version_for,
     convert_response_to_previous_version_for,
     enum,
@@ -139,3 +140,16 @@ class AddRegionToGetXCom(VersionChange):
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
     )
+
+
+class AddGetXComByKeys(VersionChangeWithSideEffects):
+    """
+    Add ``GetXComByKeys``, the request that fetches several XCom values by key in one round trip.
+
+    A new body needs no migration instruction: its head shape is its schema, and older runtimes
+    never send it. Recorded here so the version history names when it appeared.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
