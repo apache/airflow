@@ -209,7 +209,9 @@ class TestGCSToBigQueryOperator:
 
         operator.execute(context=MagicMock(spec=Context))
 
-        hook.return_value.cancel_job.assert_called_once_with(job_id=REAL_JOB_ID, location="asia-northeast3")
+        hook.return_value.cancel_job.assert_called_once_with(
+            job_id=REAL_JOB_ID, project_id=JOB_PROJECT_ID, location="asia-northeast3"
+        )
 
     def test_on_kill_before_execute(self):
         operator = GCSToBigQueryOperator(

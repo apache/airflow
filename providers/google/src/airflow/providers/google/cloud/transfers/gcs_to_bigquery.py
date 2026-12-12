@@ -876,7 +876,7 @@ class GCSToBigQueryOperator(BaseOperator):
     def on_kill(self) -> None:
         if self.hook and self.job_id and self.cancel_on_kill:
             location = (self._job.location if self._job else None) or self.location
-            self.hook.cancel_job(job_id=self.job_id, location=location)
+            self.hook.cancel_job(job_id=self.job_id, project_id=self.project_id, location=location)
         else:
             self.log.info("Skipping to cancel job: %s.%s", self.location, self.job_id)
 
