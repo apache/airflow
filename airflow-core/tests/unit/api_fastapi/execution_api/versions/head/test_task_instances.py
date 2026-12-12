@@ -2627,9 +2627,7 @@ class TestTIUpdateState:
         assert gate.id in {ti.id for ti in decision.schedulable_tis}
         assert not any(ti.region_index == 2 for ti in dr.get_task_instances(session=session))
 
-    def test_restart_ack_locks_run_before_task(
-        self, client, session, async_db_engine, create_task_instance, mocker
-    ):
+    def test_restart_ack_locks_run_before_task(self, client, session, create_task_instance, mocker):
         if session.bind.dialect.name == "sqlite":
             pytest.skip("SQLite has no row locks")
         ti = create_task_instance(state=State.QUEUED)
@@ -2675,17 +2673,28 @@ class TestTIUpdateState:
 
         mocker.patch.object(Session, "_execute_internal", autospec=True, side_effect=coordinate)
 
-        engine_url = async_db_engine.url
-
         def acknowledge():
             import asyncio
 
-            from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+            from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession, async_sessionmaker
+            from sqlalchemy.pool import NullPool
+
+            from airflow import settings
 
             async def _run():
-                thread_engine = create_async_engine(engine_url)
+                thread_engine = settings.create_async_metadata_engine(
+                    settings.SQL_ALCHEMY_CONN_ASYNC,
+                    connect_args=settings._get_connect_args("async"),
+                    engine_args={"poolclass": NullPool},
+                )
+                session_factory = async_sessionmaker(
+                    bind=thread_engine,
+                    class_=SAAsyncSession,
+                    autoflush=False,
+                    expire_on_commit=False,
+                )
                 try:
-                    async with AsyncSession(bind=thread_engine, info={"role": "ack"}) as other:
+                    async with session_factory(info={"role": "ack"}) as other:
                         result = await ti_update_state(
                             task_instance_id=archiving_id,
                             ti_patch_payload=TITerminalStatePayload(
@@ -2901,24 +2910,34 @@ class TestTIUpdateState:
         assert "requires a decision" in session.get(TaskInstance, gate_id).retry_reason
 
     @pytest.mark.backend("mysql", "postgres")
-    def test_concurrent_loop_gate_completions_create_one_successor(
-        self, session, async_db_engine, running_loop_gate
-    ):
+    def test_concurrent_loop_gate_completions_create_one_successor(self, session, running_loop_gate):
         import asyncio
 
-        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+        from sqlalchemy.ext.asyncio import AsyncSession as SAAsyncSession, async_sessionmaker
+        from sqlalchemy.pool import NullPool
+
+        from airflow import settings
 
         gate = running_loop_gate
         dr = gate.dag_run
         gate_id = gate.id
-        engine_url = async_db_engine.url
         barrier = Barrier(2)
 
         def complete():
             async def _run():
-                thread_engine = create_async_engine(engine_url)
+                thread_engine = settings.create_async_metadata_engine(
+                    settings.SQL_ALCHEMY_CONN_ASYNC,
+                    connect_args=settings._get_connect_args("async"),
+                    engine_args={"poolclass": NullPool},
+                )
+                session_factory = async_sessionmaker(
+                    bind=thread_engine,
+                    class_=SAAsyncSession,
+                    autoflush=False,
+                    expire_on_commit=False,
+                )
                 try:
-                    async with AsyncSession(bind=thread_engine) as request_session:
+                    async with session_factory() as request_session:
                         barrier.wait(timeout=10)
                         result = await ti_update_state(
                             task_instance_id=gate_id,
