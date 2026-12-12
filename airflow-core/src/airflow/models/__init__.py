@@ -66,6 +66,7 @@ def import_all_models():
     import airflow.models.dag_favorite
     import airflow.models.dag_processor_publication_receipt
     import airflow.models.dag_processor_work_claim
+    import airflow.models.dag_run_operation
     import airflow.models.dag_version
     import airflow.models.dagbag
     import airflow.models.dagbundle

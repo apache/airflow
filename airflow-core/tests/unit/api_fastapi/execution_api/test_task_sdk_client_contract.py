@@ -28,6 +28,7 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -38,6 +39,7 @@ from airflow._shared.timezones import timezone
 from airflow.models.asset import AssetActive, AssetModel
 from airflow.models.asset_state_store import AssetStateStoreModel
 from airflow.models.connection import Connection
+from airflow.models.dagbag import DBDagBag
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.variable import Variable
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModelV2
@@ -310,6 +312,23 @@ class TestDagRunOperations:
         task_sdk_client.dag_runs.trigger("target", "runid")
         result = task_sdk_client.dag_runs.trigger("target", "runid", reset_dag_run=True)
         assert result == OKResponse(ok=True)
+
+    @mock.patch.object(DBDagBag, "get_dag_for_run", autospec=True, return_value=None)
+    def test_reset_missing_serialized_dag(self, mock_get_dag, task_sdk_client):
+        assert task_sdk_client.dag_runs.trigger("target", "runid") == OKResponse(ok=True)
+
+        result = task_sdk_client.dag_runs.trigger("target", "runid", reset_dag_run=True)
+
+        assert result == ErrorResponse(
+            error=ErrorType.DAGRUN_CLEAR_FAILED,
+            detail={
+                "dag_id": "target",
+                "run_id": "runid",
+                "status_code": 404,
+                "server_detail": "The Dag with ID: `target` was not found",
+            },
+        )
+        mock_get_dag.assert_called_once()
 
 
 @pytest.mark.usefixtures("asset")

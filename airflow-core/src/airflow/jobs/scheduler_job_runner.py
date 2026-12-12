@@ -114,6 +114,7 @@ from airflow.models.connection_test import (
     ConnectionTestState,
 )
 from airflow.models.dag import DagModel
+from airflow.models.dag_run_operation import cleanup_expired_dag_run_operations
 from airflow.models.dag_version import DagVersion, _resolve_ti_callback_bundle_info
 from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -3118,6 +3119,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         timers.call_regular_interval(5.0, self._finalize_draining_dags)
         timers.call_regular_interval(60.0, self._asset_partition_wait_monitor.check, non_fatal=True)
         timers.call_regular_interval(60.0, self._report_partition_cap_backlog, non_fatal=True)
+        timers.call_regular_interval(60.0, cleanup_expired_dag_run_operations, non_fatal=True)
         timers.call_regular_interval(
             conf.getfloat("scheduler", "parsing_cleanup_interval"), cleanup_processor_metadata, non_fatal=True
         )
