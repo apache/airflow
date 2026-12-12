@@ -43,6 +43,7 @@ from airflow.sdk.execution_time.comms import (
     SetXCom,
     StartupDetails,
     VariableResult,
+    _new_encoder,
     _RequestFrame,
     _ResponseFrame,
 )
@@ -878,3 +879,29 @@ class TestCommsDecoder:
         assert isinstance(result, VariableResult)
         assert result.key == "k"
         assert result.value == "v"
+
+
+class TemplateStr(str):
+    pass
+
+
+class MaskedStr(str):
+    def __str__(self):
+        return "***"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(TemplateStr("{{ var.value.x }}"), "{{ var.value.x }}", id="str-subclass"),
+        pytest.param(MaskedStr("abc"), "abc", id="overridden-str-keeps-the-value"),
+    ],
+)
+def test_str_subclass_is_encoded_as_its_string_value(value, expected):
+    encoded = _new_encoder().encode({"field": value})
+    assert msgspec.msgpack.decode(encoded) == {"field": expected}
+
+
+def test_unknown_types_are_still_rejected():
+    with pytest.raises(NotImplementedError):
+        _new_encoder().encode({"field": object()})
