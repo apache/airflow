@@ -2003,8 +2003,8 @@ class TestDag:
         """A task's own threads make SDK calls while others are served: each gets its own answer."""
         dag = DAG(dag_id="test_dag_test_xcoms_from_threads", schedule=None, start_date=DEFAULT_DATE)
         # SQLite takes one writer at a time and a waiting one can run out its lock timeout on a busy
-        # runner, so only one thread writes at a time. The reads still overlap the writes.
-        one_writer = threading.Lock()
+        # runner, so there only one thread writes at a time. The reads still overlap the writes.
+        one_writer = threading.Lock() if session.get_bind().dialect.name == "sqlite" else nullcontext()
 
         @task_decorator
         def produce(ti=None):
@@ -2043,8 +2043,8 @@ class TestDag:
         Variable.set(key="in_process_db_variable", value="v", session=session)
         session.commit()
         dag = DAG(dag_id="test_dag_test_variables_from_threads", schedule=None, start_date=DEFAULT_DATE)
-        # One writer at a time, as in the test above. The lookups still overlap the writes.
-        one_writer = threading.Lock()
+        # One writer at a time on SQLite, as in the test above. The lookups still overlap the writes.
+        one_writer = threading.Lock() if session.get_bind().dialect.name == "sqlite" else nullcontext()
 
         @task_decorator
         def read(ti=None):
