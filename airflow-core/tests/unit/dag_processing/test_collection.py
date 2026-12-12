@@ -83,6 +83,7 @@ from airflow.sdk import (
     AssetAll,
     AssetAndTimeSchedule,
     AssetWatcher,
+    Param,
 )
 from airflow.sdk.definitions.deadline import (
     AsyncCallback,
@@ -1332,7 +1333,13 @@ class TestUpdateDagParsingResults:
         parse_duration = 1.25
         dag = DAG(dag_id="test")
         update_dag_parsing_results_in_db(
-            "testing", None, [dag], dict(), parse_duration, set(), session=session
+            "testing",
+            None,
+            [LazyDeserializedDAG.from_dag(dag)],
+            dict(),
+            parse_duration,
+            set(),
+            session=session,
         )
 
         dag_model: DagModel = session.get(DagModel, (dag.dag_id,))
@@ -1384,7 +1391,7 @@ class TestUpdateDagParsingResults:
         update_dag_parsing_results_in_db(
             "testing",
             None,
-            [dag],
+            [LazyDeserializedDAG.from_dag(dag)],
             import_errors,
             None,
             set(),
@@ -1453,6 +1460,95 @@ class TestUpdateDagParsingResults:
         assert "RuntimeError: Variable something not found" in error
         [stored] = session.scalars(select(ParseImportError)).all()
         assert stored.filename == "abc.py"
+
+    def _sync_dag_with_nul(self, session, *, bash_command="true", **dag_kwargs) -> dict[tuple[str, str], str]:
+        """Sync a good Dag and one with the given values from the same file, and return the import errors."""
+        good_dag = DAG(dag_id="good_dag", schedule=None)
+        nul_dag = DAG(dag_id="nul_dag", schedule=None, **dag_kwargs)
+        BashOperator(task_id="run", bash_command=bash_command, dag=nul_dag)
+        for dag in (good_dag, nul_dag):
+            dag.fileloc = dag.relative_fileloc = "abc.py"
+
+        import_errors: dict[tuple[str, str], str] = {}
+        with patch.object(ParseImportError, "full_file_path", autospec=True, return_value="abc.py"):
+            update_dag_parsing_results_in_db(
+                "testing",
+                None,
+                [LazyDeserializedDAG.from_dag(dag) for dag in (good_dag, nul_dag)],
+                import_errors,
+                None,
+                set(),
+                session=session,
+                files_parsed={("testing", "abc.py")},
+            )
+        assert session.get(DagModel, "good_dag") is not None
+        return import_errors
+
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "location"),
+        [
+            pytest.param({"description": "a\x00b"}, r"'description': 'a\x00b'", id="description"),
+            pytest.param({"tags": ["a\x00b"]}, r"'tags': 'a\x00b'", id="tags"),
+            pytest.param(
+                {"params": {"sep": Param("a\x00b", type="string")}}, r"'params': 'a\x00b'", id="param-default"
+            ),
+            pytest.param({"params": {"a\x00b": 1}}, r"'params': 'a\x00b'", id="param-name"),
+            pytest.param(
+                {"bash_command": "cut -f1\x00"},
+                r"'bash_command' of task 'run': 'cut -f1\x00'",
+                id="task-field",
+            ),
+            pytest.param(
+                {"description": "x" * 100 + "\x00" + "y" * 100},
+                rf"'description': '{'x' * 20}\x00{'y' * 19}'",
+                id="long-value",
+            ),
+        ],
+    )
+    @pytest.mark.backend("postgres")
+    @pytest.mark.usefixtures("clean_db")
+    def test_nul_is_an_import_error_on_postgres(self, dag_kwargs, location, session, testing_dag_bundle):
+        """PostgreSQL can't store a NUL, so the Dag gets an import error and the rest of its file is stored."""
+        import_errors = self._sync_dag_with_nul(session, **dag_kwargs)
+
+        assert import_errors == {
+            ("testing", "abc.py"): (
+                rf"Dag 'nul_dag' has a NUL character (\x00), which PostgreSQL can't store, in {location}. "
+                "Remove it from the Dag."
+            )
+        }
+        assert session.get(DagModel, "nul_dag") is None
+        [stored] = session.scalars(select(ParseImportError)).all()
+        assert stored.stacktrace == import_errors[("testing", "abc.py")]
+
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "stored"),
+        [
+            pytest.param({"description": "a\x00b"}, False, id="text-column"),
+            pytest.param({"params": {"sep": Param("a\x00b", type="string")}}, True, id="param"),
+            pytest.param({"bash_command": "cut -d '\x00'"}, True, id="task-field"),
+        ],
+    )
+    @pytest.mark.backend("postgres")
+    @patch("airflow.models.serialized_dag._COMPRESS_SERIALIZED_DAGS", True)
+    @conf_vars({("core", "compress_serialized_dags"): "True"})
+    @pytest.mark.usefixtures("clean_db")
+    def test_nul_in_compressed_dag_is_stored_on_postgres(
+        self, dag_kwargs, stored, session, testing_dag_bundle
+    ):
+        """A compressed Dag is stored as bytes, so only a NUL that also goes to a text column is refused."""
+        import_errors = self._sync_dag_with_nul(session, **dag_kwargs)
+
+        assert bool(import_errors) is not stored
+        assert (session.get(DagModel, "nul_dag") is not None) is stored
+
+    @pytest.mark.backend("mysql", "sqlite")
+    @pytest.mark.usefixtures("clean_db")
+    def test_nul_is_stored_on_other_databases(self, session, testing_dag_bundle):
+        import_errors = self._sync_dag_with_nul(session, description="a\x00b")
+
+        assert import_errors == {}
+        assert session.get(DagModel, "nul_dag").description == "a\x00b"
 
     @patch.object(ParseImportError, "full_file_path")
     @mark_fab_auth_manager_test
@@ -1898,13 +1994,17 @@ class TestUpdateDagParsingResults:
     def test_existing_dag_is_paused_upon_creation(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_paused", schedule=None) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         orm_dag = session.get(DagModel, ("dag_paused",))
         assert orm_dag.is_paused is False
 
         with dag_maker("dag_paused", schedule=None, is_paused_upon_creation=True) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         # Since the dag existed before, it should not follow the pause flag upon creation
         orm_dag = session.get(DagModel, ("dag_paused",))
         assert orm_dag.is_paused is False
@@ -1912,7 +2012,9 @@ class TestUpdateDagParsingResults:
     def test_bundle_name_and_version_are_stored(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("mydag", schedule=None) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", "1.0", [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", "1.0", [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         orm_dag = session.get(DagModel, "mydag")
         assert orm_dag.bundle_name == "testing"
         assert orm_dag.bundle_version == "1.0"
@@ -1920,7 +2022,9 @@ class TestUpdateDagParsingResults:
     def test_max_active_tasks_explicit_value_is_used(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_max_tasks", schedule=None, max_active_tasks=5) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         orm_dag = session.get(DagModel, "dag_max_tasks")
         assert orm_dag.max_active_tasks == 5
 
@@ -1929,14 +2033,18 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_active_tasks_per_dag"): "7"}):
             with dag_maker("dag_max_tasks_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+            update_dag_parsing_results_in_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+            )
             orm_dag = session.get(DagModel, "dag_max_tasks_default")
             assert orm_dag.max_active_tasks == 7
 
     def test_max_active_runs_explicit_value_is_used(self, testing_dag_bundle, session, dag_maker):
         with dag_maker("dag_max_runs", schedule=None, max_active_runs=3) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         orm_dag = session.get(DagModel, "dag_max_runs")
         assert orm_dag.max_active_runs == 3
 
@@ -1954,7 +2062,9 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", cfg_key): "1"}):
             with dag_maker(f"dag_{field}_schema_default", schedule=None, **{field: schema_default}) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+            update_dag_parsing_results_in_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+            )
             orm_dag = session.get(DagModel, f"dag_{field}_schema_default")
             assert getattr(orm_dag, field) == schema_default
 
@@ -1962,7 +2072,9 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_active_runs_per_dag"): "4"}):
             with dag_maker("dag_max_runs_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+            update_dag_parsing_results_in_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+            )
             orm_dag = session.get(DagModel, "dag_max_runs_default")
             assert orm_dag.max_active_runs == 4
 
@@ -1971,7 +2083,9 @@ class TestUpdateDagParsingResults:
     ):
         with dag_maker("dag_max_failed_runs", schedule=None, max_consecutive_failed_dag_runs=2) as dag:
             ...
-        update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+        update_dag_parsing_results_in_db(
+            "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+        )
         orm_dag = session.get(DagModel, "dag_max_failed_runs")
         assert orm_dag.max_consecutive_failed_dag_runs == 2
 
@@ -1981,7 +2095,9 @@ class TestUpdateDagParsingResults:
         with conf_vars({("core", "max_consecutive_failed_dag_runs_per_dag"): "6"}):
             with dag_maker("dag_max_failed_runs_default", schedule=None) as dag:
                 ...
-            update_dag_parsing_results_in_db("testing", None, [dag], {}, 0.1, set(), session=session)
+            update_dag_parsing_results_in_db(
+                "testing", None, [LazyDeserializedDAG.from_dag(dag)], {}, 0.1, set(), session=session
+            )
             orm_dag = session.get(DagModel, "dag_max_failed_runs_default")
             assert orm_dag.max_consecutive_failed_dag_runs == 6
 
