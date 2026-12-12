@@ -120,6 +120,27 @@ class TestLoginRouter:
         assert "location" in response.headers
         assert response.headers["location"] == redirect_url
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(KeycloakConnectionError("Can't connect"), id="unreachable"),
+            pytest.param(KeycloakGetError("Unavailable", response_code=503), id="server-error"),
+        ],
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_login_keycloak_down(self, mock_get_keycloak_client, client, error):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.auth_url.side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(AUTH_MANAGER_FASTAPI_APP_PREFIX + "/login", follow_redirects=False)
+
+        assert response.status_code == 503
+        assert response.text == "Keycloak is unavailable"
+
     @patch(
         "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
         autospec=True,
@@ -560,21 +581,19 @@ class TestLoginRouter:
         assert response.status_code == 400
 
     @pytest.mark.parametrize(
-        ("id_token", "logout_callback_url"),
+        ("id_token", "logout_callback_url", "calls_keycloak"),
         [
-            (None, "/auth/logout_callback"),
-            (
-                "id_token",
-                "/auth/logout_callback",
-            ),
+            (None, "/auth/logout_callback", False),
+            ("id_token", "/auth/logout_callback", False),
             (
                 "id_token.real.value",
                 "logout_url?post_logout_redirect_uri=/auth/logout_callback&id_token_hint=id_token.real.value",
+                True,
             ),
         ],
     )
     @patch("airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client")
-    def test_logout(self, mock_get_keycloak_client, id_token, logout_callback_url, client):
+    def test_logout(self, mock_get_keycloak_client, id_token, logout_callback_url, calls_keycloak, client):
         mock_keycloak_client = Mock()
         mock_keycloak_client.well_known.return_value = {"end_session_endpoint": "logout_url"}
         mock_get_keycloak_client.return_value = mock_keycloak_client
@@ -586,3 +605,29 @@ class TestLoginRouter:
         assert response.status_code == 307
         assert "location" in response.headers
         assert response.headers["location"] == logout_callback_url
+        assert mock_keycloak_client.well_known.called is calls_keycloak
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(KeycloakConnectionError("Can't connect"), id="unreachable"),
+            pytest.param(KeycloakGetError("Unavailable", response_code=503), id="server-error"),
+        ],
+    )
+    @patch(
+        "airflow.providers.keycloak.auth_manager.routes.login.KeycloakAuthManager.get_keycloak_client",
+        autospec=True,
+    )
+    def test_logout_keycloak_down(self, mock_get_keycloak_client, client, error):
+        mock_keycloak_client = Mock(spec=KeycloakOpenID)
+        mock_keycloak_client.well_known.side_effect = error
+        mock_get_keycloak_client.return_value = mock_keycloak_client
+
+        response = client.get(
+            AUTH_MANAGER_FASTAPI_APP_PREFIX + "/logout",
+            cookies={"_id_token": "id_token.real.value"},
+            follow_redirects=False,
+        )
+
+        assert response.status_code == 503
+        assert response.text == "Keycloak is unavailable"
