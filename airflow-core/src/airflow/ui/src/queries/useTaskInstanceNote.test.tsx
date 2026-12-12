@@ -29,7 +29,7 @@ import { useTaskInstanceNote } from "./useTaskInstanceNote";
 afterEach(() => vi.restoreAllMocks());
 
 it("saves a note against the selected region without addressing another loop pass", async () => {
-  const ti = {
+  const taskInstance = {
     dag_id: "dag",
     dag_run_id: "run",
     id: "execution",
@@ -41,14 +41,14 @@ it("saves a note against the selected region without addressing another loop pas
   } as TaskInstanceResponse;
   const patch = vi
     .spyOn(TaskInstanceService, "patchTaskInstance")
-    .mockResolvedValue({ task_instances: [ti], total_entries: 1 });
-  const { result } = renderHook(() => useTaskInstanceNote(ti), { wrapper: Wrapper });
+    .mockResolvedValue({ task_instances: [taskInstance], total_entries: 1 });
+  const { result } = renderHook(() => useTaskInstanceNote(taskInstance), { wrapper: Wrapper });
 
   act(() => result.current.setNote("Retain this explanation"));
   act(() => result.current.onSave());
   await waitFor(() => expect(patch).toHaveBeenCalled());
   expect(patch.mock.lastCall?.[0]).toMatchObject({
     mapIndex: -1,
-    requestBody: { note: "Retain this explanation", region_id: ti.region_id, region_index: 3 },
+    requestBody: { note: "Retain this explanation", region_id: taskInstance.region_id, region_index: 3 },
   });
 });

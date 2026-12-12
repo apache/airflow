@@ -31,9 +31,10 @@ const localeFiles: Record<string, Record<string, unknown>> = import.meta.glob(
 const resources: Resource = {};
 
 for (const [path, content] of Object.entries(localeFiles)) {
-  const { lng = "", ns = "" } = /locales\/(?<lng>[^/]+)\/(?<ns>[^/]+)\.json$/u.exec(path)?.groups ?? {};
+  const { lng = "", ns: namespace = "" } =
+    /locales\/(?<lng>[^/]+)\/(?<ns>[^/]+)\.json$/u.exec(path)?.groups ?? {};
 
-  resources[lng] = { ...resources[lng], [ns]: content };
+  resources[lng] = { ...resources[lng], [namespace]: content };
 }
 
 const flattenStrings = (node: unknown, prefix: string): Array<[string, string]> => {
@@ -89,7 +90,7 @@ const findUnresolvedKeys = (file: string, source: string, instance: i18n): Array
   const unresolved = [...source.matchAll(TRANSLATE_CALL)]
     .map((match) => match.groups?.key ?? "")
     .filter((key) => {
-      const prefixed = key.includes(":") ? [key] : candidates.map((ns) => `${ns}:${key}`);
+      const prefixed = key.includes(":") ? [key] : candidates.map((namespace) => `${namespace}:${key}`);
 
       // `count` lets i18next resolve plural-only keys such as `foo_one` / `foo_other`.
       return !prefixed.some((candidate) => instance.exists(candidate, { count: 1 }));
@@ -168,15 +169,15 @@ const placeholdersOf = (value: string): Set<string> =>
 
 const stringsOf = (lng: string): Map<string, string> =>
   new Map(
-    Object.entries((resources[lng] ?? {}) as Record<string, unknown>).flatMap(([ns, bundle]) =>
-      flattenStrings(bundle, ns),
+    Object.entries((resources[lng] ?? {}) as Record<string, unknown>).flatMap(([namespace, bundle]) =>
+      flattenStrings(bundle, namespace),
     ),
   );
 
 // Plural categories differ by language, so a translated `foo_many` may have no en key of its own
 // category to compare against and has to fall back to whichever form en does define.
-const enCounterpart = (en: Map<string, string>, key: string): [string, string] | undefined => {
-  const exact = en.get(key);
+const enCounterpart = (english: Map<string, string>, key: string): [string, string] | undefined => {
+  const exact = english.get(key);
 
   if (exact !== undefined) {
     return [key, exact];
@@ -185,7 +186,7 @@ const enCounterpart = (en: Map<string, string>, key: string): [string, string] |
   const base = key.replace(PLURAL_SUFFIX, "");
 
   for (const category of PLURAL_CATEGORIES) {
-    const value = en.get(`${base}${category}`);
+    const value = english.get(`${base}${category}`);
 
     if (value !== undefined) {
       return [`${base}${category}`, value];
@@ -198,8 +199,12 @@ const enCounterpart = (en: Map<string, string>, key: string): [string, string] |
 // A translation may only interpolate the variables its en original interpolates. The call site
 // passes one fixed set, so a locale that invents a variable shows the user a raw "{{...}}" — as
 // the counter test above pins — and one that drops an interpolated value loses it silently.
-const findVariableMismatch = (en: Map<string, string>, key: string, value: string): string | undefined => {
-  const counterpart = enCounterpart(en, key);
+const findVariableMismatch = (
+  english: Map<string, string>,
+  key: string,
+  value: string,
+): string | undefined => {
+  const counterpart = enCounterpart(english, key);
 
   if (counterpart === undefined) {
     return undefined;
@@ -224,14 +229,14 @@ const findVariableMismatch = (en: Map<string, string>, key: string, value: strin
 };
 
 describe("locale interpolation variables", () => {
-  const en = stringsOf("en");
+  const english = stringsOf("en");
   const translations = Object.keys(resources)
     .filter((lng) => lng !== "en")
     .sort();
 
   it.each(translations)("interpolates only the variables en does, in %s", (lng) => {
     const offenders = [...stringsOf(lng)]
-      .map(([key, value]) => findVariableMismatch(en, key, value))
+      .map(([key, value]) => findVariableMismatch(english, key, value))
       .filter((offender) => offender !== undefined);
 
     expect(offenders).toEqual([]);
@@ -242,7 +247,7 @@ describe("run type labels", () => {
   it("labels every run type the API can return", () => {
     // These are rendered as translate(`common:runTypes.${run_type}`), which the static key check
     // above cannot see, so a run type with no key reaches the user as the raw key text.
-    const labels = (resources.en?.common as { runTypes: Record<string, string> }).runTypes;
+    const labels = (resources.en?.common as { runTypes: Record<string, string> } | undefined)?.runTypes ?? {};
     const unlabelled = $DagRunType.enum.filter((runType) => !(runType in labels));
 
     expect(unlabelled).toEqual([]);

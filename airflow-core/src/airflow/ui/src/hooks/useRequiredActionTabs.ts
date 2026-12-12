@@ -67,7 +67,7 @@ export const useRequiredActionTabs = (
     redirectPath = `/dags/${dagId}/runs/${dagRunId}`;
   } else if (Boolean(dagId) && Boolean(taskIdPattern)) {
     redirectPath = `/dags/${dagId}/tasks/group/${taskIdPattern}`;
-  } else if (Boolean(dagId)) {
+  } else if (dagId) {
     redirectPath = `/dags/${dagId}`;
   } else {
     // Fallback: remove /required_actions from current path

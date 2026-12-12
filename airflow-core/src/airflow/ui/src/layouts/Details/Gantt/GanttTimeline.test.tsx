@@ -373,18 +373,15 @@ describe("GanttTimeline segment bars", () => {
     vi.stubGlobal(
       "ResizeObserver",
       class MockResizeObserver {
-        public constructor(cb: ResizeObserverCallback) {
-          observerCallback = cb;
+        public constructor(callback: ResizeObserverCallback) {
+          observerCallback = callback;
         }
-        // eslint-disable-next-line @typescript-eslint/class-methods-use-this
         public disconnect() {
           /* empty */
         }
-        // eslint-disable-next-line @typescript-eslint/class-methods-use-this
         public observe() {
           /* empty */
         }
-        // eslint-disable-next-line @typescript-eslint/class-methods-use-this
         public unobserve() {
           /* empty */
         }

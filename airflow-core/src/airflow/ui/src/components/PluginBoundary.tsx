@@ -38,14 +38,20 @@ type Props = {
  * page shows as it would without the plugin. A class is required: there is still no hook
  * equivalent of `componentDidCatch`.
  */
-export class PluginBoundary extends Component<Props, { hasError: boolean }> {
+type State = { hasError: boolean; resetKey?: string };
+
+export class PluginBoundary extends Component<Props, State> {
   public constructor(props: Props) {
     super(props);
-    this.state = { hasError: false };
+    this.state = { hasError: false, resetKey: props.resetKey };
   }
 
   public static getDerivedStateFromError() {
     return { hasError: true };
+  }
+
+  public static getDerivedStateFromProps(props: Props, state: State) {
+    return props.resetKey === state.resetKey ? null : { hasError: false, resetKey: props.resetKey };
   }
 
   public componentDidCatch(error: Error, info: ErrorInfo) {
@@ -53,15 +59,6 @@ export class PluginBoundary extends Component<Props, { hasError: boolean }> {
 
     // eslint-disable-next-line no-console
     console.error(`Plugin "${name}" failed to render`, error, info.componentStack);
-  }
-
-  public componentDidUpdate(prevProps: Props) {
-    const { resetKey } = this.props;
-    const { hasError } = this.state;
-
-    if (hasError && prevProps.resetKey !== resetKey) {
-      this.setState({ hasError: false });
-    }
   }
 
   public render() {

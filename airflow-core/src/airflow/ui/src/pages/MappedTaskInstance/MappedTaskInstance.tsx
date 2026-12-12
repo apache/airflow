@@ -47,7 +47,7 @@ export const MappedTaskInstance = () => {
   });
   const gridTISummaries = summariesByRunId.get(runId);
 
-  const taskInstance = gridTISummaries?.task_instances.find((ti) => ti.task_id === taskId);
+  const taskInstance = gridTISummaries?.task_instances.find((instance) => instance.task_id === taskId);
   let taskCount: number = 0;
 
   Object.entries(taskInstance?.child_states ?? {}).forEach(([, count]) => {

@@ -65,11 +65,11 @@ type LayoutProps = {
 } & StructureDataResponse;
 
 export const useGraphLayout = ({
-  direction = "RIGHT",
+  direction,
   edges,
   mappedRowCounts,
   nodes,
-  openGroupIds = [],
+  openGroupIds,
   versionNumber,
 }: LayoutProps) =>
   useQuery({
