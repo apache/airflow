@@ -22,6 +22,7 @@ import os
 import re
 import textwrap
 import warnings
+from base64 import b64decode
 from collections.abc import Callable
 from io import StringIO
 from unittest import mock
@@ -2222,6 +2223,14 @@ class TestWriteDefaultAirflowConfigurationIfNeeded:
         write_default_airflow_configuration_if_needed()
         assert test_airflow_config.read_text() == "foo=bar"
 
+    def test_existing_jwt_secret_is_preserved(self):
+        existing_config = "[api_auth]\njwt_secret = existing-test-secret\n"
+        self.test_airflow_config.write_text(existing_config)
+
+        write_default_airflow_configuration_if_needed()
+
+        assert self.test_airflow_config.read_text() == existing_config
+
     def test_config_path_relative(self):
         """Test write default config in path relative to ${AIRFLOW_HOME}."""
         test_airflow_config_parent = self.test_airflow_home / "config"
@@ -2310,6 +2319,9 @@ def test_write_default_config_contains_generated_secrets(tmp_path, monkeypatch):
 
     assert airflow.configuration._SecretKeys.fernet_key
     assert airflow.configuration._SecretKeys.jwt_secret_key
+    jwt_secret = airflow.configuration._SecretKeys.jwt_secret_key
+    assert len(jwt_secret.encode("utf-8")) >= 64
+    assert len(b64decode(jwt_secret, validate=True)) >= 64
 
     fernet_line = next(line for line in lines if line.startswith("fernet_key = "))
     jwt_secret_line = next(line for line in lines if line.startswith("jwt_secret = "))

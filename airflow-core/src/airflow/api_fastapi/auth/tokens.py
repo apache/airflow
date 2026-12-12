@@ -570,7 +570,7 @@ def get_signing_key(section: str, key: str, make_secret_key_if_needed: bool = Tr
                 section,
                 key,
             )
-            secret_key = base64url_encode(os.urandom(16))
+            secret_key = base64url_encode(os.urandom(64))
             # Set it back so any other callers get the same value for the duration of this process
             conf.set(section, key, secret_key)
         else:
