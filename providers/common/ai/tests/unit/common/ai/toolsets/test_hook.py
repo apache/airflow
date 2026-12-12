@@ -22,6 +22,7 @@ import contextlib
 import json
 import re
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
@@ -1045,3 +1046,69 @@ class TestHookToolsetPinnedArguments:
             asyncio.run(ts.call_tool("copy", {"key": "k"}, ctx=ctx, tool=tools["copy"]))
 
         assert [call[2]["tags"] for call in hook.calls] == [{"a": "1"}, {"a": "1"}]
+
+
+class _CallableHook:
+    def __init__(self) -> None:
+        self.calls: list[tuple] = []
+
+    def list_keys(
+        self, bucket: str, object_filter: Callable[[list[str]], list[str]] | None = None
+    ) -> list[str]:
+        """List keys."""
+        self.calls.append((bucket, object_filter))
+        return ["a"]
+
+    def read(self, key: str, parser: Callable[[str], object] | str | None = None) -> str:
+        """Read a key."""
+        return key
+
+    def run(self, sql: str, handler: Callable[[object], object]) -> str:
+        """Run SQL."""
+        self.calls.append((sql, handler))
+        return "ok"
+
+
+class TestHookToolsetCallableParameters:
+    @staticmethod
+    def _tools(ts: HookToolset) -> dict:
+        return asyncio.run(ts.get_tools(ctx=MagicMock(spec=RunContext)))
+
+    def test_an_optional_callable_is_left_out_and_refused_if_sent(self):
+        hook = _CallableHook()
+        ts = HookToolset(hook, allowed_methods=["list_keys"])
+        tool = self._tools(ts)["list_keys"]
+
+        assert set(tool.tool_def.parameters_json_schema["properties"]) == {"bucket"}
+        with pytest.raises(ModelRetry, match="object_filter cannot be supplied by the model"):
+            asyncio.run(
+                ts.call_tool(
+                    "list_keys",
+                    {"bucket": "b", "object_filter": "newest first"},
+                    ctx=MagicMock(spec=RunContext),
+                    tool=tool,
+                )
+            )
+        assert hook.calls == []
+
+    def test_a_callable_that_may_also_be_a_string_is_still_offered(self):
+        ts = HookToolset(_CallableHook(), allowed_methods=["read"])
+
+        assert "parser" in self._tools(ts)["read"].tool_def.parameters_json_schema["properties"]
+
+    def test_a_required_callable_raises_when_the_toolset_is_built(self):
+        with pytest.raises(ValueError, match=r"_CallableHook.run\(\) requires handler"):
+            HookToolset(_CallableHook(), allowed_methods=["run"])
+
+    def test_a_pinned_required_callable_is_passed_as_written(self):
+        hook = _CallableHook()
+
+        def handler(result):
+            return result
+
+        ts = HookToolset(hook, allowed_methods=["run"], pinned_arguments={"handler": handler})
+        tool = self._tools(ts)["run"]
+
+        assert set(tool.tool_def.parameters_json_schema["properties"]) == {"sql"}
+        asyncio.run(ts.call_tool("run", {"sql": "select 1"}, ctx=MagicMock(spec=RunContext), tool=tool))
+        assert hook.calls == [("select 1", handler)]

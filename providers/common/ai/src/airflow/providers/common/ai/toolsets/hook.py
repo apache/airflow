@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import base64
+import collections.abc
 import copy
 import functools
 import inspect
@@ -209,6 +210,21 @@ class HookToolset(AirflowToolset):
             )
         self._pinned: dict[str, Any] = dict(pinned_arguments)
 
+        # A callable cannot be written in JSON, so the model is never offered one. Optional ones
+        # are left out; a required one has to be pinned, or the method could never be called.
+        self._callable_params: dict[str, set[str]] = {}
+        for method_name in allowed_methods:
+            callables = _find_callable_params(getattr(hook, method_name))
+            if unpinned_required := sorted(
+                name for name, required in callables.items() if required and name not in self._pinned
+            ):
+                raise ValueError(
+                    f"{hook_cls_name}.{method_name}() requires {', '.join(unpinned_required)}, which is "
+                    "a callable the model cannot supply. Pin it through pinned_arguments, or leave "
+                    "the method out of allowed_methods."
+                )
+            self._callable_params[method_name] = {n for n in callables if n not in self._pinned}
+
         self._hook = hook
         self._allowed_methods = allowed_methods
         self._name_prefix = name_prefix
@@ -270,11 +286,14 @@ class HookToolset(AirflowToolset):
                     f"{existing} {encoding.note}" if existing else encoding.note
                 )
             _drop_properties(json_schema, self._pinned)
-            # The validator accepts the pinned names, with any value, so a model that sends one
-            # anyway is told it is fixed rather than given a generic extra-input or type error.
+            # The validator accepts the pinned and callable names, with any value, so a model that
+            # sends one anyway is told so rather than given a generic extra-input or type error.
+            refused_callables = self._callable_params[method_name]
             args_schema = {
                 **json_schema,
-                "properties": json_schema["properties"] | {name: {} for name in self._pinned},
+                "properties": json_schema["properties"]
+                | {name: {} for name in self._pinned}
+                | {name: {} for name in refused_callables},
             }
 
             # sequential=True keeps pydantic-ai from running these calls concurrently
@@ -298,17 +317,23 @@ class HookToolset(AirflowToolset):
                 args_validator=build_args_validator(args_schema),
                 # Refused during validation, so an approval gate never asks about such a call.
                 args_validator_func=(
-                    functools.partial(self._validate_args, encoded_params)
-                    if self._pinned or encoded_params
+                    functools.partial(self._validate_args, method_name, encoded_params)
+                    if self._pinned or encoded_params or refused_callables
                     else None
                 ),
             )
         return tools
 
     def _validate_args(
-        self, encoded_params: dict[str, _StringEncoding], ctx: RunContext[Any], /, **tool_args: Any
+        self,
+        method_name: str,
+        encoded_params: dict[str, _StringEncoding],
+        ctx: RunContext[Any],
+        /,
+        **tool_args: Any,
     ) -> None:
         self._refuse_pinned(ctx, **tool_args)
+        self._refuse_callables(method_name, **tool_args)
         # Only checked here: the decoded values are not kept, so what the toolset chain passes
         # on, and the durable journal fingerprints, stays JSON.
         _decode_string_args(tool_args, encoded_params)
@@ -319,6 +344,12 @@ class HookToolset(AirflowToolset):
             raise ModelRetry(
                 f"{', '.join(supplied)} {'is' if one else 'are'} fixed for this tool: call it again "
                 f"without {'it' if one else 'them'}."
+            )
+
+    def _refuse_callables(self, method_name: str, /, **tool_args: Any) -> None:
+        if supplied := sorted(self._callable_params[method_name] & tool_args.keys()):
+            raise ModelRetry(
+                f"{', '.join(supplied)} cannot be supplied by the model: call it again without it."
             )
 
     async def execute_tool(
@@ -333,6 +364,7 @@ class HookToolset(AirflowToolset):
         method: Callable[..., Any] = getattr(self._hook, method_name)
         # The framework bridges validate arguments without args_validator_func, so check again here.
         self._refuse_pinned(ctx, **tool_args)
+        self._refuse_callables(method_name, **tool_args)
         # Decoded here rather than in the args validator: validated arguments travel the whole
         # toolset chain, and the durable journal fingerprints them with a plain json.dumps, so bytes
         # or datetimes upstream of this point would make such calls unverifiable on durable replay.
@@ -436,6 +468,26 @@ def _resolve_annotations(method: Callable[..., Any]) -> dict[str, Any]:
     return hints
 
 
+def _is_callable_annotation(annotation: Any) -> bool:
+    """Return whether ``annotation`` is ``Callable[...]``, alone or in a union such as ``Callable[...] | None``."""
+    if get_origin(annotation) in (types.UnionType, Union):
+        # ``Callable | str`` stays offered: the model can still supply the ``str``.
+        non_none = [arg for arg in get_args(annotation) if arg is not type(None)]
+        return bool(non_none) and all(_is_callable_annotation(arg) for arg in non_none)
+    return annotation is collections.abc.Callable or get_origin(annotation) is collections.abc.Callable
+
+
+def _find_callable_params(method: Callable[..., Any]) -> dict[str, bool]:
+    """Map each parameter of ``method`` annotated as a callable to whether it has no default."""
+    hints = _resolve_annotations(method)
+    return {
+        name: param.default is inspect.Parameter.empty
+        for name, param in inspect.signature(method).parameters.items()
+        if param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        and _is_callable_annotation(hints.get(name, param.annotation))
+    }
+
+
 def _introspect_signature(
     method: Callable[..., Any],
 ) -> tuple[dict[str, Any], dict[str, _StringEncoding]]:
@@ -463,6 +515,8 @@ def _introspect_signature(
             continue
 
         annotation = hints.get(name, param.annotation)
+        if _is_callable_annotation(annotation):
+            continue
         if encoding := _string_encoding(annotation):
             # Only here, not in _TYPE_MAP: a datetime nested in a list is not decoded, so it is
             # not described as an encoded string either.
