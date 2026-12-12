@@ -1438,14 +1438,20 @@ class TestStaleVersionCleanup:
         self._remove_stale_versions(bundle)
         assert (bundle.path / "dags/example.py").read_text() == "print('dag')"
 
-    @pytest.mark.filterwarnings("error::ResourceWarning", "error::pytest.PytestUnraisableExceptionWarning")
     def test_discarded_bundle_closes_its_lock_file(self, tmp_path):
         bundle, _, published = _published_bundle(tmp_path)
         bundle.refresh()
         tracking_file = get_bundle_tracking_file(bundle_name=bundle.name, version=published.version)
+        # Check this bundle's own lock file rather than turning ResourceWarnings into errors:
+        # gc.collect() also collects whatever earlier tests on the same xdist worker leaked.
+        _, release, _, _ = bundle._release_version_in_use.peek()
+        lock_file = release.__self__.lock_file
+        assert not lock_file.closed
 
-        del bundle
+        del bundle, release
         gc.collect()
+
+        assert lock_file.closed
 
         _set_tracking_timestamp(_make_bundle(tmp_path), published.version, self.STALE)
         BundleUsageTrackingManager().remove_stale_bundle_versions_for_bundle(bundle_name=BUNDLE_NAME)
