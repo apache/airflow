@@ -167,8 +167,8 @@ check.
   exported — "Dag authors reach the runtime through `serveDags()`, and never name the coordinator
   itself" (`ts-sdk/src/coordinator/index.ts`) — and a method on the object that already holds the
   Dags and handlers keeps that intent while dropping the free function.
-- **A task handler has no factory to call**, so wiring one the way a native task is wired
-  (`transform()`) is a compile error rather than a runtime throw. That is the guarantee an earlier
+- **A task handler is not a task to call**, so wiring one by calling it (`transform()`) is a
+  compile error rather than a runtime throw. That is the guarantee an earlier
   draft's separate `MixedLangDag` class existed to provide.
 - **`getClient()` and `getContext()` read from an `AsyncLocalStorage` store** the runtime wraps around
   the handler call, and throw outside a handler. TypeScript keeps type and value namespaces separate,

@@ -50,12 +50,12 @@ function place(
   upstream: readonly TaskRef[] = [],
   spec?: TaskSpec,
 ) {
-  const factory = scope.task(taskId, async (_args: WiredArgs) => undefined, spec);
+  const factory = async (_args: WiredArgs) => undefined;
   const inputs: Record<string, TaskRef> = {};
   upstream.forEach((ref, index) => {
     inputs[`in_${index}`] = ref;
   });
-  return factory(inputs);
+  return scope.task(taskId, factory, inputs, spec);
 }
 
 /** A one-task Dag, serialized. */
@@ -212,8 +212,8 @@ describe("serializeDag", () => {
     it("binds an upstream reference as the xcom the API server resolves", () => {
       const dag = new Dag("d");
       const extracted = place(dag, "extract");
-      const transform = dag.task("transform", async (_: { extracted: unknown }) => undefined);
-      transform({ extracted });
+      const transform = async (_: { extracted: unknown }) => undefined;
+      dag.task("transform", transform, { extracted });
 
       expect(taskMap(serializeDag(dag, "", ".") as Json).get("transform")).toMatchObject({
         is_stub: true,
@@ -223,17 +223,14 @@ describe("serializeDag", () => {
 
     it("binds a literal as plain JSON, as Python writes it", () => {
       const dag = new Dag("d");
-      const transform = dag.task(
-        "transform",
-        async (_: {
-          regionCode: string;
-          limits: number[];
-          options: { retry: { count: number } };
-          rows: { n: number }[];
-          cursor: string | null;
-        }) => undefined,
-      );
-      transform({
+      const transform = async (_: {
+        regionCode: string;
+        limits: number[];
+        options: { retry: { count: number } };
+        rows: { n: number }[];
+        cursor: string | null;
+      }) => undefined;
+      dag.task("transform", transform, {
         regionCode: "us",
         limits: [1, 2],
         options: { retry: { count: 2 } },
@@ -261,8 +258,8 @@ describe("serializeDag", () => {
       ["Infinity", Number.POSITIVE_INFINITY],
     ])("rejects a literal holding %s, which JSON cannot carry", (description, value) => {
       const dag = new Dag("d");
-      const transform = dag.task("transform", async (_: { options: unknown }) => undefined);
-      transform({ options: { items: [value] } } as never);
+      const transform = async (_: { options: unknown }) => undefined;
+      dag.task("transform", transform, { options: { items: [value] } } as never);
 
       expect(() => serializeDag(dag, "", ".")).toThrowError(
         `Input "options" of task "transform" of Dag "d" holds ${description} at items[0], which JSON cannot carry`,
@@ -273,11 +270,8 @@ describe("serializeDag", () => {
       const dag = new Dag("d");
       const north = place(dag, "north");
       const south = place(dag, "south");
-      const summarize = dag.task(
-        "summarize",
-        async (_: { south: unknown; north: unknown; label: string }) => undefined,
-      );
-      summarize({ south, north, label: "both" });
+      const summarize = async (_: { south: unknown; north: unknown; label: string }) => undefined;
+      dag.task("summarize", summarize, { south, north, label: "both" });
 
       const bindings = taskMap(serializeDag(dag, "", ".") as Json).get("summarize")![
         "_arg_bindings"
@@ -482,8 +476,8 @@ describe("serializeDag", () => {
     it("ignores a literal argument that looks like a reference", () => {
       const dag = new Dag("d");
       place(dag, "up");
-      const factory = dag.task("down", async (_args: WiredArgs) => undefined);
-      factory({ config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
+      const factory = async (_args: WiredArgs) => undefined;
+      dag.task("down", factory, { config: { dagId: "d", taskId: "up" } as unknown as TaskRef });
 
       expect(taskVar(serializeDag(dag, "", ".") as Json, 0)).not.toHaveProperty(
         "downstream_task_ids",

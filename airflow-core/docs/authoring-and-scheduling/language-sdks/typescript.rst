@@ -114,12 +114,13 @@ Declare a Dag in ``src/main.ts``:
 
     const dag = new Dag("ts_hello", { schedule: "@daily", queue: "typescript" });
 
-    const extract = dag.task("extract", async (): Promise<number> => 42);
-    const report = dag.task("report", async ({ rows }: { rows: number }) => {
+    const extract = async (): Promise<number> => 42;
+    const report = async ({ rows }: { rows: number }) => {
       console.log(`extracted ${rows} rows`);
-    });
+    };
 
-    report({ rows: extract() });
+    const extracted = dag.task("extract", extract);
+    dag.task("report", report, { rows: extracted });
 
     await new Bundle(dag).serve();
 
@@ -151,8 +152,8 @@ Declaring a Dag in TypeScript
 Tasks and their inputs
 ~~~~~~~~~~~~~~~~~~~~~~
 
-``dag.task(taskId, handler)`` declares a task and returns a *factory*. Calling the factory places the task in
-the Dag and gives it its inputs, so the calls you write are the dependencies:
+``dag.task(taskId, handler, inputs)`` declares a task, places it in the Dag with its inputs, and returns a
+reference to its result. The references you pass as inputs are the dependencies:
 
 .. code-block:: typescript
 
@@ -160,23 +161,20 @@ the Dag and gives it its inputs, so the calls you write are the dependencies:
 
     const dag = new Dag("ts_etl");
 
-    const extract = dag.task("extract", async (): Promise<number> => 42);
-    const transform = dag.task(
-      "transform",
-      async ({ rows, region }: { rows: number; region: string }) => rows * 2,
-    );
-    const load = dag.task("load", async ({ total }: { total: number }) => {});
+    const extract = async (): Promise<number> => 42;
+    const transform = async ({ rows, region }: { rows: number; region: string }) => rows * 2;
+    const load = async ({ total }: { total: number }) => {};
 
-    const extracted = extract();
-    const total = transform({ rows: extracted, region: "us" });
-    load({ total });
+    const extracted = dag.task("extract", extract);
+    const total = dag.task("transform", transform, { rows: extracted, region: "us" });
+    dag.task("load", load, { total });
 
-A handler takes one object of named arguments, and a call names each input. An input is either the
-reference another task's call returned, which makes this task wait for that task and receive its value, or a
-literal JSON value such as ``"us"``. A task with no arguments is called with none, and a single argument is
-named like any other: ``load({ total })``.
+A handler takes one object of named arguments, and the inputs name each one. An input is either the reference
+another ``dag.task`` returned, which makes this task wait for that task and receive its value, or a literal
+JSON value such as ``"us"``. A task with no arguments takes no inputs, and a single argument is named like any
+other: ``{ total }``.
 
-The compiler checks every call: an argument left out, a misspelled one, and a literal of the wrong type are
+The compiler checks every input: an argument left out, a misspelled one, and a literal of the wrong type are
 all compile errors.
 
 The argument type can be a named interface, and the handler a function declared anywhere, including in another
@@ -198,10 +196,9 @@ module. This is also how a task passes data to the next one:
       console.log(`${label}: ${summary.total} rows in ${summary.regions} regions`);
     }
 
-    const summarize = dag.task("summarize", async (): Promise<Summary> => ({ total: 42, regions: 2 }));
-    const reportTask = dag.task("report", report);
+    const summarize = async (): Promise<Summary> => ({ total: 42, regions: 2 });
 
-    reportTask({ summary: summarize(), label: "nightly" });
+    dag.task("report", report, { summary: dag.task("summarize", summarize), label: "nightly" });
 
 ``report`` receives the object ``summarize`` returned as ``summary``, and the literal ``"nightly"`` as
 ``label``. Values move between tasks as XComs, so a task returns data JSON can hold (see
@@ -209,32 +206,20 @@ module. This is also how a task passes data to the next one:
 
 A few rules keep the graph honest:
 
-* Every task is called exactly once. A task that is never called fails when the Dag is read, so none is left
-  out of the graph by accident.
 * A reference has to be the input itself. One placed inside an array or an object is treated as a literal and
   draws no dependency.
 
 Task ids
 ~~~~~~~~
 
-The task id may be left out, in which case it is the handler's function name:
-
-.. code-block:: typescript
-
-    const extract = dag.task(async function extract(): Promise<number> {
-      return 42;
-    });
-
-``airflow-ts-pack`` keeps function names, so building the bundle never renames a task. A handler with no name
-of its own, such as an arrow function written inline, needs an id: pass it first, or set ``taskId`` in the
-task's options. Give it in one place only.
-
-A task id you write is made of letters, digits, dashes and underscores.
+Every task's id is the first argument of ``dag.task``, so renaming a handler or minifying the bundle never
+renames a task. A task id is made of letters, digits, dashes and underscores.
 
 Dag and task options
 ~~~~~~~~~~~~~~~~~~~~
 
-``new Dag`` and ``dag.task`` both take a trailing object of Airflow options. The fields are Airflow's own,
+``new Dag`` and ``dag.task`` both take an object of Airflow options, after the id for ``new Dag`` and after the
+inputs for ``dag.task``. The fields are Airflow's own,
 spelled in camelCase, and a misspelled one is a compile error:
 
 .. code-block:: typescript
@@ -246,7 +231,10 @@ spelled in camelCase, and a misspelled one is a compile error:
       queue: "typescript",
     });
 
-    const load = dag.task("load", loadRows, { retries: 2, retryDelay: 30 });
+    const loaded = dag.task("load", loadRows, { total }, { retries: 2, retryDelay: 30 });
+    dag.task("cleanup", cleanup, undefined, { triggerRule: "all_done" });
+
+A task with no inputs takes ``undefined`` in their place when it has options.
 
 ``schedule`` accepts ``@once``, ``@continuous``, a cron expression, or a cron preset such as ``@daily``. Leave
 it out for a Dag that only runs when triggered. A cron schedule runs in UTC.
@@ -263,8 +251,8 @@ references with ``before`` and ``after``, the TypeScript spelling of Python's ``
 
 .. code-block:: typescript
 
-    const loaded = load({ total });
-    const cleaned = cleanup();
+    const loaded = dag.task("load", load, { total });
+    const cleaned = dag.task("cleanup", cleanup);
 
     loaded.before(cleaned);                // loaded >> cleaned
     cleaned.after(loaded, extracted);      // [loaded, extracted] >> cleaned
@@ -299,7 +287,7 @@ to label the branches of ``dag.if`` or ``dag.switch`` (see below):
 
 .. code-block:: typescript
 
-    const rowCheck = dag.if(hasRows, { total });
+    const rowCheck = dag.if("has_rows", hasRows, { total });
     rowCheck.then(loaded).else(reportedEmpty);
     rowCheck.before(Label.of("rows found").on(loaded), Label.of("no rows").on(reportedEmpty));
 
@@ -312,8 +300,8 @@ as the Dag. Every id declared in it is prefixed with the group's, as in Python:
 .. code-block:: typescript
 
     const staging = dag.taskGroup("staging");
-    const staged = staging.task("stage_rows", stageRows)();          // task id "staging.stage_rows"
-    staging.taskGroup("checks").task("nulls", checkNulls)();         // task id "staging.checks.nulls"
+    const staged = staging.task("stage_rows", stageRows);            // task id "staging.stage_rows"
+    staging.taskGroup("checks").task("nulls", checkNulls);           // task id "staging.checks.nulls"
 
     staging.before(loaded);                                          // staging >> loaded
 
@@ -337,10 +325,9 @@ Conditional branching
       return total > 0;
     }
 
-    dag.if(hasRows, { total }).then(loaded).else(reportedEmpty);
+    dag.if("has_rows", hasRows, { total }).then(loaded).else(reportedEmpty);
 
-Its inputs come second, and an optional third argument takes task options, such as ``taskId``; the id is
-otherwise the handler's name. The compiler checks that the handler returns a boolean. ``else`` is optional:
+It takes an id, inputs and options as ``dag.task`` does. The compiler checks that the handler returns a boolean. ``else`` is optional:
 without it, the ``then`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
@@ -358,17 +345,17 @@ candidates:
 
 .. code-block:: typescript
 
-    const daily = publishDaily();
-    const weekly = publishWeekly();
+    const daily = dag.task("publish_daily", publishDaily);
+    const weekly = dag.task("publish_weekly", publishWeekly);
 
     async function pickCadence() {
       const cadence = await getClient().getVariable("cadence");
       return cadence === "weekly" ? weekly : daily;
     }
 
-    dag.switch(pickCadence).case(daily).case(weekly);
+    dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
 
-It takes inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
+It takes an id, inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
 and renaming a handler cannot silently change which task runs. The deciding task's value is the id of the
 task it chose.
 
@@ -391,31 +378,31 @@ previous iteration's result:
 
     const refine = dag.taskGroup("refine");
 
-    const improve = refine.task("improve", async () => {
+    const improve = async () => {
       const loop = await getLoop();
       const estimate = loop.getPrevious<Metrics>()?.estimate ?? 1.0;
       return (estimate + 2.0 / estimate) / 2.0;
-    });
-    const evaluate = refine.task("evaluate", ({ estimate }: { estimate: number }) => ({
+    };
+    const evaluate = ({ estimate }: { estimate: number }) => ({
       estimate,
       error: Math.abs(estimate * estimate - 2),
-    }));
+    });
 
     async function accurateEnough({ result }: { result: Metrics }): Promise<LoopDecision> {
       return { stop: result.error < 1e-6, reason: `error ${result.error.toExponential(1)}` };
     }
 
-    const report = dag.task("report", async ({ history }: { history: XComSequence<Metrics> }) => {
+    const report = async ({ history }: { history: XComSequence<Metrics> }) => {
       console.log(`settled after ${await history.length()} iterations`);
-    });
-    const cleanup = dag.task("cleanup", () => {});
+    };
 
-    const estimate = improve();
-    const evaluated = evaluate({ estimate });
+    const estimate = refine.task("improve", improve);
+    const evaluated = refine.task("evaluate", evaluate, { estimate });
     const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
 
-    report({ history: refinement.all(evaluated) });   // every iteration's Metrics, as an XComSequence
-    refinement.before(cleanup());                     // after the whole loop
+    // every iteration's Metrics, as an XComSequence
+    dag.task("report", report, { history: refinement.all(evaluated) });
+    refinement.before(dag.task("cleanup", () => {}));   // after the whole loop
 
 Without a handler, ``poll.loop({ maxIterations: 3 })`` runs the group a fixed number of times. A task outside
 the loop reads a body task's output through the loop's ``all()``, which gives every iteration's value as an
@@ -438,11 +425,11 @@ Triggering another Dag
     const triggered = dag.task(
       "trigger_downstream",
       triggerDagRun({ dagId: "downstream_etl", conf: { source: "ts_etl" }, waitForCompletion: true }),
-    )();
+    );
 
     triggered.after(loaded);
 
-The task has no handler to take an id from, so it needs one, and it takes no inputs. ``triggerDagRun`` takes
+The task takes no inputs. ``triggerDagRun`` takes
 the options of Python's ``TriggerDagRunOperator``, such as ``conf``, ``waitForCompletion``, ``deferrable``,
 ``pokeInterval``, ``allowedStates`` and ``failedStates``. Values are sent as written, so Jinja in ``conf`` is
 not rendered.
@@ -803,7 +790,8 @@ Python keyword arguments in camelCase:
         defaults: "Reject",
         params: { replicas: { value: 3, schema: { type: "integer", minimum: 1 } } },
       }),
-    )({ report });
+      { report },
+    );
 
     signOff.before(published);
 

@@ -59,7 +59,7 @@ export interface LoopContext {
  * The loop the running task is in: which iteration, the bound, and the previous iteration's result.
  *
  * ```ts
- * const improve = refine.task(async function improve(): Promise<number> {
+ * const improved = refine.task("improve", async (): Promise<number> => {
  *   const loop = await getLoop();
  *   const estimate = loop.getPrevious<number>() ?? 1.0;
  *   return (estimate + 2.0 / estimate) / 2.0;
