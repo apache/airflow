@@ -364,6 +364,17 @@ def _make_safe_enc_hook(default):
     return safe_enc_hook
 
 
+def _replace_surrogates(value: Any) -> Any:
+    # Module level: nested in the renderer, the recursion would make it allocate a cell on every log line.
+    if isinstance(value, str):
+        return value.encode("utf-8", errors="replace").decode("utf-8")
+    if isinstance(value, dict):
+        return {_replace_surrogates(k): _replace_surrogates(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_replace_surrogates(v) for v in value]
+    return value
+
+
 def _add_source_lines(stacks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Add each frame's source code ``line``, which structlog's ``ExceptionDictTransformer`` omits."""
     for stack in stacks:
@@ -468,11 +479,8 @@ def structlog_processors(
                 return msgspec.json.encode(msg, enc_hook=_make_safe_enc_hook(default))
             except UnicodeEncodeError:
                 # Surrogate characters in strings can't be encoded to UTF-8 JSON.
-                # Replace them and retry.
-                def _sanitize(v):
-                    return v.encode("utf-8", errors="replace").decode("utf-8") if isinstance(v, str) else v
-
-                msg = {k: _sanitize(v) for k, v in msg.items()}
+                # Replace them, also in nested values such as a rendered exception, and retry.
+                msg = _replace_surrogates(msg)
                 return msgspec.json.encode(msg, enc_hook=_make_safe_enc_hook(default))
 
         json = structlog.processors.JSONRenderer(serializer=json_dumps)
