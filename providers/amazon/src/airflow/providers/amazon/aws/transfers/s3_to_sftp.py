@@ -21,7 +21,6 @@ import posixpath
 from collections.abc import Sequence
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
-from urllib.parse import urlsplit
 
 from airflow.providers.amazon.aws.hooks.s3 import S3Hook
 from airflow.providers.amazon.aws.utils import validate_destination_path
@@ -117,8 +116,17 @@ class S3ToSFTPOperator(BaseOperator):
     @staticmethod
     def get_s3_key(s3_key: str) -> str:
         """Parse the correct format for S3 keys regardless of how the S3 url is passed."""
-        parsed_s3_key = urlsplit(s3_key)
-        return parsed_s3_key.path.lstrip("/")
+        # Only strip a scheme/authority prefix (``s3://bucket/``). ``?`` and
+        # ``#`` are valid in S3 keys, so do not parse the key as a URL: urlsplit
+        # would treat them as a query string / fragment and truncate the key.
+        if "://" in s3_key:
+            _, _, rest = s3_key.partition("://")
+            _, _, key = rest.partition("/")
+            return key
+        if s3_key.startswith("//"):
+            _, _, key = s3_key[2:].partition("/")
+            return key
+        return s3_key.lstrip("/")
 
     def _download_from_s3(
         self,
