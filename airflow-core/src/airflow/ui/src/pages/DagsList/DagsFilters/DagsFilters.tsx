@@ -42,17 +42,19 @@ export const DagsFilters = () => {
 
   const { filterConfigs, handleFiltersChange, initialValues, searchParams } =
     useFiltersHandler(searchParamKeys);
-  const hasFolderSelection =
-    searchParams.has(SearchParamsKeys.DAG_FOLDER) || searchParams.has(SearchParamsKeys.DAG_BUNDLE);
+  // The bundle scope lives in the folder panel, not as a pill, so a scope counts as an external
+  // filter here and the Reset button has to clear it too.
+  const hasBundleScope =
+    searchParams.has(SearchParamsKeys.BUNDLE_NAME) || searchParams.has(SearchParamsKeys.DAG_FOLDER);
 
   return (
     <FilterBar
       configs={filterConfigs}
-      hasExternalFilters={hasFolderSelection}
+      hasExternalFilters={hasBundleScope}
       initialValues={initialValues}
       onFiltersChange={handleFiltersChange}
       onReset={() =>
-        handleFiltersChange({}, { clearKeys: [SearchParamsKeys.DAG_FOLDER, SearchParamsKeys.DAG_BUNDLE] })
+        handleFiltersChange({}, { clearKeys: [SearchParamsKeys.BUNDLE_NAME, SearchParamsKeys.DAG_FOLDER] })
       }
     />
   );
