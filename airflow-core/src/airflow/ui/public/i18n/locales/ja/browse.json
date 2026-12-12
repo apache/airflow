@@ -10,12 +10,131 @@
       "eventType": "イベントタイプ"
     }
   },
+  "dagBundles": {
+    "active": "アクティブ",
+    "columns": {
+      "active": "アクティブ",
+      "importErrors": "インポートエラー",
+      "lastRefreshed": "最終更新",
+      "name": "名前",
+      "version": "バージョン"
+    },
+    "detail": {
+      "status": "状態"
+    },
+    "files": {
+      "columns": {
+        "file": "ファイル",
+        "lastParsed": "最終パース",
+        "parseDuration": "パース時間"
+      },
+      "importErrorForbidden": "このインポートエラーを読み取る権限がありません。",
+      "importErrorGone": "このインポートエラーは記録されなくなりました。再パースによって修正された可能性があります。",
+      "neverParsed": "なし",
+      "parsedFile_one": "パース済みファイル",
+      "parsedFile_other": "パース済みファイル",
+      "parsedFilesNote": "Dag を定義するファイル、またはインポートに失敗したファイルのみが表示されます。",
+      "showImportError_one": "エラーを表示",
+      "showImportError_other": "{{count, number}} 件のエラーを表示"
+    },
+    "inactive": "非アクティブ",
+    "neverRefreshed": "なし",
+    "notRefreshedYet": "まだ更新されていません",
+    "notVersioned": "バージョン管理されていません"
+  },
+  "deadlines": {
+    "columns": {
+      "alertName": "アラート名",
+      "deadlineTime": "期限時刻",
+      "status": "状態"
+    },
+    "deadline_one": "期限",
+    "deadline_other": "期限",
+    "filters": {
+      "status": "状態",
+      "statusOptions": {
+        "all": "すべて",
+        "missed": "期限超過",
+        "pending": "保留中"
+      }
+    },
+    "title": "期限"
+  },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "影響を受ける Dags",
+      "failures": "失敗",
+      "kind": "種類",
+      "lastError": "最後のエラー",
+      "lastEvent": "最後のイベント",
+      "status": "状態",
+      "triggerer": "Triggerer",
+      "usedBy": "使用元"
+    },
+    "detail": {
+      "firstFailedAt": "失敗開始",
+      "lastFailedAt": "最終失敗日時",
+      "noReadableScheduledDags": "読み取り可能なものはありません",
+      "scheduledDags": "スケジュール済みの Dags"
+    },
+    "filters": {
+      "triggererHostname": "Triggerer ホスト名"
+    },
+    "forbidden": {
+      "description": "トリガーは、その実行対象である Dag のタスクインスタンスや Dag 実行、監視対象の Asset を表示できるユーザーにのみ表示されます。あなたには表示できる対象がありません。",
+      "title": "表示できるトリガーがありません"
+    },
+    "kind": {
+      "asset_watcher": "Asset Watcher",
+      "callback": "コールバック",
+      "task": "タスク"
+    },
+    "notFound": {
+      "backToList": "トリガー一覧に戻る",
+      "description": "トリガーは、発火するか実行対象が完了すると削除されます。そのため、このトリガーはすでに終了している可能性が高いです。",
+      "title": "このトリガーは存在しません"
+    },
+    "status": {
+      "failing": "失敗中",
+      "orphaned": "孤立"
+    },
+    "statusHint": {
+      "orphaned": "Triggerer が停止しました。別の Triggerer が引き継ぐのを待っています。"
+    }
+  },
   "xcom": {
+    "add": {
+      "error": "XCom の追加に失敗しました",
+      "errorTitle": "エラー",
+      "success": "XCom が追加されました",
+      "successTitle": "XCom を追加しました",
+      "title": "XCom を追加"
+    },
     "columns": {
       "dag": "Dag",
       "key": "キー",
+      "timestamp": "タイムスタンプ",
       "value": "値"
     },
-    "title": "XCom"
+    "delete": {
+      "error": "XCom の削除に失敗しました",
+      "errorTitle": "エラー",
+      "success": "XCom が削除されました",
+      "successTitle": "XCom を削除しました",
+      "title": "XCom を削除",
+      "warning": "この XCom を削除してもよろしいですか？この操作は元に戻せません。"
+    },
+    "edit": {
+      "error": "XCom の更新に失敗しました",
+      "errorTitle": "エラー",
+      "success": "XCom が更新されました",
+      "successTitle": "XCom を更新しました",
+      "title": "XCom を編集"
+    },
+    "entry_one": "XCom エントリ",
+    "entry_other": "XCom エントリ",
+    "key": "キー",
+    "title": "XCom",
+    "value": "値"
   }
 }
