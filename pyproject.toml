@@ -1469,8 +1469,7 @@ dev = [
     "apache-airflow-shared-serialization",
     "apache-airflow-shared-state",
     "apache-airflow-shared-template-rendering",
-    "apache-airflow-shared-timezones",
-    "ty>=0.0.114",
+    "apache-airflow-shared-timezones"
 ]
 
 # To build docs:
