@@ -155,6 +155,11 @@ Enable the review loop with ``enable_hitl_review=True``:
   resumes the parked task to raise it), and ``retries`` apply as for any failure.
   When polling, the task also fails, re-raising the XCom error, if pulling the human
   action XCom fails 10 times in a row.
+- ``on_hitl_timeout``: What the review does when ``hitl_timeout`` passes.
+  ``"fail"`` (default) fails the task as described above. ``"approve"`` returns the
+  latest output as if the reviewer approved it, and ``"reject"`` rejects it, which
+  ``fail_on_reject`` then handles. Both need a ``hitl_timeout``. The latest output can
+  be one no reviewer saw, when regenerating it used up the rest of ``hitl_timeout``.
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
   task parks instead. Default ``10``.
