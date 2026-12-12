@@ -23,6 +23,7 @@ import {
   Button,
   createTreeCollection,
   Heading,
+  NativeSelect,
   Skeleton,
   TreeView,
   type TreeViewNodeRenderProps,
@@ -46,8 +47,11 @@ export type FolderSelection = {
 };
 
 type Props = {
+  readonly bundles?: ReadonlyArray<string>;
   readonly folders: ReadonlyArray<DagFolderResponse>;
+  readonly groupByBundle?: boolean;
   readonly isLoading?: boolean;
+  readonly onSelectBundle?: (bundleName: string | undefined) => void;
   readonly onSelectFolder: (selection: FolderSelection) => void;
   readonly selectedBundle: string | undefined;
   readonly selectedFolder: string | undefined;
@@ -111,36 +115,46 @@ const expandedForSelection = (
   return values;
 };
 
+const NO_BUNDLES: ReadonlyArray<string> = [];
+
 export const DagFolderTree = ({
+  bundles = NO_BUNDLES,
   folders,
+  groupByBundle = false,
   isLoading = false,
+  onSelectBundle,
   onSelectFolder,
   selectedBundle,
   selectedFolder,
 }: Props) => {
   const { t: translate } = useTranslation("dags");
-  const nodes = buildFolderTreeNodes(folders);
+  const nodes = buildFolderTreeNodes(folders, { groupByBundle });
   // Bundle nodes are only emitted when there is more than one bundle.
   const isMultiBundle = nodes.some((node) => node.folder === undefined);
   // Node values always carry a bundle; with a single bundle the URL omits it, so fall back to
   // the only bundle present to keep selection and expansion pointing at the right nodes.
   const nodeBundle = isMultiBundle ? selectedBundle : nodes[0]?.bundleName;
 
-  const [expandedValue, setExpandedValue] = useState<Array<string>>(() =>
-    expandedForSelection(nodeBundle, selectedFolder, isMultiBundle),
-  );
+  // A forced bundle level often collapses to one node, which would hide every folder behind an
+  // extra click. Open it so the folders stay where they were before the level was added.
+  const onlyNode = nodes.length === 1 ? nodes[0] : undefined;
+  const loneBundleNode = onlyNode?.children === undefined ? undefined : onlyNode.value;
+  const autoExpanded = [
+    ...expandedForSelection(nodeBundle, selectedFolder, isMultiBundle),
+    ...(loneBundleNode === undefined ? [] : [loneBundleNode]),
+  ];
+
+  const [expandedValue, setExpandedValue] = useState<Array<string>>(() => autoExpanded);
 
   // Folders arrive asynchronously, so the first render has no nodes to expand yet: re-apply the
   // auto-expansion whenever the selection resolves to different nodes (on load, or when the user
   // lands on a URL that already points at a nested folder). Manual expansions are kept.
-  const selectionKey = JSON.stringify([nodeBundle, selectedFolder, isMultiBundle]);
+  const selectionKey = JSON.stringify([nodeBundle, selectedFolder, isMultiBundle, loneBundleNode]);
   const [appliedSelectionKey, setAppliedSelectionKey] = useState(selectionKey);
 
   if (appliedSelectionKey !== selectionKey) {
     setAppliedSelectionKey(selectionKey);
-    setExpandedValue((previous) => [
-      ...new Set([...previous, ...expandedForSelection(nodeBundle, selectedFolder, isMultiBundle)]),
-    ]);
+    setExpandedValue((previous) => [...new Set([...previous, ...autoExpanded])]);
   }
 
   const collection = createTreeCollection<FolderTreeNode>({
@@ -158,9 +172,29 @@ export const DagFolderTree = ({
 
   return (
     <Box minWidth={0} width="100%">
-      <Heading mb={2} size="sm">
-        {translate("folders.title")}
-      </Heading>
+      {/* A single bundle makes a switcher noise, so the panel keeps a plain heading and lists
+          that bundle split into its folders. */}
+      {bundles.length > 1 && onSelectBundle !== undefined ? (
+        <NativeSelect.Root mb={2} size="sm" width="100%">
+          <NativeSelect.Field
+            aria-label={translate("folders.bundle")}
+            onChange={(event) => onSelectBundle(event.target.value === "" ? undefined : event.target.value)}
+            value={selectedBundle ?? ""}
+          >
+            <option value="">{translate("folders.allBundles")}</option>
+            {bundles.map((bundle) => (
+              <option key={bundle} value={bundle}>
+                {bundle}
+              </option>
+            ))}
+          </NativeSelect.Field>
+          <NativeSelect.Indicator />
+        </NativeSelect.Root>
+      ) : (
+        <Heading mb={2} size="sm">
+          {translate("folders.title")}
+        </Heading>
+      )}
       {isLoading ? (
         <VStack align="stretch" gap={2}>
           <Skeleton height="24px" />

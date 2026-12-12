@@ -1,0 +1,1 @@
+Add a bundle column and a bundle label on Dag cards, and let the Dag list folder panel pick which bundle to show.

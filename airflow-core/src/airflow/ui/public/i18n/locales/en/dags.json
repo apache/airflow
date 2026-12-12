@@ -39,6 +39,8 @@
   },
   "folders": {
     "all": "All Dags",
+    "allBundles": "All bundles",
+    "bundle": "Bundle",
     "empty": "No folders",
     "hide": "Hide folders",
     "show": "Show folders",
