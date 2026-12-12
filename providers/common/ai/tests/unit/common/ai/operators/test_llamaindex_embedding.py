@@ -232,6 +232,64 @@ class TestEmbeddingOperatorExecute:
         assert all(len(chunk["vector"]) == 8 for chunk in result["chunks"])
 
 
+_LOADER_METADATA = {
+    "file_name": "report.pdf",
+    "page_number": 3,
+    "has_text": True,
+    "content_sha256": "0f" * 32,
+    "file_size": 48213,
+}
+
+
+def _embed_and_record(**kwargs):
+    """Run the operator with an offline embedding; return its result and the text embedded per chunk."""
+    embedded: list[str] = []
+
+    class RecordingEmbedding(MockEmbedding):
+        def _get_text_embedding(self, text: str) -> list[float]:
+            embedded.append(text)
+            return super()._get_text_embedding(text)
+
+    op = LlamaIndexEmbeddingOperator(task_id="test", embed_model=RecordingEmbedding(embed_dim=8), **kwargs)
+    return op.execute(context={}), embedded
+
+
+class TestEmbeddingOperatorMetadata:
+    def test_bookkeeping_metadata_is_left_out_of_the_embedded_text_and_kept_in_the_output(self):
+        result, embedded = _embed_and_record(
+            documents=[{"text": "Revenue grew.", "metadata": _LOADER_METADATA}]
+        )
+
+        assert embedded == ["file_name: report.pdf\npage_number: 3\n\nRevenue grew."]
+        assert result["chunks"][0]["metadata"] == _LOADER_METADATA
+
+    def test_more_keys_can_be_left_out(self):
+        result, embedded = _embed_and_record(
+            documents=[{"text": "Revenue grew.", "metadata": _LOADER_METADATA}],
+            excluded_metadata_keys=["file_name"],
+        )
+
+        assert embedded == ["page_number: 3\n\nRevenue grew."]
+        assert result["chunks"][0]["metadata"] == _LOADER_METADATA
+
+    def test_bookkeeping_metadata_takes_no_room_from_a_chunk(self):
+        # The splitter sizes a chunk by the longer of its embedded and LLM metadata text, so a
+        # key left out of the embedded text alone would still make every chunk smaller.
+        text = " ".join(f"Sentence {i} of the annual report." for i in range(200))
+
+        def chunk_texts(metadata):
+            result, _ = _embed_and_record(
+                documents=[{"text": text, "metadata": metadata}], chunk_size=128, chunk_overlap=0
+            )
+            return [chunk["text"] for chunk in result["chunks"]]
+
+        assert chunk_texts(_LOADER_METADATA) == chunk_texts({"file_name": "report.pdf", "page_number": 3})
+
+    def test_a_string_of_keys_is_refused(self):
+        with pytest.raises(TypeError, match="list of keys"):
+            LlamaIndexEmbeddingOperator(task_id="test", documents=[], excluded_metadata_keys="file_name")
+
+
 class TestEmbeddingOperatorPersist:
     def test_persist_path_embeds_each_chunk_once_with_real_llama_index(self, tmp_path):
         # ``embed_nodes()`` inside ``VectorStoreIndex`` must skip the

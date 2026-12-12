@@ -51,6 +51,10 @@ _BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
 _BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
 _UNREADABLE = "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them"
 _UNRECORDED = "Durable: could not record how many batches this attempt keeps, so it keeps none of them"
+# Metadata DocumentLoaderOperator adds for bookkeeping rather than content: the file's hash and
+# size (``content_hash=True``) and whether a PDF page has a text layer. Embedded with every chunk,
+# a 64-character hash adds noise to the vector and takes room from the chunk's text.
+_BOOKKEEPING_METADATA_KEYS = ("content_sha256", "file_size", "has_text")
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -100,6 +104,11 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         input. Only pass trusted values.
     :param chunk_size: Chunk size for the sentence splitter.
     :param chunk_overlap: Overlap between chunks.
+    :param excluded_metadata_keys: Metadata keys to leave out of the text embedded with
+        each chunk, besides ``content_sha256``, ``file_size`` and ``has_text``, which
+        ``DocumentLoaderOperator`` adds for bookkeeping and which are always left out. Every
+        other key is embedded with the chunk as a ``key: value`` line. Left-out keys stay in
+        each chunk's ``metadata`` in the output.
     :param persist_dir: Optional path to persist the index. Accepts local
         paths and storage URIs (``s3://``, ``gs://``, ...) resolved via
         :class:`~airflow.sdk.ObjectStoragePath`.
@@ -136,6 +145,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         embedding_kwargs: dict[str, Any] | None = None,
         chunk_size: int = 512,
         chunk_overlap: int = 50,
+        excluded_metadata_keys: Sequence[str] = (),
         persist_dir: str | None = None,
         persist_conn_id: str | None = None,
         durable: bool = False,
@@ -145,6 +155,11 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         super().__init__(**kwargs)
         if durable_batch_size <= 0:
             raise ValueError(f"durable_batch_size must be above 0, got {durable_batch_size}.")
+        if isinstance(excluded_metadata_keys, str):
+            # A string is a sequence too, of its letters, which would leave out the wrong keys.
+            raise TypeError(
+                f"excluded_metadata_keys must be a list of keys, got the string {excluded_metadata_keys!r}."
+            )
         self.documents = documents
         self.embed_model = embed_model
         self.llm_conn_id = llm_conn_id
@@ -152,6 +167,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         self.embedding_kwargs = embedding_kwargs or {}
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        self.excluded_metadata_keys = list(excluded_metadata_keys)
         self.persist_dir = persist_dir
         self.persist_conn_id = persist_conn_id
         self.durable = durable
@@ -167,7 +183,19 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
 
         embed_model = self._resolve_embed_model()
 
-        llama_docs = [Document(text=doc["text"], metadata=doc.get("metadata", {})) for doc in self.documents]
+        excluded = list(dict.fromkeys([*_BOOKKEEPING_METADATA_KEYS, *self.excluded_metadata_keys]))
+        # Left out of the LLM's metadata text too: the splitter sizes each chunk by the longer of
+        # the two, so a key left out of only one would still take room from the chunk's text.
+        # Every chunk inherits both lists, and keeps them in a persisted index.
+        llama_docs = [
+            Document(
+                text=doc["text"],
+                metadata=doc.get("metadata", {}),
+                excluded_embed_metadata_keys=list(excluded),
+                excluded_llm_metadata_keys=list(excluded),
+            )
+            for doc in self.documents
+        ]
 
         splitter = SentenceSplitter(chunk_size=self.chunk_size, chunk_overlap=self.chunk_overlap)
         nodes = splitter.get_nodes_from_documents(llama_docs)
