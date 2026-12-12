@@ -17,6 +17,7 @@
 # under the License.
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import logging
@@ -30,7 +31,8 @@ from uuid import UUID, uuid4
 
 import pendulum
 import pytest
-from opensearchpy.exceptions import NotFoundError
+from opensearchpy import OpenSearch
+from opensearchpy.exceptions import ConnectionError as OpensearchConnectionError, NotFoundError
 
 from airflow.providers.common.compat.sdk import conf, timezone
 from airflow.providers.opensearch.log.os_json_formatter import OpensearchJSONFormatter
@@ -961,6 +963,606 @@ class TestOpensearchRemoteLogIO:
             assert transport_args["http_auth"] == (username, password)
         else:
             assert "http_auth" not in opensearch_io.client.transport.kwargs
+
+
+# The assets of an asset watcher, as the triggerer adds them to each of its lines: one name extends the other.
+WATCHED_ASSETS = {"orders": "s3://bucket/orders", "orders.daily": "s3://bucket/orders/daily"}
+
+
+def _watcher_line(event: str, timestamp: str | None = "2026-11-16T10:00:00Z", trigger_id: int = 5) -> str:
+    fields: dict[str, object] = {"event": event, "level": "info", "trigger_id": trigger_id}
+    if timestamp is not None:
+        fields["timestamp"] = timestamp
+    return json.dumps(fields)
+
+
+class TestOpensearchRemoteLogIOAssetWatcherLogs:
+    """An asset watcher has no task instance, so its own log is stored and read back by trigger id."""
+
+    LOG_DIR = "triggers/trigger_id=5/triggerer_job_id=2"
+    # A triggerer that runs without a job names its directory after its supervisor's id.
+    SUPERVISOR_ID = "6b1e3f0a-8f43-4c1d-9a55-0d6e2c7b9f10"
+    SUPERVISOR_LOG_DIR = f"triggers/trigger_id=5/triggerer_job_id={SUPERVISOR_ID}"
+
+    @pytest.fixture(autouse=True)
+    def _setup_tests(self, tmp_path):
+        self.base = tmp_path
+        self.opensearch_io = OpensearchRemoteLogIO(
+            write_to_opensearch=True,
+            write_stdout=False,
+            delete_local_copy=False,
+            host="http://admin:secret@localhost:9200",
+            port=9200,
+            username="admin",
+            password="secret",
+            base_log_folder=tmp_path,
+        )
+        self.opensearch_io.client = Mock(spec=OpenSearch)
+
+    @pytest.fixture
+    def bulk(self):
+        with patch(
+            "airflow.providers.opensearch.log.os_task_handler.helpers.bulk",
+            autospec=True,
+            return_value=(0, []),
+        ) as bulk:
+            yield bulk
+
+    def _write(self, relative_path: str, *lines: str) -> Path:
+        path = self.base / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{line}\n" for line in lines))
+        return path
+
+    @staticmethod
+    def _sent(bulk) -> list[dict]:
+        return bulk.call_args.args[1] if bulk.called else []
+
+    @pytest.mark.parametrize(
+        "name", ["trigger.log", "trigger.held.log", "rotated/trigger.log", "rotated/trigger.000003.log"]
+    )
+    def test_upload_stores_lines_by_trigger_and_triggerer_job(self, bulk, name):
+        self._write(
+            f"{self.LOG_DIR}/{name}",
+            _watcher_line("polling", "2026-11-16T10:00:00.000001Z"),
+            _watcher_line("got event", "2026-11-16T10:00:01.5+00:00"),
+        )
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/{name}", None)
+
+        actions = self._sent(bulk)
+        assert [action["_index"] for action in actions] == ["airflow-logs", "airflow-logs"]
+        assert [action["_source"]["event"] for action in actions] == ["polling", "got event"]
+        for action in actions:
+            assert action["_source"]["trigger_id"] == 5
+            assert action["_source"]["triggerer_job_id"] == 2
+            assert "triggerer_supervisor_id" not in action["_source"]
+            assert action["_source"]["log_id"] == self.LOG_DIR
+        # The lines' times, so that the lines of a watcher's several files sort together.
+        assert [action["_source"]["offset"] for action in actions] == [
+            1_794_823_200_000_001_000,
+            1_794_823_201_500_000_000,
+        ]
+
+    def test_upload_of_triggerer_without_job_stores_its_supervisor_id(self, bulk):
+        self._write(f"{self.SUPERVISOR_LOG_DIR}/trigger.log", _watcher_line("polling"))
+
+        self.opensearch_io.upload(f"{self.SUPERVISOR_LOG_DIR}/trigger.log", None)
+
+        [action] = self._sent(bulk)
+        # Not in triggerer_job_id, which an index that mapped it as a number would refuse.
+        assert action["_source"]["triggerer_supervisor_id"] == self.SUPERVISOR_ID
+        assert "triggerer_job_id" not in action["_source"]
+        assert action["_source"]["log_id"] == self.SUPERVISOR_LOG_DIR
+
+    def test_upload_stores_watched_assets_as_name_and_uri_pairs(self, bulk, capsys):
+        # As a map, each asset name would be a field of the index, and "orders.daily" would clash with "orders".
+        self.opensearch_io.write_stdout = True
+        line = {**json.loads(_watcher_line("polling")), "watched_assets": WATCHED_ASSETS}
+        self._write(f"{self.LOG_DIR}/trigger.log", json.dumps(line))
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        pairs = [
+            {"name": "orders", "uri": "s3://bucket/orders"},
+            {"name": "orders.daily", "uri": "s3://bucket/orders/daily"},
+        ]
+        [action] = self._sent(bulk)
+        assert action["_source"]["watched_assets"] == pairs
+        [entry] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert entry["watched_assets"] == pairs
+
+    def test_upload_of_absolute_path_inside_log_folder(self, bulk):
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
+
+        self.opensearch_io.upload(path, None)
+
+        assert len(self._sent(bulk)) == 1
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            "triggerer_callbacks/dag/run/1/callback.log",
+            "triggers/trigger_id=5/trigger.log",
+            "triggers/trigger_id=x/triggerer_job_id=2/trigger.log",
+            "dag_id=d/run_id=r/task_id=t/attempt=1.log",
+        ],
+    )
+    def test_upload_skips_other_logs_without_task_instance(self, bulk, relative_path):
+        self._write(relative_path, _watcher_line("polling"))
+
+        self.opensearch_io.upload(relative_path, None)
+
+        bulk.assert_not_called()
+
+    def test_upload_skips_watcher_path_outside_log_folder(self, bulk, tmp_path_factory):
+        outside = tmp_path_factory.mktemp("elsewhere") / self.LOG_DIR / "trigger.log"
+        outside.parent.mkdir(parents=True)
+        outside.write_text(_watcher_line("polling") + "\n")
+
+        self.opensearch_io.upload(outside, None)
+
+        bulk.assert_not_called()
+
+    def test_lines_sent_again_get_the_same_ids(self, bulk):
+        first = [
+            _watcher_line("polling", "2026-11-16T10:00:00Z"),
+            _watcher_line("polling", "2026-11-16T10:00:01Z"),
+        ]
+        self._write(f"{self.LOG_DIR}/trigger.log", *first)
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+        ids_first = [action["_id"] for action in self._sent(bulk)]
+        # The same file with one more line, as the next triggerer to start on this disk sends it again.
+        self._write(f"{self.LOG_DIR}/trigger.log", *first, _watcher_line("done", "2026-11-16T10:00:02Z"))
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+        ids_second = [action["_id"] for action in self._sent(bulk)]
+
+        assert len(set(ids_first)) == 2
+        assert ids_second[:2] == ids_first
+        assert ids_second[2] not in ids_first
+
+    def test_same_line_under_another_triggerer_is_another_document(self, bulk):
+        self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
+        self._write("triggers/trigger_id=5/triggerer_job_id=3/trigger.log", _watcher_line("polling"))
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+        [first] = self._sent(bulk)
+        self.opensearch_io.upload("triggers/trigger_id=5/triggerer_job_id=3/trigger.log", None)
+        [second] = self._sent(bulk)
+
+        assert first["_id"] != second["_id"]
+
+    def test_repeated_lines_without_time_are_all_kept_in_order(self, bulk):
+        self._write(
+            f"{self.LOG_DIR}/trigger.log",
+            _watcher_line("start", "2026-11-16T10:00:00Z"),
+            "not json",
+            "not json",
+            _watcher_line("end", "2026-11-16T09:59:59Z"),  # written after a clock went back
+        )
+
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        actions = self._sent(bulk)
+        assert len({action["_id"] for action in actions}) == 4
+        offsets = [action["_source"]["offset"] for action in actions]
+        assert offsets == sorted(set(offsets))
+
+    def test_lines_without_timestamp_get_distinct_ids_across_rotated_parts(self, bulk):
+        part1 = f"{self.LOG_DIR}/rotated/trigger.000001.log"
+        part2 = f"{self.LOG_DIR}/rotated/trigger.000002.log"
+        self._write(
+            part1,
+            _watcher_line("start", "2026-11-16T10:00:00Z"),
+            "plain line",
+            _watcher_line("no ts", timestamp=None),
+        )
+        self._write(
+            part2,
+            _watcher_line("next", "2026-11-16T10:00:05Z"),
+            "plain line",
+            _watcher_line("no ts", timestamp=None),
+        )
+
+        self.opensearch_io.upload(part1, None)
+        ids_part1 = [action["_id"] for action in self._sent(bulk)]
+        self.opensearch_io.upload(part2, None)
+        ids_part2 = [action["_id"] for action in self._sent(bulk)]
+        self.opensearch_io.upload(part1, None)
+        ids_part1_resend = [action["_id"] for action in self._sent(bulk)]
+
+        # Same lines without a timestamp in a later part get distinct ids instead of replacing the earlier part.
+        assert ids_part1[1] != ids_part2[1]
+        assert ids_part1[2] != ids_part2[2]
+        # Resending the same file derives the same offsets from the lines before them, so ids stay stable.
+        assert ids_part1_resend == ids_part1
+
+    @pytest.mark.parametrize(("stored", "removed"), [(True, True), (False, False)])
+    def test_delete_local_copy_removes_only_the_stored_file(self, stored, removed):
+        # Airflow core can upload a watcher's rotated file in place, next to the live file it is still writing.
+        self.opensearch_io.delete_local_copy = True
+        rotated = self._write(f"{self.LOG_DIR}/rotated/trigger.log", _watcher_line("polling"))
+        live = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("still polling"))
+
+        with patch.object(self.opensearch_io, "_write_to_opensearch", autospec=True, return_value=stored):
+            self.opensearch_io.upload(f"{self.LOG_DIR}/rotated/trigger.log", None)
+
+        assert rotated.exists() is not removed
+        assert live.exists()
+
+    def test_lines_written_to_stdout_count_as_stored(self, bulk, capsys):
+        self.opensearch_io.write_to_opensearch = False
+        self.opensearch_io.write_stdout = True
+        self.opensearch_io.delete_local_copy = True
+        path = self._write(f"{self.LOG_DIR}/trigger.log", _watcher_line("polling"))
+
+        self.opensearch_io.upload(path, None)
+
+        bulk.assert_not_called()
+        [entry] = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+        assert entry["trigger_id"] == 5
+        assert entry["triggerer_job_id"] == 2
+        assert entry["log_id"] == self.LOG_DIR
+        # A log shipper forwards them from there, so the file is removed as if stored.
+        assert not path.exists()
+
+    @pytest.mark.parametrize(
+        ("write_to_opensearch", "write_stdout", "stores"),
+        [(True, False, True), (False, True, True), (False, False, False)],
+    )
+    def test_stores_watcher_logs_when_it_writes_them_somewhere(
+        self, write_to_opensearch, write_stdout, stores
+    ):
+        self.opensearch_io.write_to_opensearch = write_to_opensearch
+        self.opensearch_io.write_stdout = write_stdout
+
+        assert self.opensearch_io.stores_watcher_logs is stores
+
+    def test_a_copy_with_other_settings_stores_with_the_same_client(self, bulk, tmp_path_factory):
+        # As Airflow core can upload a watcher's file: through a copy that uploads a link to it from another folder.
+        self.opensearch_io.index_patterns = "watcher-logs-*"
+        storing = copy.copy(self.opensearch_io)
+        storing.base_log_folder = tmp_path_factory.mktemp("upload")
+        storing.delete_local_copy = True
+        link = storing.base_log_folder / self.LOG_DIR / "trigger.log"
+        link.parent.mkdir(parents=True)
+        link.write_text(_watcher_line("polling") + "\n")
+
+        storing.upload(f"{self.LOG_DIR}/trigger.log", None)
+
+        assert bulk.call_args.args[0] is self.opensearch_io.client
+        assert not link.exists()
+        assert storing.index_patterns == "watcher-logs-*"
+        assert self.opensearch_io.base_log_folder == self.base
+        assert self.opensearch_io.delete_local_copy is False
+
+    def test_write_to_opensearch_sends_ids(self, bulk):
+        assert self.opensearch_io._write_to_opensearch([{"event": "a"}, {"event": "b"}], ["id-a", "id-b"])
+
+        assert self._sent(bulk) == [
+            {"_index": "airflow-logs", "_source": {"event": "a"}, "_id": "id-a"},
+            {"_index": "airflow-logs", "_source": {"event": "b"}, "_id": "id-b"},
+        ]
+
+    def test_write_to_opensearch_sends_every_chunk(self, bulk):
+        assert self.opensearch_io._write_to_opensearch([{"event": "a"}, {"event": "b"}])
+
+        # Not raised at the first chunk with a rejected line, so the chunks after it are still sent.
+        assert bulk.call_args.kwargs["raise_on_error"] is False
+
+    @pytest.mark.parametrize(
+        ("errors", "expected_stored"),
+        [
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 400, "error": {"type": "mapper_parsing_exception"}}}],
+                True,
+                id="mapping-conflict-400",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 403, "error": {"type": "cluster_block_exception"}}}],
+                False,
+                id="write-block-403",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "status": 413, "error": {"type": "content_too_long"}}}],
+                False,
+                id="other-4xx",
+            ),
+            pytest.param(
+                [
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 429,
+                            "error": {"type": "es_rejected_execution_exception"},
+                        }
+                    }
+                ],
+                False,
+                id="throttled-429",
+            ),
+            pytest.param(
+                [
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 503,
+                            "error": {"type": "unavailable_shards_exception"},
+                        }
+                    }
+                ],
+                False,
+                id="server-error-503",
+            ),
+            pytest.param(
+                [
+                    {"index": {"_id": "id-a", "status": 400, "error": {"type": "mapper_parsing_exception"}}},
+                    {
+                        "index": {
+                            "_id": "id-b",
+                            "status": 500,
+                            "error": {"type": "internal_server_error"},
+                        }
+                    },
+                ],
+                False,
+                id="mixed-permanent-and-retryable",
+            ),
+            pytest.param(
+                [{"index": {"_id": "id-b", "error": "missing status"}}],
+                False,
+                id="missing-status",
+            ),
+            pytest.param(
+                [{"unexpected": "shape"}],
+                False,
+                id="non-dict-item-info",
+            ),
+            pytest.param(
+                ["not-a-dict"],
+                False,
+                id="non-dict-error",
+            ),
+        ],
+    )
+    def test_write_to_opensearch_handles_bulk_item_errors(self, bulk, caplog, errors, expected_stored):
+        bulk.return_value = (1, errors)
+
+        with caplog.at_level(logging.ERROR):
+            stored = self.opensearch_io._write_to_opensearch(
+                [{"event": "a"}, {"event": "b"}], ["id-a", "id-b"]
+            )
+
+        assert stored is expected_stored
+        assert {"event": f"Bulk upload failed for {len(errors)} log(s)", "log_level": "error"} in caplog
+        for error in errors:
+            assert {"event": str(error), "log_level": "error"} in caplog
+
+    @pytest.mark.parametrize(
+        ("status", "removed"),
+        [
+            pytest.param(400, True, id="permanent-rejection-removes-file"),
+            pytest.param(403, False, id="write-block-403-keeps-file"),
+            pytest.param(429, False, id="retryable-429-keeps-file"),
+            pytest.param(503, False, id="retryable-503-keeps-file"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("relative_path", "with_ti"),
+        [
+            pytest.param(f"{LOG_DIR}/trigger.log", False, id="watcher-log"),
+            pytest.param("dag_id=d/run_id=r/task_id=t/attempt=1.log", True, id="task-log"),
+        ],
+    )
+    def test_upload_delete_local_copy_depends_on_error_retryability(
+        self, bulk, status, removed, relative_path, with_ti
+    ):
+        self.opensearch_io.delete_local_copy = True
+        log_file = self._write(relative_path, _watcher_line("polling"))
+        bulk.return_value = (0, [{"index": {"_id": "id-a", "status": status, "error": {"type": "err"}}}])
+
+        self.opensearch_io.upload(relative_path, _MockTI() if with_ti else None)
+
+        assert log_file.exists() is not removed
+
+    def test_read_one_triggerer_job(self):
+        self.opensearch_io.index_patterns = "airflow-logs-*"
+        stored = {"trigger_id": 5, "log_id": self.LOG_DIR, "triggerer_job_id": 2}
+        # Newest first, as asked for.
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", **stored, "offset": 2},
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", **stored, "offset": 1},
+        )
+
+        sources, logs = self.opensearch_io.read(f"{self.LOG_DIR}/", None)
+
+        self.opensearch_io.client.search.assert_called_once_with(
+            index="airflow-logs-*",
+            body={
+                "query": {
+                    "bool": {"filter": [{"term": {"trigger_id": 5}}, {"term": {"triggerer_job_id": 2}}]}
+                },
+                "sort": [{"offset": {"order": "desc", "unmapped_type": "long"}}],
+            },
+            size=self.opensearch_io.MAX_LINE_PER_PAGE,
+        )
+        assert sources == [self.LOG_DIR]
+        [log] = logs
+        assert [json.loads(line) for line in log.split("\n")] == [
+            {"event": "polling", "timestamp": "2026-11-16T10:00:00Z", "trigger_id": 5},
+            {"event": "got event", "timestamp": "2026-11-16T10:00:01Z", "trigger_id": 5},
+        ]
+
+    def test_read_one_triggerer_without_job(self):
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "polling", "trigger_id": 5, "triggerer_supervisor_id": self.SUPERVISOR_ID, "offset": 1},
+        )
+
+        sources, [log] = self.opensearch_io.read(f"{self.SUPERVISOR_LOG_DIR}/", None)
+
+        assert self.opensearch_io.client.search.call_args.kwargs["body"]["query"] == {
+            "bool": {
+                "filter": [
+                    {"term": {"trigger_id": 5}},
+                    {"match_phrase": {"triggerer_supervisor_id": self.SUPERVISOR_ID}},
+                ]
+            }
+        }
+        assert sources == [self.SUPERVISOR_LOG_DIR]
+        assert json.loads(log) == {"event": "polling", "trigger_id": 5}
+
+    def test_read_whole_trigger_keeps_to_watcher_lines(self):
+        # A deferred task's trigger logs its trigger_id too, into the task's log, which has no triggerer field.
+        self.opensearch_io.client.search.return_value = _build_os_search_response()
+
+        self.opensearch_io.read("triggers/trigger_id=5/", None)
+
+        assert self.opensearch_io.client.search.call_args.kwargs["body"]["query"] == {
+            "bool": {
+                "filter": [
+                    {"term": {"trigger_id": 5}},
+                    {
+                        "bool": {
+                            "should": [
+                                {"exists": {"field": "triggerer_job_id"}},
+                                {"exists": {"field": "triggerer_supervisor_id"}},
+                            ],
+                            "minimum_should_match": 1,
+                        }
+                    },
+                ]
+            }
+        }
+
+    def test_read_whole_trigger_groups_lines_by_triggerer_log_dir(self):
+        # Newest first, interleaved across two jobs and a jobless triggerer.
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "job2-second", "trigger_id": 5, "triggerer_job_id": 2, "offset": 4},
+            {"event": "job4-only", "trigger_id": 5, "triggerer_job_id": 4, "offset": 3},
+            {
+                "event": "jobless-only",
+                "trigger_id": 5,
+                "triggerer_supervisor_id": self.SUPERVISOR_ID,
+                "offset": 2,
+            },
+            {"event": "job2-first", "trigger_id": 5, "triggerer_job_id": 2, "offset": 1},
+        )
+
+        sources, logs = self.opensearch_io.read("triggers/trigger_id=5/", None)
+
+        assert sources == [
+            self.LOG_DIR,
+            self.SUPERVISOR_LOG_DIR,
+            "triggers/trigger_id=5/triggerer_job_id=4",
+        ]
+        assert [[json.loads(line)["event"] for line in log.split("\n")] for log in logs] == [
+            ["job2-first", "job2-second"],
+            ["jobless-only"],
+            ["job4-only"],
+        ]
+
+    def test_read_whole_trigger_falls_back_to_host_without_triggerer_field(self):
+        self.opensearch_io.client.search.return_value = _build_os_search_response(
+            {"event": "orphan", "trigger_id": 5, "offset": 1},
+        )
+
+        sources, [log] = self.opensearch_io.read("triggers/trigger_id=5/", None)
+
+        assert sources == ["http://localhost:9200"]
+        assert json.loads(log) == {"event": "orphan", "trigger_id": 5}
+
+    @pytest.mark.parametrize("log_dir", [LOG_DIR, SUPERVISOR_LOG_DIR, "triggers/trigger_id=5"])
+    def test_read_returns_a_line_as_it_was_written(self, bulk, log_dir):
+        # Core drops a line it also read from a triggerer's disk only if its fields are the same.
+        written = {
+            "timestamp": "2026-11-16T10:00:00.123456Z",
+            "event": "polling",
+            "level": "info",
+            "logger": "airflow.triggers.watcher",
+            "filename": "watcher.py",
+            "lineno": 12,
+            "trigger_id": 5,
+            "watched_assets": WATCHED_ASSETS,
+        }
+        upload_dir = self.LOG_DIR if log_dir == "triggers/trigger_id=5" else log_dir
+        self._write(f"{upload_dir}/trigger.log", json.dumps(written))
+        self.opensearch_io.upload(f"{upload_dir}/trigger.log", None)
+        [action] = self._sent(bulk)
+        self.opensearch_io.client.search.return_value = _build_os_search_response(action["_source"])
+
+        _, [log] = self.opensearch_io.read(f"{log_dir}/", None)
+
+        assert json.loads(log) == written
+
+    def test_read_of_a_line_that_was_not_json(self, bulk):
+        self._write(f"{self.LOG_DIR}/trigger.log", "not json")
+        self.opensearch_io.upload(f"{self.LOG_DIR}/trigger.log", None)
+        [action] = self._sent(bulk)
+        self.opensearch_io.client.search.return_value = _build_os_search_response(action["_source"])
+
+        _, [log] = self.opensearch_io.read(f"{self.LOG_DIR}/", None)
+
+        # Still JSON, or core would take the line for a notice from the store.
+        assert json.loads(log) == {"event": "not json", "trigger_id": 5}
+
+    @pytest.mark.parametrize("tail_lines", [1, 10_000])
+    def test_read_asks_for_the_newest_tail_lines(self, tail_lines):
+        self.opensearch_io.client.search.return_value = _build_os_search_response()
+
+        self.opensearch_io.read(f"{self.LOG_DIR}/", None, tail_lines=tail_lines)
+
+        assert self.opensearch_io.client.search.call_args.kwargs["size"] == tail_lines
+
+    def test_read_passes_no_task_instance_to_index_patterns_callable(self):
+        self.opensearch_io.index_patterns_callable = "some.module.patterns"
+        self.opensearch_io.client.search.return_value = _build_os_search_response()
+        called_with = []
+
+        def patterns(ti):
+            called_with.append(ti)
+            return "watcher-logs-*"
+
+        with patch(
+            "airflow.providers.opensearch.log.os_task_handler.import_string",
+            autospec=True,
+            return_value=patterns,
+        ):
+            self.opensearch_io.read(f"{self.LOG_DIR}/", None)
+
+        assert called_with == [None]
+        assert self.opensearch_io.client.search.call_args.kwargs["index"] == "watcher-logs-*"
+
+    def test_read_with_nothing_stored(self):
+        self.opensearch_io.client.search.return_value = _build_os_search_response()
+
+        assert self.opensearch_io.read(f"{self.LOG_DIR}/", None) == ([], [])
+
+    def test_read_with_no_index_yet(self):
+        self.opensearch_io.client.search.side_effect = NotFoundError(404, "index_not_found_exception", {})
+
+        assert self.opensearch_io.read(f"{self.LOG_DIR}/", None) == ([], [])
+
+    def test_read_error_reaches_the_caller(self):
+        # Core then reports the remote store as failed and stops asking it about older triggerer jobs.
+        self.opensearch_io.client.search.side_effect = OpensearchConnectionError(
+            "N/A", "down", Exception("down")
+        )
+
+        with pytest.raises(OpensearchConnectionError):
+            self.opensearch_io.read(f"{self.LOG_DIR}/", None)
+
+    @pytest.mark.parametrize(
+        "relative_path",
+        [
+            "triggers/trigger_id=5",  # without the slash, it would also start trigger_id=50
+            "triggers/trigger_id=5/triggerer_job_id=2/trigger.log",
+            "triggers/",
+            "triggerer_callbacks/dag/run/1/callback.log",
+        ],
+    )
+    def test_read_other_paths_without_task_instance(self, relative_path):
+        assert self.opensearch_io.read(relative_path, None) == ([], [])
+        self.opensearch_io.client.search.assert_not_called()
 
 
 class TestOpensearchRemoteLogIOFromConfig:
