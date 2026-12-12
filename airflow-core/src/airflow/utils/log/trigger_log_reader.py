@@ -65,12 +65,13 @@ from airflow.utils.log.trigger_log import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Sequence
+    from collections.abc import Callable, Generator, Iterable, Sequence
 
     from requests import Response
     from sqlalchemy.orm import Session
 
     from airflow._shared.logging.remote import RawLogStream
+    from airflow.models.taskinstance import TaskInstance
     from airflow.models.trigger import Trigger
 
 # Bytes asked of a log server per line; a tail with fewer whole lines is asked again, GROWTH times larger.
@@ -164,7 +165,13 @@ def read_trigger_logs(trigger: Trigger, *, tail_lines: int, session: Session) ->
                 session=session,
             )
         return _read_tail(
-            stored=prefix, local=[prefix], live=live, owner=owner, live_late=stale, tail_lines=tail_lines
+            stored=prefix,
+            local=[prefix],
+            live=live,
+            owner=owner,
+            live_late=stale,
+            tail_lines=tail_lines,
+            remote_reader=_get_task_trigger_remote_reader(ti),
         )
     if kind == TriggerKind.CALLBACK and (callback := trigger.callback) is not None:
         path = get_callback_trigger_log_relative_path(callback)
@@ -557,6 +564,7 @@ def _read_sources(
     live_late: bool = False,
     jobless_only: bool = False,
     unreadable_left: int = READ_MAX_UNREADABLE_FILES,
+    remote_reader: Callable[..., tuple[list[str], list[RawLogStream]]] | None = None,
 ) -> tuple[list[str], list[list[str]], int]:
     """
     Read every copy of a log, keeping the newest ``max_bytes`` of each; also return the bytes read.
@@ -575,9 +583,15 @@ def _read_sources(
         local_sources.extend(os.path.relpath(source, base) for source in found_sources)
         local_kept.extend(_keep_newest(stream, max_bytes, max_lines=tail_lines) for stream in found_streams)
     try:
-        remote_sources, remote_streams = (
-            _read_remote_streams(stored, tail_lines=tail_lines) if remote else ([], [])
-        )
+        remote_sources, remote_streams = [], []
+        if remote:
+            if (read := _reading.get()) is not None:
+                if time.monotonic() > read[1]:
+                    raise TimeoutError(f"a request reads them for at most {REMOTE_READ_MAX_SECONDS} s")
+                _release_connection(read[0])
+            remote_sources, remote_streams = (remote_reader or _read_remote_streams)(
+                stored, tail_lines=tail_lines
+            )
         notices: list[str] = []
         diverted = [_divert_notices(stream, notices, unreadable_left) for stream in remote_streams]
         # Streams can be lazy: read them inside this ``try``, or their errors fail the whole request.
@@ -814,14 +828,25 @@ def _is_remote_handler_streaming() -> bool:
     return isinstance(processors, (property, functools.cached_property)) or bool(processors)
 
 
+def _get_task_trigger_remote_reader(
+    ti: TaskInstance,
+) -> Callable[..., tuple[list[str], list[RawLogStream]]] | None:
+    remote_io = get_remote_task_log()
+    if not callable(inspect.getattr_static(remote_io, "read_task_trigger_logs", None)):
+        return None
+    read_task_trigger_logs = getattr(remote_io, "read_task_trigger_logs")
+
+    def read(relative_path: str, *, tail_lines: int) -> tuple[list[str], list[RawLogStream]]:
+        sources, logs = read_task_trigger_logs(relative_path, ti, tail_lines=tail_lines)
+        return list(sources), [_get_compatible_log_stream(logs)] if logs else []
+
+    return read
+
+
 def _read_remote_streams(relative_path: str, *, tail_lines: int) -> tuple[list[str], list[RawLogStream]]:
     """Read the remote logs at ``relative_path``, one stream per log, to merge by time, not key order."""
     if (remote_io := get_remote_task_log()) is None:
         return [], []
-    if (read := _reading.get()) is not None:
-        if time.monotonic() > read[1]:
-            raise TimeoutError(f"a request reads them for at most {REMOTE_READ_MAX_SECONDS} s")
-        _release_connection(read[0])
     if stream_method := getattr(remote_io, "stream", None):
         kwargs = {"tail_lines": tail_lines} if _accepts_tail_lines(stream_method) else {}
         sources, logs = stream_method(relative_path, None, **kwargs)
