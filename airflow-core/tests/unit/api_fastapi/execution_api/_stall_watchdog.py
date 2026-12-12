@@ -24,6 +24,7 @@ what the other threads hold at that moment.
 
 from __future__ import annotations
 
+import gc
 import sqlite3
 import sys
 import threading
@@ -92,6 +93,20 @@ def _end(kind: str):
     return end
 
 
+_gc_started = {"at": 0.0}
+
+
+def _time_gc(phase: str, info: dict) -> None:
+    if phase == "start":
+        _gc_started["at"] = time.monotonic()
+        return
+    if (elapsed := time.monotonic() - _gc_started["at"]) > 0.3:
+        _emit(
+            f"\n##### STALLWATCH slow gc gen={info['generation']} {elapsed:.2f}s "
+            f"collected={info['collected']} test={_state['test']}\n"
+        )
+
+
 def begin_request(key: int, what: str) -> None:
     """Track one Execution API request; the key is not a thread, so no thread is marked as stalled."""
     _inflight[(key, "request")] = (time.monotonic(), what)
@@ -121,4 +136,5 @@ def start(test_name: str) -> None:
     event.listen(Session, "before_commit", lambda session: _begin("commit", "COMMIT"), insert=True)
     event.listen(Session, "after_commit", _end("commit"))
     event.listen(Session, "after_rollback", _end("commit"))
+    gc.callbacks.append(_time_gc)
     threading.Thread(target=_watch, name="stallwatch", daemon=True).start()
