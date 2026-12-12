@@ -90,6 +90,7 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_usage,
 )
 from airflow.providers.common.ai.utils.notifiers import (
+    check_notifier_templates,
     normalize_notifiers,
     render_notifiers,
     send_notifications,
@@ -762,8 +763,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         review, so the reviewer learns about it without watching the UI. Their templates
         can read ``{{ task.subject }}`` and ``{{ task.body }}``, the text of the review's
         Required Actions form on Airflow 3.3+, which does not contain the output. A template
-        that cannot render fails the task before the output is shown; a delivery that raises
-        is logged and the review stays open.
+        with a syntax error or an unknown filter fails the task when it starts, and one that
+        cannot render fails it before the output is shown; a delivery that raises, or on
+        Airflow 3.2.1+ takes more than 30 seconds, is logged and the review stays open.
+        Only called with ``enable_hitl_review=True``.
 
     **Per-tool approval** (Airflow 3.3+):
 
@@ -797,9 +800,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param tool_approval_notifiers: Notifiers called each time the task pauses for an
         approval, so the reviewer learns about it without watching the UI. Their templates
         can read ``{{ task.subject }}`` and ``{{ task.body }}``, the request as the Required
-        Actions page shows it, with the tool arguments already masked. A template that
-        cannot render fails the task before it asks; a delivery that raises is logged and the
-        task keeps waiting.
+        Actions page shows it, with the tool arguments already masked. A template with a
+        syntax error or an unknown filter fails the task when it starts, and one that cannot
+        render fails it before it asks; a delivery that raises, or takes more than 30
+        seconds, is logged and the task keeps waiting.
 
     :param serialize_output: If ``True``, an output that is itself a Pydantic ``BaseModel`` is
         dumped with ``model_dump()`` before being pushed to XCom, so ``date`` and ``Decimal``
@@ -1595,6 +1599,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     def execute(self, context: Context) -> Any:
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
+        # A notifier template with a syntax error or an unknown filter fails here, before the
+        # agent has run, and not at the first pause.
+        check_notifier_templates([*self.hitl_notifiers, *self.tool_approval_notifiers], dag=self.get_dag())
         self._decide_durable(context)
         self._refuse_live_run_over_journal(context)
 

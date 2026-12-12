@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 import asyncio
-import sys
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -25,8 +25,10 @@ from unittest.mock import patch
 import pytest
 from jinja2 import StrictUndefined, TemplateError
 
+from airflow.providers.common.ai.utils import notifiers as notifiers_module
 from airflow.providers.common.ai.utils.notifiers import (
     RenderedNotifier,
+    check_notifier_templates,
     normalize_notifiers,
     render_notifiers,
     send_notifications,
@@ -56,6 +58,26 @@ class TestNormalizeNotifiers:
 
         with pytest.raises(TypeError, match="hitl_notifiers must be a BaseNotifier or an iterable"):
             normalize_notifiers(upstream.output, param="hitl_notifiers")
+
+
+class TestCheckNotifierTemplates:
+    @pytest.mark.parametrize(
+        "message",
+        ["{{ task.subject", "{{ task.subject | no_such_filter }}", {"blocks": ["fine", "{% if %}"]}],
+        ids=["syntax-error", "unknown-filter", "nested-in-a-container"],
+    )
+    def test_a_template_that_cannot_compile_is_refused(self, message):
+        with pytest.raises(TemplateError):
+            check_notifier_templates([RecordingNotifier(message=message)], dag=DAG("d"))
+
+    def test_a_template_that_reads_what_only_exists_later_is_accepted(self):
+        """Nothing is rendered, so a message may read the request, or an XCom the run has yet to push."""
+        strict = DAG("d", template_undefined=StrictUndefined)
+        notifier = RecordingNotifier(
+            message="{{ task.subject }} used {{ ti.xcom_pull(key='usage')['total_tokens'] }} tokens"
+        )
+
+        check_notifier_templates([notifier], dag=strict)
 
 
 class TestRenderNotifiers:
@@ -128,23 +150,36 @@ class TestSendNotifications:
         def fail(context):
             raise error
 
-        def record_what_the_error_is_chained_to(*args):
-            raised = sys.exc_info()[1]
-            chained_to.append(raised.__context__ if raised is not None else raised)
-
         delivered: list[Any] = []
-        chained_to: list[BaseException | None] = []
         rendered = _render([CallbackNotifier(fail), CallbackNotifier(delivered.append)])
 
         with patch("airflow.providers.common.ai.utils.notifiers.log", autospec=True) as log:
-            log.exception.side_effect = record_what_the_error_is_chained_to
             send_notifications(rendered)
 
         log.exception.assert_called_once_with(
             "Notifier %s failed; the request stays open", rendered[0].notifier
         )
-        # The traceback in the log is the notifier's own, not one chained to the event-loop probe.
-        assert chained_to == [None]
+        assert len(delivered) == 1
+
+    def test_a_delivery_that_hangs_is_logged_and_left_behind(self, monkeypatch):
+        """The request is already open, so a notifier that never returns must not keep the task from pausing."""
+        # Set here, so the test covers the limit on every Airflow version; before 3.2 there is none.
+        monkeypatch.setattr(notifiers_module, "_DELIVERY_TIMEOUT_SECONDS", 0.05)
+        released = threading.Event()
+        delivered: list[Any] = []
+        rendered = _render(
+            [CallbackNotifier(lambda context: released.wait(10)), CallbackNotifier(delivered.append)]
+        )
+
+        try:
+            with patch("airflow.providers.common.ai.utils.notifiers.log", autospec=True) as log:
+                send_notifications(rendered)
+        finally:
+            released.set()
+
+        log.error.assert_called_once_with(
+            "Notifier %s did not finish in %s seconds; the request stays open", rendered[0].notifier, 0.05
+        )
         assert len(delivered) == 1
 
     def test_a_notifier_that_starts_its_own_event_loop_is_delivered_from_inside_a_running_one(self):

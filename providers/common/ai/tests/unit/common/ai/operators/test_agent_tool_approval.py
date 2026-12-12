@@ -25,7 +25,6 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from jinja2 import TemplateError
 from pydantic_ai import (
     Agent,
     ApprovalRequired,
@@ -460,21 +459,25 @@ class TestNotifiers:
     def test_a_notifier_template_error_fails_the_task_before_it_asks(self):
         """Before 3.4 a task instance asks once per Dag run, so a template mistake must not use the request up."""
         store = _FakeTaskStateStore()
-        notifier = RecordingNotifier(message="{{ 'x' | no_such_filter }}")
+        # Compiles, so it gets past the check at the start of the task and fails when rendered.
+        notifier = RecordingNotifier(message="{{ 1 // 0 }}")
         op = _operator(_lookup_and_refund, [_Shop().toolset()], tool_approval_notifiers=notifier)
 
         with patch(UPSERT, autospec=True) as upsert:
-            with pytest.raises(TemplateError):
+            with pytest.raises(ZeroDivisionError):
                 op.execute({**_context(store), "task": op})
 
         upsert.assert_not_called()
         assert _TOOL_APPROVAL_REQUESTED_KEY not in store.data
 
-    @pytest.mark.parametrize("param", ["tool_approval_notifiers", "hitl_notifiers"])
-    def test_a_single_notifier_is_accepted(self, param):
+    @pytest.mark.parametrize(
+        ("param", "feature"),
+        [("tool_approval_notifiers", {}), ("hitl_notifiers", {"enable_hitl_review": True})],
+    )
+    def test_a_single_notifier_is_accepted(self, param, feature):
         notifier = RecordingNotifier()
 
-        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **{param: notifier})
+        op = AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **{param: notifier}, **feature)
 
         assert getattr(op, param) == [notifier]
 

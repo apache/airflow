@@ -19,26 +19,34 @@ Tell a person that a task is waiting for them, in two steps.
 
 :func:`render_notifiers` runs before the request is written and fails the task on a template
 that cannot render. :func:`send_notifications` runs once the request exists and only logs a
-delivery that fails, so a Slack or SMTP outage does not fail a task that is only waiting.
+delivery that fails or hangs, so a Slack or SMTP outage neither fails a task that is only
+waiting nor keeps it from pausing.
 """
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import copy
 import logging
-from collections.abc import Iterable
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from airflow.providers.common.compat.notifier import BaseNotifier
 from airflow.providers.common.compat.sdk import context_merge
+from airflow.providers.common.compat.version_compat import get_base_airflow_version_tuple
 
 if TYPE_CHECKING:
-    from airflow.sdk import Context
+    from airflow.sdk import DAG, Context
 
 log = logging.getLogger(__name__)
+
+# How long one notifier may take. The request is already open and can be answered, so a
+# delivery that hangs must not hold the task back from pausing. No limit before Airflow 3.2.1:
+# a notifier left running may still ask the supervisor for a connection or a variable, and
+# only from 3.2.1 does that channel hold its lock for a whole request and response, so
+# before that it would cut across the task's own requests.
+_DELIVERY_TIMEOUT_SECONDS: float | None = 30.0 if get_base_airflow_version_tuple() >= (3, 2, 1) else None
 
 
 class RenderedNotifier(NamedTuple):
@@ -74,6 +82,32 @@ def normalize_notifiers(value: Any, *, param: str) -> list[BaseNotifier]:
     return notifiers
 
 
+def check_notifier_templates(notifiers: Iterable[BaseNotifier], *, dag: DAG | None) -> None:
+    """
+    Compile each notifier's templates without rendering them, and let any error propagate.
+
+    A syntax error or an unknown filter is in the Dag as written, so it can fail the task before
+    the agent runs. Rendering waits for the request: the message reads its subject and body, and
+    may read what the run produced.
+    """
+    for notifier in notifiers:
+        env = notifier.get_template_env(dag=dag)
+        for field in notifier.template_fields:
+            for template in _iter_strings(getattr(notifier, field)):
+                env.from_string(template)
+
+
+def _iter_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _iter_strings(item)
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            yield from _iter_strings(item)
+
+
 def render_notifiers(
     notifiers: Iterable[BaseNotifier], context: Context, *, task: object
 ) -> list[RenderedNotifier]:
@@ -104,24 +138,27 @@ def render_notifiers(
 
 
 def send_notifications(rendered: Iterable[RenderedNotifier]) -> None:
-    """Deliver each rendered notifier, logging a delivery that fails without raising it."""
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        pass
-    else:
-        # Under durable execution the request is written from inside the agent's event loop, where
-        # a notifier that starts a loop of its own (``asyncio.run``) cannot run. A thread has none.
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            executor.submit(contextvars.copy_context().run, _deliver, rendered).result()
-        return
-    # Outside the except block, so a delivery error is not logged chained to the RuntimeError.
-    _deliver(rendered)
-
-
-def _deliver(rendered: Iterable[RenderedNotifier]) -> None:
+    """Deliver each rendered notifier, logging one that fails or does not finish in time, without raising."""
     for notifier, context in rendered:
-        try:
-            notifier.notify(context)
-        except Exception:
-            log.exception("Notifier %s failed; the request stays open", notifier)
+        # A thread, so that a delivery that hangs can be left behind, and because under durable
+        # execution the request is written from inside the agent's event loop, where a notifier
+        # that starts a loop of its own (``asyncio.run``) cannot run. Daemon, so a delivery that
+        # never returns does not keep the task process alive once the task has paused.
+        delivery = threading.Thread(
+            target=contextvars.copy_context().run, args=(_deliver, notifier, context), daemon=True
+        )
+        delivery.start()
+        delivery.join(_DELIVERY_TIMEOUT_SECONDS)
+        if delivery.is_alive():
+            log.error(
+                "Notifier %s did not finish in %s seconds; the request stays open",
+                notifier,
+                _DELIVERY_TIMEOUT_SECONDS,
+            )
+
+
+def _deliver(notifier: BaseNotifier, context: Context) -> None:
+    try:
+        notifier.notify(context)
+    except Exception:
+        log.exception("Notifier %s failed; the request stays open", notifier)

@@ -185,9 +185,10 @@ watching the task's **HITL Review** tab does not know it is waiting. Pass
     :start-after: [START howto_agent_hitl_review_notifiers]
     :end-before: [END howto_agent_hitl_review_notifiers]
 
-Any notifier that implements ``notify()`` works here. The notifier is called synchronously, as
-``HITLOperator`` calls its ``notifiers``, so one that implements only ``async_notify()`` is not
-delivered and its failure is logged. The example's ``LogNotifier`` writes its message to
+Any notifier that implements ``notify()`` works here. The operator renders a copy of the
+notifier and calls ``notify()`` on it, so a notifier that implements only ``async_notify()``, or
+does its work in an overridden ``__call__``, sends nothing. The example's ``LogNotifier`` writes
+its message to
 the task log, so it runs without a Slack or SMTP connection:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
@@ -215,10 +216,16 @@ the task parks:
 On Airflow 3.3+, a *Request changes* sent from the Required Actions page without
 feedback leaves the same round waiting and notifies again.
 
-The templates are rendered before the output is shown to the reviewer. One that
-cannot render fails the task then. Sending happens after: a notifier that raises
-there is logged as ``Notifier <notifier> failed; the request stays open``, the
-remaining notifiers still run, and the output still waits for review.
+The templates are compiled when the task starts, so one that does not compile, with a
+syntax error or in most cases an unknown filter, fails the task before the agent runs.
+They are rendered before each output is shown to the reviewer, and one that cannot
+render fails the task then. Sending happens after: a notifier that raises there is
+logged as ``Notifier <notifier> failed; the request stays open``, the remaining
+notifiers still run, and the output still waits for review. On Airflow 3.2.1 and later
+each notifier gets 30 seconds. One that has not returned by then is logged and the
+review goes on without waiting for it, so a message still being sent may not arrive.
+Before 3.2.1 the task waits for the notifier, so set a timeout on the notifier's own
+client.
 
 .. _hitl-review-durable:
 

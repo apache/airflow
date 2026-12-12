@@ -183,9 +183,10 @@ an approval:
     :start-after: [START howto_agent_tool_approval_notifiers]
     :end-before: [END howto_agent_tool_approval_notifiers]
 
-Any notifier that implements ``notify()`` works here. The notifier is called synchronously, as
-``HITLOperator`` calls its ``notifiers``, so one that implements only ``async_notify()`` is not
-delivered and its failure is logged. The example's ``LogNotifier`` writes its message to
+Any notifier that implements ``notify()`` works here. The operator renders a copy of the
+notifier and calls ``notify()`` on it, so a notifier that implements only ``async_notify()``, or
+does its work in an overridden ``__call__``, sends nothing. The example's ``LogNotifier`` writes
+its message to
 the task log, so it runs without a Slack or SMTP connection:
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent_hitl_notifiers.py
@@ -223,11 +224,16 @@ own message with the request's number in the subject. Resuming after an answer s
 nothing; only a new pause does. With durable execution, a retry that replays a recorded
 answer asks nobody and sends nothing.
 
-The templates are rendered before the request is written. One that cannot render
-fails the task then, with nothing left waiting for an answer. Sending happens after
+The templates are compiled when the task starts, so one that does not compile, with a
+syntax error or in most cases an unknown filter, fails the task before the agent runs.
+They are rendered before the request is
+written. One that cannot render fails the task then, with nothing left waiting for an
+answer. Sending happens after
 the request is written: a notifier that raises there is logged as
 ``Notifier <notifier> failed; the request stays open``, the remaining notifiers still
-run, and the task pauses as usual.
+run, and the task pauses as usual. Each notifier gets 30 seconds. One that has not
+returned by then is logged and the task pauses without waiting for it, so a message
+still being sent may not arrive.
 
 .. _howto/tool_approval_judge:
 
