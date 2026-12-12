@@ -201,7 +201,17 @@ class ResumableJobMixin(ABC):
                 self._record_try(
                     context, DurableDecision.RESUBMITTED, external_id, previous_external_id=failed_id
                 )
-        self.poll_until_complete(external_id, context)
+        try:
+            self.poll_until_complete(external_id, context)
+        except Exception:
+            if external_id is not None:
+                self._record_poll_failure(
+                    context,
+                    DurableDecision.SUBMITTED if failed_id is None else DurableDecision.RESUBMITTED,
+                    external_id,
+                    previous_external_id=failed_id,
+                )
+            raise
         return self.get_job_result(external_id, context)
 
     def get_resume_decision(self, context: Context) -> ResumeDecision:
