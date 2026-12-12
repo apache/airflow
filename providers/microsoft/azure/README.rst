@@ -117,17 +117,17 @@ Dependent package                                                               
 Optional dependencies
 ----------------------
 
-====================  ====================================================
+====================  ====================================================================
 Extra                 Dependencies
-====================  ====================================================
+====================  ====================================================================
 ``amazon``            ``apache-airflow-providers-amazon``
 ``oracle``            ``apache-airflow-providers-oracle``
 ``sftp``              ``apache-airflow-providers-sftp``
 ``common.messaging``  ``apache-airflow-providers-common-messaging>=2.0.0``
-``google``            ``apache-airflow-providers-google``
+``google``            ``apache-airflow-providers-google; python_version != "3.15"``
 ``openlineage``       ``apache-airflow-providers-openlineage>=2.3.0``
-``duckdb``            ``apache-airflow-providers-duckdb>=0.1.0``
-====================  ====================================================
+``duckdb``            ``apache-airflow-providers-duckdb>=0.1.0; python_version != "3.15"``
+====================  ====================================================================
 
 The changelog for the provider package can be found in the
 `changelog <https://airflow.apache.org/docs/apache-airflow-providers-microsoft-azure/15.5.0/changelog.html>`_.

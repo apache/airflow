@@ -96,13 +96,14 @@ Requirements
 
 The minimum Apache Airflow version supported by this provider distribution is ``2.11.0``.
 
-=======================================  ==================
+=======================================  ======================================
 PIP package                              Version required
-=======================================  ==================
+=======================================  ======================================
 ``apache-airflow``                       ``>=2.11.0``
 ``apache-airflow-providers-common-sql``  ``>=1.32.0``
-``clickhouse-connect``                   ``>=1.3.0``
-=======================================  ==================
+``clickhouse-connect``                   ``>=1.3.0; python_version < "3.15"``
+``clickhouse-connect``                   ``>=1.12.0; python_version >= "3.15"``
+=======================================  ======================================
 
 Downloading official packages
 -----------------------------

@@ -2734,7 +2734,39 @@ def test_excluded_providers():
     )
     assert_outputs_are_printed(
         {
-            "excluded-providers-as-string": json.dumps({}),
+            "excluded-providers-as-string": json.dumps(
+                {
+                    "3.15": [
+                        "alibaba",
+                        "apache.arrow",
+                        "apache.beam",
+                        "apache.cassandra",
+                        "apache.hdfs",
+                        "apache.hive",
+                        "apache.iceberg",
+                        "apache.impala",
+                        "apache.spark",
+                        "cohere",
+                        "common.ai",
+                        "databricks",
+                        "duckdb",
+                        "exasol",
+                        "google",
+                        "microsoft.azure",
+                        "modal",
+                        "mongo",
+                        "papermill",
+                        "pinecone",
+                        "presto",
+                        "qdrant",
+                        "salesforce",
+                        "samba",
+                        "trino",
+                        "weaviate",
+                        "yandex",
+                    ],
+                }
+            ),
         },
         str(stderr),
     )

@@ -45,21 +45,22 @@ You can install this package on top of an existing Airflow installation (see ``R
 for the minimum Airflow version supported) via
 ``pip install apache-airflow-providers-ibm-db2``
 
-The package supports the following python versions: 3.11,3.12,3.13,3.14
+The package supports the following python versions: 3.11,3.12,3.13,3.14,3.15
 
 Requirements
 ------------
 
-==========================================  ==========================================
+==========================================  =======================================================================
 PIP package                                 Version required
-==========================================  ==========================================
+==========================================  =======================================================================
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.12.0``
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
-``ibm-db``                                  ``>=3.2.0; platform_machine != "aarch64"``
+``ibm-db``                                  ``>=3.2.0; python_version < "3.15" and platform_machine != "aarch64"``
+``ibm-db``                                  ``>=3.4.0; python_version >= "3.15" and platform_machine != "aarch64"``
 ``ibm-db-sa``                               ``>=0.4.0; platform_machine != "aarch64"``
 ``methodtools``                             ``>=0.4.7``
-==========================================  ==========================================
+==========================================  =======================================================================
 
 Optional dependencies
 ----------------------

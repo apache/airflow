@@ -95,7 +95,7 @@ connection-types:
             - integer
             - "null"
       compress:
-        label: Enable LZ4 Compression
+        label: Enable Compression
         schema:
           type:
             - boolean

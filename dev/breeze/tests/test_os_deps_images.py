@@ -685,6 +685,32 @@ def test_marker_covers_the_database_clients():
     assert all(re.search(rf"\b{variable}\b", marker_block) for variable in CLIENT_VARIABLES)
 
 
+@pytest.mark.parametrize("package", ["python3", "python3.13", "python3.13-minimal:amd64"])
+def test_system_python_guard_rejects_debian_interpreters(package):
+    script = (AIRFLOW_ROOT_PATH / "scripts" / "docker" / "install_os_dependencies.sh").read_text()
+    guard = script.split("function hold_hardened_python", 1)[1]
+    guard = "function hold_hardened_python" + guard
+    guard = guard.split("function install_debian_runtime_dependencies", 1)[0]
+    result = subprocess.run(
+        [
+            shutil.which("bash"),
+            "-euo",
+            "pipefail",
+            "-c",
+            'dpkg_output=$1; dpkg() { printf "%s\\n" "$dpkg_output"; }; '
+            'apt-get() { :; }; aptitude() { printf "%s\\n" "$2"; };\n' + guard + "check_no_system_python",
+            "bash",
+            f"ii  {package} 1 amd64 Python interpreter",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert package in result.stdout.splitlines()
+
+
 def test_hardened_flavor_explains_a_base_image_without_python(tmp_path):
     for tool in ("cat", "cut", "dirname"):
         (tmp_path / tool).symlink_to(shutil.which(tool))

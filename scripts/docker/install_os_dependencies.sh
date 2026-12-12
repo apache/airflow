@@ -174,7 +174,9 @@ zlib1g-dev \
                 DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
 liblzma-dev libncurses5-dev libreadline6-dev libsqlite3-dev libzstd-dev lzma lzma-dev tk-dev uuid-dev"
             else
-                DEV_APT_DEPS+="lcov libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
+                # No lcov: CPython only uses it for coverage reports, and on trixie it depends on
+                # Debian's python3, which the system Python check below rejects.
+                DEV_APT_DEPS+="libbluetooth-dev libbz2-dev libdb-dev libgdbm-compat-dev libgdbm-dev \
 liblzma-dev libncurses-dev libreadline-dev libsqlite3-dev libzstd-dev tk-dev uuid-dev"
             fi
         fi
@@ -584,14 +586,17 @@ function check_no_system_python() {
         echo
         exit 1
     fi
-    if dpkg -l | grep -E '^ii  libpython3\.[0-9]+' >/dev/null; then
+    local system_python_packages
+    system_python_packages=$(dpkg -l | awk '$1 == "ii" && ($2 ~ /^libpython3\.[0-9]+/ ||
+        $2 ~ /^python3(\.[0-9]+)?(-minimal)?(:[^ ]+)?$/) {print $2}')
+    if [[ -n "${system_python_packages}" ]]; then
         echo
         echo "ERROR! System python is installed by one of the previous steps"
         echo
-        echo "Please make sure that no python packages are installed by default. Displaying the reason why libpython is installed:"
+        echo "Please make sure that no python packages are installed by default. Displaying the reason why system Python is installed:"
         echo
         apt-get install -yqq aptitude >/dev/null
-        aptitude why "$(dpkg -l | grep -E '^ii  libpython3\.[0-9]+' | head -1 | awk '{print $2}')"
+        aptitude why "${system_python_packages%%$'\n'*}"
         echo
         exit 1
     else
