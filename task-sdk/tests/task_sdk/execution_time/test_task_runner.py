@@ -4757,7 +4757,6 @@ class TestRuntimeTaskInstance:
 
         # if the API returns a tuple or dict, the below assertion assures that the value is deserialized correctly by XCom.get_all
         assert result == api_return_value
-
         mock_supervisor_comms.send.assert_called_once_with(
             msg=GetXComSequenceSlice(
                 key="test_key",
@@ -4769,6 +4768,95 @@ class TestRuntimeTaskInstance:
                 step=None,
             ),
         )
+
+    def test_xcom_pull_does_not_replace_a_stored_none_with_default(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        """A stored JSON null is a value; the default is only for a missing XCom row."""
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.send.return_value = XComResult(key="test_key", value=None)
+
+        result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default="fallback")
+
+        assert result is None
+
+    def test_xcom_pull_uses_default_when_xcom_is_missing(self, create_runtime_ti, mock_supervisor_comms):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+
+        result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default="fallback")
+
+        assert result == "fallback"
+
+    def test_xcom_pull_preserves_notset_when_xcom_is_missing(self, create_runtime_ti, mock_supervisor_comms):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+
+        result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
+
+        assert result is NOTSET
+
+    def test_xcom_pull_preserves_stored_none_with_notset_default(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.send.return_value = XComResult(key="test_key", value=None)
+
+        result = runtime_ti.xcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_axcom_pull_does_not_replace_a_stored_none_with_default(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.asend.return_value = XComResult(key="test_key", value=None)
+
+        result = await runtime_ti.axcom_pull(
+            key="test_key", task_ids="task_a", map_indexes=0, default="fallback"
+        )
+
+        assert result is None
+
+    @pytest.mark.asyncio
+    async def test_axcom_pull_uses_default_when_xcom_is_missing(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.asend = mock.AsyncMock(
+            return_value=ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+        )
+
+        result = await runtime_ti.axcom_pull(
+            key="test_key", task_ids="task_a", map_indexes=0, default="fallback"
+        )
+
+        assert result == "fallback"
+
+    @pytest.mark.asyncio
+    async def test_axcom_pull_preserves_notset_when_xcom_is_missing(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.asend = mock.AsyncMock(
+            return_value=ErrorResponse(error=ErrorType.XCOM_NOT_FOUND)
+        )
+
+        result = await runtime_ti.axcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
+
+        assert result is NOTSET
+
+    @pytest.mark.asyncio
+    async def test_axcom_pull_preserves_stored_none_with_notset_default(
+        self, create_runtime_ti, mock_supervisor_comms
+    ):
+        runtime_ti = create_runtime_ti(task=BaseOperator(task_id="pull_task"))
+        mock_supervisor_comms.asend = mock.AsyncMock(return_value=XComResult(key="test_key", value=None))
+
+        result = await runtime_ti.axcom_pull(key="test_key", task_ids="task_a", map_indexes=0, default=NOTSET)
+
+        assert result is None
 
     @staticmethod
     def _make_loop_dag():
@@ -4851,6 +4939,36 @@ class TestRuntimeTaskInstance:
         get_all.assert_called_once_with(
             run_id=runtime_ti.run_id, key="k", task_id="mapped", dag_id=runtime_ti.dag_id
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("pull_method", "get_all_method"),
+        [
+            pytest.param("xcom_pull", "get_all", id="sync"),
+            pytest.param("axcom_pull", "aget_all", id="async"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("values", "expected"),
+        [
+            pytest.param(None, "fallback", id="empty-sequence-uses-default"),
+            pytest.param([None, 1], [None, 1], id="stored-null-in-sequence-is-preserved"),
+        ],
+    )
+    async def test_mapped_xcom_pull_uses_default_only_for_empty_sequence(
+        self, create_runtime_ti, pull_method, get_all_method, values, expected
+    ):
+        dag = self._make_mapped_dag()
+        runtime_ti = create_runtime_ti(task=dag.get_task("after"), dag_id="mapped_dag")
+
+        with patch.object(XCom, get_all_method, autospec=True, return_value=values):
+            result = getattr(runtime_ti, pull_method)(
+                key="k", task_ids="mapped", map_indexes=None, default="fallback"
+            )
+            if inspect.isawaitable(result):
+                result = await result
+
+        assert result == expected
 
     @pytest.mark.parametrize(
         "pull_kwargs",

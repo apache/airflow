@@ -700,7 +700,7 @@ class XComOperations:
         previous_iteration: bool = False,
         region_id: uuid.UUID | None = None,
         region_index: int | None = None,
-    ) -> XComResponse | XComSequenceSliceResponse:
+    ) -> XComResponse | XComSequenceSliceResponse | ErrorResponse:
         """
         Get a XCom value from the API server.
 
@@ -708,6 +708,9 @@ class XComOperations:
         result: its value, or for a mapped task the values of all its
         instances, as a slice response. A mapped task with no values, or one
         read with *include_prior_dates*, reads as not found.
+
+        A missing XCom is an :class:`ErrorResponse` with ``XCOM_NOT_FOUND``, as for variables and connections. A
+        successful response whose stored value is JSON null remains an :class:`XComResponse` with ``value=None``.
         """
         params: dict[str, str | int] = {}
         if previous_iteration:
@@ -759,17 +762,31 @@ class XComOperations:
                 detail=e.detail,
                 status_code=e.response.status_code,
             )
-            # A missing XCom is not an error, as in Airflow 2; xcom_pull then returns its default.
-            return XComResponse(key=key, value=None)
+            return self._xcom_not_found(dag_id, run_id, task_id, key, map_index)
         except httpx2.HTTPStatusError as e:  # require_2xx raises for the redirect too.
             if (slice_url := _find_slice_redirect(e.response)) is None:
                 raise
             mapped = XComSequenceSliceResponse.model_validate_json(self.client.get(slice_url).read())
             # A mapped task with no values is not found not an empty slice.
-            return mapped if mapped.root else XComResponse(key=key, value=None)
+            return mapped if mapped.root else self._xcom_not_found(dag_id, run_id, task_id, key, map_index)
         if in_region:
             _require_xcom_region_params(resp)
         return XComResponse.model_validate_json(resp.read())
+
+    @staticmethod
+    def _xcom_not_found(
+        dag_id: str, run_id: str, task_id: str, key: str, map_index: int | None
+    ) -> ErrorResponse:
+        return ErrorResponse(
+            error=ErrorType.XCOM_NOT_FOUND,
+            detail={
+                "dag_id": dag_id,
+                "run_id": run_id,
+                "task_id": task_id,
+                "key": key,
+                "map_index": map_index,
+            },
+        )
 
     def _get_mapped_slice_or_none(
         self,
