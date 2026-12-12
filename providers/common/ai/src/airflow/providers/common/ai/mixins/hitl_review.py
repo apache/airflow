@@ -22,7 +22,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, NoReturn, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol
 
 from airflow.providers.common.ai.exceptions import HITLMaxIterationsError
 from airflow.providers.common.ai.utils.hitl_review import (
@@ -128,6 +128,7 @@ class HITLReviewProtocol(Protocol):
     enable_hitl_review: bool
     max_hitl_iterations: int
     hitl_timeout: timedelta | None
+    on_hitl_timeout: Literal["fail", "approve", "reject"]
     hitl_poll_interval: float
     hitl_assigned_users: list[HITLUser]
     task_id: str
@@ -152,11 +153,13 @@ class HITLReviewProtocol(Protocol):
 
     def _start_review_round(
         self, context: Context, session: AgentSessionData, *, message_history: Any, deadline: datetime | None
-    ) -> NoReturn: ...
+    ) -> Any: ...
 
     def _park_for_review(
         self, context: Context, session: AgentSessionData, *, deadline: datetime | None, state_sha256: str
-    ) -> NoReturn: ...
+    ) -> Any: ...
+
+    def _settle_review_timeout(self, ti: Any, session: AgentSessionData) -> None: ...
 
     def _regenerate_next_round(
         self, session: AgentSessionData, feedback: str, message_history: Any
@@ -206,6 +209,9 @@ class HITLReviewMixin:
     - ``hitl_poll_interval`` (``float``, seconds)
     - ``prompt`` (``str`` or ``Sequence[UserContent]``)
 
+    ``on_hitl_timeout`` (``"fail"``, ``"approve"`` or ``"reject"``) is optional and chooses how a
+    review ends when ``hitl_timeout`` passes; the default fails the task.
+
     And must implement :meth:`regenerate_with_feedback`. To park between rounds on Airflow 3.3+,
     it also implements :meth:`dump_review_state` and :meth:`load_review_state`; without them the
     review polls, as on older Airflow.
@@ -214,6 +220,12 @@ class HITLReviewMixin:
     any user with the permission respond.
     """
 
+    TIMEOUT_DEFAULTS: ClassVar[dict[str, list[str]]] = {
+        "approve": [HITL_OPTION_APPROVE],
+        "reject": [HITL_OPTION_REJECT],
+    }
+
+    on_hitl_timeout: Literal["fail", "approve", "reject"] = "fail"
     hitl_assigned_users: list[HITLUser] = []
 
     def _parks_between_rounds(self) -> bool:
@@ -262,7 +274,7 @@ class HITLReviewMixin:
         if parks:
             self.log.info("Feedback session created for %s/%s/%s.", ti.dag_id, ti.run_id, ti.task_id)
             with _review_state_dropped_unless_parked(context, self.log):
-                self._start_review_round(
+                return self._start_review_round(
                     context,
                     session,
                     message_history=message_history,
@@ -297,7 +309,7 @@ class HITLReviewMixin:
         *,
         message_history: Any,
         deadline: datetime | None,
-    ) -> NoReturn:
+    ) -> Any:
         """
         Save the conversation, show ``session`` to the reviewer, and park until they act.
 
@@ -329,7 +341,7 @@ class HITLReviewMixin:
             deadline - utcnow() + _REVIEW_STATE_RETENTION_MARGIN if deadline is not None else NEVER_EXPIRE
         )
         context["task_state_store"].set(_REVIEW_STATE_KEY, state, retention=retention)
-        self._park_for_review(
+        return self._park_for_review(
             context, session, deadline=deadline, state_sha256=hashlib.sha256(state.encode()).hexdigest()
         )
 
@@ -357,7 +369,7 @@ class HITLReviewMixin:
         *,
         deadline: datetime | None,
         state_sha256: str,
-    ) -> NoReturn:
+    ) -> Any:
         """
         Open the Human-in-the-loop request for ``session``'s round and park the task on it.
 
@@ -371,8 +383,10 @@ class HITLReviewMixin:
             timeout = deadline - utcnow()
             if timeout <= timedelta(0):
                 # Regeneration used up what was left of hitl_timeout.
-                _push_session(ti, session, SessionStatus.TIMEOUT_EXCEEDED)
-                raise HITLTimeoutError("Task exceeded timeout.")
+                self._settle_review_timeout(ti, session)
+                return self.complete_hitl_review(
+                    context, session.current_output, state=_read_review_state(context, state_sha256)
+                )
 
         # The same subject, body, options and params every round: on Airflow 3.3 a repeat
         # request keeps the first round's, so nothing here may go stale. The output is read in
@@ -386,7 +400,7 @@ class HITLReviewMixin:
                 "which shows every round of the review. Choosing *Request changes* here needs "
                 "feedback for the model."
             ),
-            defaults=None,
+            defaults=HITLReviewMixin.TIMEOUT_DEFAULTS.get(self.on_hitl_timeout),
             multiple=False,
             params={
                 HITL_FEEDBACK_PARAM: {
@@ -482,7 +496,9 @@ class HITLReviewMixin:
                 # would surprise a reviewer who asked for changes, so ask again for the same round.
                 self.log.warning("Changes were requested without feedback; waiting for review again.")
                 session.status = SessionStatus.PENDING_REVIEW
-                self._park_for_review(context, session, deadline=parsed_deadline, state_sha256=state_sha256)
+                return self._park_for_review(
+                    context, session, deadline=parsed_deadline, state_sha256=state_sha256
+                )
 
             if answered_elsewhere:
                 # The HITL Review tab shows the feedback from this XCom.
@@ -500,9 +516,21 @@ class HITLReviewMixin:
             message_history = self.load_review_state(context, _read_review_state(context, state_sha256))
             self.log.info("Feedback received (iteration %d): %s", iteration, feedback)
             next_session, message_history = self._regenerate_next_round(session, feedback, message_history)
-            self._start_review_round(
+            return self._start_review_round(
                 context, next_session, message_history=message_history, deadline=parsed_deadline
             )
+
+    def _settle_review_timeout(self: HITLReviewProtocol, ti: Any, session: AgentSessionData) -> None:
+        """End a review whose ``hitl_timeout`` passed as ``on_hitl_timeout`` says; returns only to approve."""
+        if self.on_hitl_timeout == "approve":
+            self.log.info("Review timed out at iteration %d; approving the output.", session.iteration)
+            _push_session(ti, session, SessionStatus.APPROVED)
+            return
+        if self.on_hitl_timeout == "reject":
+            _push_session(ti, session, SessionStatus.REJECTED)
+            raise HITLRejectException(f"Review timed out at iteration {session.iteration}; output rejected.")
+        _push_session(ti, session, SessionStatus.TIMEOUT_EXCEEDED)
+        raise HITLTimeoutError("Task exceeded timeout.")
 
     def _poll_loop(
         self: HITLReviewProtocol,
@@ -525,8 +553,8 @@ class HITLReviewMixin:
 
         while True:
             if deadline is not None and time.monotonic() > deadline:
-                _push_session(ti, session, SessionStatus.TIMEOUT_EXCEEDED)
-                raise HITLTimeoutError("Task exceeded timeout.")
+                self._settle_review_timeout(ti, session)
+                return session.current_output
 
             if not first_poll:
                 time.sleep(self.hitl_poll_interval)

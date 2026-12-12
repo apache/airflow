@@ -482,7 +482,7 @@ Parameters
   :ref:`When a model arrives as a dict <structured-output-dict-shape>`.
 
 **HITL review parameters**: ``enable_hitl_review``, ``max_hitl_iterations``,
-``hitl_timeout`` and ``hitl_poll_interval`` turn on and bound the iterative review
+``hitl_timeout``, ``on_hitl_timeout`` and ``hitl_poll_interval`` turn on and bound the iterative review
 loop, which needs the ``hitl_review`` plugin. On Airflow 3.3+ the task waits for the
 reviewer in the ``awaiting_input`` state and holds no worker slot, and
 ``hitl_assigned_users`` limits who can answer it. ``fail_on_reject`` and

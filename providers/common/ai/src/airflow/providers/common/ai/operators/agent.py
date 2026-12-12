@@ -758,6 +758,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         the review still ends on a terminal action (approve or reject),
         ``max_hitl_iterations``, or, on Airflow before 3.3, when polling the
         human action XCom fails too many times in a row.
+    :param on_hitl_timeout: What the review does when ``hitl_timeout`` passes:
+        ``"fail"`` (default) fails the task with ``HITLTimeoutError``,
+        ``"approve"`` returns the latest output as if it were approved, and
+        ``"reject"`` rejects it, which ``fail_on_reject`` then handles.
+        ``"approve"`` and ``"reject"`` need a ``hitl_timeout``.
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
@@ -859,6 +864,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         enable_hitl_review: bool = False,
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
+        on_hitl_timeout: Literal["fail", "approve", "reject"] = "fail",
         hitl_poll_interval: float = 10.0,
         hitl_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
         fail_on_reject: bool = True,
@@ -951,7 +957,14 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         self.enable_hitl_review = enable_hitl_review
         self.max_hitl_iterations = max_hitl_iterations
+        if on_hitl_timeout not in ("fail", *HITLReviewMixin.TIMEOUT_DEFAULTS):
+            raise ValueError(
+                f"on_hitl_timeout must be 'fail', 'approve', or 'reject', got {on_hitl_timeout!r}."
+            )
+        if on_hitl_timeout != "fail" and hitl_timeout is None:
+            raise ValueError(f"on_hitl_timeout={on_hitl_timeout!r} needs a hitl_timeout to fire.")
         self.hitl_timeout = hitl_timeout
+        self.on_hitl_timeout = on_hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
         assigned_users = normalize_assigned_users(hitl_assigned_users, param="hitl_assigned_users")
         if assigned_users and not AIRFLOW_V_3_3_PLUS:

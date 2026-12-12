@@ -340,6 +340,32 @@ class TestHITLReviewMixin:
         with pytest.raises(HITLTimeoutError, match="Task exceeded timeout"):
             fake_op.run_hitl_review(context, "Output")
 
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.monotonic", autospec=True)
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
+    def test_timeout_approves_the_output_when_asked_to(
+        self, mock_sleep, mock_monotonic, fake_op, mock_ti, context, mock_supervisor_comms
+    ):
+        fake_op.on_hitl_timeout = "approve"
+        mock_monotonic.side_effect = [0.0, 0.1, 35.0]
+        mock_supervisor_comms.send.return_value = XComResult(key=XCOM_HUMAN_ACTION, value=None)
+
+        assert fake_op.run_hitl_review(context, "Output") == "Output"
+        assert mock_ti.xcom_push.call_args_list[-1][1]["value"]["status"] == SessionStatus.APPROVED
+
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.monotonic", autospec=True)
+    @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
+    def test_timeout_rejects_the_output_when_asked_to(
+        self, mock_sleep, mock_monotonic, fake_op, mock_ti, context, mock_supervisor_comms
+    ):
+        fake_op.on_hitl_timeout = "reject"
+        mock_monotonic.side_effect = [0.0, 0.1, 35.0]
+        mock_supervisor_comms.send.return_value = XComResult(key=XCOM_HUMAN_ACTION, value=None)
+
+        with pytest.raises(HITLRejectException, match="Review timed out at iteration 1"):
+            fake_op.run_hitl_review(context, "Output")
+
+        assert mock_ti.xcom_push.call_args_list[-1][1]["value"]["status"] == SessionStatus.REJECTED
+
     @patch("airflow.providers.common.ai.mixins.hitl_review.time.sleep", autospec=True)
     def test_xcom_pull_failures_raise_after_limit(self, mock_sleep, fake_op, mock_ti, context):
         fake_op.hitl_timeout = None
@@ -683,6 +709,47 @@ class TestParkedReview:
             op.resume_hitl_review(ctx, **paused.kwargs, event=timeout_event)
 
         assert ti.xcoms[XCOM_AGENT_SESSION]["status"] == SessionStatus.TIMEOUT_EXCEEDED
+        assert ctx["task_state_store"].get("common_ai_hitl_review_state") is None
+
+    @pytest.mark.parametrize(
+        ("on_hitl_timeout", "defaults"), [("approve", ["Approve"]), ("reject", ["Reject"])]
+    )
+    def test_request_carries_the_timeout_default(
+        self, park, op, ctx, mock_supervisor_comms, on_hitl_timeout, defaults
+    ):
+        op.on_hitl_timeout = on_hitl_timeout
+
+        park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
+
+        (request,) = self._review_requests(mock_supervisor_comms)
+        assert request.defaults == defaults
+
+    def test_deadline_passing_during_regeneration_approves_the_new_output_when_asked_to(
+        self, park, op, ti, ctx, mock_supervisor_comms, time_machine
+    ):
+        op.on_hitl_timeout = "approve"
+        time_machine.move_to(datetime(2026, 1, 1, 12, 0, tzinfo=UTC), tick=False)
+        paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
+        time_machine.move_to(datetime(2026, 1, 1, 14, 0, 1, tzinfo=UTC), tick=False)
+
+        result = op.resume_hitl_review(ctx, **paused.kwargs, event=_answer("Request changes", "Shorter"))
+
+        assert result == {"approved": "Revised: Shorter", "state": '["Shorter"]'}
+        assert len(self._review_requests(mock_supervisor_comms)) == 1
+        assert ti.xcoms[XCOM_AGENT_SESSION]["status"] == SessionStatus.APPROVED
+
+    def test_deadline_passing_during_regeneration_rejects_when_asked_to(
+        self, park, op, ti, ctx, time_machine
+    ):
+        op.on_hitl_timeout = "reject"
+        time_machine.move_to(datetime(2026, 1, 1, 12, 0, tzinfo=UTC), tick=False)
+        paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
+        time_machine.move_to(datetime(2026, 1, 1, 14, 0, 1, tzinfo=UTC), tick=False)
+
+        with pytest.raises(HITLRejectException, match="Review timed out at iteration 2"):
+            op.resume_hitl_review(ctx, **paused.kwargs, event=_answer("Request changes", "Shorter"))
+
+        assert ti.xcoms[XCOM_AGENT_SESSION]["status"] == SessionStatus.REJECTED
         assert ctx["task_state_store"].get("common_ai_hitl_review_state") is None
 
     def test_deadline_passing_during_regeneration_fails_instead_of_parking(

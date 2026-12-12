@@ -311,6 +311,15 @@ class TestAgentOperatorValidation:
         assert op.hitl_timeout == timedelta(minutes=15)
         assert op.hitl_poll_interval == 5.0
 
+    def test_on_hitl_timeout_rejects_unknown_values(self):
+        with pytest.raises(ValueError, match="on_hitl_timeout must be"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", on_hitl_timeout="skip")
+
+    @pytest.mark.parametrize("on_hitl_timeout", ["approve", "reject"])
+    def test_on_hitl_timeout_needs_a_timeout_to_fire(self, on_hitl_timeout):
+        with pytest.raises(ValueError, match="needs a hitl_timeout"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", on_hitl_timeout=on_hitl_timeout)
+
 
 class TestAgentOperatorCoercionOrder:
     @patch.object(AgentOperator, "_build_agent", autospec=True)
