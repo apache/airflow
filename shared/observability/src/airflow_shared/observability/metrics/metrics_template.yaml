@@ -584,6 +584,16 @@ metrics:
     legacy_name: "-"
     name_variables: ["toolset", "framework", "outcome"]
 
+  - name: "common_sql.check_results"
+    description: "Number of results of the data quality checks run by the SQL check operators of
+    the common.sql provider (not BranchSQLOperator), one per check per task attempt. Metric with
+    dag_id, task_id, check_name, check_type, severity, table and column (when the check has them),
+    outcome (``passed`` or ``failed``) and final_attempt (``false`` when the attempt failed and the
+    task will be retried, else ``true``) tagging."
+    type: "counter"
+    legacy_name: "common_sql.check_results.{dag_id}.{task_id}.{check_name}.{outcome}"
+    name_variables: ["dag_id", "task_id", "check_name", "outcome"]
+
   # ==========
   # Gauges
   # ==========
@@ -823,6 +833,23 @@ metrics:
     type: "gauge"
     legacy_name: "ol.event.size.{event_type}.{operator_name}"
     name_variables: ["event_type", "operator_name"]
+
+  - name: "common_sql.check_status"
+    description: "Last result of a data quality check run by a SQL check operator of the common.sql
+    provider: 1 when it passed, 0 when it failed. Metric with dag_id, task_id, check_name,
+    check_type, severity, table and column (when the check has them) tagging."
+    type: "gauge"
+    legacy_name: "common_sql.check_status.{dag_id}.{task_id}.{check_name}"
+    name_variables: ["dag_id", "task_id", "check_name"]
+
+  - name: "common_sql.check_value"
+    description: "Last measured value of a data quality check run by a SQL check operator of the
+    common.sql provider, such as a null count or a ratio. Sent only when the value is a number and
+    the check is not a boolean expression. Metric with dag_id, task_id, check_name, check_type,
+    severity, table and column (when the check has them) tagging."
+    type: "gauge"
+    legacy_name: "common_sql.check_value.{dag_id}.{task_id}.{check_name}"
+    name_variables: ["dag_id", "task_id", "check_name"]
 
   - name: "edge_worker.status"
     description: "Edge worker status (expressed as Python logging level)."

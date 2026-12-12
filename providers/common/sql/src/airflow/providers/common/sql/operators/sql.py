@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import ast
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from airflow.providers.common.compat.sdk import (
     BaseHook,
     BaseOperator,
     SkipMixin,
+    Stats,
     XComArg,
 )
 from airflow.providers.common.sql.hooks.handlers import fetch_all_handler, return_single_query_results
@@ -170,6 +172,36 @@ class SQLCheckResult:
     """Arbitrary key-value pairs with check-specific context, e.g. accept_none or partition_clause."""
 
 
+def _check_metric_tags(dag_id: str, task_id: str, result: SQLCheckResult) -> dict[str, str]:
+    """Tags of the check metrics. Unset fields (no table, no column) are left out."""
+    tags = {
+        "dag_id": dag_id,
+        "task_id": task_id,
+        "check_name": result.name,
+        "check_type": result.check_type,
+        "severity": result.severity,
+        "table": result.table,
+        "column": result.column,
+    }
+    return {k: str(v) for k, v in tags.items() if v is not None and v != ""}
+
+
+def _check_value_as_number(result: SQLCheckResult) -> float | None:
+    """
+    Return the measured value of a check as a number, or None.
+
+    Boolean checks (``expression_is_true``) carry "True" or "1" as their value, which is
+    not a measurement, and some checks carry a whole row; those give None.
+    """
+    if result.check_type == "expression_is_true" or result.actual is None:
+        return None
+    try:
+        value = float(result.actual)
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
 class BaseSQLOperator(BaseOperator):
     """
     This is a base class for generic SQL Operator to get a DB Hook.
@@ -254,6 +286,53 @@ class BaseSQLOperator(BaseOperator):
         if self.retry_on_failure:
             raise AirflowException(exception_string)
         raise AirflowFailException(exception_string)
+
+    def _emit_check_metrics(self, context: Context) -> None:
+        """
+        Send metrics for every entry in ``self.check_results``.
+
+        Called by the check operators right after they fill ``check_results`` and before
+        they raise on a failed check, so failed checks are counted too. Metrics go through
+        Airflow's ``Stats``, so they do nothing unless metrics are turned on. A problem here
+        is logged and never affects the task.
+        """
+        if not self.check_results:
+            return
+        try:
+            final_attempt = "true" if self._is_final_attempt(context) else "false"
+            for result in self.check_results:
+                tags = _check_metric_tags(self.dag_id, self.task_id, result)
+                outcome = "passed" if result.success else "failed"
+                # Every combination of outcome and final_attempt is sent on every run, all but
+                # the actual one with a count of 0, so all series of a check exist after its first
+                # run: increase() in Prometheus does not count the first sample of a new series,
+                # and a later first failure would be lost otherwise.
+                for counted_outcome in ("passed", "failed"):
+                    for counted_final_attempt in ("true", "false"):
+                        Stats.incr(
+                            "common_sql.check_results",
+                            count=int(counted_outcome == outcome and counted_final_attempt == final_attempt),
+                            tags={**tags, "outcome": counted_outcome, "final_attempt": counted_final_attempt},
+                        )
+                Stats.gauge("common_sql.check_status", 1 if result.success else 0, tags=tags)
+                value = _check_value_as_number(result)
+                if value is not None:
+                    Stats.gauge("common_sql.check_value", value, tags=tags)
+        except Exception:
+            self.log.debug("Failed to emit check metrics", exc_info=True)
+
+    def _is_final_attempt(self, context: Context) -> bool:
+        """Return False only when this attempt fails on the checks and the task will be retried."""
+        if not any(not r.success and r.severity == "error" for r in self.check_results):
+            return True
+        if not self.retry_on_failure:
+            return True
+        ti = context.get("ti")
+        try_number = getattr(ti, "try_number", None)
+        max_tries = getattr(ti, "max_tries", None)
+        if not isinstance(try_number, int) or not isinstance(max_tries, int):
+            return True
+        return try_number > max_tries
 
     def get_openlineage_facets_on_start(self) -> OperatorLineage | None:
         """Generate OpenLineage facets on start for SQL operators."""
@@ -723,6 +802,7 @@ class SQLColumnCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results()
+        self._emit_check_metrics(context)
 
         failed_tests = [
             f"Column: {col}\n\tCheck: {check},\n\tCheck Values: {check_values}\n"
@@ -1029,6 +1109,10 @@ class SQLTableCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(records)
+        if records or not self.accept_none:
+            # With no rows and accept_none=True nothing was checked and the task passes,
+            # so sending these results as failed checks would only raise false alarms.
+            self._emit_check_metrics(context)
 
         if not records:
             # accept_none prevents an error from being thrown if there are no records in the table
@@ -1177,6 +1261,7 @@ class SQLCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(records)
+        self._emit_check_metrics(context)
 
         if not records:
             self._raise_exception(f"The following query returned zero rows: {self.sql}")
@@ -1288,6 +1373,7 @@ class SQLValueCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(records)
+        self._emit_check_metrics(context)
 
         self.check_value(records)
 
@@ -1494,6 +1580,7 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(all_tests_results)
+        self._emit_check_metrics(context)
 
         failed_tests = [single for single in all_tests_results.values() if not single["success"]]
         if failed_tests:
@@ -1628,6 +1715,7 @@ class SQLThresholdCheckOperator(BaseSQLOperator):
 
         # Save check results before raising exception, to be used by listeners
         self.check_results = self._build_check_results(result, meta_data)
+        self._emit_check_metrics(context)
 
         if not meta_data["within_threshold"]:
             result = (
@@ -1767,6 +1855,8 @@ class BranchSQLOperator(BaseSQLOperator, SkipMixin):
             )
 
         # Save check results before raising exception, to be used by listeners
+        # No check metrics here: choosing a branch is not a data quality result, and the
+        # false branch would look like a failed check.
         self.check_results = self._build_check_results(query_result)
 
         self.skip_all_except(context["ti"], self.follow_branch)
