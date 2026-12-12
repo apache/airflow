@@ -29,6 +29,7 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels.token import TIClaims, TIToken
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.models import DagModel
+from airflow.models.asset import AssetActive, AssetEvent, AssetModel
 from airflow.models.dagrun import DagRun
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.serialization.definitions.dag import SerializedDAG
@@ -36,7 +37,7 @@ from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.utils.state import DagRunState, State
 from airflow.utils.types import DagRunType
 
-from tests_common.test_utils.db import clear_db_runs
+from tests_common.test_utils.db import clear_db_assets, clear_db_runs
 
 pytestmark = pytest.mark.db_test
 
@@ -509,6 +510,39 @@ class TestDagRunDetail:
             "note": None,
             "team_name": None,
         }
+
+    def test_get_dag_run_has_the_note(self, client, session, dag_maker):
+        with dag_maker(dag_id="note_dag", schedule=None, session=session, serialized=True):
+            EmptyOperator(task_id="test_task")
+        dr = dag_maker.create_dagrun(run_id="note_run")
+        dr.note = "Check the upstream feed"
+        session.commit()
+
+        response = client.get("/execution/dag-runs/note_dag/note_run")
+
+        assert response.status_code == 200
+        assert response.json()["note"] == "Check the upstream feed"
+
+    def test_get_dag_run_has_the_consumed_asset_events(self, client, session, dag_maker):
+        clear_db_assets()
+        with dag_maker(dag_id="asset_dag", schedule=None, session=session, serialized=True):
+            EmptyOperator(task_id="test_task")
+        dr = dag_maker.create_dagrun(run_id="asset_run")
+        asset = AssetModel(name="upstream", uri="s3://bucket/upstream", group="asset", extra={})
+        session.add_all([asset, AssetActive.for_asset(asset)])
+        session.flush()
+        dr.consumed_asset_events.append(
+            AssetEvent(asset_id=asset.id, source_dag_id="src", source_run_id="r1", partition_key="p1")
+        )
+        session.commit()
+
+        response = client.get("/execution/dag-runs/asset_dag/asset_run")
+        clear_db_assets()
+
+        assert response.status_code == 200
+        [event] = response.json()["consumed_asset_events"]
+        assert event["asset"] == {"name": "upstream", "uri": "s3://bucket/upstream", "extra": {}}
+        assert (event["source_run_id"], event["partition_key"]) == ("r1", "p1")
 
     def test_dag_run_not_found(self, client):
         response = client.get("/execution/dag-runs/dag_not_found/test_run_id")

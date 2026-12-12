@@ -64,8 +64,10 @@ from structlog.typing import FilteringBoundLogger
 
 from airflow import settings
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DRDataModel
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER
 from airflow.executors import workloads
+from airflow.executors.workloads.callback import DEADLINE_CONTEXT_KEY
 from airflow.executors.workloads.task import TaskInstanceDTO
 from airflow.executors.workloads.trigger import RunTrigger
 from airflow.jobs.job import Job
@@ -91,6 +93,7 @@ from airflow.jobs.triggerer_job_runner import (
 from airflow.logging.remote import RemoteLogIO
 from airflow.models import Connection, DagModel, DagRun, Trigger, Variable
 from airflow.models.asset import AssetEvent, AssetModel, AssetWatcherModel
+from airflow.models.callback import TriggererCallback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
@@ -103,11 +106,12 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger, TimeDeltaTrigger
-from airflow.sdk import DAG, Asset, BaseHook, BaseOperator, task_group
+from airflow.sdk import DAG, Asset, BaseHook, BaseOperator, CallbackMeta, CallbackSource, Param, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import AssetStateStoreResponse
 from airflow.sdk.bases.xcom import _current_trigger_ti
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time import supervisor
 from airflow.sdk.execution_time.comms import (
@@ -134,9 +138,11 @@ from airflow.sdk.execution_time.comms import (
 )
 from airflow.sdk.execution_time.context import AssetStateStoreAccessors
 from airflow.sdk.log import init_log_file as create_log_file
+from airflow.sdk.plugins_manager import AirflowPlugin
 from airflow.sdk.serde import serialize
 from airflow.sdk.types import RuntimeTaskInstanceProtocol
-from airflow.serialization.serialized_objects import LazyDeserializedDAG
+from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
 from airflow.triggers.base import (
     AssetTriggerEvent,
     BaseEventTrigger,
@@ -146,12 +152,13 @@ from airflow.triggers.base import (
     TaskSuccessEvent,
     TriggerEvent,
 )
+from airflow.triggers.callback import CallbackTrigger
 from airflow.triggers.shared_stream import SharedStreamProducer
 from airflow.triggers.testing import FailureTrigger, SuccessTrigger
 from airflow.utils.log.trigger_log import get_trigger_log_dir, get_trigger_log_relative_path
 from airflow.utils.log.watcher_log import WatcherLogs
 from airflow.utils.session import create_session
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import CallbackState, State, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.config import conf_vars
@@ -166,6 +173,7 @@ from tests_common.test_utils.db import (
     clear_db_variables,
     clear_db_xcom,
 )
+from tests_common.test_utils.mock_plugins import mock_plugin_manager
 from tests_common.test_utils.taskinstance import create_task_instance
 from unit.utils.log.test_watcher_log import WatcherLogFileHelpers
 
@@ -1328,6 +1336,8 @@ def test_create_workload_sets_up_logging_for_callback_trigger(jobless_supervisor
     factory = jobless_supervisor.logger_cache[trigger.id]
     assert factory.log_path == f"triggerer_callbacks/test_dag/manual__2024-01-01/{callback_id}/callback.log"
     assert factory.ti is None
+    assert workload.dag_run_data is None
+    assert workload.dag_data is None
 
 
 def test_create_workload_sets_watched_assets_for_asset_only_trigger(jobless_supervisor, mocker):
@@ -1475,6 +1485,320 @@ def test_run_trigger_workload_watched_assets_defaults_to_none():
         encrypted_kwargs="fake",
     )
     assert workload.watched_assets is None
+
+
+async def _noop_async_callback():
+    pass
+
+
+_received_kwargs: dict[str, Any] = {}
+
+
+async def _record_kwargs_async_callback(**kwargs):
+    _received_kwargs.clear()
+    _received_kwargs.update(kwargs)
+
+
+def _queue_triggerer_callback(session, dag_id, run_id, callback=_noop_async_callback, kwargs=None):
+    callback = TriggererCallback(
+        AsyncCallback(callback, kwargs=kwargs), dag_id=dag_id, **{DEADLINE_CONTEXT_KEY: {"run_id": run_id}}
+    )
+    callback.queue(session=session)
+    session.add(callback)
+    session.flush()
+    return callback
+
+
+CALLBACK_DAG_RUN_DATA: dict[str, Any] = {
+    "dag_id": "ctx_dag",
+    "run_id": "ctx_run",
+    "logical_date": "2024-06-15T12:30:00+00:00",
+    "data_interval_start": None,
+    "data_interval_end": None,
+    "run_after": "2024-06-16T00:00:00+00:00",
+    "start_date": None,
+    "end_date": None,
+    "run_type": "scheduled",
+    "state": "running",
+    "consumed_asset_events": [],
+    "partition_key": None,
+}
+
+
+def _render_task_log_fname(*, ti) -> str:
+    raise AssertionError("A callback trigger has no task log")
+
+
+class TestCreateWorkloadCallbackContext:
+    @mock.patch.object(DagRun, "team_name", new=property(lambda self: "team_a"))
+    def test_workload_has_the_dag_run_serialized_dag_and_deadline(
+        self, jobless_supervisor, session, dag_maker, mocker
+    ):
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run", triggering_user_name="alice")
+        session.flush()
+        trigger = mocker.Mock(spec=Trigger, id=77, classpath="x.Trigger", encrypted_kwargs="e")
+        trigger.task_instance = None
+        trigger.assets = []
+        trigger.callback.data = {
+            "dag_id": dr.dag_id,
+            DEADLINE_CONTEXT_KEY: {
+                "run_id": dr.run_id,
+                "deadline_id": "abc-123",
+                "deadline_time": "2024-01-01T01:00:00+00:00",
+            },
+        }
+
+        workload = jobless_supervisor._create_workload(
+            trigger=trigger, dag_bag=DBDagBag(), render_log_fname=_render_task_log_fname, session=session
+        )
+
+        assert DagSerialization.from_dict(workload.dag_data).dag_id == dr.dag_id
+        data = workload.dag_run_data
+        assert data.keys() <= DRDataModel.model_fields.keys()
+        assert (data["dag_id"], data["run_id"]) == (dr.dag_id, dr.run_id)
+        assert (data["team_name"], data["triggering_user_name"]) == ("team_a", "alice")
+        assert workload.deadline_data == {"id": "abc-123", "deadline_time": "2024-01-01T01:00:00+00:00"}
+        log_path = jobless_supervisor.logger_cache[trigger.id].log_path
+        assert log_path == f"triggerer_callbacks/{dr.dag_id}/{dr.run_id}/{trigger.callback.id}/callback.log"
+
+    def test_workload_dag_run_has_the_note(self, jobless_supervisor, session, dag_maker):
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        dr.note = "Check the upstream feed"
+        trigger_id = _queue_triggerer_callback(session, dr.dag_id, dr.run_id).trigger.id
+        # Nothing loaded on the run yet, as in the triggerer's own session.
+        session.expunge_all()
+
+        workload = jobless_supervisor._create_workload(
+            trigger=session.get(Trigger, trigger_id),
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        context = TriggerRunner._build_callback_context(
+            workload.dag_run_data, workload.dag_data, workload.deadline_data
+        )
+
+        assert context["dag_run"].note == "Check the upstream feed"
+
+    def test_workload_dag_run_has_the_consumed_asset_events(self, jobless_supervisor, session, dag_maker):
+        clear_db_assets()
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        asset = AssetModel(name="upstream", uri="s3://bucket/upstream", group="asset", extra={})
+        session.add(asset)
+        session.flush()
+        dr.consumed_asset_events.append(
+            AssetEvent(asset_id=asset.id, source_dag_id="src", source_run_id="r1")
+        )
+        trigger_id = _queue_triggerer_callback(session, dr.dag_id, dr.run_id).trigger.id
+        session.expunge_all()
+
+        workload = jobless_supervisor._create_workload(
+            trigger=session.get(Trigger, trigger_id),
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        context = TriggerRunner._build_callback_context(
+            workload.dag_run_data, workload.dag_data, workload.deadline_data
+        )
+
+        [event] = context["triggering_asset_events"][Asset(name="upstream", uri="s3://bucket/upstream")]
+        assert (event.source_dag_id, event.source_run_id) == ("src", "r1")
+
+    def test_callback_failed_when_dagrun_missing(self, jobless_supervisor, session):
+        """A retry would not find the Dag run either, so the callback fails."""
+        callback = _queue_triggerer_callback(session, "no_such_dag", "no_such_run")
+
+        workload = jobless_supervisor._create_workload(
+            trigger=callback.trigger,
+            dag_bag=mock.Mock(spec=DBDagBag),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        session.flush()
+
+        assert workload is None
+        assert callback.state == CallbackState.FAILED
+        assert callback.output == "Dag run no_such_dag/no_such_run not found"
+        assert callback.trigger_id is None
+
+    def test_callback_failed_when_dag_run_does_not_load(self, jobless_supervisor, session, dag_maker):
+        """A run row the Dag run model rejects fails its callback instead of stopping the triggerer."""
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        dr.conf = [1, 2, 3]
+        callback = _queue_triggerer_callback(session, dr.dag_id, dr.run_id)
+
+        workload = jobless_supervisor._create_workload(
+            trigger=callback.trigger,
+            dag_bag=DBDagBag(),
+            render_log_fname=_render_task_log_fname,
+            session=session,
+        )
+        session.flush()
+
+        assert workload is None
+        assert callback.state == CallbackState.FAILED
+        assert callback.output.startswith("1 validation error for DagRun\nconf\n")
+        assert callback.trigger_id is None
+
+
+def team_a_macro():
+    return "team-a"
+
+
+class TeamAPlugin(AirflowPlugin):
+    name = "team_a_macros"
+    team_name = "team-a"
+    macros = [team_a_macro]
+
+
+@pytest.mark.parametrize(("team_name", "reachable"), [("team-a", True), (None, False)])
+@conf_vars({("core", "multi_team"): "True"})
+def test_callback_context_macros_are_scoped_to_the_runs_team(team_name, reachable):
+    with mock_plugin_manager(plugins=[TeamAPlugin]):
+        context = TriggerRunner._build_callback_context(
+            {**CALLBACK_DAG_RUN_DATA, "team_name": team_name}, None, None
+        )
+
+        assert hasattr(context["macros"], "team_a_macros") is reachable
+
+
+@pytest.mark.asyncio
+@patch("airflow.jobs.triggerer_job_runner.TriggerRunner.get_trigger_by_classpath", autospec=True)
+async def test_create_triggers_sets_callback_context_from_dag_run_data(mock_get_classpath, session):
+    injected_instances: list[CallbackTrigger] = []
+
+    class RecordingCallbackTrigger(CallbackTrigger):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            injected_instances.append(self)
+
+        async def run(self):
+            yield TriggerEvent("done")
+
+    mock_get_classpath.return_value = RecordingCallbackTrigger
+    dag_data = LazyDeserializedDAG.from_dag(DAG("ctx_dag", params={"x": 1, "y": "a"})).data
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=20,
+            ti=None,
+            classpath="fake.CallbackTrigger",
+            encrypted_kwargs=Trigger.encrypt_kwargs({"callback_path": "x.y", "callback_kwargs": {}}),
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "conf": {"x": 2}},
+            dag_data=dag_data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+
+    await runner.create_triggers()
+
+    context = injected_instances[0].context_builder()
+    assert context["run_id"] == "ctx_run"
+    assert context["ds"] == "2024-06-15"
+    assert context["deadline"] == {"id": "abc", "deadline_time": timezone.datetime(2024, 6, 15, 13)}
+    assert type(context["deadline"]["deadline_time"]) is type(context["logical_date"])
+    assert context["callback"] == CallbackMeta(source=CallbackSource.DEADLINE)
+    assert isinstance(context["dag"], SerializedDAG)
+    assert context["params"] == {"x": 2, "y": "a"}
+
+    runner.triggers[20]["task"].cancel()
+    await runner.cleanup_finished_triggers()
+
+
+@pytest.mark.asyncio
+async def test_callback_failed_when_context_fails_to_build(session):
+    """A context that fails to build fails the callback, not the trigger or the runner."""
+    callback = _queue_triggerer_callback(session, "ctx_dag", "ctx_run")
+    trigger = callback.trigger
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=trigger.id,
+            ti=None,
+            classpath=trigger.classpath,
+            encrypted_kwargs=trigger.encrypted_kwargs,
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "run_type": "not-a-run-type"},
+            dag_data=LazyDeserializedDAG.from_dag(DAG("ctx_dag")).data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+    await runner.create_triggers()
+    await runner.triggers[trigger.id]["task"]
+    await runner.cleanup_finished_triggers()
+
+    assert not runner.failed_triggers
+    for entry in runner.events:
+        Trigger.submit_event(trigger_id=entry.trigger_id, event=entry.event, session=session)
+    session.flush()
+    session.refresh(callback)
+
+    assert callback.state == CallbackState.FAILED
+    assert callback.output.startswith("Failed to build the callback context")
+    assert "ValidationError" in callback.output
+    assert callback.trigger_id is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("param", "run_conf", "expected_params", "error"),
+    [
+        pytest.param(
+            Param(1, type="integer"), {"x": "a"}, {"x": "a"}, "'a' is not of type 'integer'", id="wrong-type"
+        ),
+        pytest.param(
+            Param(type="integer"),
+            {},
+            {"x": None},
+            "No value passed and Param has no default value",
+            id="missing",
+        ),
+    ],
+)
+async def test_callback_runs_with_unvalidated_params_when_they_do_not_validate(
+    session, cap_structlog, param, run_conf, expected_params, error
+):
+    callback = _queue_triggerer_callback(
+        session, "ctx_dag", "ctx_run", _record_kwargs_async_callback, kwargs={"n": "{{ params.x }}"}
+    )
+    trigger = callback.trigger
+
+    runner = TriggerRunner()
+    runner.to_create.append(
+        workloads.RunTrigger.model_construct(
+            id=trigger.id,
+            ti=None,
+            classpath=trigger.classpath,
+            encrypted_kwargs=trigger.encrypted_kwargs,
+            dag_run_data={**CALLBACK_DAG_RUN_DATA, "conf": run_conf},
+            dag_data=LazyDeserializedDAG.from_dag(DAG("ctx_dag", params={"x": param})).data,
+            deadline_data={"id": "abc", "deadline_time": "2024-06-15T13:00:00+00:00"},
+        )
+    )
+    await runner.create_triggers()
+    await runner.triggers[trigger.id]["task"]
+    await runner.cleanup_finished_triggers()
+    for entry in runner.events:
+        Trigger.submit_event(trigger_id=entry.trigger_id, event=entry.event, session=session)
+    session.flush()
+    session.refresh(callback)
+
+    assert callback.state == CallbackState.SUCCESS
+    assert _received_kwargs["n"] == str(expected_params["x"])
+    assert _received_kwargs["context"]["params"] == expected_params
+    (warning,) = [log for log in cap_structlog if log["event"].startswith("The Dag's params don't validate")]
+    assert warning["log_level"] == "warning"
+    assert warning["error"].startswith(f"Invalid input for param x: {error}")
 
 
 @pytest.fixture
