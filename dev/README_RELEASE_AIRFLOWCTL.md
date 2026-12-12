@@ -770,7 +770,7 @@ publishes to `staging` bucket, otherwise it publishes to `live` bucket.
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:

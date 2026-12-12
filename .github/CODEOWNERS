@@ -94,14 +94,14 @@ airflow-core/src/airflow/ui/public/i18n/locales/zh-TW/ @Lee-W @jason810496 @guan
 /providers/apache/polaris/ @XD-DENG # + @flyrain @MonkeyCanCode
 /providers/apache/spark/ @aaron-y-chen
 /providers/celery/ @hussein-awala @dheerajturaga
-/providers/cncf/kubernetes @jedcunningham @hussein-awala @jscheffl @henry3260 @shahar1
+/providers/cncf/kubernetes @jedcunningham @hussein-awala @jscheffl @henry3260
 /providers/common/messaging/ @vincbeck
 /providers/common/ai/ @gopidesupavan @kaxil @Lee-W @ashb
 /providers/dbt/cloud/ @josh-fell
 /providers/duckdb/ @o-nikolas @vincbeck
 /providers/edge3/ @jscheffl @dheerajturaga @shubhamraj-git
 /providers/fab/ @vincbeck
-/providers/google/ @shahar1 @aaron-y-chen
+/providers/google/ @aaron-y-chen
 /providers/hashicorp/ @hussein-awala
 /providers/ibm/mq/ @dabla
 /providers/informatica/ @RNHTTR # + @cetingokhan @sertaykabuk @umutozel
@@ -187,12 +187,12 @@ Dockerfile.ci @potiuk @ashb @gopidesupavan @amoghrajesh @jscheffl @bugraoz93 @ja
 /shared/ @ashb @amoghrajesh @potiuk
 
 # Agentic instructions
-/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
-/.github/instructions/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
-/airflow-core/src/airflow/api_fastapi/execution_api/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
-/providers/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
-/.github/skills/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
-/.claude/skills/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @shahar1 @choo121600
+/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
+/.github/instructions/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
+/airflow-core/src/airflow/api_fastapi/execution_api/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
+/providers/AGENTS.md @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
+/.github/skills/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
+/.claude/skills/ @potiuk @jscheffl @amoghrajesh @ashb @jason810496 @choo121600
 
 # RMs on release documents
 /dev/README_RELEASE_*.md @potiuk @jscheffl @vincbeck @shahar1 @jedcunningham @bugraoz93
