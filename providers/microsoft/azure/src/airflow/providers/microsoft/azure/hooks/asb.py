@@ -618,6 +618,35 @@ class MessageHook(BaseAzureServiceBusHook):
             for msg in received_msgs:
                 self._process_message(msg, context, message_callback, subscription_receiver)
 
+    def read_messages(
+        self,
+        queue_name: str,
+        max_message_count: int = 1,
+        max_wait_time: float | None = None,
+    ) -> list[ServiceBusReceivedMessage]:
+        """
+        Read a batch of messages from a Service Bus queue without callback processing.
+
+        :param queue_name: The name of the queue to read from.
+        :param max_message_count: Maximum number of messages to read in one poll.
+        :param max_wait_time: Maximum time to wait for messages (seconds).
+        :return: List of received messages.
+        """
+        with (
+            self.get_conn() as service_bus_client,
+            service_bus_client.get_queue_receiver(queue_name=queue_name) as receiver,
+            receiver,
+        ):
+            received_msgs = list(
+                receiver.receive_messages(
+                    max_message_count=max_message_count,
+                    max_wait_time=max_wait_time,
+                )
+            )
+            for msg in received_msgs:
+                receiver.complete_message(msg)
+            return received_msgs
+
     def read_message(
         self,
         queue_name: str,
@@ -630,17 +659,45 @@ class MessageHook(BaseAzureServiceBusHook):
         :param max_wait_time: Maximum time to wait for messages (seconds).
         :return: The received message or None if no message is available.
         """
+        messages = self.read_messages(
+            queue_name=queue_name,
+            max_message_count=1,
+            max_wait_time=max_wait_time,
+        )
+        return messages[0] if messages else None
+
+    def read_subscription_messages(
+        self,
+        topic_name: str,
+        subscription_name: str,
+        max_message_count: int = 1,
+        max_wait_time: float | None = None,
+    ) -> list[ServiceBusReceivedMessage]:
+        """
+        Read a batch of messages from a Service Bus topic subscription without callback processing.
+
+        :param topic_name: The name of the topic.
+        :param subscription_name: The name of the subscription.
+        :param max_message_count: Maximum number of messages to read in one poll.
+        :param max_wait_time: Maximum time to wait for messages (seconds).
+        :return: List of received messages.
+        """
         with (
             self.get_conn() as service_bus_client,
-            service_bus_client.get_queue_receiver(queue_name=queue_name) as receiver,
-            receiver,
+            service_bus_client.get_subscription_receiver(
+                topic_name, subscription_name
+            ) as subscription_receiver,
+            subscription_receiver,
         ):
-            received_msgs = receiver.receive_messages(max_message_count=1, max_wait_time=max_wait_time)
-            if received_msgs:
-                msg = received_msgs[0]
-                receiver.complete_message(msg)
-                return msg
-            return None
+            received_msgs = list(
+                subscription_receiver.receive_messages(
+                    max_message_count=max_message_count,
+                    max_wait_time=max_wait_time,
+                )
+            )
+            for msg in received_msgs:
+                subscription_receiver.complete_message(msg)
+            return received_msgs
 
     def read_subscription_message(
         self,
@@ -656,21 +713,13 @@ class MessageHook(BaseAzureServiceBusHook):
         :param max_wait_time: Maximum time to wait for messages (seconds).
         :return: The received message or None if no message is available.
         """
-        with (
-            self.get_conn() as service_bus_client,
-            service_bus_client.get_subscription_receiver(
-                topic_name, subscription_name
-            ) as subscription_receiver,
-            subscription_receiver,
-        ):
-            received_msgs = subscription_receiver.receive_messages(
-                max_message_count=1, max_wait_time=max_wait_time
-            )
-            if received_msgs:
-                msg = received_msgs[0]
-                subscription_receiver.complete_message(msg)
-                return msg
-            return None
+        messages = self.read_subscription_messages(
+            topic_name=topic_name,
+            subscription_name=subscription_name,
+            max_message_count=1,
+            max_wait_time=max_wait_time,
+        )
+        return messages[0] if messages else None
 
     def _process_message(
         self,

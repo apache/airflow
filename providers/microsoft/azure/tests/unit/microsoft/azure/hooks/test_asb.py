@@ -572,3 +572,61 @@ class TestMessageHook:
             hook.receive_subscription_message(
                 mock_subscription_name, mock_topic_name, mock_max_count, mock_wait_time
             )
+
+    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    def test_read_messages_batch_and_empty(self, mock_sb_client):
+        msg_1 = mock.Mock()
+        msg_2 = mock.Mock()
+        receiver = mock_sb_client.return_value.__enter__.return_value.get_queue_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.side_effect = [[msg_1, msg_2], []]
+
+        hook = MessageHook(azure_service_bus_conn_id=self.conn_id)
+
+        messages = hook.read_messages(self.queue_name, max_message_count=5, max_wait_time=2)
+        assert messages == [msg_1, msg_2]
+        receiver.receive_messages.assert_called_with(max_message_count=5, max_wait_time=2)
+        receiver.complete_message.assert_has_calls([mock.call(msg_1), mock.call(msg_2)])
+
+        assert hook.read_messages(self.queue_name, max_message_count=5, max_wait_time=2) == []
+
+    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    def test_read_message_returns_single_or_none(self, mock_sb_client):
+        msg = mock.Mock()
+        receiver = mock_sb_client.return_value.__enter__.return_value.get_queue_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.side_effect = [[msg], []]
+
+        hook = MessageHook(azure_service_bus_conn_id=self.conn_id)
+
+        assert hook.read_message(self.queue_name, max_wait_time=3) is msg
+        receiver.receive_messages.assert_called_with(max_message_count=1, max_wait_time=3)
+        receiver.complete_message.assert_called_once_with(msg)
+        assert hook.read_message(self.queue_name, max_wait_time=3) is None
+
+    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    def test_read_subscription_messages_batch_and_empty(self, mock_sb_client):
+        msg_1 = mock.Mock()
+        msg_2 = mock.Mock()
+        receiver = mock_sb_client.return_value.__enter__.return_value.get_subscription_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.side_effect = [[msg_1, msg_2], []]
+
+        hook = MessageHook(azure_service_bus_conn_id=self.conn_id)
+
+        messages = hook.read_subscription_messages("topic_1", "sub_1", max_message_count=4, max_wait_time=2)
+        assert messages == [msg_1, msg_2]
+        receiver.receive_messages.assert_called_with(max_message_count=4, max_wait_time=2)
+        receiver.complete_message.assert_has_calls([mock.call(msg_1), mock.call(msg_2)])
+
+        assert hook.read_subscription_messages("topic_1", "sub_1", max_message_count=4, max_wait_time=2) == []
+
+    @mock.patch(f"{MODULE}.MessageHook.get_conn")
+    def test_read_subscription_message_returns_single_or_none(self, mock_sb_client):
+        msg = mock.Mock()
+        receiver = mock_sb_client.return_value.__enter__.return_value.get_subscription_receiver.return_value.__enter__.return_value
+        receiver.receive_messages.side_effect = [[msg], []]
+
+        hook = MessageHook(azure_service_bus_conn_id=self.conn_id)
+
+        assert hook.read_subscription_message("topic_1", "sub_1", max_wait_time=3) is msg
+        receiver.receive_messages.assert_called_with(max_message_count=1, max_wait_time=3)
+        receiver.complete_message.assert_called_once_with(msg)
+        assert hook.read_subscription_message("topic_1", "sub_1", max_wait_time=3) is None
