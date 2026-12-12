@@ -7125,12 +7125,16 @@ class TestDagFileProcessorManager:
             events.append(f"list {bundle.name}")
             return DagBundleDiscoveryResult(files=set(), failed_sources=frozenset())
 
-        self._refresh_with_mocked_state(
-            manager,
-            manager._dag_bundles,
-            BundleState(last_refreshed=None, version=None),
-            find_files=find_files,
-        )
+        with (
+            mock.patch.object(manager, "_service_processor_sockets", autospec=True),
+            mock.patch.object(manager, "_collect_results", autospec=True),
+        ):
+            self._refresh_with_mocked_state(
+                manager,
+                manager._dag_bundles,
+                BundleState(last_refreshed=None, version=None),
+                find_files=find_files,
+            )
 
         assert events == [
             *("heartbeat", "initialize first", "heartbeat", "refresh first", "heartbeat", "list first"),
