@@ -422,6 +422,8 @@ files changed since. Commit the updated hash file together with your change.
   Editing a comment or the formatting of `cases.yaml` or `schema.json` needs no
   new run. The files a suite tests count byte for byte, because the agent reads
   every byte.
+- Run the eval on Linux or macOS. A Windows checkout with CRLF line endings
+  records a hash CI never matches.
 - Each suite has its own hash, so a change only asks for the suites it affects.
 - Files that no suite tests are not gated: editing a skill without a suite needs
   no eval run.
