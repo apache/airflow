@@ -339,6 +339,8 @@ class DagFileProcessorManager(LoggingMixin):
     _next_busy_queue_scan: float = attrs.field(default=0, init=False)
     _draining: bool = attrs.field(default=False, init=False)
     """Set once a finite run has finished parsing; see :meth:`_is_draining`."""
+    _exit_requested: bool = attrs.field(default=False, init=False)
+    """Set by :meth:`_exit_gracefully`, whose ``SystemExit`` pydantic can wrap into an ordinary exception."""
     _orphaned_callback_attempts: set[UUID] = attrs.field(factory=set, init=False)
     """Callback attempts left running after their file was removed, whose results must not restore its stats."""
     _priority_files: set[DagFileInfo] = attrs.field(factory=set, init=False)
@@ -454,6 +456,7 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _exit_gracefully(self, signum, frame):
         """Unwind to ``DagProcessorJobRunner._execute``, which stops Dag file processors on exit."""
+        self._exit_requested = True
         self.log.info("Exiting gracefully upon receiving signal %s", signum)
         self.log.debug("Current Stacktrace is: %s", "\n".join(map(str, inspect.stack())))
         # The signal can interrupt an API request made with a parse credential. Acknowledgments sent
@@ -519,6 +522,10 @@ class DagFileProcessorManager(LoggingMixin):
             # Startup may wait for the API to come back; the parsing loop must not sleep between retries.
             with nullcontext() if self.api_client is None else self.api_client.use_immediate_retries():
                 return self._run_parsing_loop()
+        except Exception:
+            if self._exit_requested:
+                sys.exit(os.EX_OK)
+            raise
         finally:
             self.after_run()
 
@@ -775,7 +782,7 @@ class DagFileProcessorManager(LoggingMixin):
 
         known_files: dict[str, set[DagFileInfo]] = {}
 
-        while True:
+        while not self._exit_requested:
             loop_start_time = time.monotonic()
 
             self.heartbeat()
@@ -2143,6 +2150,9 @@ class DagFileProcessorManager(LoggingMixin):
                 # Every later send would be refused too; the results stay pending until the manager stops.
                 raise
             except Exception as error:
+                if self._exit_requested:
+                    # Recording a failure would acknowledge the claim of a result that was never sent.
+                    raise
                 status_error = error if isinstance(error, httpx2.HTTPStatusError) else None
                 reason = get_error_reason(status_error) if status_error is not None else None
                 if reason == "source_changed":
