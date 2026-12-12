@@ -18,7 +18,7 @@
  */
 import type { ReactNode } from "react";
 
-import { Box, Flex, Heading, HStack } from "@chakra-ui/react";
+import { Box, Flex, Heading, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { TaskInstanceState } from "openapi/requests/types.gen";
@@ -38,6 +38,7 @@ export type HeaderCardType =
 
 type Props = {
   readonly actions?: ReactNode;
+  readonly description?: string;
   /** Why this object could not be loaded, shown between its name and its stats. */
   readonly error?: unknown;
   /**
@@ -59,6 +60,7 @@ type Props = {
 
 export const HeaderCard = ({
   actions,
+  description,
   error,
   errorClosable = false,
   icon,
@@ -76,7 +78,7 @@ export const HeaderCard = ({
     <Box bg="bg.muted" borderRadius="md" data-testid={testId} flexShrink={0} overflow="hidden" px={3}>
       <div>
         <Flex alignItems="center" flexWrap="wrap" justifyContent="space-between" my={2}>
-          <Flex alignItems="center" flexWrap="wrap" gap={2}>
+          <Flex alignItems="center" flexWrap="wrap" gap={2} maxW="full">
             {icon === undefined ? null : (
               <Box
                 alignItems="center"
@@ -95,7 +97,7 @@ export const HeaderCard = ({
               <Box color="fg.muted" fontSize="xs" fontWeight="normal" lineHeight="1">
                 {translate(`common:${type}_one`)}
               </Box>
-              <Heading fontSize="md" fontWeight="medium" lineHeight="1" mt={1}>
+              <Heading fontSize="md" fontWeight="medium" lineHeight="1" mt={1} overflowWrap="anywhere">
                 {title}
               </Heading>
             </div>
@@ -133,6 +135,11 @@ export const HeaderCard = ({
             </Box>
           ))}
         </HStack>
+        {description !== undefined && description !== "" ? (
+          <Text color="fg.muted" fontSize="sm" mb={3} overflowWrap="anywhere">
+            {description}
+          </Text>
+        ) : undefined}
       </div>
     </Box>
   );
