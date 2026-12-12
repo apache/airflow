@@ -159,7 +159,11 @@ def api_url(async_db_engine, api_requests, api_bind_host, api_secret):
             token = request.headers.get("Authorization", "").removeprefix("Bearer ")
             claims = jwt.decode(token, options={"verify_signature": False}) if token else {}
             api_requests.append((request.url.path, claims))
-            return await call_next(request)
+            _stall_watchdog.begin_request(id(request), f"{request.method} {request.url.path}")
+            try:
+                return await call_next(request)
+            finally:
+                _stall_watchdog.end_request(id(request))
 
         server = Server(uvicorn.Config(app, log_config=None, access_log=False))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)

@@ -46,6 +46,17 @@ def _emit(text: str) -> None:
         stream.flush()
 
 
+def _describe_pools() -> str:
+    from airflow import settings
+
+    parts = []
+    if (engine := getattr(settings, "engine", None)) is not None:
+        parts.append(f"sync pool: {engine.pool.status()}")
+    if (async_engine := getattr(settings, "async_engine", None)) is not None:
+        parts.append(f"async pool: {async_engine.sync_engine.pool.status()}")
+    return "; ".join(parts) or "no engine"
+
+
 def _watch() -> None:
     while True:
         time.sleep(0.2)
@@ -57,7 +68,8 @@ def _watch() -> None:
             names = {thread.ident: thread.name for thread in threading.enumerate()}
             lines = [
                 f"\n##### STALLWATCH {now - started:.2f}s {kind} test={_state['test']} "
-                f"thread={names.get(tid)} {what}\n"
+                f"thread={names.get(tid)} {what}\n",
+                f"##### {_describe_pools()}\n",
             ]
             for frame_tid, frame in sys._current_frames().items():
                 marker = " <== STALLED" if frame_tid == tid else ""
@@ -78,6 +90,17 @@ def _end(kind: str):
             _emit(f"\n##### STALLWATCH slow {kind} {elapsed:.2f}s test={_state['test']} {entry[1]}\n")
 
     return end
+
+
+def begin_request(key: int, what: str) -> None:
+    """Track one Execution API request; the key is not a thread, so no thread is marked as stalled."""
+    _inflight[(key, "request")] = (time.monotonic(), what)
+
+
+def end_request(key: int) -> None:
+    entry = _inflight.pop((key, "request"), None)
+    if entry and (elapsed := time.monotonic() - entry[0]) > 0.5:
+        _emit(f"\n##### STALLWATCH slow request {elapsed:.2f}s test={_state['test']} {entry[1]}\n")
 
 
 def start(test_name: str) -> None:
