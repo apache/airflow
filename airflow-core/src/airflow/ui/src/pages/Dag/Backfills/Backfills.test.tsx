@@ -109,6 +109,7 @@ const makeBackfill = (overrides: Partial<BackfillResponse> = {}): BackfillRespon
   id: 7,
   is_paused: false,
   max_active_runs: 4,
+  propagate_priority: false,
   reprocess_behavior: "failed",
   to_date: "2026-07-05T00:00:00Z",
   updated_at: "2026-07-01T00:00:00Z",

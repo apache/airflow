@@ -24,6 +24,7 @@
     "partitionsNone": "No partitions matching selected range.",
     "permissionDenied": "Dry Run Failed: User does not have permission to create backfills.",
     "progressSummary": "{{success, number}} succeeded, {{failed, number}} failed, {{remaining, number}} remaining",
+    "propagatePriority": "Also deprioritize downstream asset-triggered runs",
     "reprocessBehavior": "Reprocess Behavior",
     "run": "Run Backfill",
     "running": "Running",

@@ -451,6 +451,17 @@ def _associate_asset_events_with_dag_run(
     )
     # The Core insert bypasses the ORM collection, which create_dagrun left as a loaded empty list.
     session.expire(dag_run, ["consumed_asset_events"])
+    dag_run.backfill_derived = bool(
+        session.scalar(
+            select(
+                exists().where(
+                    association_table.c.dag_run_id == dag_run.id,
+                    association_table.c.event_id == AssetEvent.id,
+                    AssetEvent.backfill_derived.is_(True),
+                )
+            )
+        )
+    )
     return cast("CursorResult", result).rowcount
 
 
@@ -3597,12 +3608,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # With no row to rotate over, no pass goes on to report the age again. Rows not seen
             # before, if any, are evaluated in this loop.
             self._reset_partition_age_gauge()
+        claim_order = self._get_normal_work_first(candidates, session=session)
         claimed: dict[int, AssetPartitionDagRun] = {}
-        tried = 0
+        tried_count = 0
         for _ in range(1 + MAX_PARTITION_CLAIM_REFILLS_PER_LOOP):
-            if not (chunk := candidates[tried : tried + cap - len(claimed)]):
+            if not (chunk := claim_order[tried_count : tried_count + cap - len(claimed)]):
                 break
-            tried += len(chunk)
+            tried_count += len(chunk)
             for apdr in session.scalars(
                 with_row_locks(
                     select(AssetPartitionDagRun).where(
@@ -3625,8 +3637,32 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
             ):
                 claimed[apdr.id] = apdr
+        # The ring advances over a prefix of its pick. Backfill-derived rows left behind by the
+        # reordering above fall inside that prefix and wait for the next pass.
+        position = {apdr_id: index for index, apdr_id in enumerate(candidates)}
+        tried = max((position[apdr_id] + 1 for apdr_id in claim_order[:tried_count]), default=0)
         ring.advance(tried, claimed.values(), now=now)
         return sorted(claimed.values(), key=lambda apdr: (apdr.created_at, apdr.id))
+
+    @staticmethod
+    def _get_normal_work_first(apdr_ids: list[int], *, session: Session) -> list[int]:
+        """Return *apdr_ids* with the backfill-derived rows last, so a backfill backlog cannot fill the claim."""
+        derived: set[int] = set()
+        for batch in chunks(apdr_ids, _PARTITION_ELIGIBILITY_CHUNK_SIZE):
+            derived.update(
+                session.scalars(
+                    select(PartitionedAssetKeyLog.asset_partition_dag_run_id)
+                    .join(AssetEvent, AssetEvent.id == PartitionedAssetKeyLog.asset_event_id)
+                    .where(
+                        PartitionedAssetKeyLog.asset_partition_dag_run_id.in_(batch),
+                        AssetEvent.backfill_derived.is_(True),
+                    )
+                    .distinct()
+                )
+            )
+        if not derived:
+            return apdr_ids
+        return [i for i in apdr_ids if i not in derived] + [i for i in apdr_ids if i in derived]
 
     def _reset_partition_age_gauge(self) -> None:
         """Report an oldest pending age of 0 once nothing is left to rotate over; gauges keep their last value."""
@@ -4168,11 +4204,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         session: Session,
     ) -> Sequence[AssetEvent]:
         """Select the unconsumed asset events matched by ``_build_consumable_asset_event_clause``."""
+        query = select(AssetEvent).where(
+            _build_consumable_asset_event_clause(dag, locked_records=locked_records)
+        )
+        if limit is not None:
+            # A limited batch must not be filled by backfill-derived events ahead of normal ones.
+            query = query.order_by(AssetEvent.backfill_derived.asc())
         return session.scalars(
-            select(AssetEvent)
-            .where(_build_consumable_asset_event_clause(dag, locked_records=locked_records))
-            .order_by(AssetEvent.timestamp.asc(), AssetEvent.id.asc())
-            .limit(limit)
+            query.order_by(AssetEvent.timestamp.asc(), AssetEvent.id.asc()).limit(limit)
         ).all()
 
     def _delete_consumed_asset_records(
@@ -4309,6 +4348,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     remaining_runs -= 1
                     stats.incr("asset.triggered_dagruns", tags=prune_dict({"team_name": team_name}))
                     dag_run.consumed_asset_events.extend(events)
+                    dag_run.backfill_derived = any(event.backfill_derived for event in events)
                     self.log.info(
                         "Created asset-triggered DagRun for '%s': run_id=%s, consumed %d asset events",
                         dag.dag_id,
