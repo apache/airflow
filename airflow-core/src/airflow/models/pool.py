@@ -261,7 +261,7 @@ class Pool(Base):
             if not stats_dict:
                 continue
             # TypedDict key must be a string literal, so we use if-statements to set value
-            if state == TaskInstanceState.RUNNING:
+            if state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
                 stats_dict["running"] = count
             elif state == TaskInstanceState.QUEUED:
                 stats_dict["queued"] = count
@@ -337,7 +337,7 @@ class Pool(Base):
             session.scalar(
                 select(func.sum(TaskInstance.pool_slots))
                 .filter(TaskInstance.pool == self.pool)
-                .filter(TaskInstance.state == TaskInstanceState.RUNNING)
+                .filter(TaskInstance.state.in_((TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING)))
             )
             or 0
         )
