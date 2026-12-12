@@ -28,9 +28,10 @@ import typing
 import uuid
 import zipfile
 from collections.abc import Callable, Iterable
-from socket import socket, socketpair
+from concurrent.futures import ThreadPoolExecutor
+from socket import SHUT_RDWR, socket, socketpair
 from typing import TYPE_CHECKING, Any, BinaryIO
-from unittest.mock import ANY, MagicMock, PropertyMock, patch
+from unittest.mock import ANY, MagicMock, PropertyMock, call, patch
 
 import httpx2
 import pytest
@@ -55,9 +56,11 @@ from airflow.callbacks.callback_requests import (
 )
 from airflow.dag_processing.api_client import DagProcessorAPIClient
 from airflow.dag_processing.dagbag import DagBag
-from airflow.dag_processing.manager import DagFileProcessorManager, process_parse_results
+from airflow.dag_processing.manager import process_parse_results
 from airflow.dag_processing.processor import (
     BaseDagFileProcessorProcess,
+    DagCallbacksNotFound,
+    DagCallbacksStarted,
     DagFileParseRequest,
     DagFileParsingResult,
     DagFileProcessorProcess,
@@ -78,8 +81,10 @@ from airflow.sdk import DAG, BaseOperator, task_group
 from airflow.sdk.api.client import Client
 from airflow.sdk.api.datamodels._generated import ConnectionResponse, DagRunState, VariableResponse
 from airflow.sdk.definitions._internal.loop import create_loop
-from airflow.sdk.execution_time import comms, supervisor
+from airflow.sdk.exceptions import ErrorType
+from airflow.sdk.execution_time import comms, supervisor, task_runner
 from airflow.sdk.execution_time.comms import (
+    CommsDecoder,
     GetConnection,
     GetTaskStates,
     GetTICount,
@@ -94,6 +99,7 @@ from airflow.sdk.execution_time.comms import (
     XComResult,
     XComSequenceSliceResult,
 )
+from airflow.sdk.execution_time.schema import get_schema_version_migrator
 from airflow.sdk.execution_time.task_runner import RuntimeTaskInstance
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.serialized_objects import DagSerialization
@@ -246,6 +252,57 @@ class TestDagFileProcessor:
         assert result.import_errors != {}
         if result.import_errors:
             assert "VARIABLE_NOT_FOUND" in next(iter(result.import_errors.values()))
+
+    @pytest.mark.parametrize(
+        ("variable_response", "retry_requested"),
+        [
+            pytest.param(httpx2.Response(400, json={"detail": "rejected"}), True, id="api-request-failed"),
+            pytest.param(
+                httpx2.Response(404, json={"detail": {"reason": "not_found"}}), False, id="variable-missing"
+            ),
+        ],
+    )
+    def test_callback_process_requests_redelivery_after_api_failure(
+        self, tmp_path: pathlib.Path, variable_response, retry_requested
+    ):
+        def dag_in_a_fn():
+            from airflow.sdk import DAG, Variable
+
+            with DAG(f"test_{Variable.get('myvar')}"):
+                ...
+
+        path = write_dag_in_a_fn_to_file(dag_in_a_fn, tmp_path)
+        proc = DagFileProcessorProcess.start(
+            id=1,
+            path=path,
+            bundle_path=tmp_path,
+            bundle_name="testing",
+            dag_file_rel_path=str(path.relative_to(tmp_path)),
+            callbacks_require_ack=True,
+            callbacks=[
+                DagCallbackRequest(
+                    filepath=str(path.relative_to(tmp_path)),
+                    dag_id="test_abc",
+                    run_id="run",
+                    bundle_name="testing",
+                    bundle_version=None,
+                )
+            ],
+            logger=MagicMock(spec=FilteringBoundLogger),
+            logger_filehandle=MagicMock(spec=BinaryIO),
+            client=Client(
+                base_url=None,
+                token="",
+                dry_run=True,
+                transport=httpx2.MockTransport(lambda request: variable_response),
+            ),
+        )
+
+        while not proc.is_ready:
+            proc._service_subprocess(0.1)
+
+        assert proc.callback_retry_requested is retry_requested
+        assert (proc._exit_code == 0) is not retry_requested
 
     def test_top_level_variable_set(self, tmp_path: pathlib.Path, inprocess_client):
         from airflow.models.variable import Variable as VariableORM
@@ -629,6 +686,8 @@ def test_parse_file_entrypoint_parses_dag_callbacks(mocker):
     msg = decoder._get_response()
     assert isinstance(msg, DagFileParseRequest)
     assert msg.file == "/files/dags/wait.py"
+    assert msg.callbacks_require_ack is False
+    assert msg.team_name is None
     assert msg.callback_requests == [
         DagCallbackRequest(
             filepath="wait.py",
@@ -640,6 +699,23 @@ def test_parse_file_entrypoint_parses_dag_callbacks(mocker):
             bundle_version=None,
         )
     ]
+
+
+def test_parse_request_callback_fields_follow_supervisor_version():
+    request = DagFileParseRequest(
+        file="a.py",
+        bundle_path=".",
+        bundle_name="testing",
+        callbacks_require_ack=True,
+        team_name="team_alpha",
+    )
+    migrator = get_schema_version_migrator()
+    older = migrator.downgrade(request, "2026-10-30").model_dump()
+    current = migrator.downgrade(request, "2027-02-28").model_dump()
+    assert "callbacks_require_ack" not in older
+    assert "team_name" not in older
+    assert current["callbacks_require_ack"] is True
+    assert current["team_name"] == "team_alpha"
 
 
 def test_parse_file_with_dag_callbacks(spy_agency):
@@ -719,6 +795,322 @@ def test_parse_file_with_task_callbacks(spy_agency):
     )
 
     assert called is True
+
+
+def _make_callback_request(dag_id: str, task_id: str | None) -> CallbackRequest:
+    if task_id is None:
+        return DagCallbackRequest(
+            filepath="A",
+            msg="Message",
+            dag_id=dag_id,
+            run_id="run",
+            bundle_name="testing",
+            bundle_version=None,
+        )
+    ti = TIDataModel(
+        id=uuid.uuid4(),
+        dag_id=dag_id,
+        task_id=task_id,
+        run_id="run",
+        map_index=-1,
+        try_number=1,
+        dag_version_id=uuid.uuid4(),
+    )
+    return TaskCallbackRequest(filepath="A", msg="Message", ti=ti, bundle_name="testing", bundle_version=None)
+
+
+@pytest.mark.parametrize(
+    (
+        "loaded_dag_ids",
+        "targets",
+        "import_failed",
+        "api_request_failed",
+        "exits",
+        "expected_calls",
+        "expected_sends",
+    ),
+    [
+        pytest.param([], [("a", None), ("a", "t")], False, True, True, [], [], id="dag-not-loaded"),
+        pytest.param(["a"], [("a", "missing")], False, True, True, [], [], id="task-not-loaded"),
+        pytest.param(
+            ["a"],
+            [("a", None), ("b", None)],
+            False,
+            True,
+            True,
+            ["a"],
+            [DagCallbacksStarted(request_index=0)],
+            id="one-of-two-dags-loaded",
+        ),
+        pytest.param(
+            [],
+            [("a", None), ("b", None)],
+            False,
+            False,
+            False,
+            [],
+            [DagCallbacksNotFound(request_index=0), DagCallbacksNotFound(request_index=1)],
+            id="no-api-request-failed",
+        ),
+        pytest.param(
+            ["a"],
+            [("b", None), ("a", None)],
+            False,
+            False,
+            False,
+            ["a"],
+            [DagCallbacksStarted(request_index=1), DagCallbacksNotFound(request_index=0)],
+            id="missing-and-started-without-api-failure",
+        ),
+        pytest.param(
+            [],
+            [("a", None), ("a", "t")],
+            True,
+            False,
+            False,
+            [],
+            [DagCallbacksNotFound(request_index=0), DagCallbacksNotFound(request_index=1)],
+            id="import-failed-without-api-failure",
+        ),
+        pytest.param(
+            ["a"],
+            [("a", None), ("b", None)],
+            True,
+            False,
+            False,
+            ["a"],
+            [DagCallbacksStarted(request_index=0), DagCallbacksNotFound(request_index=1)],
+            id="partial-import-without-api-failure",
+        ),
+        pytest.param([], [("a", None)], True, True, True, [], [], id="import-failed-with-api-failure"),
+    ],
+)
+def test_parse_file_retries_requests_whose_target_may_be_hidden_by_api_failure(
+    spy_agency,
+    monkeypatch,
+    loaded_dag_ids,
+    targets,
+    import_failed,
+    api_request_failed,
+    exits,
+    expected_calls,
+    expected_sends,
+):
+    calls: list[str] = []
+    with DAG(dag_id="a", on_failure_callback=lambda context: calls.append("a")) as dag_a:
+        BaseOperator(task_id="t", on_failure_callback=lambda context: calls.append("a.t"))
+    dag_b = DAG(dag_id="b", on_failure_callback=lambda context: calls.append("b"))
+    dags = {"a": dag_a, "b": dag_b}
+
+    def fake_collect_dags(self, *args, **kwargs):
+        for dag_id in loaded_dag_ids:
+            self.dags[dag_id] = dags[dag_id]
+        if import_failed:
+            self.import_errors["A"] = "SyntaxError"
+
+    spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
+    comms_decoder = MagicMock(
+        spec=CommsDecoder, has_api_errors=api_request_failed, has_pending_requests=False
+    )
+    comms_decoder.send.return_value = comms.OKResponse(ok=True)
+    monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", comms_decoder, raising=False)
+    msg = DagFileParseRequest(
+        file="A",
+        bundle_path="test",
+        bundle_name="testing",
+        callbacks_require_ack=True,
+        callback_requests=[_make_callback_request(dag_id, task_id) for dag_id, task_id in targets],
+    )
+
+    if exits:
+        with pytest.raises(SystemExit) as exit_info:
+            _parse_file(msg, log=structlog.get_logger())
+        assert exit_info.value.code == os.EX_TEMPFAIL
+    else:
+        assert _parse_file(msg, log=structlog.get_logger()) is None
+    assert calls == expected_calls
+    assert comms_decoder.send.call_args_list == [call(message) for message in expected_sends]
+
+
+def test_parse_file_retries_instead_of_asking_to_start_while_a_reply_is_unread(spy_agency, monkeypatch):
+    calls: list[str] = []
+    dag = DAG(dag_id="a", on_failure_callback=lambda context: calls.append("a"))
+
+    def fake_collect_dags(self, *args, **kwargs):
+        self.dags["a"] = dag
+
+    spy_agency.spy_on(DagBag.collect_dags, call_fake=fake_collect_dags, owner=DagBag)
+    comms_decoder = MagicMock(spec=CommsDecoder, has_api_errors=False, has_pending_requests=True)
+    monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", comms_decoder, raising=False)
+    msg = DagFileParseRequest(
+        file="A",
+        bundle_path="test",
+        bundle_name="testing",
+        callbacks_require_ack=True,
+        callback_requests=[_make_callback_request("a", None)],
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        _parse_file(msg, log=structlog.get_logger())
+
+    assert exit_info.value.code == os.EX_TEMPFAIL
+    assert calls == []
+    comms_decoder.send.assert_not_called()
+
+
+@patch("airflow.dag_processing.processor.BundleDagBag", autospec=True)
+def test_recreated_checkout_retries_when_child_locked_an_unlinked_tracking_file(
+    dagbag, monkeypatch, tmp_path
+):
+    from airflow.dag_processing.bundles.base import BundleVersionLock
+
+    tracking_path = tmp_path / "tracking"
+    with tracking_path.open("w+") as tracking:
+        tracking_path.unlink()
+        lock = MagicMock(spec=BundleVersionLock)
+        lock.lock_file = tracking
+        monkeypatch.setattr("airflow.dag_processing.processor.BundleVersionLock", lambda **kwargs: lock)
+        monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", MagicMock(spec=CommsDecoder), raising=False)
+        callback = _make_callback_request("a", None).model_copy(update={"bundle_version": "rev"})
+        request = DagFileParseRequest(
+            file=str(tmp_path / "a.py"),
+            bundle_path=tmp_path,
+            bundle_name="testing",
+            callbacks_require_ack=True,
+            callback_requests=[callback],
+        )
+        with pytest.raises(SystemExit) as failure:
+            _parse_file(request, log=structlog.get_logger())
+        assert failure.value.code == os.EX_TEMPFAIL
+        dagbag.assert_not_called()
+        lock.release.assert_called_once_with()
+
+
+@patch.object(RuntimeTaskInstance, "get_template_context", autospec=True, side_effect=TimeoutError)
+@patch("airflow.dag_processing.processor.BundleDagBag", autospec=True)
+def test_callback_context_failure_leaves_only_its_request_unstarted(dagbag, get_context, monkeypatch):
+    task_callback = MagicMock(spec=lambda context: None)
+    dag_callback = MagicMock(spec=lambda context: None)
+    with DAG("a", on_failure_callback=dag_callback) as dag:
+        BaseOperator(task_id="t", on_failure_callback=task_callback)
+    dagbag.return_value.dags = {"a": dag}
+    dagbag.return_value.import_errors = {}
+    decoder = MagicMock(spec=CommsDecoder, has_api_errors=False, has_pending_requests=False)
+    decoder.send.return_value = comms.OKResponse(ok=True)
+    monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", decoder, raising=False)
+    request = DagFileParseRequest(
+        file="A",
+        bundle_path="test",
+        bundle_name="testing",
+        callbacks_require_ack=True,
+        callback_requests=[_make_callback_request("a", "t"), _make_callback_request("a", None)],
+    )
+
+    assert _parse_file(request, log=structlog.get_logger()) is None
+
+    decoder.send.assert_called_once_with(DagCallbacksStarted(request_index=1))
+    task_callback.assert_not_called()
+    dag_callback.assert_called_once_with(ANY)
+
+
+@pytest.mark.parametrize("response", ["error", "empty", "denied", "granted"])
+@patch("airflow.dag_processing.processor.BundleDagBag", autospec=True)
+def test_callbacks_wait_for_start_acknowledgment(dagbag, monkeypatch, response):
+    execute = MagicMock(spec=lambda context: None)
+    dagbag.return_value.dags = {"a": DAG("a", on_failure_callback=execute)}
+    dagbag.return_value.import_errors = {}
+    request = DagFileParseRequest(
+        file="A",
+        bundle_path="test",
+        bundle_name="testing",
+        callbacks_require_ack=True,
+        callback_requests=[_make_callback_request("a", None)],
+    )
+    child, parent = socketpair()
+    with child, parent, ThreadPoolExecutor(max_workers=1) as executor:
+        child.settimeout(2)
+        parent.settimeout(2)
+        decoder = CommsDecoder(socket=child, body_decoder=TypeAdapter[ToDagProcessor](ToDagProcessor))
+        monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", decoder, raising=False)
+        result = executor.submit(_parse_file, request, structlog.get_logger())
+        try:
+            assert b"DagCallbacksStarted" in parent.recv(4096)
+            execute.assert_not_called()
+            parent.sendall(
+                comms._ResponseFrame(
+                    id=0,
+                    body=comms.OKResponse(ok=response == "granted").model_dump()
+                    if response in {"denied", "granted"}
+                    else None,
+                    error=comms.ErrorResponse(error=ErrorType.GENERIC_ERROR).model_dump()
+                    if response == "error"
+                    else None,
+                ).as_bytes()
+            )
+            if response == "granted":
+                assert result.result(timeout=2) is None
+                execute.assert_called_once_with(ANY)
+            elif response == "error":
+                # The request stays unstarted, so the manager retries it.
+                assert result.result(timeout=2) is None
+                execute.assert_not_called()
+            else:
+                with pytest.raises(SystemExit) as failure:
+                    result.result(timeout=2)
+                assert failure.value.code == os.EX_TEMPFAIL
+                execute.assert_not_called()
+        finally:
+            # CommsDecoder uses blocking reads, including when an assertion above fails before the response.
+            parent.shutdown(SHUT_RDWR)
+
+
+@pytest.mark.parametrize("require_ack", [True, False])
+def test_callback_import_timeout_with_unanswered_api_request_requests_redelivery(
+    tmp_path, monkeypatch, configure_testing_dag_bundle, require_ack
+):
+    dag_file = tmp_path / "blocked_variable.py"
+    dag_file.write_text(
+        "from airflow.sdk import DAG, Variable\n"
+        "value = Variable.get('blocked_variable')\n"
+        "dag = DAG('blocked_variable', on_failure_callback=lambda context: None)\n"
+    )
+    request = DagFileParseRequest(
+        file=str(dag_file),
+        bundle_path=str(tmp_path),
+        bundle_name="testing",
+        callbacks_require_ack=require_ack,
+        callback_requests=[
+            DagCallbackRequest(
+                filepath=dag_file.name,
+                bundle_name="testing",
+                bundle_version=None,
+                dag_id="blocked_variable",
+                run_id="run",
+            )
+        ],
+    )
+    child, parent = socketpair()
+    with (
+        child,
+        parent,
+        configure_testing_dag_bundle(tmp_path),
+        conf_vars(
+            {
+                ("core", "dagbag_import_timeout"): "0.1",
+                ("core", "load_examples"): "False",
+            }
+        ),
+    ):
+        decoder = CommsDecoder(socket=child)
+        monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", decoder, raising=False)
+        if require_ack:
+            with pytest.raises(SystemExit) as exit_info:
+                _parse_file(request, log=structlog.get_logger())
+            assert exit_info.value.code == os.EX_TEMPFAIL
+        else:
+            assert _parse_file(request, log=structlog.get_logger()) is None
+        parent.settimeout(1)
+        assert b"blocked_variable" in parent.recv(4096)
 
 
 @conf_vars({("dag_processor", "dag_version_inflation_check_level"): "error"})
@@ -905,43 +1297,6 @@ def test_import_error_updates_timestamps():
     assert stat.import_errors == 1
 
 
-def test_persist_parsing_result_calls_update_db():
-    """persist_parsing_result should delegate to update_dag_parsing_results_in_db with transformed args."""
-    parsing_result = DagFileParsingResult(
-        fileloc="test.py",
-        serialized_dags=[],
-        import_errors={"dags/broken.py": "SyntaxError"},
-        warnings=[],
-    )
-
-    manager = MagicMock(spec=DagFileProcessorManager)
-    session = MagicMock()
-    # Call the real method on the mock instance
-    with patch(
-        "airflow.dag_processing.manager.update_dag_parsing_results_in_db", autospec=True
-    ) as mock_update:
-        DagFileProcessorManager.persist_parsing_result(
-            manager,
-            bundle_name="test-bundle",
-            bundle_version="v1",
-            version_data=None,
-            parsing_result=parsing_result,
-            run_duration=1.5,
-            relative_fileloc="dags/test.py",
-            session=session,
-        )
-
-    mock_update.assert_called_once()
-    call_kwargs = mock_update.call_args.kwargs
-    assert call_kwargs["bundle_name"] == "test-bundle"
-    assert call_kwargs["bundle_version"] == "v1"
-    assert call_kwargs["parse_duration"] == 1.5
-    assert call_kwargs["session"] is session
-    assert call_kwargs["import_errors"] == {("test-bundle", "dags/broken.py"): "SyntaxError"}
-    assert ("test-bundle", "dags/test.py") in call_kwargs["files_parsed"]
-    assert ("test-bundle", "dags/broken.py") in call_kwargs["files_parsed"]
-
-
 class TestExecuteCallbacks:
     def test_execute_callbacks_locks_bundle_version(self):
         callbacks = [
@@ -967,7 +1322,7 @@ class TestExecuteCallbacks:
         mock_lock.assert_called_once_with(bundle_name="testing", bundle_version="some_commit_hash")
         mock_lock.return_value.__enter__.assert_called_once()
         mock_lock.return_value.__exit__.assert_called_once()
-        mock_execute.assert_called_once_with(dagbag, callbacks[0], log)
+        mock_execute.assert_called_once_with(dagbag, callbacks[0], log, team_name=None, before_execute=None)
 
     def test_execute_callbacks_continues_after_failed_request(self, spy_agency):
         """A request for a removed Dag must not abort the remaining requests in the batch."""
@@ -2451,7 +2806,12 @@ class TestDagFileProcessorProcess:
         "message_type",
         sorted(
             set(typing.get_args(typing.get_args(ToManager)[0]))
-            - {DagFileParsingResult, comms.GetPrevSuccessfulDagRun},
+            - {
+                DagCallbacksStarted,
+                DagCallbacksNotFound,
+                DagFileParsingResult,
+                comms.GetPrevSuccessfulDagRun,
+            },
             key=str,
         ),
         ids=lambda message_type: message_type.__name__,
@@ -2517,6 +2877,54 @@ class TestDagFileProcessorProcess:
 
         assert proc.parsing_result is result
         send_msg.assert_called_once_with(proc, None, request_id=42, error=None)
+
+    @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
+    def test_callback_start_is_recorded_once_its_permission_is_sent(self, send_msg, proc, tmp_path):
+        assert not proc.started_callbacks
+
+        def acknowledge(processor, message, **kwargs):
+            assert not processor.started_callbacks
+
+        send_msg.side_effect = acknowledge
+        with DagProcessorAPIClient(
+            base_url="http://unused/", token_file=tmp_path / "missing-token", hostname="processor-1"
+        ) as client:
+            proc.client = client
+            message = TypeAdapter[ToManager](ToManager).validate_json(
+                '{"type":"DagCallbacksStarted","request_index":2}'
+            )
+            proc._handle_request(message, structlog.get_logger(), req_id=42)
+
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42)
+        assert proc.started_callbacks == {2}
+        assert client.job_id is None
+        assert proc._api_parse_context is None
+
+    @patch.object(DagFileProcessorProcess, "send_msg", autospec=True, side_effect=BrokenPipeError)
+    def test_callback_start_is_not_recorded_when_its_permission_cannot_be_sent(self, send_msg, proc):
+        with pytest.raises(BrokenPipeError):
+            proc._handle_request(DagCallbacksStarted(request_index=0), structlog.get_logger(), req_id=42)
+
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42)
+        assert not proc.started_callbacks
+
+    @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
+    def test_callback_start_is_denied_while_stopping(self, send_msg, proc):
+        proc.accept_callback_starts = False
+        proc._handle_request(DagCallbacksStarted(request_index=0), structlog.get_logger(), req_id=42)
+
+        assert not proc.started_callbacks
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=False), request_id=42, error=None)
+
+    @pytest.mark.parametrize("accept_starts", [False, True])
+    @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
+    def test_missing_callback_targets_are_recorded_even_while_stopping(self, send_msg, proc, accept_starts):
+        proc.accept_callback_starts = accept_starts
+        proc._handle_request(DagCallbacksNotFound(request_index=1), structlog.get_logger(), req_id=42)
+
+        assert proc.missing_callbacks == {1}
+        assert not proc.started_callbacks
+        send_msg.assert_called_once_with(proc, comms.OKResponse(ok=True), request_id=42, error=None)
 
     @patch.object(DagFileProcessorProcess, "send_msg", autospec=True)
     def test_previous_successful_run_is_answered_locally(self, send_msg, proc):
@@ -2815,78 +3223,34 @@ class TestBaseDagFileProcessorProcess:
         mock_cleanup.assert_called_once_with(proc)
 
 
-class TestMultiTeamCallbackMetrics:
-    """Tests for team_name tag on dag.callback_exceptions in multi-team mode."""
+@pytest.mark.parametrize("team_name", ["team_alpha", None])
+@conf_vars({("core", "multi_team"): "False"})
+@patch("airflow.dag_processing.processor.stats.incr", autospec=True)
+def test_callback_exception_uses_team_from_parse_request(mock_incr, spy_agency, monkeypatch, team_name):
+    def failing_callback(context):
+        raise RuntimeError("boom")
 
-    @conf_vars({("core", "multi_team"): "true"})
-    @patch("airflow.dag_processing.processor.DagModel.get_team_name", return_value="team_alpha")
-    @patch("airflow.dag_processing.processor.stats.incr")
-    def test_callback_exception_includes_team_name(self, mock_incr, mock_get_team_name, spy_agency):
-        def failing_callback(context):
-            raise RuntimeError("boom")
+    dag = DAG("test_dag", on_failure_callback=failing_callback)
 
-        with DAG(dag_id="test_dag", on_failure_callback=failing_callback) as dag:
-            BaseOperator(task_id="test_task")
+    def collect_dags(self, *args, **kwargs):
+        self.dags[dag.dag_id] = dag
 
-        @spy_agency.spy_for(DagBag.collect_dags, owner=DagBag)
-        def fake_collect_dags(self, *args, **kwargs):
-            self.dags[dag.dag_id] = dag
+    spy_agency.spy_on(DagBag.collect_dags, call_fake=collect_dags, owner=DagBag)
+    decoder = MagicMock(spec=CommsDecoder)
+    monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", decoder, raising=False)
+    request = DagFileParseRequest(
+        file="A",
+        bundle_path="test",
+        bundle_name="testing",
+        team_name=team_name,
+        callbacks_require_ack=False,
+        callback_requests=[_make_callback_request(dag.dag_id, None)],
+    )
 
-        dagbag = DagBag()
-        dagbag.collect_dags()
+    _parse_file(request, log=structlog.get_logger())
 
-        request = DagCallbackRequest(
-            filepath="test.py",
-            dag_id="test_dag",
-            run_id="test_run",
-            bundle_name="testing",
-            bundle_version=None,
-            is_failure_callback=True,
-            msg="Test failure",
-        )
-
-        log = structlog.get_logger()
-        _execute_dag_callbacks(dagbag, request, log)
-
-        mock_incr.assert_called_once_with(
-            "dag.callback_exceptions",
-            tags={"dag_id": "test_dag", "team_name": "team_alpha"},
-        )
-
-    @conf_vars({("core", "multi_team"): "false"})
-    @patch("airflow.dag_processing.processor.DagModel.get_team_name")
-    @patch("airflow.dag_processing.processor.stats.incr")
-    def test_callback_exception_omits_team_name_when_not_multi_team(
-        self, mock_incr, mock_get_team_name, spy_agency
-    ):
-        def failing_callback(context):
-            raise RuntimeError("boom")
-
-        with DAG(dag_id="test_dag", on_failure_callback=failing_callback) as dag:
-            BaseOperator(task_id="test_task")
-
-        @spy_agency.spy_for(DagBag.collect_dags, owner=DagBag)
-        def fake_collect_dags(self, *args, **kwargs):
-            self.dags[dag.dag_id] = dag
-
-        dagbag = DagBag()
-        dagbag.collect_dags()
-
-        request = DagCallbackRequest(
-            filepath="test.py",
-            dag_id="test_dag",
-            run_id="test_run",
-            bundle_name="testing",
-            bundle_version=None,
-            is_failure_callback=True,
-            msg="Test failure",
-        )
-
-        log = structlog.get_logger()
-        _execute_dag_callbacks(dagbag, request, log)
-
-        mock_get_team_name.assert_not_called()
-        mock_incr.assert_called_once_with(
-            "dag.callback_exceptions",
-            tags={"dag_id": "test_dag"},
-        )
+    decoder.send.assert_not_called()
+    tags = {"dag_id": dag.dag_id}
+    if team_name is not None:
+        tags["team_name"] = team_name
+    mock_incr.assert_called_once_with("dag.callback_exceptions", tags=tags)

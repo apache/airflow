@@ -23,6 +23,7 @@
     "partitionsAffected_other": "{{count, number}} partitions will be backfilled:",
     "partitionsNone": "No partitions matching selected range.",
     "permissionDenied": "Dry Run Failed: User does not have permission to create backfills.",
+    "progressSummary": "{{success, number}} succeeded, {{failed, number}} failed, {{remaining, number}} remaining",
     "reprocessBehavior": "Reprocess Behavior",
     "run": "Run Backfill",
     "running": "Running",
@@ -64,6 +65,7 @@
     "failingWatcher": "Watcher {{watcherName}} on {{assetName}} is failing",
     "types": {
       "asset conflict": "Asset conflict",
+      "asset partition pending": "Pending partitioned Dag runs",
       "duplicate dag id": "Duplicate Dag ID",
       "non-existent pool": "Non-existent pool",
       "runtime varying value": "Runtime-varying value",
@@ -96,6 +98,7 @@
   },
   "flexibleForm": {
     "durationPlaceholder": "Enter Duration in ISO 8601 format",
+    "objectInputFormat": "Input format for {{name}}",
     "placeholder": "Select Value",
     "placeholderArray": "Add a value and press Enter",
     "placeholderExamples": "Start typing to see options",
@@ -105,7 +108,9 @@
     "validationErrorArrayNotNumbers": "All elements in the array must be numbers.",
     "validationErrorArrayNotObject": "All elements in the array must be objects.",
     "validationErrorDuration": "Invalid ISO 8601 duration format",
-    "validationErrorRequired": "This field is required"
+    "validationErrorRequired": "This field is required",
+    "validationErrorYamlNumber": "Use finite numbers in the run configuration.",
+    "validationErrorYamlObject": "Enter a YAML mapping for this object parameter."
   },
   "graph": {
     "directionDown": "Top to Bottom",
@@ -115,6 +120,8 @@
     "downloadImage": "Download graph image",
     "downloadImageError": "Failed to download graph image.",
     "downloadImageErrorTitle": "Download Failed",
+    "mappedCount_one": "{{count, number}} Mapped",
+    "mappedCount_other": "{{count, number}} Mapped",
     "otherDagRuns": "+Other Dag Runs",
     "taskCount_one": "{{count, number}} Task",
     "taskCount_other": "{{count, number}} Tasks",

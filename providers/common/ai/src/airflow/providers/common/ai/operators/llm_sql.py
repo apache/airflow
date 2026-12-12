@@ -34,10 +34,12 @@ except ImportError as e:
     raise AirflowOptionalProviderFeatureException(e)
 
 from airflow.providers.common.ai.operators.llm import LLMOperator
+from airflow.providers.common.ai.utils.schema_context import format_columns_for_prompt
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 from airflow.providers.common.compat.sdk import BaseHook
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
     from sqlglot import exp
 
     from airflow.providers.common.sql.config import DataSourceConfig
@@ -62,7 +64,7 @@ class LLMSQLQueryOperator(LLMOperator):
 
     :param prompt: Natural language description of the desired query.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -157,6 +159,17 @@ class LLMSQLQueryOperator(LLMOperator):
             )
         return hook
 
+    def build_agent(self) -> Agent[object, Any]:
+        """
+        Build the agent this task runs.
+
+        Reads the table schemas to build the system prompt, so it needs the database
+        connection, as ``execute`` does.
+        """
+        return self._create_agent(
+            output_type=str, instructions=self._build_system_prompt(self._get_schema_context())
+        )
+
     def execute(self, context: Context) -> str:
         if self.require_approval:
             self.validate_approval_prompt()  # type: ignore[misc]
@@ -164,11 +177,7 @@ class LLMSQLQueryOperator(LLMOperator):
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        schema_info = self._get_schema_context()
-
-        full_system_prompt = self._build_system_prompt(schema_info)
-
-        agent = self._create_agent(output_type=str, instructions=full_system_prompt)
+        agent = self.build_agent()
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         sql = self._strip_llm_output(result.output, dialect=self._resolved_dialect)
 
@@ -236,7 +245,7 @@ class LLMSQLQueryOperator(LLMOperator):
             if not columns:
                 self.log.warning("Table %r returned no columns — it may not exist.", table)
                 continue
-            col_info = ", ".join(f"{c['name']} {c['type']}" for c in columns)
+            col_info = format_columns_for_prompt(columns)
             parts.append(f"Table: {table}\nColumns: {col_info}")
         if not parts and self.table_names:
             raise ValueError(
@@ -245,12 +254,13 @@ class LLMSQLQueryOperator(LLMOperator):
             )
 
         if self.datasource_config:
-            object_storage_schema = self._introspect_object_storage_schema()
-            parts.append(f"Table: {self.datasource_config.table_name}\nColumns: {object_storage_schema}")
+            object_storage_schema = self._introspect_object_storage_schema(self.datasource_config)
+            col_info = format_columns_for_prompt(object_storage_schema)
+            parts.append(f"Table: {self.datasource_config.table_name}\nColumns: {col_info}")
 
         return "\n\n".join(parts)
 
-    def _introspect_object_storage_schema(self):
+    def _introspect_object_storage_schema(self, ds_config: DataSourceConfig) -> list[dict[str, str]]:
         """Use DataFusion Engine to get the schema of object stores."""
         try:
             from airflow.providers.common.sql.datafusion.engine import DataFusionEngine
@@ -264,8 +274,8 @@ class LLMSQLQueryOperator(LLMOperator):
             ) from e
 
         engine = DataFusionEngine()
-        engine.register_datasource(self.datasource_config)
-        return engine.get_schema(self.datasource_config.table_name)
+        engine.register_datasource(ds_config)
+        return engine.get_table_schema(ds_config.table_name)
 
     def _build_system_prompt(self, schema_info: str) -> str:
         """Construct the system prompt for the LLM."""

@@ -33,6 +33,7 @@ from requests.structures import CaseInsensitiveDict
 
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_0_PLUS
+from airflow.providers.http.exceptions import HttpErrorException
 from airflow.providers.http.hooks.http import HttpAsyncHook
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
@@ -166,6 +167,15 @@ class HttpTrigger(BaseTrigger):
                 {
                     "status": "success",
                     "response": HttpResponseSerializer.serialize(response),
+                }
+            )
+        except HttpErrorException as e:
+            yield TriggerEvent(
+                {
+                    "status": "error",
+                    "message": str(e),
+                    "http_status_code": e.http_status_code,
+                    "retry_after": e.retry_after,
                 }
             )
         except Exception as e:

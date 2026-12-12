@@ -106,6 +106,12 @@ Airflow provides several built-in reference points that you can use with Deadlin
     after it was scheduled to start, regardless of when (or if) it actually began executing.
     Useful for ensuring scheduled Dags complete before their next scheduled run.
 
+``DeadlineReference.DAGRUN_EXECUTION_STARTED``
+    Measures time from when the Dag run enters the running state. Useful for
+    monitoring how long a Dag run takes to complete after starting, excluding
+    its initial time in the queue. Individual tasks may still be waiting to
+    execute after the Dag run starts.
+
 ``DeadlineReference.FIXED_DATETIME``
     Specifies a fixed point in time. Useful when Dags must complete by a specific time.
 
@@ -426,6 +432,20 @@ In this case, if a Dag is scheduled to run daily at midnight, the deadline would
 if the Dag hasn't completed by 1:00 AM. This is useful for ensuring that scheduled jobs complete
 within a certain timeframe after their intended start time.
 
+To alert if a Dag run has not completed within 30 minutes of starting:
+
+.. code-block:: python
+
+    DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+        interval=timedelta(minutes=30),
+        callback=notify_team,
+    )
+
+If the Dag run is queued at 09:00 and starts running at 09:10, its deadline
+is 09:40. The deadline is created when the run starts, using its
+``start_date`` plus the configured interval.
+
 The flexibility of combining different references with positive or negative intervals allows
 you to create deadlines that suit a wide variety of operational requirements.
 
@@ -489,6 +509,11 @@ Place the reference classes and the plugin that registers them in your plugins f
         name = "my_deadline_reference_plugin"
         deadline_references = [MyCustomDecoratedReference, MyQueuedReference]
 
+To evaluate a custom reference when a Dag run enters the running state, decorate
+it with ``@deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)``.
+The reference can use ``dagrun.start_date`` to calculate its timestamp and must
+also be listed in the plugin's ``deadline_references``.
+
 
 **Using a Custom Reference in a Dag**
 
@@ -510,6 +535,39 @@ other reference:
     ):
         # Your tasks here
         ...
+
+The ``DeadlineReference.<ClassName>`` shorthand hands you an instance constructed with no arguments,
+so a parameterized reference gets one carrying its defaults.  You can also import the class and
+instantiate it yourself.  This works for any custom reference, and it is the only way to pass values
+to a parameterized one:
+
+.. code-block:: python
+
+    from datetime import timedelta
+    from airflow.sdk import AsyncCallback, DAG, DeadlineAlert
+
+    from deadline_references import MyQueuedReference
+
+    with DAG(
+        dag_id="custom_reference_imported_directly",
+        deadline=DeadlineAlert(
+            reference=MyQueuedReference(),
+            interval=timedelta(hours=2),
+            callback=AsyncCallback(my_callback),
+        ),
+    ):
+        # Your tasks here
+        ...
+
+.. note::
+
+    The shorthand only goes by class name, so if two custom references in different modules share a
+    class name, neither of them gets it and a warning naming both classes is logged.  Any Dag that
+    uses the shorthand for that name will fail to import with an error such as
+    ``AttributeError: DeadlineReference.MyQueuedReference is claimed by more than one class``,
+    followed by the names of both classes.  To fix it, import the class you want directly, as shown
+    above.  Both references still work and the scheduler can resolve either one; only the shorthand
+    is unavailable.
 
 Multiple Deadline Alerts
 ^^^^^^^^^^^^^^^^^^^^^^^^
