@@ -78,6 +78,31 @@ Non-empty list overrides such as ``extraVolumes`` and ``extraVolumeMounts`` repl
 the inherited list, so include all additional volumes and mounts needed by each
 set. An empty list retains the inherited value.
 
+A set can run its tasks on a different image, for example one with extra
+dependencies or GPU libraries, by setting ``image`` (``repository``, ``tag``,
+``digest`` and ``pullPolicy``). Only the ``worker`` container uses it; the other
+containers in the pod keep their usual images. A field the set leaves unset
+falls back to ``workers.celery.image`` and then to ``images.airflow``; the
+``repository`` and ``tag`` fall back further to ``defaultAirflowRepository`` and
+``defaultAirflowTag``. A digest pins one specific image, so it is not carried
+over to a different one: a set with its own ``repository`` or ``tag`` ignores
+the digest of ``workers.celery.image``, and the ``images.airflow`` and default
+digests apply only when neither the set nor ``workers.celery.image`` sets a
+``repository``, ``tag`` or ``digest``:
+
+.. code-block:: yaml
+   :caption: values.yaml
+
+   executor: CeleryExecutor
+   workers:
+     celery:
+       sets:
+         - name: gpu
+           queue: gpu
+           image:
+             repository: my-registry/airflow-gpu
+             tag: 3.2.0-cuda
+
 Custom ``pod_template_file``
 ----------------------------
 

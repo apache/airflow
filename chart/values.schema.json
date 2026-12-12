@@ -1687,6 +1687,51 @@
                             "default": null,
                             "x-docsSection": "Kubernetes"
                         },
+                        "image": {
+                            "description": "Image for the Airflow Celery worker container. Unset fields fall back to ``images.airflow`` and then to the ``defaultAirflow*`` values, except the digest. The other containers in the worker pod keep their usual images.",
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "repository": {
+                                    "description": "The image repository.",
+                                    "type": [
+                                        "null",
+                                        "string"
+                                    ],
+                                    "default": null
+                                },
+                                "tag": {
+                                    "description": "The image tag.",
+                                    "type": [
+                                        "null",
+                                        "string"
+                                    ],
+                                    "default": null
+                                },
+                                "digest": {
+                                    "description": "The image digest. Takes precedence over tag.",
+                                    "type": [
+                                        "null",
+                                        "string"
+                                    ],
+                                    "default": null
+                                },
+                                "pullPolicy": {
+                                    "description": "The image pull policy.",
+                                    "type": [
+                                        "null",
+                                        "string"
+                                    ],
+                                    "enum": [
+                                        null,
+                                        "Always",
+                                        "Never",
+                                        "IfNotPresent"
+                                    ],
+                                    "default": null
+                                }
+                            }
+                        },
                         "command": {
                             "description": "Command to use when running Airflow Celery workers (templated).",
                             "type": [

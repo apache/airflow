@@ -27,6 +27,11 @@
 {{- end -}}
 {{- range $workerSet := $workerSets -}}
   {{- $workers := (include "workersMergeValues" (list $.Values.workers.celery $workerSet) | fromYaml) -}}
+  {{- /* A digest pins one image, so a set naming its own repository or tag must not inherit the one from workers.celery.image. */ -}}
+  {{- $setImage := $workerSet.image | default dict -}}
+  {{- if and $workers.image (or $setImage.repository $setImage.tag) (not $setImage.digest) -}}
+    {{- $_ := unset $workers.image "digest" -}}
+  {{- end -}}
   {{- $_ := set $globals.Values.workers "celery" $workers -}}
   {{- with $globals -}}
 {{- if contains "CeleryExecutor" .Values.executor }}
@@ -278,8 +283,8 @@ spec:
         {{- end }}
       containers:
         - name: worker
-          image: {{ template "airflow_image" . }}
-          imagePullPolicy: {{ .Values.images.airflow.pullPolicy }}
+          image: {{ include "airflow_component_image" (dict "root" . "image" .Values.workers.celery.image) }}
+          imagePullPolicy: {{ (.Values.workers.celery.image | default dict).pullPolicy | default .Values.images.airflow.pullPolicy }}
           {{- if $containerSecurityContext }}
           securityContext: {{ $containerSecurityContext | nindent 12 }}
           {{- end }}

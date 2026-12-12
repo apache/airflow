@@ -157,6 +157,110 @@ class TestWorkerSets:
             "test"
         ]
 
+    @pytest.mark.parametrize(
+        ("worker_set", "expected"),
+        [
+            ({}, ["celery-repo@sha256:celery", "Never"]),
+            ({"image": {}}, ["celery-repo@sha256:celery", "Never"]),
+            ({"image": {"repository": "set-repo"}}, ["set-repo:celery-tag", "Never"]),
+            ({"image": {"tag": "set-tag"}}, ["celery-repo:set-tag", "Never"]),
+            ({"image": {"digest": "sha256:set"}}, ["celery-repo@sha256:set", "Never"]),
+            ({"image": {"pullPolicy": "Always"}}, ["celery-repo@sha256:celery", "Always"]),
+            (
+                {
+                    "image": {
+                        "repository": "set-repo",
+                        "tag": "set-tag",
+                        "digest": "sha256:set",
+                        "pullPolicy": "Always",
+                    }
+                },
+                ["set-repo@sha256:set", "Always"],
+            ),
+        ],
+    )
+    def test_overwrite_image(self, worker_set, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {
+                    "celery": {
+                        "enableDefault": False,
+                        "image": {
+                            "repository": "celery-repo",
+                            "tag": "celery-tag",
+                            "digest": "sha256:celery",
+                            "pullPolicy": "Never",
+                        },
+                        "sets": [{"name": "set1", **worker_set}],
+                    }
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("set_image", "expected"),
+        [
+            ({}, ["global-repo@sha256:global", "IfNotPresent"]),
+            ({"repository": "set-repo"}, ["set-repo:global-tag", "IfNotPresent"]),
+            ({"tag": "set-tag"}, ["global-repo:set-tag", "IfNotPresent"]),
+        ],
+    )
+    def test_overwrite_image_falls_back_to_global_image(self, set_image, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("set_image", "expected"),
+        [
+            ({}, "default-repo@sha256:default"),
+            ({"repository": "set-repo"}, "set-repo:default-tag"),
+            ({"tag": "set-tag"}, "default-repo:set-tag"),
+        ],
+    )
+    def test_overwrite_image_falls_back_to_chart_defaults(self, set_image, expected):
+        docs = render_chart(
+            values={
+                "defaultAirflowRepository": "default-repo",
+                "defaultAirflowTag": "default-tag",
+                "defaultAirflowDigest": "sha256:default",
+                "workers": {
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search("spec.template.spec.containers[?name=='worker'] | [0].image", docs[0]) == expected
+        )
+
     def test_disable_livenessprobe(self):
         docs = render_chart(
             values={
