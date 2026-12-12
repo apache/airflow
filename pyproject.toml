@@ -1671,7 +1671,6 @@ gremlinpython = "2026-12-01T00:00:00Z"
 # and dev/breeze/pyproject.toml.
 pip = false
 uv = false
-ty = false
 
 [tool.airflow.dependency-floors]
 # Floors of these dependencies are raised by `breeze ci upgrade` (scripts/ci/prek/upgrade_dependency_floors.py),
