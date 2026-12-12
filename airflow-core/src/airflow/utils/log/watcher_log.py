@@ -38,9 +38,12 @@ from sqlalchemy import select
 
 from airflow.configuration import conf
 from airflow.jobs.job import Job
+from airflow.models.callback import Callback
 from airflow.models.trigger import Trigger
 from airflow.utils.helpers import chunks
 from airflow.utils.log.trigger_log import (
+    CALLBACK_LOG_FILE_NAME,
+    CALLBACK_LOG_ROOT,
     TRIGGER_ID_KEY,
     TRIGGER_LOG_FILE_NAME,
     TRIGGER_LOG_HELD_FILE_NAME,
@@ -51,11 +54,15 @@ from airflow.utils.log.trigger_log import (
     get_trigger_log_part_path,
     get_trigger_log_rotated_path,
     list_trigger_log_files,
+    parse_callback_log_id,
+    parse_task_trigger_log_job_id,
     parse_trigger_log_dir_id,
 )
 from airflow.utils.session import create_session
 
 if TYPE_CHECKING:
+    from uuid import UUID
+
     from structlog.typing import FilteringBoundLogger
 
     from airflow.jobs.triggerer_job_runner import TriggerLoggingFactory
@@ -205,19 +212,34 @@ def _takes_only_task_logs(handler) -> bool:
     return hasattr(handler, "log_id_template")
 
 
-def _tells_stored(handler) -> bool:
+def handler_tells_stored(handler) -> bool:
     """Return whether the handler uploads files from ``base_log_folder`` and can remove them once stored."""
     return not handler_keeps_no_copy(handler) and all(
         hasattr(handler, name) for name in ("base_log_folder", "delete_local_copy")
     )
 
 
-def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
+def handler_appends(handler) -> bool:
+    """Return whether ``handler`` appends to an existing remote object rather than replacing it."""
+    if hasattr(handler, "replace"):
+        return not bool(handler.replace)
+    return hasattr(handler, "write") or hasattr(handler, "oss_write")
+
+
+# Backwards-compatible alias for internal callers in this module.
+_tells_stored = handler_tells_stored
+
+
+def upload_watcher_log_file(
+    handler, relative_path: str, path: Path, *, truncate_after_store: bool = True
+) -> None:
     """
     Upload one of a watcher's files from ``path``, then empty it, or remove it if ``delete_local_logs`` is set.
 
     The file is emptied or removed here rather than by the handler, because the handler removes the whole
-    directory, which also holds the watcher's other files that may not be stored yet.
+    directory, which also holds the watcher's other files that may not be stored yet. Pass
+    ``truncate_after_store=False`` for replacing handlers (such as HDFS) when keeping the local file intact
+    so subsequent appends upload the full log instead of replacing earlier lines.
     """
     if not _tells_stored(handler):
         handler.upload(relative_path, None)
@@ -228,6 +250,8 @@ def upload_watcher_log_file(handler, relative_path: str, path: Path) -> None:
         path.unlink(missing_ok=True)
         with suppress(OSError):
             path.parent.rmdir()  # Only succeeds once the directory is empty.
+        return
+    if not truncate_after_store:
         return
     # Empty the file, or remove it if that fails, so a later upload does not store it twice.
     try:
@@ -286,6 +310,26 @@ def _move_into_rotated_dir(held: Path, rotated: Path) -> None:
 def _is_left_unstored(handler, path: Path, *, raised: bool) -> bool:
     """Return whether a watcher's file must be uploaded again: it has lines the upload raised for or left."""
     return _has_lines(path) and (raised or _tells_stored(handler))
+
+
+def _acquire_orphan_claim(claim: Path) -> bool:
+    """Claim an orphaned log directory or file for upload, taking over stale claims."""
+    with suppress(OSError):
+        if time.time() - claim.stat().st_mtime >= _ORPHAN_UPLOAD_CLAIM_MAX_AGE:
+            # Left by a triggerer that died while uploading. Moved aside, not removed: of scans taking it
+            # over at once only one can move it, and one that moved the winner's new claim puts it back.
+            aside = claim.with_name(f"{claim.name}.{uuid.uuid4().hex}")
+            claim.rename(aside)
+            try:
+                if time.time() - aside.stat().st_mtime < _ORPHAN_UPLOAD_CLAIM_MAX_AGE:
+                    aside.rename(claim)
+            finally:
+                aside.unlink(missing_ok=True)
+    try:
+        os.close(os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return True
+    except OSError:
+        return False
 
 
 def _get_existing_trigger_ids(session, trigger_ids: set[int]) -> set[int]:
@@ -604,12 +648,12 @@ class WatcherLogs:
 
     def handle_orphaned_trigger_logs(self, own_job_id: int | None) -> None:
         """
-        Upload or remove the asset watcher files left on this disk by triggerers that are no longer alive.
+        Upload or remove the trigger log files left on this disk by triggerers that are no longer alive.
 
-        A killed triggerer uploads nothing, so its files are uploaded now and their directories removed.
-        When remote logging is off or keeps no copy, the files are removed instead, except the most recently
-        written for each trigger that still exists. Files of live triggerers, of triggerers without a job, and
-        files whose upload failed are kept.
+        A killed triggerer uploads nothing, so its asset watcher, task trigger, and deadline callback logs
+        are uploaded now and cleaned up according to the remote handler. When remote logging is off or keeps
+        no copy, watcher files are pruned except the most recently written for each trigger that still exists,
+        while local task and callback logs are preserved.
         """
         from airflow.sdk.log import load_remote_log_handler  # noqa: SDK001
 
@@ -629,16 +673,65 @@ class WatcherLogs:
             ):
                 dirs_by_job.setdefault(job_id, []).append(producer_dir)
                 dirs_by_trigger[producer_dir.parent] = trigger_id
-        if not dirs_by_job:
+
+        stores_files = handler is not None and not handler_keeps_no_copy(handler)
+        task_files_by_job: dict[int, list[Path]] = {}
+        callback_dirs: dict[UUID, Path] = {}
+        if stores_files:
+            for path in base.rglob("*.trigger.*.log"):
+                if not path.is_file() or not _has_lines(path):
+                    continue
+                if any(part.startswith(".upload-") for part in path.relative_to(base).parts):
+                    continue
+                job_id = parse_task_trigger_log_job_id(path.name)
+                if job_id is not None and job_id != own_job_id:
+                    task_files_by_job.setdefault(job_id, []).append(path)
+
+            callbacks_root = base / CALLBACK_LOG_ROOT
+            if callbacks_root.is_dir():
+                staged_pattern = f".{CALLBACK_LOG_FILE_NAME}.orphaned.*"
+                seen_dirs: set[Path] = set()
+                for candidate in (
+                    *callbacks_root.rglob(CALLBACK_LOG_FILE_NAME),
+                    *callbacks_root.rglob(staged_pattern),
+                ):
+                    callback_dir = candidate.parent
+                    if callback_dir in seen_dirs or not callback_dir.is_dir() or not _has_lines(candidate):
+                        continue
+                    seen_dirs.add(callback_dir)
+                    callback_id = parse_callback_log_id(callback_dir)
+                    if callback_id is not None:
+                        callback_dirs[callback_id] = callback_dir
+
+        if not dirs_by_job and not task_files_by_job and not callback_dirs:
             return
+
+        all_job_ids = set(dirs_by_job) | set(task_files_by_job)
+        alive: set[int] = set()
+        existing: set[int] = set()
+        live_callbacks: set[UUID] = set()
         with create_session() as session:
-            alive = session.scalars(
-                select(Job.id).where(Job.id.in_(dirs_by_job), Job.is_alive_clause(["TriggererJob"]))
-            )
-            dead = dirs_by_job.keys() - set(alive)
-            # A watcher whose kwargs changed gets a new trigger, so all files of a deleted trigger can go.
-            existing = _get_existing_trigger_ids(session, set(dirs_by_trigger.values()))
-        dead_dirs = {job_id: dirs_by_job[job_id] for job_id in dead}
+            if all_job_ids:
+                alive = set(
+                    session.scalars(
+                        select(Job.id).where(Job.id.in_(all_job_ids), Job.is_alive_clause(["TriggererJob"]))
+                    )
+                )
+            if dirs_by_trigger:
+                # A watcher whose kwargs changed gets a new trigger, so all files of a deleted trigger can go.
+                existing = _get_existing_trigger_ids(session, set(dirs_by_trigger.values()))
+            if callback_dirs:
+                live_callbacks = set(
+                    session.scalars(
+                        select(Callback.id)
+                        .join(Trigger, Callback.trigger_id == Trigger.id)
+                        .join(Job, Trigger.triggerer_id == Job.id)
+                        .where(Callback.id.in_(callback_dirs), Job.is_alive_clause(["TriggererJob"]))
+                    )
+                )
+
+        dead_dirs = {job_id: dirs_by_job[job_id] for job_id in dirs_by_job.keys() - alive}
+        rescan_claimed = False
         if handler is not None:
             kept = {
                 producer_dir: self._upload_orphaned_trigger_log_dir(handler, base, producer_dir, job_id)
@@ -647,9 +740,33 @@ class WatcherLogs:
             }
             # Files the handler left unchanged are then removed as if remote logging were off.
             dead_dirs = {job_id: [d for d in dirs if kept[d]] for job_id, dirs in dead_dirs.items()}
-            if None in kept.values() and self._orphan_scans_at is not None:
-                # The claiming triggerer may have stopped mid-scan, so scan again once its claim is stale.
-                self._orphan_scans_at.append(time.monotonic() + _ORPHAN_UPLOAD_CLAIM_MAX_AGE)
+            rescan_claimed = None in kept.values()
+
+        if stores_files:
+            for job_id in task_files_by_job.keys() - alive:
+                for path in task_files_by_job[job_id]:
+                    if self._upload_orphaned_task_trigger_log(handler, base, path, job_id) is None:
+                        rescan_claimed = True
+
+            def active_log_paths() -> set[str]:
+                return {factory.log_path for factory in self.logger_cache.copy().values()}
+
+            for callback_id, callback_dir in callback_dirs.items():
+                result = self._upload_orphaned_callback_log_dir(
+                    handler,
+                    base,
+                    callback_dir,
+                    callback_id,
+                    active_log_paths,
+                    include_live=callback_id not in live_callbacks,
+                )
+                if result is None:
+                    rescan_claimed = True
+
+        if rescan_claimed and self._orphan_scans_at is not None:
+            # The claiming triggerer may have stopped mid-scan, so scan again once its claim is stale.
+            self._orphan_scans_at.append(time.monotonic() + _ORPHAN_UPLOAD_CLAIM_MAX_AGE)
+
         gone = {
             trigger_dir for trigger_dir, trigger_id in dirs_by_trigger.items() if trigger_id not in existing
         }
@@ -660,20 +777,7 @@ class WatcherLogs:
         """Upload a dead triggerer's files; return True if the handler left any, None if they are claimed."""
         # Claim first, as triggerers sharing a log folder see the same files and would upload them twice.
         claim = producer_dir / _ORPHAN_UPLOAD_CLAIM
-        with suppress(OSError):
-            if time.time() - claim.stat().st_mtime >= _ORPHAN_UPLOAD_CLAIM_MAX_AGE:
-                # Left by a triggerer that died while uploading. Moved aside, not removed: of scans taking it
-                # over at once only one can move it, and one that moved the winner's new claim puts it back.
-                aside = claim.with_name(f"{claim.name}.{uuid.uuid4().hex}")
-                claim.rename(aside)
-                try:
-                    if time.time() - aside.stat().st_mtime < _ORPHAN_UPLOAD_CLAIM_MAX_AGE:
-                        aside.rename(claim)
-                finally:
-                    aside.unlink(missing_ok=True)
-        try:
-            os.close(os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-        except OSError:
+        if not _acquire_orphan_claim(claim):
             return None
         kept = left = False
         try:
@@ -713,6 +817,115 @@ class WatcherLogs:
         finally:
             claim.unlink(missing_ok=True)
         return kept
+
+    @staticmethod
+    def _upload_orphaned_task_trigger_log(handler, base: Path, path: Path, job_id: int) -> bool | None:
+        """Upload an orphaned deferred task trigger log file; return None if currently claimed."""
+        if not path.is_file() or not _has_lines(path):
+            return False
+        claim = path.with_name(f".{path.name}{_ORPHAN_UPLOAD_CLAIM}")
+        if not _acquire_orphan_claim(claim):
+            return None
+        try:
+            if not path.is_file() or not _has_lines(path):
+                return False
+            relative_path = path.relative_to(base).as_posix()
+            try:
+                upload_watcher_log_file(handler, relative_path, path)
+            except Exception:
+                log.exception("Failed to upload an orphaned task trigger log", path=relative_path)
+                return False
+            if not _has_lines(path) or not _tells_stored(handler):
+                log.info(
+                    "Uploaded a trigger log left behind by a triggerer that is not alive",
+                    path=relative_path,
+                    triggerer_job_id=job_id,
+                )
+            return False
+        finally:
+            claim.unlink(missing_ok=True)
+
+    @staticmethod
+    def _upload_orphaned_callback_log_dir(
+        handler,
+        base: Path,
+        callback_dir: Path,
+        callback_id: UUID,
+        active_log_paths: Callable[[], set[str]],
+        *,
+        include_live: bool,
+    ) -> bool | None:
+        """Upload orphaned callback log files in ``callback_dir``; return None if currently claimed."""
+        claim = callback_dir / _ORPHAN_UPLOAD_CLAIM
+        if not _acquire_orphan_claim(claim):
+            return None
+        try:
+            staged_prefix = f".{CALLBACK_LOG_FILE_NAME}.orphaned."
+
+            def _staged_seq(p: Path) -> int:
+                head, sep, _ = p.name.removeprefix(staged_prefix).partition(".")
+                return int(head) if sep and head.isdigit() else 0
+
+            live_file = callback_dir / CALLBACK_LOG_FILE_NAME
+            relative_path = live_file.relative_to(base).as_posix()
+            keep_live_for_replace = not handler_appends(handler) and not getattr(
+                handler, "delete_local_copy", False
+            )
+            if (
+                include_live
+                and live_file.is_file()
+                and _has_lines(live_file)
+                and relative_path not in active_log_paths()
+            ):
+                if keep_live_for_replace:
+                    # Replacing handlers (such as HDFS) overwrite the remote object with the local file,
+                    # so keep callback.log intact when delete_local_logs is disabled for future re-runs.
+                    try:
+                        upload_watcher_log_file(handler, relative_path, live_file, truncate_after_store=False)
+                    except Exception:
+                        log.exception("Failed to upload an orphaned callback trigger log", path=relative_path)
+                else:
+                    # Atomically move aside with an explicit sequence so coarse mtimes preserve upload order.
+                    next_seq = (
+                        max((_staged_seq(p) for p in callback_dir.glob(f"{staged_prefix}*")), default=0) + 1
+                    )
+                    staged = callback_dir / f"{staged_prefix}{next_seq:06d}.{uuid.uuid4().hex}"
+                    with suppress(FileNotFoundError):
+                        os.replace(live_file, staged)
+
+            def _sort_key(p: Path) -> tuple[int, float, str]:
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    mtime = 0.0
+                return (_staged_seq(p), mtime, p.name)
+
+            staged_files = sorted(callback_dir.glob(f"{staged_prefix}*"), key=_sort_key)
+            for staged in staged_files:
+                if not staged.is_file():
+                    continue
+                if not _has_lines(staged):
+                    staged.unlink(missing_ok=True)
+                    continue
+                try:
+                    upload_watcher_log_file(handler, relative_path, staged)
+                except Exception:
+                    log.exception("Failed to upload an orphaned callback trigger log", path=relative_path)
+                    # Stop so newer chunks do not append ahead of an un-uploaded older chunk.
+                    break
+                if _has_lines(staged) and _tells_stored(handler):
+                    break
+                staged.unlink(missing_ok=True)
+                log.info(
+                    "Uploaded a callback trigger log left behind by a triggerer that is not alive",
+                    path=relative_path,
+                    callback_id=str(callback_id),
+                )
+            return False
+        finally:
+            claim.unlink(missing_ok=True)
+            with suppress(OSError):
+                callback_dir.rmdir()
 
     @staticmethod
     def _remove_old_trigger_log_dirs(dead_dirs: dict[int, list[Path]], *, gone: set[Path]) -> None:

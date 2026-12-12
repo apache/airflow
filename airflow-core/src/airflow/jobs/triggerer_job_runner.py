@@ -165,7 +165,9 @@ from airflow.utils.log.trigger_log import (
 from airflow.utils.log.watcher_log import (
     CappedBytesLogger,
     WatcherLogs,
+    handler_appends,
     handler_keeps_no_copy,
+    handler_tells_stored,
     upload_watcher_log_file,
 )
 from airflow.utils.retries import run_with_db_retries
@@ -580,7 +582,7 @@ class TriggerLoggingFactory:
         if not hasattr(self, "bound_logger"):
             from airflow.sdk.log import init_log_file
 
-            self._filehandle = init_log_file(self.log_path).open("wb")
+            self._filehandle = init_log_file(self.log_path).open("ab")
             underlying_logger = structlog.BytesLogger(self._filehandle)
             self.bound_logger = structlog.wrap_logger(underlying_logger, processors=processors).bind()
 
@@ -610,13 +612,40 @@ class TriggerLoggingFactory:
             self._filehandle.close()
 
     def upload_to_remote(self):
-        from airflow.sdk.log import upload_to_remote
+        from airflow.sdk.log import load_remote_log_handler, upload_to_remote
 
         if not hasattr(self, "bound_logger"):
             # Never actually called, nothing to do
             return
 
-        upload_to_remote(self.bound_logger, self.ti)
+        handler = load_remote_log_handler()
+        if handler is None:
+            return
+        if not handler_tells_stored(handler):
+            upload_to_remote(self.bound_logger, self.ti)
+            return
+
+        fh = getattr(self.bound_logger._logger, "_file", None)
+        fname = getattr(fh, "name", None)
+        if not isinstance(fname, str):
+            return
+        local_path = Path(fname)
+        base = Path(conf.get("logging", "base_log_folder"))
+        if not local_path.is_relative_to(base) or (not fh.closed and fh.fileno() == 1):
+            return
+
+        self.close()
+        if local_path.is_file() and local_path.stat().st_size:
+            upload_watcher_log_file(
+                handler,
+                local_path.relative_to(base).as_posix(),
+                local_path,
+                truncate_after_store=handler_appends(handler),
+            )
+        elif local_path.is_file() and handler.delete_local_copy:
+            local_path.unlink(missing_ok=True)
+            with suppress(OSError):
+                local_path.parent.rmdir()
 
 
 @attrs.define(kw_only=True)
