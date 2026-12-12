@@ -47,9 +47,13 @@ Groups can depend on each other directly, without naming individual tasks:
 
     group1() >> group2()
 
-Every leaf task of ``group1`` runs before every root task of ``group2``. Avoid
-dependencies that leave a group and come back into it, because they form a
-cycle. See :ref:`concepts:taskgroup-cycles`.
+Every leaf task of ``group1`` runs before every root task of ``group2``.
+
+Do not make two sibling groups depend on each other in both directions, even
+through different tasks, such as ``a1 >> b1`` together with ``b2 >> a2``. That
+is a cyclic TaskGroup dependency: it is deprecated since Airflow 3.4.0 and is
+planned to fail Dag parsing from Airflow 3.5. See
+:ref:`concepts:taskgroup-cycles`.
 
 Use the ``@task_group`` decorator
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

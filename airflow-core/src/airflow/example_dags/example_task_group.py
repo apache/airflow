@@ -52,7 +52,6 @@ with DAG(
 
             [task_2, task_3] >> task_4
 
-
     end = EmptyOperator(task_id="end")
 
     start >> section_1 >> section_2 >> end
