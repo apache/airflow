@@ -959,6 +959,35 @@ def test_what_azure_blob_storage_could_not_read_is_shown(get_remote_task_log, tr
     assert shown[-1] in messages[0].sources
 
 
+@pytest.mark.usefixtures("base_log_folder")
+@pytest.mark.parametrize(
+    "list_failed",
+    [
+        pytest.param("Could not list OSS objects under {path}: Http Status Code: 403 AccessDenied", id="oss"),
+        pytest.param("Could not list HDFS directory /logs/{path}: Permission denied", id="hdfs"),
+    ],
+)
+@mock.patch.object(trigger_log_reader, "get_remote_task_log", autospec=True)
+def test_a_listing_a_handler_could_not_make_is_shown(get_remote_task_log, triggerer_jobs, list_failed):
+    # OSSRemoteLogIO.read and HdfsRemoteLogIO.read say so in their sources, then look for the exact name.
+    triggerer_jobs.return_value = [4, 3]
+    newest_failed = list_failed.format(path=f"{_dir(4)}/")
+    remote_io = mock.Mock(spec=["read"])
+    remote_io.read.side_effect = lambda path, ti: (
+        ([newest_failed, path], None)
+        if path == f"{_dir(4)}/"
+        else ([f"{_dir(3)}/trigger.log"], [f"{_line(1, 'job 3')}\n"])
+    )
+    get_remote_task_log.return_value = remote_io
+
+    messages = _read()
+
+    # The exact name can still be found: older jobs are read on.
+    assert _events(messages) == ["job 3", newest_failed]
+    assert newest_failed in messages[0].sources
+    assert [c.args[0] for c in remote_io.read.call_args_list] == [f"{_dir(4)}/", f"{_dir(3)}/"]
+
+
 def _blob_not_read(job_id: int, name: str) -> str:
     return f"Unable to read remote blob '{_dir(job_id)}/{name}' in container 'logs'\nBlobNotFound"
 
