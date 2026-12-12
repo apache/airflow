@@ -3243,6 +3243,21 @@ def _send_error_email_notification(
         log.exception("Failed to send email notification via %s", notifier_description)
 
 
+def _call_execute(
+    ctx: contextvars.Context,
+    execute: Callable[..., Any] | functools.partial[Any],
+    context: Context,
+) -> Any:
+    """Call ``execute`` in ``ctx``; ``sys.exit()`` / ``sys.exit(0)`` counts as a clean return."""
+    try:
+        return ctx.run(execute, context=context)
+    except SystemExit as e:
+        if e.code is not None and e.code != 0:
+            raise
+        log.info("Task exited with a zero exit code, treating it as success", exit_code=e.code)
+        return None
+
+
 @detail_span("task.execute")
 def _run_execute_callable(
     context: Context,
@@ -3277,12 +3292,12 @@ def _run_execute_callable(
             SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=timeout_seconds))
             # Run task in timeout wrapper
             with timeout(timeout_seconds):
-                result = ctx.run(execute, context=context)
+                result = _call_execute(ctx, execute, context)
         except AirflowTaskTimeout:
             task.on_kill()
             raise
     else:
-        result = ctx.run(execute, context=context)
+        result = _call_execute(ctx, execute, context)
     return result
 
 
