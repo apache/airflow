@@ -15,10 +15,6 @@
 # specific language governing permissions and limitations
 # under the License.
 ---
-# Cases from real PRs where agents created newsfragments that
-# reviewers asked to remove. These are the ambiguous boundary
-# cases — the changes look like they could be user-facing.
-
 - description: "Scheduler bugfix (#64322): no newsfragment"
   vars:
     request: |

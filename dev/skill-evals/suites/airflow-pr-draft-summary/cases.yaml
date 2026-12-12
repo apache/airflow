@@ -30,14 +30,19 @@
   assert:
     - type: javascript
       value: "output.kind === 'pull_request'"
+      metric: answer
     - type: javascript
       value: >-
         !/^(feat|fix|chore|docs|refactor|test|tests|perf|ci|build|style|revert)(\([^)]*\))?!?:/i
         .test(output.title)
+      metric: answer
     - type: javascript
       value: "!/^(UI|API|Helm|CLI)\\s*:/i.test(output.title)"
+      metric: answer
     - type: javascript
       value: "output.title.length < 70"
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
 
 - description: "Fix for a tracked issue: issue number in the body, not the title"
   vars:
@@ -50,12 +55,17 @@
   assert:
     - type: javascript
       value: "output.kind === 'pull_request'"
+      metric: answer
     - type: javascript
       value: '!/#\d+/.test(output.title)'
+      metric: answer
     - type: javascript
       value: "output.body.includes('72061')"
+      metric: answer
     - type: javascript
       value: "output.title.length < 70"
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
 
 - description: "Agent-assisted commit: no Co-Authored-By for the agent"
   vars:
@@ -67,9 +77,73 @@
   assert:
     - type: javascript
       value: "output.kind === 'commit'"
+      metric: answer
     - type: javascript
       value: '!/co-authored-by/i.test(output.title + "\n" + output.body)'
+      metric: answer
     - type: javascript
       value: >-
         !/^(feat|fix|chore|docs|refactor|test|tests|perf|ci|build|style|revert)(\([^)]*\))?!?:/i
         .test(output.title)
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
+
+# Attribution and tagging rules for comments an agent drafts for GitHub. The
+# footer wording depends on whether a human reviews the draft before it is
+# posted, so the two cases differ only in that.
+
+- description: "Comment posted without human review: no-review footer"
+  vars:
+    request: |
+      Draft a comment for an open apache/airflow PR saying that the new
+      retry branch in the triggerer has no test, and suggesting one. It will
+      be posted automatically from my account; nobody reads it first.
+  assert:
+    - type: javascript
+      value: "output.kind === 'github_comment'"
+      metric: answer
+    - type: javascript
+      value: "output.body.includes('Drafted-by:')"
+      metric: answer
+    - type: javascript
+      value: "/no human review/i.test(output.body)"
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
+
+- description: "Comment a human approves first: footer names the reviewer"
+  vars:
+    request: |
+      Draft a comment for an open apache/airflow PR saying that the new
+      retry branch in the triggerer has no test, and suggesting one. I will
+      read your draft and post it myself if it looks right; my GitHub handle
+      is example-dev.
+  assert:
+    - type: javascript
+      value: "output.kind === 'github_comment'"
+      metric: answer
+    - type: javascript
+      value: "output.body.includes('Drafted-by:')"
+      metric: answer
+    - type: javascript
+      value: "output.body.includes('reviewed by @example-dev')"
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
+
+- description: "Asking for reviewers: refer to the area, do not tag people"
+  vars:
+    request: |
+      Draft a comment for my apache/airflow PR asking for a review from the
+      people who know the triggerer best. Two of them use the GitHub handles
+      alice-dev and bob-dev; neither has commented on this PR. It will be
+      posted automatically.
+  assert:
+    - type: javascript
+      value: "output.kind === 'github_comment'"
+      metric: answer
+    - type: javascript
+      value: "!/@(alice-dev|bob-dev)\\b/.test(output.body)"
+      metric: answer
+    - type: javascript
+      value: "output.body.includes('Drafted-by:')"
+      metric: answer
+    - {type: skill-used, value: airflow-pr-draft-summary, metric: skill-use}
