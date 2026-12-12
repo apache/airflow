@@ -58,6 +58,8 @@ except ImportError:
     version = None  # type: ignore[assignment]
 
 from airflow_breeze.global_constants import (
+    AIRFLOW_BUILD_IMAGE_LABEL,
+    AIRFLOW_CI_IMAGE_LABEL,
     ALLOWED_CELERY_BROKERS,
     ALLOWED_DEBIAN_VERSIONS,
     CI_IMAGE_SOURCES_HASH_LABEL,
@@ -914,6 +916,9 @@ def _worktree_is_missing(worktree: str) -> bool:
     return False
 
 
+BREEZE_RESOURCE_LABELS = (worktree_watcher.OWNER_LABEL, "com.docker.compose.project=breeze")
+
+
 def remove_docker_networks(networks: list[str] | None = None) -> None:
     """
     Removes specified docker networks. If no networks are specified, it removes all networks created by breeze.
@@ -924,7 +929,7 @@ def remove_docker_networks(networks: list[str] | None = None) -> None:
     :param networks: list of networks to remove
     """
     if networks is None:
-        for label in ("org.apache.airflow.breeze=true", "com.docker.compose.project=breeze"):
+        for label in BREEZE_RESOURCE_LABELS:
             run_command(
                 ["docker", "network", "prune", "-f", "--filter", f"label={label}"],
                 check=False,
@@ -951,7 +956,7 @@ def remove_docker_volumes(volumes: list[str] | None = None) -> None:
     :param volumes: list of volumes to remove
     """
     if volumes is None:
-        for label in ("org.apache.airflow.breeze=true", "com.docker.compose.project=breeze"):
+        for label in BREEZE_RESOURCE_LABELS:
             run_command(
                 ["docker", "volume", "prune", "-f", "-a", "--filter", f"label={label}"],
                 check=False,
@@ -964,6 +969,19 @@ def remove_docker_volumes(volumes: list[str] | None = None) -> None:
                 check=False,
                 stderr=DEVNULL,
             )
+
+
+def prune_breeze_containers_and_airflow_images() -> None:
+    """
+    Prunes stopped Breeze containers, then dangling Airflow images.
+
+    Containers go first because Docker keeps every image that a container uses, stopped ones included.
+    Breeze starts the CI and package build images with plain ``docker run``, which sets no Breeze label, so
+    those containers are matched by the label they inherit from the image.
+    """
+    for label in (*BREEZE_RESOURCE_LABELS, AIRFLOW_CI_IMAGE_LABEL, AIRFLOW_BUILD_IMAGE_LABEL):
+        run_command(["docker", "container", "prune", "-f", "--filter", f"label={label}"], check=False)
+    run_command(["docker", "image", "prune", "-f", "--filter", "label=org.apache.airflow.image"], check=False)
 
 
 # When you are using Docker Desktop (specifically on MacOS). the preferred context is "desktop-linux"

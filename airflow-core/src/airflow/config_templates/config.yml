@@ -389,7 +389,8 @@ core:
     task_success_overtime:
       description: |
         Maximum possible time (in seconds) that task will have for execution of auxiliary processes
-        (like listeners, mini scheduler...) after task is marked as success..
+        (like listeners, mini scheduler...) after task is marked as success. The same limit applies
+        after a task stops to wait for input.
       version_added: 2.10.0
       type: integer
       example: ~

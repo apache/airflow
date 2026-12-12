@@ -251,9 +251,11 @@ To clean up the Docker environment:
 
 2. Run the ``breeze cleanup`` command.
 
-3. Run ``docker images --all`` and ``docker ps --all`` to verify that your Docker is clean.
+3. Run ``docker images --all`` and ``docker ps --all`` to see what is left.
 
-   Both commands should return an empty list of images and containers respectively.
+   ``breeze cleanup`` keeps the containers of other projects. It removes the untagged images that have the
+   ``org.apache.airflow.image`` label, which includes the old copies of images built from the official
+   Airflow image. With ``--all``, it also removes the tagged images that have this label.
 
 If you run into disk space errors, consider pruning your Docker images with the ``docker system prune --all``
 command. You may need to restart the Docker Engine before running this command.
