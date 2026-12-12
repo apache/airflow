@@ -2495,7 +2495,7 @@ export class DagService {
     
     /**
      * Get Dag Folders
-     * Get the distinct folders the readable Dags live in, scoped to their bundle.
+     * Get the distinct folders the readable Dags and import errors live in, scoped to their bundle.
      *
      * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
      * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
@@ -2510,6 +2510,9 @@ export class DagService {
      * Stale Dags are left out to match the Dag list, which hides them by default: keeping
      * them would surface folders (or whole bundles, once they stop being parsed) that
      * select down to an empty list.
+     *
+     * Folders of import errors the caller may read through ``GET /importErrors`` are included
+     * too, so a folder whose files all fail to parse can still be selected to see its errors.
      * @returns DagFolderCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -4078,6 +4081,7 @@ export class ImportErrorService {
      * @param data.filenamePrefixPattern Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
      * @param data.filename Exact filename match. Returns only the import error for this specific file path.
      * @param data.bundleName Exact bundle name match. Returns only import errors from this specific bundle.
+     * @param data.filenameFolder Filter import errors by the folder (directory of the bundle-relative ``filename``) the file lives in. Matches the given folder and all of its subfolders; files at the bundle root never match. The value is literal (no wildcards or ``|``). The same folder may exist in several bundles, so combine it with ``bundle_name`` to scope to one bundle. Case sensitivity follows the database column collation.
      * @returns ImportErrorCollectionResponse Successful Response
      * @throws ApiError
      */
@@ -4092,7 +4096,8 @@ export class ImportErrorService {
                 filename_pattern: data.filenamePattern,
                 filename_prefix_pattern: data.filenamePrefixPattern,
                 filename: data.filename,
-                bundle_name: data.bundleName
+                bundle_name: data.bundleName,
+                filename_folder: data.filenameFolder
             },
             errors: {
                 401: 'Unauthorized',
