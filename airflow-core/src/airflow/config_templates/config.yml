@@ -3004,6 +3004,18 @@ scheduler:
       type: integer
       default: "20"
       see_also: ":ref:`scheduler:ha:tunables`"
+    max_dagruns_per_dag_per_loop:
+      description: |
+        How many more running DagRuns of each Dag a scheduler should examine (and
+        lock) in each loop, in addition to ``max_dagruns_per_loop_to_schedule``
+        and up to that many in total. Dags are taken least recently examined
+        first, so a Dag with many running DagRuns does not make the other Dags
+        wait behind it. Set to 0 to turn this off. Has no effect on SQLite.
+      example: ~
+      version_added: 3.5.0
+      type: integer
+      default: "0"
+      see_also: ":ref:`scheduler:ha:tunables`"
     partition_mapper_max_downstream_keys:
       description: |
         Maximum number of downstream partition keys produced by a single
