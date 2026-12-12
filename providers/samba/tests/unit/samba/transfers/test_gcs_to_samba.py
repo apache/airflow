@@ -377,6 +377,10 @@ class TestGoogleCloudStorageToSambaOperator:
             "../../victim_area/payload",
             "../escape",
             "subdir/../../escape",
+            "..\\..\\victim_area\\payload",
+            "..\\escape",
+            "subdir\\..\\..\\escape",
+            "subdir/x\\..\\..\\..\\escape",
         ],
     )
     def test_resolve_destination_path_rejects_traversal(self, source_object):
@@ -402,3 +406,142 @@ class TestGoogleCloudStorageToSambaOperator:
         )
         resolved = operator._resolve_destination_path("dir/file.txt")
         assert resolved == os.path.join(DESTINATION_SMB, "dir/file.txt")
+
+    @pytest.mark.parametrize("keep_directory_structure", [True, False])
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    def test_execute_wildcard_rejects_backslash_parent_segments(
+        self, samba_hook_mock, gcs_hook_mock, keep_directory_structure
+    ):
+        gcs_hook_mock.return_value.list.return_value = ["in/x\\..\\..\\..\\..\\other\\payload"]
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="in/*",
+            destination_path=DESTINATION_SMB,
+            keep_directory_structure=keep_directory_structure,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        with pytest.raises(ValueError, match="outside the configured"):
+            operator.execute(None)
+        samba_hook_mock.return_value.makedirs.assert_not_called()
+        samba_hook_mock.return_value.push_from_local.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("destination_path", "source_object"),
+        [
+            ("media/incoming", "dir\\file.txt"),
+            ("media\\incoming", "dir/file.txt"),
+            ("media\\incoming", "dir\\x\\..\\file.txt"),
+        ],
+    )
+    def test_resolve_destination_path_allows_contained_backslash_paths(self, destination_path, source_object):
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object=source_object,
+            destination_path=destination_path,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        assert operator._resolve_destination_path(source_object) == "media/incoming/dir/file.txt"
+
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    def test_execute_wildcard_with_backslash_in_prefix_flattens_relative_to_prefix(
+        self, samba_hook_mock, gcs_hook_mock
+    ):
+        gcs_hook_mock.return_value.list.return_value = ["folder\\sub/file.txt"]
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="folder\\sub/*",
+            destination_path=DESTINATION_SMB,
+            keep_directory_structure=False,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        operator.execute(None)
+        gcs_hook_mock.return_value.list.assert_called_once_with(
+            TEST_BUCKET, prefix="folder\\sub/", delimiter=""
+        )
+        samba_hook_mock.return_value.push_from_local.assert_called_once_with(
+            os.path.join(DESTINATION_SMB, "file.txt"), mock.ANY, buffer_size=mock.ANY
+        )
+
+    @pytest.mark.parametrize("destination_path", ["/", "\\"])
+    @pytest.mark.parametrize(
+        ("source_object", "expected"),
+        [
+            ("file.txt", "/file.txt"),
+            ("dir/file.txt", "/dir/file.txt"),
+            ("dir\\file.txt", "/dir/file.txt"),
+        ],
+    )
+    def test_resolve_destination_path_allows_share_root(self, destination_path, source_object, expected):
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object=source_object,
+            destination_path=destination_path,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        assert operator._resolve_destination_path(source_object) == expected
+
+    @pytest.mark.parametrize("source_object", ["/etc/file.txt", "\\etc\\file.txt"])
+    def test_resolve_destination_path_rejects_absolute_object_with_relative_destination(self, source_object):
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object=source_object,
+            destination_path="media/incoming",
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        with pytest.raises(ValueError, match="outside the configured"):
+            operator._resolve_destination_path(source_object)
+
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.GCSHook")
+    @mock.patch("airflow.providers.samba.transfers.gcs_to_samba.SambaHook")
+    def test_execute_wildcard_with_backslash_before_wildcard_keeps_nested_paths(
+        self, samba_hook_mock, gcs_hook_mock
+    ):
+        gcs_hook_mock.return_value.list.return_value = [
+            "folder\\sub\\a\\file.txt",
+            "folder\\sub\\b\\file.txt",
+        ]
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="folder\\sub\\*",
+            destination_path=DESTINATION_SMB,
+            keep_directory_structure=False,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        operator.execute(None)
+        # The GCS listing still uses the prefix as given.
+        gcs_hook_mock.return_value.list.assert_called_once_with(
+            TEST_BUCKET, prefix="folder\\sub\\", delimiter=""
+        )
+        pushed = [c.args[0] for c in samba_hook_mock.return_value.push_from_local.call_args_list]
+        assert pushed == [
+            os.path.join(DESTINATION_SMB, "a/file.txt"),
+            os.path.join(DESTINATION_SMB, "b/file.txt"),
+        ]
+
+    @pytest.mark.parametrize("destination_path", ["//incoming", "\\\\incoming", "///incoming"])
+    def test_resolve_destination_path_collapses_leading_separators(self, destination_path):
+        operator = GCSToSambaOperator(
+            task_id=TASK_ID,
+            source_bucket=TEST_BUCKET,
+            source_object="dir/file.txt",
+            destination_path=destination_path,
+            gcp_conn_id=GCP_CONN_ID,
+            samba_conn_id=SAMBA_CONN_ID,
+        )
+        assert operator._resolve_destination_path("dir/file.txt") == "/incoming/dir/file.txt"
+        with pytest.raises(ValueError, match="outside the configured"):
+            operator._resolve_destination_path("../escape")
