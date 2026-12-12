@@ -158,6 +158,12 @@ Enable the review loop with ``enable_hitl_review=True``:
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
   task parks instead. Default ``10``.
+- ``hitl_assigned_users``: Users allowed to answer the review, as
+  ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's user id.
+  The chat UI and the Required Actions page refuse (403) an answer from any other
+  user. ``None`` (default) lets any user with the permission respond. On Airflow
+  3.3 the list is fixed when the review is first created; on 3.4+ a cleared or
+  retried task replaces it. Needs Airflow 3.3+.
 - ``fail_on_reject``: If ``False``, a rejected review skips the direct downstream
   tasks except teardowns and the task succeeds, as ``ApprovalOperator`` does.
   Default ``True``: a rejection fails the task.
@@ -362,7 +368,8 @@ Session lifecycle
 - **approved** / **rejected**: Terminal. The review has ended.
 
 On Airflow 3.3+ the plugin also refuses (409) an action when the task's request for
-the round has already been answered, for example on the Required Actions page.
+the round has already been answered, for example on the Required Actions page. It
+also refuses (403) an action from a user that ``hitl_assigned_users`` does not name.
 
 Chat UI
 -------
