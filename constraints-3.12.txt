@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-12T06:34:28.428295
+# This constraints file was automatically generated on 2026-12-12T14:13:08.088581
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -385,7 +385,7 @@ google-cloud-spanner==3.72.2
 google-cloud-speech==2.41.0
 google-cloud-storage-control==1.17.0
 google-cloud-storage-transfer==1.22.0
-google-cloud-storage==3.17.3
+google-cloud-storage==3.18.0
 google-cloud-tasks==2.26.0
 google-cloud-texttospeech==2.38.0
 google-cloud-translate==3.28.0
@@ -470,7 +470,7 @@ kubernetes==37.0.3
 kubernetes_asyncio==36.1.0
 kylinpy==2.8.4
 lazy-importer==0.1.0
-lazy-object-proxy==1.13.0
+lazy-object-proxy==1.13.1
 libcst==1.9.0
 limits==5.8.0
 linkify-it-py==2.2.0
@@ -578,9 +578,9 @@ propcache==0.5.4
 proto-plus==1.29.0
 protobuf==6.33.6
 psutil==7.2.2
-psycopg-binary==3.3.9
+psycopg-binary==3.3.10
 psycopg2-binary==2.9.13
-psycopg==3.3.9
+psycopg==3.3.10
 ptyprocess==0.7.0
 pure-sasl==0.6.2
 pure_eval==0.2.4
@@ -721,7 +721,7 @@ universal_pathlib==0.3.11
 uritemplate==4.2.0
 urllib3==2.8.0
 uuid6==2025.0.1
-uv==0.13.14
+uv==0.13.15
 uvicorn-worker==0.4.0
 uvicorn==0.56.0
 uvloop==0.23.0
