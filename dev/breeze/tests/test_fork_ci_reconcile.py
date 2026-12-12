@@ -7941,7 +7941,18 @@ def test_project_ci_rerun_error_classification(message, transient):
         ("read", False),
     ],
 )
-def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permission, authorized):
+@pytest.mark.parametrize(
+    "live_change",
+    [
+        pytest.param(None, id="unchanged"),
+        pytest.param("head", id="head-changed"),
+        pytest.param("base", id="base-changed"),
+        pytest.param("label", id="label-removed"),
+    ],
+)
+def test_run_reconcile_project_ci_release_authorization(
+    client, tmp_path, permission, authorized, live_change
+):
     client.graphql.side_effect = [
         _search_result(),
         _search_result(),
@@ -7977,9 +7988,9 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
             return {"permission": permission}
         if path.endswith("/pulls/1"):
             return {
-                "head": {"sha": "sha1"},
-                "base": {"ref": "main"},
-                "labels": [{"name": "use project ci"}],
+                "head": {"sha": "changed-sha" if live_change == "head" else "sha1"},
+                "base": {"ref": "changed-base" if live_change == "base" else "main"},
+                "labels": ([] if live_change == "label" else [{"name": "use project ci"}]),
             }
         return {"state": "active"}
 
@@ -8020,6 +8031,15 @@ def test_run_reconcile_project_ci_release_authorization(client, tmp_path, permis
     permission_calls = [
         call for call in client.rest_get.call_args_list if call.args[0].endswith("/permission")
     ]
+
+    if live_change is not None:
+        assert not permission_calls
+        find_latest.assert_not_called()
+        client.rerun_run.assert_not_called()
+        client.approve_run.assert_not_called()
+        client.remove_label.assert_not_called()
+        client.delete_run.assert_not_called()
+        return
 
     assert len(permission_calls) == 1
 
@@ -8640,3 +8660,146 @@ def test_find_latest_gated_run_does_not_defer_started_project_ci(client, jobs, d
             finder.find_latest_gated_run(_pr(), defer_active=True)
     else:
         assert finder.find_latest_gated_run(_pr(), defer_active=True) is None
+
+
+@pytest.mark.parametrize("live_attempt", [1, 2])
+def test_run_reconcile_cleans_up_refused_project_ci_run(client, tmp_path, live_attempt):
+    permission = "write"
+    authorized = True
+    live_change = None
+    client.graphql.side_effect = [
+        _search_result(),
+        _search_result(),
+        _search_result(
+            _pr_node(
+                1,
+                labels={
+                    "nodes": [
+                        {"name": "fork ci required"},
+                        {"name": "use project ci"},
+                    ]
+                },
+            )
+        ),
+        {"pr0": {"object": None}},
+        _search_result(),
+    ]
+
+    client.rest_get_pages.return_value = [{"total_count": 0, "workflow_runs": []}]
+
+    def rest_get(path, **kwargs):
+        if path.endswith("/events?per_page=100"):
+            return [
+                {
+                    "id": 1,
+                    "event": "labeled",
+                    "created_at": "2026-12-07T10:00:00Z",
+                    "label": {"name": "use project ci"},
+                    "actor": {"login": "label-actor"},
+                }
+            ]
+        if path.endswith("/permission"):
+            return {"permission": permission}
+        if path.endswith("/pulls/1"):
+            return {
+                "head": {"sha": "changed-sha" if live_change == "head" else "sha1"},
+                "base": {"ref": "changed-base" if live_change == "base" else "main"},
+                "labels": ([] if live_change == "label" else [{"name": "use project ci"}]),
+            }
+        if path.endswith("/actions/runs/77"):
+            return {
+                "run_attempt": live_attempt,
+                "status": "completed",
+                "head_sha": "sha1",
+            }
+        return {"state": "active"}
+
+    client.rest_get.side_effect = rest_get
+    client.rerun_run.side_effect = GitHubError("HTTP 410: Gone")
+
+    plan = Plan(
+        state=ForkState.RELEASED,
+        remove_labels=["fork ci required"],
+    )
+
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=(
+                mock.Mock(spec=["id", "conclusion", "head_sha"], id=77, conclusion=None, head_sha="sha1")
+                if authorized
+                else None
+            ),
+        ) as find_latest,
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.classify",
+            autospec=True,
+            return_value=plan,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.report_project_ci_runs_started",
+            autospec=True,
+        ),
+    ):
+        run_reconcile(
+            client,
+            CONFIG,
+            now=NOW,
+            run_url="https://run",
+            output_file=tmp_path / "s.json",
+            workflows_dir=tmp_path,
+        )
+
+    find_latest.assert_called_once()
+    client.rerun_run.assert_called_once_with(1, 77)
+    client.approve_run.assert_not_called()
+    client.remove_label.assert_any_call(1, "fork ci required")
+    assert plan.rerun_refused
+
+    if live_attempt == 1:
+        client.delete_run.assert_called_once_with(1, 77)
+    else:
+        client.delete_run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("jobs", "conclusion", "expected"),
+    [
+        pytest.param(GATED_JOBS, None, False, id="gate-only"),
+        pytest.param([], None, False, id="jobs-not-yet-listed"),
+        pytest.param([_job("Build info", "skipped")], None, False, id="project-job-skipped"),
+        pytest.param([_job("Build info", "success")], None, True, id="project-ci-started"),
+        pytest.param([], "action_required", False, id="awaiting-approval"),
+    ],
+)
+def test_report_project_ci_runs_started_rechecks_listed_head(client, jobs, conclusion, expected):
+    client.graphql.return_value = _search_result(_project_node(1, suites=[_suite(7)]))
+    client.rest_get.side_effect = [
+        [],
+        {"workflow_runs": [_run_json(7, conclusion=conclusion)]},
+    ]
+    client.get_run_jobs.return_value = jobs
+
+    reported = report_project_ci_runs_started(client, repo=REPO, skip=set())
+
+    if expected:
+        assert reported == [1]
+        client.set_status.assert_called_once_with(
+            1,
+            "sha1",
+            "success",
+            f"https://github.com/{REPO}/actions/runs/7",
+            CI_RUN_STARTED_PROJECT_DESCRIPTION,
+            context=CI_RUN_STARTED_CONTEXT,
+        )
+    else:
+        assert reported == []
+        client.set_status.assert_not_called()
+
+    assert client.rest_get.call_count == 2
+
+    if conclusion == "action_required":
+        client.get_run_jobs.assert_not_called()
+    else:
+        client.get_run_jobs.assert_called_once_with(REPO, 7)
