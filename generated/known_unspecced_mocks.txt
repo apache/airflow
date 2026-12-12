@@ -297,7 +297,7 @@ providers/amazon/tests/unit/amazon/aws/hooks/test_ssm.py::4
 providers/amazon/tests/unit/amazon/aws/hooks/test_step_function.py::2
 providers/amazon/tests/unit/amazon/aws/links/test_base_aws.py::5
 providers/amazon/tests/unit/amazon/aws/links/test_emr.py::2
-providers/amazon/tests/unit/amazon/aws/log/test_cloudwatch_task_handler.py::25
+providers/amazon/tests/unit/amazon/aws/log/test_cloudwatch_task_handler.py::24
 providers/amazon/tests/unit/amazon/aws/log/test_s3_task_handler.py::6
 providers/amazon/tests/unit/amazon/aws/notifications/test_chime.py::3
 providers/amazon/tests/unit/amazon/aws/notifications/test_ses.py::5
