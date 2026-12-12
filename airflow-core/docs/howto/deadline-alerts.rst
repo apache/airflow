@@ -106,6 +106,12 @@ Airflow provides several built-in reference points that you can use with Deadlin
     after it was scheduled to start, regardless of when (or if) it actually began executing.
     Useful for ensuring scheduled Dags complete before their next scheduled run.
 
+``DeadlineReference.DAGRUN_EXECUTION_STARTED``
+    Measures time from when the Dag run enters the running state. Useful for
+    monitoring how long a Dag run takes to complete after starting, excluding
+    its initial time in the queue. Individual tasks may still be waiting to
+    execute after the Dag run starts.
+
 ``DeadlineReference.FIXED_DATETIME``
     Specifies a fixed point in time. Useful when Dags must complete by a specific time.
 
@@ -426,6 +432,20 @@ In this case, if a Dag is scheduled to run daily at midnight, the deadline would
 if the Dag hasn't completed by 1:00 AM. This is useful for ensuring that scheduled jobs complete
 within a certain timeframe after their intended start time.
 
+To alert if a Dag run has not completed within 30 minutes of starting:
+
+.. code-block:: python
+
+    DeadlineAlert(
+        reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+        interval=timedelta(minutes=30),
+        callback=notify_team,
+    )
+
+If the Dag run is queued at 09:00 and starts running at 09:10, its deadline
+is 09:40. The deadline is created when the run starts, using its
+``start_date`` plus the configured interval.
+
 The flexibility of combining different references with positive or negative intervals allows
 you to create deadlines that suit a wide variety of operational requirements.
 
@@ -488,6 +508,11 @@ Place the reference classes and the plugin that registers them in your plugins f
     class MyDeadlineReferencePlugin(AirflowPlugin):
         name = "my_deadline_reference_plugin"
         deadline_references = [MyCustomDecoratedReference, MyQueuedReference]
+
+To evaluate a custom reference when a Dag run enters the running state, decorate
+it with ``@deadline_reference(DeadlineReference.TYPES.DAGRUN_EXECUTION_STARTED)``.
+The reference can use ``dagrun.start_date`` to calculate its timestamp and must
+also be listed in the plugin's ``deadline_references``.
 
 
 **Using a Custom Reference in a Dag**
@@ -596,13 +621,14 @@ followed by a more urgent escalation if the Dag is still running.
   of an ``AirflowPlugin``, so the plugins directory is the natural home for them.
 * **API Server Restart**: Restart the Airflow API Server after adding or modifying custom references.
 * **Dag run context**: Add a ``dagrun`` parameter to ``_evaluate_with()`` to use the Dag run being evaluated.
-  Only ``dag_id``, ``logical_date`` and ``queued_at`` are guaranteed to be available.
+  Only ``dag_id``, ``logical_date``, ``queued_at`` and ``start_date`` are guaranteed to be available;
+  ``start_date`` is ``None`` until the Dag run starts running.
 * **Required Parameters** *(deprecated)*: ``required_kwargs`` declares which parameters your reference
   needs. It still works but is deprecated and will be removed in Airflow 4.0 — declare the keyword-only
   parameters your ``_evaluate_with()`` needs instead.
 * **Database Access**: Use the ``session`` parameter for read-only Airflow database queries if needed.
-  When a Dag run is created, the session is separate from the scheduler's own, shared by the Dag run's
-  deadline alerts, and discarded once they are evaluated. It is read-only on PostgreSQL, MySQL and
+  When a Dag run is created or starts running, the session is separate from the scheduler's own, shared
+  by the Dag run's deadline alerts, and discarded once they are evaluated. It is read-only on PostgreSQL, MySQL and
   SQLite, so writing through it, or on PostgreSQL and MySQL locking rows (``SELECT ... FOR UPDATE``),
   raises an error and the alert is skipped. Do not do either: the scheduler holds locks on the Dag's rows
   while it creates the Dag run, so a write or a row lock would wait for the scheduler, which in turn
@@ -615,10 +641,11 @@ followed by a more urgent escalation if the Dag is still running.
   While the alerts are evaluated, ``provide_session``, ``create_session`` and ``settings.Session()``
   return this same session. A reference that gets hold of the scheduler's own session some other way
   (or shares it, with in-memory SQLite) and rolls it back, commits it (which the scheduler rejects), fails
-  a flush on it, or on PostgreSQL fails any statement on it, discards the Dag run being created. The
-  scheduler then rolls back and creates no more Dag runs in that loop, and does the same in every loop
-  until the reference is fixed, so a single scheduler creates no new Dag runs for any Dag until then. Each
-  such loop logs ``A deadline alert broke the scheduler's session`` with the ``dag_id``, ``run_id`` and
+  a flush on it, or on PostgreSQL fails any statement on it, discards the Dag run being created, or the
+  start of the Dag run being started. The scheduler then rolls back and creates or starts no more Dag runs
+  in that loop, and does the same in every loop until the reference is fixed, so a single scheduler
+  creates or starts no new Dag runs for any Dag until then. Each such loop logs
+  ``A deadline alert broke the scheduler's session`` with the ``dag_id``, ``run_id`` and
   ``deadline_alert_id``, and increments the ``scheduler.dagrun_creation_discarded`` metric, tagged with the
   ``dag_id``. A count that keeps rising points to the Dag whose reference needs fixing.
 
@@ -626,4 +653,6 @@ followed by a more urgent escalation if the Dag is still running.
   re-evaluated on the session of the clearing request, with the full Dag run. That session is not isolated,
   so the same rules apply: a ``commit()`` on it writes the clear's pending changes early, and a
   ``rollback()`` discards the changes made so far while the rest of the clear is still applied, leaving
-  the clear half done.
+  the clear half done. References anchored to the time the Dag run started, evaluated when clearing
+  restarts a finished Dag run, get the separate session described above instead; one that still breaks the
+  clearing request's session fails the clear with an error.

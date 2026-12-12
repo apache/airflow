@@ -294,6 +294,22 @@ class TestKeycloakAuthManager:
                 # Keycloak JWTs should be included in JWT claims
                 assert result == mock_user
 
+    @pytest.mark.parametrize(
+        "refresh_token",
+        [
+            pytest.param(keycloak_token("someone_else"), id="another-subject"),
+            pytest.param("not-a-jwt", id="unparsable"),
+        ],
+    )
+    def test_attach_keycloak_tokens_rejects_refresh_token_of_another_subject(self, refresh_token):
+        """A refresh token that does not name the session's subject must not attach to it."""
+        user = KeycloakAuthManagerUser(user_id="user_id", name="name", access_token="", refresh_token=None)
+
+        with pytest.raises(InvalidTokenError, match="refresh token does not belong to this Airflow session"):
+            KeycloakAuthManager._attach_keycloak_tokens(user, keycloak_token("user_id"), refresh_token)
+
+        assert user.refresh_token is None
+
     @pytest.mark.asyncio
     async def test_get_user_from_token_rejects_another_subjects_token(self, auth_manager):
         """A Keycloak token naming a different subject must not attach to this session."""
@@ -1253,6 +1269,19 @@ class TestKeycloakAuthManager:
         )
         assert client == mock_keycloak_openid.return_value
 
+    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.KeycloakOpenID")
+    def test_get_keycloak_client_with_connection_settings(self, mock_keycloak_openid, auth_manager):
+        auth_manager.get_keycloak_client(timeout=5, max_retries=0)
+
+        mock_keycloak_openid.assert_called_once_with(
+            server_url="server_url",
+            realm_name="realm",
+            client_id="client_id",
+            client_secret_key="client_secret",
+            timeout=5,
+            max_retries=0,
+        )
+
     @pytest.mark.parametrize(
         ("client_id", "permission", "attributes", "expected_claims"),
         [
@@ -1286,6 +1315,7 @@ class TestKeycloakAuthManager:
         assert payload["grant_type"] == "urn:ietf:params:oauth:grant-type:uma-ticket"
         assert payload["audience"] == client_id
         assert payload["permission"] == permission
+        assert payload["response_mode"] == "decision"
 
         if attributes is None:
             # When no attributes, claim_token should not be present

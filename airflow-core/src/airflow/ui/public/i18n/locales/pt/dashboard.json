@@ -61,6 +61,7 @@
   "history": "Histórico",
   "importErrors": {
     "bundle": "Pacote",
+    "copyStackTrace": "Copiar rastreamento da pilha",
     "dagImportError_many": "Erros de Importação de Dag",
     "dagImportError_one": "Erro de Importação de Dag",
     "dagImportError_other": "Erros de Importação de Dag",
@@ -80,6 +81,7 @@
   "stats": {
     "activeDags": "Dags Ativos",
     "failedDags": "Dags Falhados",
+    "failingTriggers": "Triggers com Falha",
     "queuedDags": "Dags em Fila",
     "requiredActions": "Ações Necessárias",
     "runningDags": "Dags em Execução",

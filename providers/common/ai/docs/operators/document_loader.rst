@@ -62,8 +62,23 @@ Install the ``pdf`` extra to parse PDF files via
 
     pip install "apache-airflow-providers-common-ai[pdf]"
 
-Each page with extractable text becomes a separate document. Empty pages are
-skipped. ``page_number`` is included in the document metadata.
+Each page with extractable text becomes a separate document, with ``page_number``
+and ``has_text: True`` in its metadata. ``on_empty_page`` decides what happens to a
+page with no text layer, such as a scanned page:
+
+- ``"skip"`` (default) leaves it out and lists it in a warning.
+- ``"keep"`` returns it with empty ``text`` and ``has_text: False``, so a later task
+  can OCR it, and lists it in a warning.
+- ``"fail"`` fails the task without retrying, since a retry reads the same pages.
+
+A page kept with ``"keep"`` has no text to embed. Before the output goes into
+``LlamaIndexEmbeddingOperator``, OCR those pages or filter them out. Otherwise each
+one becomes a chunk whose only content is its metadata, and it takes a ``top_k``
+slot at retrieval. To filter them out:
+
+.. code-block:: python
+
+    [d for d in docs if d["metadata"].get("has_text", True)]
 
 DOCX parsing
 ------------
@@ -93,7 +108,19 @@ malformed, such as one with a broken vertical merge or a cell whose column span
 does not fit the table, when it has more than 1,000 columns, or when its output,
 including any tables nested in it, would be longer than about 1,000,000
 characters. If a skipped table is nested inside a cell, only that table is left
-out.
+out. The document's metadata then gets ``"truncated": True``, since its text is
+not the whole file.
+
+Reading stops with a warning once the text passes about 10,000,000 characters,
+or the document has more than 1,000,000 elements: paragraphs, runs of text and
+the text, tab and break elements in them, hyperlinks, tables, table rows and
+cells, including the empty cells that pad out a row. The text read up to that
+point is kept, the rest of the document is left out, and the document's metadata
+gets ``"truncated": True``. A table that reading
+stops inside is left out whole, together with the rows already read from it, so a
+document laid out inside one table comes back empty. The text of a table skipped
+for being longer than about 1,000,000 characters still counts toward the
+10,000,000.
 
 .. note::
 
@@ -269,9 +296,13 @@ Metadata precedence
 -------------------
 
 Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
-``item_index``, ``page_number`` -- take precedence over keys with the same
-name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
+``item_index``, ``page_number``, ``has_text`` -- take precedence over keys with
+the same name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
+
+Do not put ``truncated`` in ``metadata_fields``. A DOCX document only gets it
+when part of the file was left out, so a value given there would also appear on
+documents that were read in full.
 
 Parameters
 ----------
@@ -320,3 +351,7 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``on_empty_page``
+     - What to do with a PDF page that has no text layer: ``"skip"``
+       (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
+       ``"fail"`` (fails the task without retrying). See `PDF parsing`_.

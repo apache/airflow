@@ -25,10 +25,10 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from airflow.api_fastapi.app import get_auth_manager
-from airflow.api_fastapi.auth.managers.base_auth_manager import COOKIE_NAME_JWT_TOKEN
 from airflow.api_fastapi.auth.managers.models.resource_details import TeamDetails
 from airflow.api_fastapi.core_api.security import (
     USER_INJECTED_BY_TRUSTED_MIDDLEWARE,
+    get_token_cookie,
     resolve_user_from_token,
 )
 
@@ -105,6 +105,6 @@ class TeamAuthorizationMiddleware(BaseHTTPMiddleware):
         if authorization and authorization.lower().startswith("bearer "):
             token_str: str | None = authorization[len("bearer ") :].strip()
         else:
-            token_str = request.cookies.get(COOKIE_NAME_JWT_TOKEN)
+            token_str = get_token_cookie(request)
 
         return await resolve_user_from_token(token_str)

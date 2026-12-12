@@ -30,7 +30,8 @@ from cachetools import TTLCache
 from flask import g
 from flask_appbuilder.const import AUTH_DB, AUTH_LDAP, AUTH_OAUTH, AUTH_REMOTE_USER
 from pydantic import SecretStr
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.orm import Session
 
@@ -82,6 +83,7 @@ from airflow.providers.fab.www.security.permissions import (
     RESOURCE_DOCS,
     RESOURCE_JOB,
     RESOURCE_PLUGIN,
+    RESOURCE_POOL,
     RESOURCE_PROVIDER,
     RESOURCE_TASK_INSTANCE,
     RESOURCE_TRIGGER,
@@ -570,25 +572,27 @@ class TestFabAuthManager:
         finally:
             flask_app.config["AUTH_ROLE_PUBLIC"] = previous
 
-    def test_build_public_user_returns_none_when_not_configured(
+    @pytest.mark.asyncio
+    async def test_build_public_user_returns_none_when_not_configured(
         self, flask_app, auth_manager_with_appbuilder
     ):
         """Without ``AUTH_ROLE_PUBLIC`` set on the Flask app, there is no public user."""
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = None
         try:
-            assert auth_manager_with_appbuilder.build_public_user() is None
+            assert await auth_manager_with_appbuilder.build_public_user() is None
         finally:
             flask_app.config["AUTH_ROLE_PUBLIC"] = previous
 
-    def test_build_public_user_returns_anonymous_user(self, flask_app, auth_manager_with_appbuilder):
+    @pytest.mark.asyncio
+    async def test_build_public_user_returns_anonymous_user(self, flask_app, auth_manager_with_appbuilder):
         """``AUTH_ROLE_PUBLIC`` yields an :class:`AnonymousUser` with the role resolved from the DB."""
         from airflow.providers.fab.auth_manager.models.anonymous_user import AnonymousUser
 
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = "Admin"
         try:
-            user = auth_manager_with_appbuilder.build_public_user()
+            user = await auth_manager_with_appbuilder.build_public_user()
         finally:
             flask_app.config["AUTH_ROLE_PUBLIC"] = previous
 
@@ -599,7 +603,8 @@ class TestFabAuthManager:
         # Flask request/app context.
         assert user._perms, "Expected permissions to be pre-populated on the public user"
 
-    def test_build_public_user_with_unknown_role_returns_user_with_empty_perms(
+    @pytest.mark.asyncio
+    async def test_build_public_user_with_unknown_role_returns_user_with_empty_perms(
         self, flask_app, auth_manager_with_appbuilder
     ):
         """A misconfigured role name still yields an :class:`AnonymousUser` with empty perms."""
@@ -608,13 +613,32 @@ class TestFabAuthManager:
         previous = flask_app.config.get("AUTH_ROLE_PUBLIC")
         flask_app.config["AUTH_ROLE_PUBLIC"] = "DoesNotExist"
         try:
-            user = auth_manager_with_appbuilder.build_public_user()
+            user = await auth_manager_with_appbuilder.build_public_user()
         finally:
             flask_app.config["AUTH_ROLE_PUBLIC"] = previous
 
         assert isinstance(user, AnonymousUser)
         # Role not found in the DB, so no pre-populated perms.
         assert user._perms == set()
+
+    @pytest.mark.asyncio
+    async def test_build_public_user_does_not_use_sync_engine(self, auth_manager_with_appbuilder):
+        """The public role lookup must not run on a sync engine (it would block the event loop)."""
+        sync_statements = []
+
+        def record_sync_statement(conn, cursor, statement, parameters, context, executemany):
+            if not conn.dialect.is_async:
+                sync_statements.append(statement)
+
+        event.listen(Engine, "before_cursor_execute", record_sync_statement)
+        try:
+            with conf_vars({("fab", "auth_role_public"): "Admin"}):
+                user = await auth_manager_with_appbuilder.build_public_user()
+        finally:
+            event.remove(Engine, "before_cursor_execute", record_sync_statement)
+
+        assert sync_statements == []
+        assert user._perms
 
     def test_get_fastapi_middlewares_disabled(self, flask_app, auth_manager_with_appbuilder):
         """No middleware is registered when public access is not configured."""
@@ -1176,6 +1200,17 @@ class TestFabAuthManager:
                 if hasattr(MenuItem, "DEADLINES")
                 else []
             ),
+            *(
+                [
+                    (
+                        [MenuItem.REQUIRED_ACTIONS],
+                        [(ACTION_CAN_ACCESS_MENU, RESOURCE_HITL_DETAIL), (ACTION_CAN_READ, RESOURCE_DAG)],
+                        [],
+                    )
+                ]
+                if hasattr(MenuItem, "REQUIRED_ACTIONS")
+                else []
+            ),
             # The menu entry follows the bundle resource where Airflow has the bundles view, and Dag
             # access on Airflow 3.4.0, which has only the menu item.
             *(
@@ -1213,17 +1248,39 @@ class TestFabAuthManager:
         result = auth_manager.filter_authorized_menu_items(menu_items, user=user)
         assert result == expected_result
 
-    def test_get_authorized_assets(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_ASSET)], {1, 2}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_ASSET)], {1, 2}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_ASSET)], set()),
+        ],
+    )
+    def test_get_authorized_assets(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = [1, 2]
-        result = auth_manager.get_authorized_assets(user=Mock(), method="GET", session=session)
-        assert result == {1, 2}
+        result = auth_manager.get_authorized_assets(user=user, method=method, session=session)
+        assert result == expected_result
 
-    def test_get_authorized_connections(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_CONNECTION)], {"conn1", "conn2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_CONNECTION)], {"conn1", "conn2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_CONNECTION)], set()),
+        ],
+    )
+    def test_get_authorized_connections(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["conn1", "conn2"]
-        result = auth_manager.get_authorized_connections(user=Mock(), method="GET", session=session)
-        assert result == {"conn1", "conn2"}
+        result = auth_manager.get_authorized_connections(user=user, method=method, session=session)
+        assert result == expected_result
 
     @pytest.mark.parametrize(
         ("method", "user_permissions", "expected_results"),
@@ -1287,7 +1344,8 @@ class TestFabAuthManager:
         ],
     )
     @pytest.mark.parametrize("as_public_user", [False, True], ids=["db-user", "public-user"])
-    def test_get_authorized_dag_ids(
+    @pytest.mark.asyncio
+    async def test_get_authorized_dag_ids(
         self,
         method,
         user_permissions,
@@ -1319,7 +1377,7 @@ class TestFabAuthManager:
             delete_role(flask_app, "test")
             create_role(flask_app, "test", user_permissions)
             with conf_vars({("fab", "auth_role_public"): "test"}):
-                user = auth_manager_with_appbuilder.build_public_user()
+                user = await auth_manager_with_appbuilder.build_public_user()
         else:
             user = create_user(
                 flask_app,
@@ -1371,17 +1429,39 @@ class TestFabAuthManager:
 
         assert results == {"test_dag1"}
 
-    def test_get_authorized_pools(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_POOL)], {"pool1", "pool2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_POOL)], {"pool1", "pool2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_POOL)], set()),
+        ],
+    )
+    def test_get_authorized_pools(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["pool1", "pool2"]
-        result = auth_manager.get_authorized_pools(user=Mock(), method="GET", session=session)
-        assert result == {"pool1", "pool2"}
+        result = auth_manager.get_authorized_pools(user=user, method=method, session=session)
+        assert result == expected_result
 
-    def test_get_authorized_variables(self, auth_manager):
-        session = Mock()
+    @pytest.mark.parametrize(
+        ("method", "user_permissions", "expected_result"),
+        [
+            ("GET", [(ACTION_CAN_READ, RESOURCE_VARIABLE)], {"var1", "var2"}),
+            ("GET", [(ACTION_CAN_READ, RESOURCE_DAG)], set()),
+            ("PUT", [(ACTION_CAN_EDIT, RESOURCE_VARIABLE)], {"var1", "var2"}),
+            ("PUT", [(ACTION_CAN_READ, RESOURCE_VARIABLE)], set()),
+        ],
+    )
+    def test_get_authorized_variables(self, method, user_permissions, expected_result, auth_manager):
+        user = Mock(spec=User)
+        user.perms = user_permissions
+        session = Mock(spec=Session)
         session.execute.return_value.scalars.return_value.all.return_value = ["var1", "var2"]
-        result = auth_manager.get_authorized_variables(user=Mock(), method="GET", session=session)
-        assert result == {"var1", "var2"}
+        result = auth_manager.get_authorized_variables(user=user, method=method, session=session)
+        assert result == expected_result
 
     def test_security_manager_return_fab_security_manager_override(self, auth_manager_with_appbuilder):
         assert isinstance(auth_manager_with_appbuilder.security_manager, FabAirflowSecurityManagerOverride)

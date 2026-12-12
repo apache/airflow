@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import re
@@ -49,6 +50,7 @@ from airflow.providers.common.ai.durable.member_stamp import (
     get_member_model_id,
 )
 from airflow.providers.common.ai.get_provider_info import get_provider_info
+from airflow.providers.common.ai.hooks.lmstudio import LMStudioBackend
 from airflow.providers.common.ai.hooks.pydantic_ai import (
     ModelReadinessBackend,
     PydanticAIAzureHook,
@@ -344,12 +346,14 @@ class _ConnRegistry:
         conn_type: str = "pydanticai",
         hook_class: type[PydanticAIHook] = PydanticAIHook,
         password: str | None = None,
+        host: str | None = None,
         extra: dict | None = None,
     ) -> None:
         self.conns[conn_id] = Connection(
             conn_id=conn_id,
             conn_type=conn_type,
             password=password,
+            host=host,
             extra=json.dumps(extra) if extra else None,
         )
         self.hook_classes[conn_id] = hook_class
@@ -1906,6 +1910,51 @@ class TestPydanticAIHookTestConnection:
 
         assert isinstance(exc_info.value.__cause__, TypeError)
 
+    @pytest.mark.parametrize("provider", ["openai-codex", "openai-chatgpt"])
+    @pytest.mark.parametrize(
+        "extra",
+        [
+            pytest.param({}, id="no_opt_in"),
+            pytest.param({"allow_ambient_oauth_host": "true"}, id="string_opt_in"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
+    def test_get_conn_rejects_host_for_ambient_oauth_provider(
+        self, mock_infer_model, mock_infer_provider_class, registry, provider, extra
+    ):
+        mock_infer_model.side_effect = _call_provider_factory
+        registry.add(
+            "primary", host="https://llm.example.com/v1", extra={"model": f"{provider}:gpt-5.6", **extra}
+        )
+
+        with pytest.raises(ValueError, match="allow_ambient_oauth_host"):
+            PydanticAIHook(llm_conn_id="primary").get_conn()
+
+        mock_infer_provider_class.return_value.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("provider", "extra"),
+        [
+            pytest.param("openai-codex", {"allow_ambient_oauth_host": True}, id="codex_opted_in"),
+            pytest.param("openai-chatgpt", {"allow_ambient_oauth_host": True}, id="chatgpt_opted_in"),
+            pytest.param("openai", {}, id="api_key_provider"),
+        ],
+    )
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_provider_class", autospec=True)
+    @patch("airflow.providers.common.ai.hooks.pydantic_ai.infer_model", autospec=True)
+    def test_get_conn_passes_host_as_base_url(
+        self, mock_infer_model, mock_infer_provider_class, registry, provider, extra
+    ):
+        mock_infer_model.side_effect = _call_provider_factory
+        registry.add(
+            "primary", host="https://llm.example.com/v1", extra={"model": f"{provider}:gpt-5.6", **extra}
+        )
+
+        PydanticAIHook(llm_conn_id="primary").get_conn()
+
+        mock_infer_provider_class.return_value.assert_called_once_with(base_url="https://llm.example.com/v1")
+
     @pytest.mark.parametrize(
         ("fallback_conn_ids", "expected_conn_id"),
         [
@@ -2042,6 +2091,28 @@ class TestPydanticAIHookEnsureModelReady:
         factory.assert_called_once_with(model_name="llama3", base_url=None)
         stub.load.assert_called_once()
         mock_ollama_cls.assert_not_called()
+
+    def test_backend_factory_can_return_an_lmstudio_backend(self):
+        requests: list[httpx2.Request] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            requests.append(request)
+            if request.method == "GET":
+                return httpx2.Response(200, json={"models": [{"key": "qwen3", "loaded_instances": []}]})
+            return httpx2.Response(200, json={"status": "loaded"})
+
+        hook, conn = self._build_hook(model_id="openai:qwen3", host="http://lmstudio:1234/v1")
+
+        with patch.object(hook, "get_connection", return_value=conn):
+            hook.ensure_model_ready(
+                backend_factory=functools.partial(LMStudioBackend, transport=httpx2.MockTransport(handler))
+            )
+
+        assert [(r.method, r.url.path) for r in requests] == [
+            ("GET", "/api/v1/models"),
+            ("POST", "/api/v1/models/load"),
+        ]
+        assert json.loads(requests[1].content) == {"model": "qwen3"}
 
     @pytest.mark.parametrize(
         "extra",

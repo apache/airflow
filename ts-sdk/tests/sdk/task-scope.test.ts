@@ -35,7 +35,16 @@ function makeScope(taskId: string): TaskScope {
     runId: "r1",
     tryNumber: 1,
     mapIndex: -1,
-    conf: {},
+    dagRun: {
+      dagId: "scope_dag",
+      runId: "r1",
+      logicalDate: null,
+      dataIntervalStart: null,
+      dataIntervalEnd: null,
+      runAfter: new Date("2026-01-01T00:00:00Z"),
+      runType: "manual",
+      conf: {},
+    },
     signal: new AbortController().signal,
   };
   // Identity is all these tests read, so a cast beats a full fake client.

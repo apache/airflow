@@ -16,15 +16,36 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { GridNodeResponse, NodeResponse } from "openapi/requests/types.gen";
+import type { GridNodeResponse, GridTISummaries, NodeResponse } from "openapi/requests/types.gen";
 
-import { TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
+import { MAPPED_PAGE_SIZE, TASK_NAME_COLUMN_MAX_WIDTH_PX, TASK_NAME_COLUMN_MIN_WIDTH_PX } from "./constants";
 
 export type GridTask = {
   depth: number;
   isGroup?: boolean;
+  /** An expanded mapped task: its map index rows follow it. */
+  isMappedOpen?: boolean;
   isOpen?: boolean;
+  /** On a map index row: the index, and the mapped task it belongs to. */
+  mapIndex?: number;
+  mapPage?: number;
+  mapPageCount?: number;
+  mapParent?: string;
 } & GridNodeResponse;
+
+/** The expanded mapped task hands its selection to the row of the selected map index while that row is listed. */
+export const isMapRowListedFor = (node: GridTask, mapIndex: string | undefined) =>
+  node.isMappedOpen === true &&
+  mapIndex !== undefined &&
+  Math.floor(Number(mapIndex) / MAPPED_PAGE_SIZE) === node.mapPage;
+
+export const isTaskRowSelected = (
+  node: GridTask,
+  { groupId, mapIndex, taskId }: { groupId?: string; mapIndex?: string; taskId?: string },
+) =>
+  node.mapParent === undefined
+    ? (node.id === taskId && !isMapRowListedFor(node, mapIndex)) || node.id === groupId
+    : node.mapParent === taskId && String(node.mapIndex) === mapIndex;
 
 /**
  * Chakra `rem` is typically 16px. Must match TaskNames `indent(depth)`:
@@ -49,13 +70,14 @@ export const estimateTaskNameColumnWidthPx = (nodes: Array<GridTask>): number =>
       (Boolean(node.is_mapped) ? 6 : 0) +
       (node.setup_teardown_type === "setup" || node.setup_teardown_type === "teardown" ? 4 : 0);
     const textPx = labelChars * 8;
-    const groupChevronPx = node.isGroup ? 28 : 0;
+    const mappedPagerPx = node.mapPageCount !== undefined && node.mapPageCount > 1 ? 56 : 0;
+    const groupChevronPx = node.isGroup === true || node.is_mapped === true ? 28 : 0;
     const paddingPx = 16;
 
-    max = Math.max(max, Math.ceil(indentPx + textPx + groupChevronPx + paddingPx));
+    max = Math.max(max, Math.ceil(indentPx + textPx + groupChevronPx + mappedPagerPx + paddingPx));
   }
 
-  return max;
+  return Math.min(max, TASK_NAME_COLUMN_MAX_WIDTH_PX);
 };
 
 export const flattenNodes = (
@@ -91,8 +113,9 @@ export const flattenNodes = (
 
 export const flattenGraphNodes = (
   nodes: Array<NodeResponse>,
-): { allGroupIds: Array<string>; allOperators: Array<string> } => {
+): { allGroupIds: Array<string>; allMappedTaskIds: Array<string>; allOperators: Array<string> } => {
   let allGroupIds: Array<string> = [];
+  let allMappedTaskIds: Array<string> = [];
   const operators = new Set<string>();
 
   nodes.forEach((node) => {
@@ -102,12 +125,53 @@ export const flattenGraphNodes = (
     if (node.children) {
       allGroupIds.push(node.id);
 
-      const { allGroupIds: childGroupIds, allOperators: childOperators } = flattenGraphNodes(node.children);
+      const {
+        allGroupIds: childGroupIds,
+        allMappedTaskIds: childMappedTaskIds,
+        allOperators: childOperators,
+      } = flattenGraphNodes(node.children);
 
       allGroupIds = [...allGroupIds, ...childGroupIds];
+      allMappedTaskIds = [...allMappedTaskIds, ...childMappedTaskIds];
       childOperators.forEach((op) => operators.add(op));
+    } else if (node.is_mapped === true) {
+      allMappedTaskIds.push(node.id);
     }
   });
 
-  return { allGroupIds, allOperators: [...operators].sort() };
+  return { allGroupIds, allMappedTaskIds, allOperators: [...operators].sort() };
+};
+
+/** The ids of the task groups enclosing a node, outermost first; empty when it is not in the structure. */
+/**
+ * Mapped tasks that no loaded run has expanded yet, e.g. ones waiting on an upstream result.
+ * They have nothing to list, so their expand toggle is hidden. A task no run reports is left out
+ * rather than guessed at.
+ */
+export const findUnexpandedMappedTaskIds = (summaries: Iterable<GridTISummaries>): Set<string> => {
+  const mappedSummaries = [...summaries]
+    .flatMap((summary) => summary.task_instances)
+    .filter((ti) => ti.mapped_count !== null && ti.mapped_count !== undefined);
+  const expanded = new Set(
+    mappedSummaries.filter((ti) => (ti.mapped_count ?? 0) > 0).map((ti) => ti.task_id),
+  );
+
+  return new Set(mappedSummaries.map((ti) => ti.task_id).filter((taskId) => !expanded.has(taskId)));
+};
+
+export const findGroupAncestorIds = (nodes: Array<NodeResponse>, nodeId: string): Array<string> => {
+  for (const node of nodes) {
+    if (node.id === nodeId) {
+      return [];
+    }
+    if (node.children) {
+      const inner = findGroupAncestorIds(node.children, nodeId);
+
+      if (inner.length > 0 || node.children.some((child) => child.id === nodeId)) {
+        return [node.id, ...inner];
+      }
+    }
+  }
+
+  return [];
 };

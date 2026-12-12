@@ -30,6 +30,8 @@ def test_http_error_exception():
 
     assert isinstance(exc, AirflowException)
     assert str(exc) == "HTTP request failed"
+    assert exc.http_status_code is None
+    assert exc.retry_after is None
 
 
 def test_http_method_exception():

@@ -59,7 +59,7 @@ claims, and scope semantics.
         CLI -->|Bearer| APISVR
         EXT -->|Bearer| APISVR
         WORKER -->|Bearer<br/>workload &rarr; execution| EXECAPI
-        DFP -. in-process<br/>JWT bypassed .-> EXECAPI
+        DFP -. in-process by default<br/>JWT bypassed .-> EXECAPI
         TRG -. in-process<br/>JWT bypassed .-> EXECAPI
 
         classDef internal fill:#bbdefb,stroke:#1565c0,stroke-width:2px,color:#000
@@ -353,8 +353,9 @@ The token flows through the execution stack as follows:
 
 Even if a workload token is intercepted in transit, it can only call ``/run``. That endpoint
 rejects re-runs (``409 Conflict`` unless the task instance is in ``QUEUED`` or ``RESTARTING``),
-so the attack surface for the longer-lived token is bounded to "start a task that is already
-queued". Every other endpoint rejects workload tokens.
+and every other endpoint rejects workload tokens. A workload token is still a credential: whoever
+presents it to ``/run`` while its task instance is queued receives that task instance's
+``execution`` token, so protect it like one until it expires.
 
 Token validation (Execution API)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -471,8 +472,10 @@ Dag File Processor and Triggerer
 ---------------------------------
 
 The **Dag File Processor** and **Triggerer** are internal Airflow components that also
-interact with the Execution API, but they do so via an **in-process** transport
-(``InProcessExecutionAPI``) rather than over the network. This in-process API:
+interact with the Execution API, but by default they do so via an **in-process** transport
+(``InProcessExecutionAPI``) rather than over the network. A Dag File Processor can instead use
+authenticated HTTP without database access; see `Dag processor HTTP client credentials`_. This
+in-process API:
 
 - Runs the Execution API application directly within the same process, using an ASGI/WSGI
   bridge.
@@ -511,60 +514,134 @@ See :doc:`/security/security_model` for the full security implications, deployme
 guidance, and the planned strategic and tactical improvements.
 
 
+.. _dag-processor-api-credentials:
+
 Dag processor HTTP client credentials
 -------------------------------------
 
-The core ``DagProcessorAPIClient`` lets processor integrations authenticate to the Execution
-API without holding its signing key. The standard ``airflow dag-processor`` command does
-not yet use this client. Provisioning a token file alone does not switch that command to
-HTTP or remove its need for database access.
+Set ``[dag_processor] use_execution_api = True`` to run ``airflow dag-processor`` without metadata
+database access. Job registration, heartbeats, completion, bundle secrets and metadata, result
+publication, and delivery of callback and priority requests then use the Execution API. The
+setting defaults to ``False``. Configure the credential with
+``[dag_processor] execution_api_token_file``; setting a token file alone does not enable API mode.
 
-On a trusted host with the API signing key, provision a session token for the bundles
-the client may access::
+Provisioning
+^^^^^^^^^^^^
 
-    airflow dag-processor-token --token-file /run/airflow/processor.jwt \
-        --bundle-name dags-folder --rotate
+Run catalog synchronization and token provisioning on a trusted host, and provision a separate
+token file for each processor::
 
-The command writes the token atomically. A new file is readable only by its owner, and replacing
-an existing file keeps its mode and group, so grant the processor read access once. ACLs are not
-carried over. Keep the provisioner running and mount its directory rather than a single file so
-token replacement stays visible. Each processor process needs its own session. Restarting the
-provisioner with the same token file and bundles keeps that session, so running processors keep
-their Jobs.
+    airflow dag-processor-sync-bundles
+    airflow dag-processor-token --token-file /run/airflow/processor.jwt --bundle-name dags-folder --rotate
+
+Catalog synchronization needs database access, and the deployment's Fernet key when it signs
+bundle URLs. Repeat it when bundle configuration changes. It deactivates catalog entries for
+bundles that are no longer configured; on a host that configures only some of the deployment's
+bundles, pass ``--keep-unconfigured-bundles``. It exits with an error naming any configured bundle
+it could not provision, and processors refuse to start without it.
+
+Token provisioning needs the API's JWT signing keys but not the metadata database. The command
+writes the token atomically and keeps an existing file's mode and group, so grant the processor
+read access once. Keep the provisioner running and mount its directory rather than a single file,
+so token replacement stays visible. Each processor process needs its own session.
+
+Point the processor at the API server with ``[core] execution_api_server_url`` and start it::
+
+    AIRFLOW__DAG_PROCESSOR__USE_EXECUTION_API=True \
+    AIRFLOW__DAG_PROCESSOR__EXECUTION_API_TOKEN_FILE=/run/airflow/processor.jwt \
+        airflow dag-processor --bundle-name dags-folder
+
+The processor does not need metadata database credentials, the Fernet key, or API signing keys.
+Enabling the setting does not remove them: take them out of its environment and mounted
+configuration, and block its database network path. With the standard image, also set
+``CONNECTION_CHECK_MAX_COUNT=0`` and leave ``_AIRFLOW_DB_MIGRATE``, its deprecated alias
+``_AIRFLOW_DB_UPGRADE``, and ``_AIRFLOW_WWW_USER_CREATE`` unset, so the entrypoint does not check
+or change the database.
+
+Credentials
+^^^^^^^^^^^
 
 The three credentials have different issuers and permissions:
 
 - ``dag_processor_session`` is issued by trusted provisioning. It can only register a
   Job or renew that Job's credential through ``POST /jobs``.
 - ``dag_processor`` is returned by Job registration. It can heartbeat and complete that
-  Job, read Connections and Variables for a granted bundle, and exchange a parsing
-  credential through ``POST /jobs/{job_id}/parse-token``. It cannot outlive the session
-  token used to obtain it.
+  Job, read Connections and Variables for a granted bundle, publish parsing results and
+  bundle inventories, claim requested work, and exchange a parsing credential through
+  ``POST /jobs/{job_id}/parse-token``. It cannot outlive the session token used to obtain it.
 - ``dag_parse`` is returned by the parsing-token exchange for one attempt, bundle, and
   relative file location. It permits parse-time requests, including callback-context reads,
   but cannot manage Jobs or exchange tokens. It cannot outlive its parent Job credential.
 
-Registration retries keep the same registration UUID. A new process uses a new UUID;
-it cannot replace a session's Job while that Job is alive. Ending or replacing the Job
-invalidates its runtime credentials.
+Ending or replacing the Job invalidates its runtime credentials. A request header cannot override
+the parsing token's signed bundle. Connection and Variable access uses the bundle's current team,
+so the API server needs the same ``[dag_processor] dag_bundle_config_list`` as the processor. A
+``dag_parse`` token can also write and delete Variables, as a parsing subprocess can without this
+client. ``Variable.set`` upserts on the key alone, so in multi-team mode a write can overwrite
+another team's Variable with the same key, as it can with task tokens.
 
-The client selects the bundle with ``use_bundle`` and a parsing attempt with ``use_parse``.
-A request header cannot override the parsing token's signed bundle.
-Connection and Variable access uses the bundle's current team. A registered Job's teams come from
-``[dag_processor] dag_bundle_config_list`` on the API server, so it needs the same bundle-to-team
-configuration as the processor. A ``dag_parse`` token can also write and delete Variables, as a
-parsing subprocess can without this client. ``Variable.set`` upserts on the key alone, so in
-multi-team mode a write can overwrite another team's Variable with the same key, as it can with task
-tokens.
+The processor does not use the shared SDK secret cache in this mode, even when
+``[secrets] use_cache`` is enabled, because SDK cache lookups do not include the bundle identity
+that the API uses for authorization.
 
-The client attempts renewal at 80% of token lifetime. Transient early-renewal failures leave
-the existing token usable until expiry. A retired registration signals that its owner must
-restart. Completion retains its original identity and outcome across retries.
+Operating the processor
+^^^^^^^^^^^^^^^^^^^^^^^
 
-File and attempt identity are carried in the token but are not currently used for access
-checks or request attribution. Archives retain one file identity under the current processor
-model. These credentials do not isolate hostile code from other credentials accessible on
-the processor host; the process and deployment limitations above still apply.
+- Set ``[dag_processor] job_heartbeat_timeout`` above ``[scheduler] job_heartbeat_sec`` plus the
+  longest single bundle operation: constructing all configured bundles at startup; initializing,
+  refreshing, listing or warming the importers of one bundle; or preparing one callback's bundle
+  version. Set it for the scheduler as well as the processor: once a Job goes that long without a
+  heartbeat, the scheduler's next cleanup ends it and releases its claimed work, and a processor
+  that could not reach the API for that long stops.
+- Keep ``[dag_processor] health_check_threshold`` the same for the API server and the processor.
+  The processor does not update its health file during a bundle operation, so the threshold and
+  the probe's failure budget must cover the longest one above. Keep it above five times
+  ``[workers] execution_api_timeout`` plus three seconds, with scheduling margin, and no higher
+  than ``job_heartbeat_timeout``: a higher value stops the processor from starting and makes the
+  API server refuse its registration.
+- ``airflow dag-processor --check-health`` checks local liveness and ``--check-ready`` also
+  requires a recent API heartbeat. Both work only with ``use_execution_api`` enabled and read
+  ``[dag_processor] health_check_file`` without querying the database. Processors that share an
+  ``AIRFLOW_HOME`` need distinct health files.
+- A restart request, a replaced Job or a retired registration stops parsing. The deployment's
+  process supervisor must restart the command.
+
+Callbacks are delivered at least once. An acknowledgment confirms delivery, not successful
+execution of user code, so a crash after a callback's side effect can repeat it. So can a
+``--num-runs`` processor that fails its Job while finishing because it delivered none of its
+remaining acknowledgments for ``job_heartbeat_timeout``.
+
+The API checks bundle access and Dag ownership before accepting a result and never reads the
+processor's source paths. Publication and inventory bodies are limited to 16 MiB. When the API
+refuses a result for its content or size, the processor publishes an import error for the file
+instead.
+
+Isolated deployment example
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The :download:`standalone processor definition <dag-processor-api/docker-compose.yaml>` runs only
+the processor next to an existing trusted deployment, serving ``dags-folder`` from its own
+``./dags`` directory. Run it as its own Compose project, not merged with the quick-start file.
+Stop the trusted deployment's processor for the bundles being moved, or restrict it with
+``--bundle-name`` to the others: processors that reconcile different file sets for the same bundle
+mark each other's missing Dags stale. Provision ``tokens/processor.jwt``, set
+``AIRFLOW_IMAGE_NAME`` to an image with processor API support, and attach only the API server and
+the processor to an internal network::
+
+    docker network create --internal dag-processor-api
+    docker network connect --alias airflow-apiserver dag-processor-api <api-server-container>
+    docker compose -p dag-processor-api -f docker-compose.yaml up -d
+
+Verify readiness with ``docker compose -p dag-processor-api -f docker-compose.yaml exec
+dag-processor airflow dag-processor --check-ready``.
+
+Limitations
+^^^^^^^^^^^
+
+The token carries file and attempt identity, but the API does not currently use them for access
+checks or request attribution. Connection and Variable permissions remain bundle and team based.
+This exchange does not isolate hostile code from credentials accessible on the processor host;
+the process and deployment limitations described above still apply.
 
 
 Workload Isolation and Current Limitations
@@ -618,13 +695,19 @@ All JWT-related configuration parameters:
      - JWKS endpoint URL or local file path for token validation. Mutually exclusive with ``jwt_secret``.
    * - ``[execution_api] jwt_expiration_time``
      - 600 (10 min)
-     - Execution API ``execution``-scoped token lifetime in seconds.
+     - Execution API ``execution``-scoped token lifetime in seconds. Also the default lifetime of the Dag processor session credential from ``airflow dag-processor-token``, and the longest lifetime of the Job and parsing credentials, which cannot outlive the credential they were obtained with.
    * - ``[scheduler] task_queued_timeout``
      - 600.0 (10 min)
      - Queue-starvation timeout. Also sets the ``workload``-scoped token lifetime to the same value.
    * - ``[execution_api] jwt_audience``
      - ``urn:airflow.apache.org:task``
      - Audience claim for Execution API tokens.
+   * - ``[dag_processor] use_execution_api``
+     - ``False``
+     - Run the Dag processor through the Execution API instead of the metadata database.
+   * - ``[dag_processor] execution_api_token_file``
+     - None
+     - Path to the Dag processor's session credential from ``airflow dag-processor-token``. Required when ``use_execution_api`` is enabled.
 
 .. important::
 
