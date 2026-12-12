@@ -1015,7 +1015,7 @@ providers/hashicorp/tests/unit/hashicorp/secrets/test_vault.py::58
 providers/http/tests/unit/http/hooks/test_http.py::65
 providers/http/tests/unit/http/notifications/test_http.py::5
 providers/http/tests/unit/http/operators/test_http.py::4
-providers/http/tests/unit/http/sensors/test_http.py::13
+providers/http/tests/unit/http/sensors/test_http.py::12
 providers/http/tests/unit/http/triggers/test_http.py::18
 providers/huggingface/tests/unit/huggingface/assets/test_huggingface.py::1
 providers/huggingface/tests/unit/huggingface/operators/test_datasets.py::4
