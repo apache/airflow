@@ -19,8 +19,13 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pytest
+from llama_index.core import MockEmbedding
 
+from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
+from airflow.providers.common.compat.sdk import AirflowFailException
+
+from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 
 @pytest.fixture
@@ -230,3 +235,76 @@ class TestRetrievalOperatorCloudURI:
             persist_dir="s3://bucket/idx/",
             fs=target.fs,
         )
+
+
+class _WordCountEmbedding(MockEmbedding):
+    """Embed a text as how often it uses each of a few words, so a question finds its chunk."""
+
+    def _vector(self, text: str) -> list[float]:
+        words = text.lower().split()
+        return [sum(word.startswith(key) for word in words) + 0.01 for key in ("revenue", "risk", "cloud")]
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._vector(text)
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        return self._vector(query)
+
+
+class TestRetrievalOperatorVectorStore:
+    def test_finds_what_the_embedding_operator_added_to_the_store(self):
+        store = MemoryVectorStore()
+        LlamaIndexEmbeddingOperator(
+            task_id="embed",
+            documents=[
+                {
+                    "text": "Revenue grew in every segment.",
+                    "metadata": {"document_id": "aapl", "page_number": 4},
+                },
+                {
+                    "text": "Risk factors include supply.",
+                    "metadata": {"document_id": "aapl", "page_number": 9},
+                },
+                {"text": "Cloud revenue doubled.", "metadata": {"document_id": "msft", "page_number": 2}},
+            ],
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            vector_store=lambda: store,
+        ).execute(context={})
+
+        result = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="What are the risk factors?",
+            vector_store=lambda: store,
+            embed_model=_WordCountEmbedding(embed_dim=3),
+            top_k=1,
+        ).execute(context={})
+
+        [chunk] = result["chunks"]
+        assert chunk["text"] == "Risk factors include supply."
+        assert chunk["metadata"] == {"document_id": "aapl", "page_number": 9}
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            pytest.param({}, id="neither"),
+            pytest.param({"index_persist_dir": "/tmp/index", "vector_store": MemoryVectorStore}, id="both"),
+        ],
+    )
+    def test_an_index_persist_dir_or_a_vector_store_is_required(self, kwargs):
+        with pytest.raises(ValueError, match="Pass either index_persist_dir or vector_store"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", **kwargs)
+
+    def test_a_store_instead_of_a_function_is_refused(self):
+        with pytest.raises(TypeError, match="must be a function"):
+            LlamaIndexRetrievalOperator(task_id="test", query="q", vector_store=MemoryVectorStore())
+
+    def test_a_function_that_returns_no_store_fails_without_retrying(self):
+        op = LlamaIndexRetrievalOperator(
+            task_id="test", query="q", vector_store=lambda: None, embed_model=_WordCountEmbedding(embed_dim=3)
+        )
+
+        with pytest.raises(AirflowFailException, match="must return a LlamaIndex vector store"):
+            op.execute(context={})

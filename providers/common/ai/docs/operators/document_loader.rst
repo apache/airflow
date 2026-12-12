@@ -401,7 +401,6 @@ Parameters
        loader already read to parse the file, so it costs no extra read. A
        file that parses to no documents, such as an empty or header-only CSV,
        has no document to carry them, so its hash is not recorded.
-       Defaults to ``False``. ``LlamaIndexEmbeddingOperator`` embeds every
-       metadata key with each chunk, so the hash and the size become part of
-       the embedded text and leave less room in each chunk; remove them from
-       the documents' metadata before embedding if you only need them upstream.
+       Defaults to ``False``. ``LlamaIndexEmbeddingOperator`` leaves the hash
+       and the size out of the text it embeds and keeps them in each chunk's
+       metadata.

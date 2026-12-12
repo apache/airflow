@@ -77,6 +77,87 @@ point at the Airflow connection that holds the cloud credentials:
     :start-after: [START howto_hook_llamaindex_cloud_persist]
     :end-before: [END howto_hook_llamaindex_cloud_persist]
 
+Metadata in the embedded text
+-----------------------------
+
+LlamaIndex embeds each chunk with its document's metadata, one ``key: value`` line per key
+before the chunk's text, so a key such as ``file_name`` or ``page_number`` can help a query
+find the chunk. The operator leaves out ``content_sha256``, ``file_size`` and ``has_text``,
+which ``DocumentLoaderOperator`` adds for bookkeeping: a 64-character hash in every chunk would
+add noise to its vector and take room from its text. It also leaves out ``document_id`` (see
+`Adding the chunks to a vector store`_). To leave out more keys, such as a long
+``file_path``, name them in ``excluded_metadata_keys``.
+
+Left-out keys stay in each chunk's ``metadata`` in the output, so they can still filter
+results or tell a changed file from an unchanged one. They are left out of the metadata text an
+LLM reads from a persisted index too, since the splitter sizes each chunk by the longer of the
+two texts.
+
+Adding the chunks to a vector store
+-----------------------------------
+
+With ``vector_store``, the operator adds the chunks and their vectors to a LlamaIndex vector
+store, such as Postgres with pgvector, instead of saving an index as files. ``vector_store`` is
+a function that takes no arguments and returns the store. The operator calls it when the task
+runs, so the connection is read then, not each time the Dag file is parsed. Install the store's
+package, such as ``llama-index-vector-stores-postgres``:
+
+.. code-block:: python
+
+    from airflow.sdk import BaseHook
+
+
+    def filings_store():
+        from llama_index.vector_stores.postgres import PGVectorStore
+
+        conn = BaseHook.get_connection("pgvector_default")
+        return PGVectorStore.from_params(
+            host=conn.host,
+            port=str(conn.port or 5432),
+            database=conn.schema,
+            user=conn.login,
+            password=conn.password,
+            table_name="filings",
+            embed_dim=1536,
+        )
+
+
+    embed = LlamaIndexEmbeddingOperator(
+        task_id="embed",
+        documents=loader.output,
+        embed_model="text-embedding-3-small",
+        vector_store=filings_store,
+    )
+
+``LlamaIndexRetrievalOperator`` searches the same store when it is given the same function. The
+operator's output then leaves out the vectors (see `Output`_). The store must keep each chunk's
+text, as the database stores do. LlamaIndex's in-memory
+``SimpleVectorStore`` does not, so it is refused. ``vector_store`` and ``persist_dir`` cannot be
+used together.
+
+Replacing a document's chunks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``document_id`` in a document's metadata names the source the document came from, such as a
+file's path; the pages of one file share it. Every chunk of the document is stored under it as
+LlamaIndex's ``ref_doc_id``, and it is left out of the embedded text. Before it adds the chunks,
+the operator deletes the chunks the store already holds under each ``document_id`` in the run,
+so:
+
+* a re-run, or a changed document, replaces the document's chunks instead of adding a second
+  copy;
+* a retry after a failure stores each chunk once. With ``durable=True``, the retry also reuses
+  the vectors the failed attempt kept, which are deleted only once every chunk is in the store;
+* a document the run does not include keeps its chunks.
+
+A document without a ``document_id`` gets a new random ID, so its chunks are added again on
+every run, and a retry can store some of them twice.
+
+The delete and the add are separate steps. If the task fails between them, the document has no
+chunks in the store until a retry succeeds. Chunks are only replaced by ID, so two Dags that use
+the same ``document_id`` for different documents in the same store replace each other's chunks.
+A store that cannot delete by document ID fails the task without retrying.
+
 Resuming after a failure
 ------------------------
 
@@ -163,15 +244,28 @@ Parameters
      - Sentence-splitter chunk size (default 512).
    * - ``chunk_overlap``
      - Overlap between chunks (default 50).
+   * - ``excluded_metadata_keys``
+     - Metadata keys left out of the embedded text, besides ``content_sha256``,
+       ``file_size``, ``has_text`` and ``document_id``, which are always left out.
+       See `Metadata in the embedded text`_.
    * - ``persist_dir``
-     - Local path or storage URI to persist the LlamaIndex index. Templated.
+     - Local path or storage URI to persist the LlamaIndex index. Templated. Not
+       with ``vector_store``.
    * - ``persist_conn_id``
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
+   * - ``vector_store``
+     - A function that takes no arguments and returns the LlamaIndex vector store
+       to add the chunks to. Called when the task runs. The chunks of a document
+       with a ``document_id`` replace the ones the store holds under that ID. See
+       `Adding the chunks to a vector store`_.
    * - ``durable``
      - ``True``: a retry reuses the batches an earlier attempt finished. ``False``
        (default): off. See `Resuming after a failure`_.
    * - ``durable_batch_size``
      - Chunks embedded and kept per batch when ``durable`` is on (default 100).
+   * - ``return_vectors``
+     - Whether each chunk in the output carries its ``vector``. By default it does
+       unless ``vector_store`` is given. See `Output`_.
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
@@ -194,4 +288,10 @@ Returns a dict with::
 
 ``vector`` is computed over the chunk's metadata-enriched content
 (LlamaIndex's ``MetadataMode.EMBED``, the same content ``VectorStoreIndex``
-embeds), while ``text`` is the raw chunk text without metadata.
+embeds), without the keys left out of it, while ``text`` is the raw chunk text
+without metadata. ``metadata`` has every key, including those left out.
+
+With ``vector_store``, the chunks have no ``vector`` unless ``return_vectors=True``:
+the store already holds the vectors, and each one is over 30 KB of JSON at 1,536
+dimensions, so a few thousand chunks would put tens of megabytes into XCom.
+``return_vectors=False`` leaves them out without a store too.

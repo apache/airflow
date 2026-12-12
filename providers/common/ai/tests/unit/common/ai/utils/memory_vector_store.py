@@ -1,0 +1,97 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""An in-memory LlamaIndex vector store that keeps each chunk's text, as PGVectorStore does."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
+
+from llama_index.core.vector_stores.types import (
+    BasePydanticVectorStore,
+    VectorStoreQuery,
+    VectorStoreQueryResult,
+)
+from llama_index.core.vector_stores.utils import metadata_dict_to_node, node_to_metadata_dict
+from pydantic import PrivateAttr
+
+if TYPE_CHECKING:
+    from llama_index.core.schema import BaseNode
+
+
+class MemoryVectorStore(BasePydanticVectorStore):
+    """
+    Keep rows the way a database store does: text, vector, and LlamaIndex's metadata dict.
+
+    Rows go through ``node_to_metadata_dict`` and back through ``metadata_dict_to_node``, the
+    helpers ``PGVectorStore`` and the other database stores use, so a test sees what a real
+    store would give back.
+    """
+
+    stores_text: bool = True
+    _rows: list[dict[str, Any]] = PrivateAttr(default_factory=list)
+    _add_calls: list[int] = PrivateAttr(default_factory=list)
+    _delete_calls: list[str] = PrivateAttr(default_factory=list)
+
+    @property
+    def client(self) -> None:
+        return None
+
+    @property
+    def rows(self) -> list[dict[str, Any]]:
+        return self._rows
+
+    @property
+    def add_calls(self) -> list[int]:
+        """How many chunks each call to ``add`` was given."""
+        return self._add_calls
+
+    @property
+    def delete_calls(self) -> list[str]:
+        """The document ID each call to ``delete`` was given."""
+        return self._delete_calls
+
+    def add(self, nodes: Sequence[BaseNode], **kwargs: Any) -> list[str]:
+        self._add_calls.append(len(nodes))
+        for node in nodes:
+            self._rows.append(
+                {
+                    "node_id": node.node_id,
+                    "text": node.get_content(),
+                    "embedding": node.get_embedding(),
+                    "metadata": node_to_metadata_dict(node, remove_text=True, flat_metadata=False),
+                }
+            )
+        return [node.node_id for node in nodes]
+
+    def delete(self, ref_doc_id: str, **kwargs: Any) -> None:
+        self._delete_calls.append(ref_doc_id)
+        self._rows = [row for row in self._rows if row["metadata"]["ref_doc_id"] != ref_doc_id]
+
+    def query(self, query: VectorStoreQuery, **kwargs: Any) -> VectorStoreQueryResult:
+        def similarity(row: dict[str, Any]) -> float:
+            a, b = query.query_embedding or [], row["embedding"]
+            norms = math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))
+            return sum(x * y for x, y in zip(a, b)) / norms if norms else 0.0
+
+        best = sorted(self._rows, key=similarity, reverse=True)[: query.similarity_top_k]
+        return VectorStoreQueryResult(
+            nodes=[metadata_dict_to_node(row["metadata"], text=row["text"]) for row in best],
+            similarities=[similarity(row) for row in best],
+            ids=[row["node_id"] for row in best],
+        )
