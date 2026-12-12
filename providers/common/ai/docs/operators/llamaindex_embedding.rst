@@ -77,6 +77,21 @@ point at the Airflow connection that holds the cloud credentials:
     :start-after: [START howto_hook_llamaindex_cloud_persist]
     :end-before: [END howto_hook_llamaindex_cloud_persist]
 
+Metadata in the embedded text
+-----------------------------
+
+LlamaIndex embeds each chunk with its document's metadata, one ``key: value`` line per key
+before the chunk's text, so a key such as ``file_name`` or ``page_number`` can help a query
+find the chunk. The operator leaves out ``content_sha256``, ``file_size`` and ``has_text``,
+which ``DocumentLoaderOperator`` adds for bookkeeping: a 64-character hash in every chunk would
+add noise to its vector and take room from its text. To leave out more keys, such as a long
+``file_path``, name them in ``excluded_metadata_keys``.
+
+Left-out keys stay in each chunk's ``metadata`` in the output, so they can still filter
+results or tell a changed file from an unchanged one. They are left out of the metadata text an
+LLM reads from a persisted index too, since the splitter sizes each chunk by the longer of the
+two texts.
+
 Resuming after a failure
 ------------------------
 
@@ -163,6 +178,10 @@ Parameters
      - Sentence-splitter chunk size (default 512).
    * - ``chunk_overlap``
      - Overlap between chunks (default 50).
+   * - ``excluded_metadata_keys``
+     - Metadata keys left out of the embedded text, besides ``content_sha256``,
+       ``file_size`` and ``has_text``, which are always left out. See
+       `Metadata in the embedded text`_.
    * - ``persist_dir``
      - Local path or storage URI to persist the LlamaIndex index. Templated.
    * - ``persist_conn_id``
@@ -194,4 +213,5 @@ Returns a dict with::
 
 ``vector`` is computed over the chunk's metadata-enriched content
 (LlamaIndex's ``MetadataMode.EMBED``, the same content ``VectorStoreIndex``
-embeds), while ``text`` is the raw chunk text without metadata.
+embeds), without the keys left out of it, while ``text`` is the raw chunk text
+without metadata. ``metadata`` has every key, including those left out.
