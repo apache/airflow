@@ -141,6 +141,18 @@ def test_a_cross_reference_row_ends_an_item_but_never_replaces_it():
     assert risk_factors.extract(with_row) == "Item 1A. Risk Factors\nDemand can fall."
 
 
+def test_a_page_header_before_a_table_row_does_not_end_an_item():
+    # As in MSFT's 10-K, which repeats "Item 8" alone at the top of every page of the item. A page
+    # that opened with a table used to end Item 8 there, with most of its notes left out.
+    item = (
+        "Item 8. Financial Statements and Supplementary Data\nIncome statements.\n"
+        "Item 8\n| (In millions) | 2026 |\nNotes to the statements."
+    )
+    text = f"{item}\nItem 9. Changes in Accountants\nNone."
+
+    assert Section(item="8", title="Financial Statements and Supplementary Data").extract(text) == item
+
+
 def test_a_reference_that_ends_a_sentence_does_not_end_an_item():
     # As in UBER's and LYFT's auditor's reports, where a reference used to end Item 8 early.
     text = (
