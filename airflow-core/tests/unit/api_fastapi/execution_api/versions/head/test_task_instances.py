@@ -2604,7 +2604,9 @@ class TestTIUpdateState:
         assert gate.id in {ti.id for ti in decision.schedulable_tis}
         assert not any(ti.region_index == 2 for ti in dr.get_task_instances(session=session))
 
-    def test_restart_ack_locks_run_before_task(self, client, session, create_task_instance, mocker):
+    def test_restart_ack_locks_run_before_task(
+        self, client, session, async_db_engine, create_task_instance, mocker
+    ):
         if session.bind.dialect.name == "sqlite":
             pytest.skip("SQLite has no row locks")
         ti = create_task_instance(state=State.QUEUED)
@@ -2650,18 +2652,34 @@ class TestTIUpdateState:
 
         mocker.patch.object(Session, "_execute_internal", autospec=True, side_effect=coordinate)
 
+        engine_url = async_db_engine.url
+
         def acknowledge():
-            with Session(bind=bind, info={"role": "ack"}) as other:
-                result = ti_update_state(
-                    task_instance_id=archiving_id,
-                    ti_patch_payload=TITerminalStatePayload(
-                        state="server_terminated", end_date=DEFAULT_END_DATE, hostname="worker", pid=123
-                    ),
-                    session=other,
-                    dag_bag=DBDagBag(),
-                )
-                other.commit()
-                return result.status_code
+            import asyncio
+
+            from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+            async def _run():
+                thread_engine = create_async_engine(engine_url)
+                try:
+                    async with AsyncSession(bind=thread_engine, info={"role": "ack"}) as other:
+                        result = await ti_update_state(
+                            task_instance_id=archiving_id,
+                            ti_patch_payload=TITerminalStatePayload(
+                                state="server_terminated",
+                                end_date=DEFAULT_END_DATE,
+                                hostname="worker",
+                                pid=123,
+                            ),
+                            session=other,
+                            dag_bag=DBDagBag(),
+                        )
+                        await other.commit()
+                        return result.status_code
+                finally:
+                    await thread_engine.dispose()
+
+            return asyncio.run(_run())
 
         def clear_again():
             assert ack_locked.wait(timeout=10)
@@ -2860,27 +2878,40 @@ class TestTIUpdateState:
         assert "requires a decision" in session.get(TaskInstance, gate_id).retry_reason
 
     @pytest.mark.backend("mysql", "postgres")
-    def test_concurrent_loop_gate_completions_create_one_successor(self, session, running_loop_gate):
+    def test_concurrent_loop_gate_completions_create_one_successor(
+        self, session, async_db_engine, running_loop_gate
+    ):
+        import asyncio
+
+        from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
         gate = running_loop_gate
         dr = gate.dag_run
         gate_id = gate.id
-        bind = session.get_bind()
+        engine_url = async_db_engine.url
         barrier = Barrier(2)
 
         def complete():
-            with Session(bind=bind) as request_session:
-                barrier.wait(timeout=10)
-                result = ti_update_state(
-                    task_instance_id=gate_id,
-                    ti_patch_payload=TISuccessStatePayload(
-                        state="success",
-                        end_date=DEFAULT_END_DATE,
-                        loop_decision=LoopDecisionPayload(stop=False),
-                    ),
-                    session=request_session,
-                    dag_bag=DBDagBag(),
-                )
-                return result.status_code if result is not None else 204
+            async def _run():
+                thread_engine = create_async_engine(engine_url)
+                try:
+                    async with AsyncSession(bind=thread_engine) as request_session:
+                        barrier.wait(timeout=10)
+                        result = await ti_update_state(
+                            task_instance_id=gate_id,
+                            ti_patch_payload=TISuccessStatePayload(
+                                state="success",
+                                end_date=DEFAULT_END_DATE,
+                                loop_decision=LoopDecisionPayload(stop=False),
+                            ),
+                            session=request_session,
+                            dag_bag=DBDagBag(),
+                        )
+                        return result.status_code if result is not None else 204
+                finally:
+                    await thread_engine.dispose()
+
+            return asyncio.run(_run())
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(complete) for _ in range(2)]
@@ -5168,6 +5199,28 @@ class TestTIUpdateState:
         assert response.status_code == 422
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == State.RUNNING
+
+    def test_ti_update_state_runs_no_sync_sql_on_event_loop(
+        self, client, session, create_task_instance, event_loop_queries
+    ):
+        """ti_update_state must use async DB I/O and execute zero sync SQL on the event loop."""
+        ti = create_task_instance(
+            task_id="test_ti_update_state_no_sync_sql_on_event_loop",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "success",
+                "end_date": "2024-10-31T12:00:00Z",
+            },
+        )
+
+        assert response.status_code == 204
+        assert [query.site for query in event_loop_queries] == []
 
 
 class TestTISkipDownstream:
