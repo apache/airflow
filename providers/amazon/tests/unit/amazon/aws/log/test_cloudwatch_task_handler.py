@@ -190,6 +190,7 @@ class TestCloudWatchRemoteLogIOFromConfig:
 
 TASKS_ARN = "arn:aws:logs:us-west-2:11111111:log-group:tasks"
 TRIGGER_STREAM = "triggers/trigger_id=7/triggerer_job_id=3/trigger.log"
+QUEUED_DTTM = dt(2026, 1, 1, tzinfo=UTC)
 
 
 def _subject(**kwargs):
@@ -567,13 +568,14 @@ class TestCloudRemoteLogIO:
         assert _events(logs) == ["w"]
 
     @staticmethod
-    def _deferred_ti(state=State.DEFERRED, job_id=4):
+    def _deferred_ti(state=State.DEFERRED, job_id=4, queued_dttm=QUEUED_DTTM):
         return mock.create_autospec(
             TaskInstance,
             instance=True,
             state=state,
             next_method="resume",
             try_number=1,
+            queued_dttm=queued_dttm,
             triggerer_job=mock.Mock(spec=Job, id=job_id),
             end_date=None,
         )
@@ -617,6 +619,34 @@ class TestCloudRemoteLogIO:
 
         assert mock_list.call_count == 2
         assert _events(logs) == names
+
+    @pytest.mark.parametrize("state", [State.QUEUED, State.RUNNING])
+    @pytest.mark.parametrize(
+        "deferred_reads",
+        [pytest.param(1, id="read-while-deferred"), pytest.param(0, id="not-read-while-deferred")],
+    )
+    @_spy_list_log_stream_names
+    def test_stream_lists_again_after_the_task_defers_again(self, mock_list, deferred_reads, state):
+        names = self._put_trigger_streams()
+        new_name = "dag_id=a/attempt=1.log.trigger.5.log"
+        subject = _subject()
+
+        subject.stream(names[0], self._deferred_ti(state=state))
+        for _ in range(deferred_reads):
+            subject.stream(names[0], self._deferred_ti(job_id=5))
+        conn = boto3.client("logs", region_name="us-west-2")
+        conn.create_log_stream(logGroupName="tasks", logStreamName=new_name)
+        conn.put_log_events(
+            logGroupName="tasks",
+            logStreamName=new_name,
+            logEvents=[{"timestamp": int(time.time() * 1000), "message": json.dumps({"event": new_name})}],
+        )
+        _, logs = subject.stream(
+            names[0], self._deferred_ti(state=state, queued_dttm=QUEUED_DTTM + timedelta(minutes=1))
+        )
+
+        assert _events(logs) == [*names, new_name]
+        assert mock_list.call_count == 2 + deferred_reads
 
     @mock.patch("airflow.providers.amazon.aws.log.cloudwatch_task_handler._STREAM_NAMES_TTL", 0)
     @_spy_list_log_stream_names
