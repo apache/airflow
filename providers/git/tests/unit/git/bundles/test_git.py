@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import types
@@ -30,7 +31,7 @@ from unittest import mock
 from unittest.mock import patch
 
 import pytest
-from git import RemoteReference, Repo
+from git import Git as GitCmd, RemoteReference, Repo
 from git.exc import GitCommandError, InvalidGitRepositoryError, NoSuchPathError
 
 from airflow.dag_processing.bundles import base as bundle_base
@@ -51,6 +52,12 @@ def _version_str(version_result):
     if AIRFLOW_V_3_3_PLUS:
         return version_result.version
     return version_result
+
+
+def _clone_from_creating_target(*_, to_path=None, **__):
+    """Stand in for ``Repo.clone_from``, which creates its target directory as a real clone does."""
+    if to_path is not None:
+        Path(to_path).mkdir(parents=True, exist_ok=True)
 
 
 @pytest.fixture(autouse=True)
@@ -1055,6 +1062,7 @@ class TestGitDagBundle:
     @mock.patch("airflow.providers.git.bundles.git.GitHook")
     @mock.patch("airflow.providers.git.bundles.git.Repo")
     def test_with_path_as_repo_url(self, mock_gitRepo, mock_githook):
+        mock_gitRepo.clone_from.side_effect = _clone_from_creating_target
         bundle = GitDagBundle(
             name="test",
             git_conn_id=CONN_ONLY_PATH,
@@ -1062,10 +1070,12 @@ class TestGitDagBundle:
         )
         bundle.initialize()
         assert mock_gitRepo.clone_from.call_count == 2
-        assert mock_gitRepo.return_value.git.checkout.call_count == 1
+        # Once in the staging clone, once more in _initialize, where it is a no-op on a fresh clone
+        assert mock_gitRepo.return_value.git.checkout.call_count == 2
 
     @mock.patch("airflow.providers.git.bundles.git.Repo")
     def test_refresh_with_git_connection(self, mock_gitRepo):
+        mock_gitRepo.clone_from.side_effect = _clone_from_creating_target
         bundle = GitDagBundle(
             name="test",
             git_conn_id="git_default",
@@ -1999,6 +2009,121 @@ class TestGitDagBundle:
 
             # Verify Repo was called twice (failed attempt + retry)
             assert mock_repo_class.call_count == 2
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_interrupted_clone_leaves_no_working_repo(self, mock_githook, git_repo):
+        """A clone killed part way through must not leave a repository behind at repo_path."""
+        repo_path, _ = git_repo
+        mock_githook.return_value.repo_url = repo_path
+
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        # Get the bare mirror in place so only the working clone is interrupted below.
+        bundle.initialize()
+        shutil.rmtree(bundle.repo_path)
+
+        def clone_then_get_killed(*_, to_path=None, **__):
+            # git clone writes the .git skeleton before it writes refs or the working tree, so a
+            # process killed in that window leaves a directory git can open but cannot check out.
+            dot_git = Path(to_path) / ".git"
+            dot_git.mkdir(parents=True)
+            (dot_git / "HEAD").write_text(f"ref: refs/heads/{GIT_DEFAULT_BRANCH}\n")
+            raise KeyboardInterrupt("killed mid-clone")
+
+        with mock.patch(
+            "airflow.providers.git.bundles.git.Repo.clone_from", side_effect=clone_then_get_killed
+        ):
+            with pytest.raises(KeyboardInterrupt):
+                bundle._clone_repo_if_required()
+
+        assert not bundle.repo_path.exists()
+        assert not bundle._staging_repo_path.exists()
+
+        # The next initialization clones again instead of reusing a repository that can never
+        # check out the tracking ref.
+        bundle.initialize()
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py"}
+        assert_repo_is_closed(bundle)
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_stale_staging_directory_is_discarded(self, mock_githook, git_repo):
+        """A staging directory left behind by a killed clone is cleared before the next clone starts."""
+        repo_path, _ = git_repo
+        mock_githook.return_value.repo_url = repo_path
+
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH)
+        # Get the bare mirror in place, then recreate what a SIGKILL part way through a clone leaves.
+        bundle.initialize()
+        shutil.rmtree(bundle.repo_path)
+        staging_path = bundle._staging_repo_path
+        (staging_path / ".git").mkdir(parents=True)
+
+        # Called directly: the retry on _clone_repo_if_required would otherwise hide a failed first
+        # clone into the non-empty staging directory.
+        bundle._clone_working_repo()
+
+        assert not staging_path.exists()
+        assert {f.name for f in bundle.repo_path.iterdir() if f.is_file()} == {"test_dag.py"}
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_staging_directory_left_by_one_version_is_discarded_by_another(self, mock_githook, git_repo):
+        """A version that is never cloned again must not keep the staging directory of its killed clone."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        first_commit = repo.head.commit.hexsha
+        second_file = repo_path / "second_dag.py"
+        second_file.write_text("second")
+        repo.index.add([second_file])
+        second_commit = repo.index.commit("Second commit").hexsha
+
+        killed = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=first_commit
+        )
+        # Get the bare mirror in place, then recreate what a SIGKILL part way through cloning
+        # first_commit leaves: its finally never runs, so the staging directory stays.
+        killed.initialize()
+        shutil.rmtree(killed.repo_path)
+        (killed._staging_repo_path / ".git").mkdir(parents=True)
+
+        bundle = GitDagBundle(
+            name="test", git_conn_id=CONN_HTTPS, tracking_ref=GIT_DEFAULT_BRANCH, version=second_commit
+        )
+        bundle.initialize()
+
+        assert not killed._staging_repo_path.exists()
+        assert not [p for p in bundle.base_dir.iterdir() if p.name.startswith(".staging")]
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py", "second_dag.py"}
+
+    @mock.patch("airflow.providers.git.bundles.git.GitHook")
+    def test_interrupted_checkout_of_tracking_ref_leaves_no_working_repo(self, mock_githook, git_repo):
+        """Checking out a tracking ref that is not the default branch must also finish before the rename."""
+        repo_path, repo = git_repo
+        mock_githook.return_value.repo_url = repo_path
+        repo.git.checkout("-b", "release")
+        release_file = repo_path / "release_dag.py"
+        release_file.write_text("release only")
+        repo.index.add([release_file])
+        repo.index.commit("Release commit")
+        repo.git.checkout(GIT_DEFAULT_BRANCH)
+
+        bundle = GitDagBundle(name="test", git_conn_id=CONN_HTTPS, tracking_ref="release")
+
+        def checkout_then_get_killed(git_cmd, *args, **kwargs):
+            # git writes the target's files before it updates the index, so a process killed in
+            # that window leaves files the index does not know about, and every later checkout
+            # refuses to overwrite them.
+            (Path(git_cmd._working_dir) / "release_dag.py").write_text("partial")
+            raise KeyboardInterrupt("killed mid-checkout")
+
+        with mock.patch.object(GitCmd, "checkout", checkout_then_get_killed, create=True):
+            with pytest.raises(KeyboardInterrupt):
+                bundle.initialize()
+
+        assert not bundle.repo_path.exists()
+        assert not bundle._staging_repo_path.exists()
+
+        bundle.initialize()
+        assert {f.name for f in bundle.path.iterdir() if f.is_file()} == {"test_dag.py", "release_dag.py"}
+        assert_repo_is_closed(bundle)
 
     @mock.patch("airflow.providers.git.bundles.git.shutil.rmtree")
     @mock.patch("airflow.providers.git.bundles.git.os.path.exists")
