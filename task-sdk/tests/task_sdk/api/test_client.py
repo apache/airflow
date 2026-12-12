@@ -2126,6 +2126,77 @@ class TestDagRunOperations:
 
         assert result == OKResponse(ok=True)
 
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            pytest.param(httpx2.ReadTimeout("timed out"), id="read-timeout"),
+            pytest.param(httpx2.RemoteProtocolError("Server disconnected"), id="remote-protocol-error"),
+            pytest.param(httpx2.Response(status_code=503), id="503"),
+        ],
+    )
+    @mock.patch("tenacity.nap.time.sleep")
+    def test_trigger_returns_ok_when_an_earlier_attempt_created_the_run(self, _sleep, failure):
+        """A 409 after a failed retryable attempt means the run was likely created by that attempt."""
+
+        state = {"attempts": 0, "created": False}
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            state["attempts"] += 1
+            if state["created"]:
+                return httpx2.Response(
+                    status_code=409,
+                    json={
+                        "detail": {
+                            "reason": "already_exists",
+                            "message": "A Dag Run already exists for Dag test_trigger_ambiguous with run id test_run_id",
+                        }
+                    },
+                )
+            if state["attempts"] == 1:
+                # The attempt that timed out / 5xx'd may still have created the run server-side.
+                state["created"] = True
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.dag_runs.trigger(dag_id="test_trigger_ambiguous", run_id="test_run_id")
+
+        assert state["attempts"] == 2
+        assert result == OKResponse(ok=True)
+
+    @pytest.mark.parametrize(
+        "connect_error",
+        [httpx2.ConnectError("Connection refused"), httpx2.ConnectTimeout("timed out")],
+        ids=["connect-error", "connect-timeout"],
+    )
+    @mock.patch("tenacity.nap.time.sleep")
+    def test_trigger_still_reports_conflict_after_connect_errors(self, _sleep, connect_error):
+        """A connect error never reached the server, so a following 409 is a real pre-existing run."""
+
+        state = {"attempts": 0}
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            state["attempts"] += 1
+            if state["attempts"] == 1:
+                raise connect_error
+            return httpx2.Response(
+                status_code=409,
+                json={
+                    "detail": {
+                        "reason": "already_exists",
+                        "message": "A Dag Run already exists for Dag test_trigger_connect with run id test_run_id",
+                    }
+                },
+            )
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        result = client.dag_runs.trigger(dag_id="test_trigger_connect", run_id="test_run_id")
+
+        assert state["attempts"] == 2
+        assert result == ErrorResponse(error=ErrorType.DAGRUN_ALREADY_EXISTS)
+
     def test_clear(self):
         """Test that the client can clear a dag run"""
 
