@@ -496,3 +496,31 @@ class TestAssetAccessControl:
         asset = Asset(name="x", access_control=None)
         assert asset.access_control.producer_teams == []
         assert asset.access_control.allow_global is True
+
+
+async def _async_deadline_cb(**context):
+    pass
+
+
+class TestAssetDeadlineEqualityAndHash:
+    def test_deadline_excluded_from_equality_and_hash(self):
+        from airflow.sdk import AssetDeadline, AsyncCallback, PartitionedAssetTimetable, StartOfMonthMapper
+
+        dl1 = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_async_deadline_cb), name="sla_1")
+        dl2 = AssetDeadline(cron="0 10 * * *", callback=AsyncCallback(_async_deadline_cb), name="sla_2")
+
+        plain = Asset("x")
+        with_dl1 = Asset("x", deadline=dl1)
+        with_dl2 = Asset("x", deadline=dl2)
+
+        assert with_dl1 == plain
+        assert with_dl1 == with_dl2
+        assert hash(with_dl1) == hash(plain)
+        assert hash(with_dl1) == hash(with_dl2)
+
+        mapper = StartOfMonthMapper(input_format="%Y-%m-%d")
+        timetable = PartitionedAssetTimetable(
+            assets=with_dl1,
+            partition_mapper_config={with_dl1: mapper},
+        )
+        assert timetable.partition_mapper_config[plain] == mapper

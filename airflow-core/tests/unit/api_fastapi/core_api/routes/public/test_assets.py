@@ -51,6 +51,7 @@ from airflow.models.asset import (
 from airflow.models.base import ID_LEN
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
+from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.dynamic_region import DynamicRegion
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance
@@ -72,6 +73,8 @@ from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_dag_bundles,
     clear_db_dags,
+    clear_db_deadline,
+    clear_db_deadline_alert,
     clear_db_logs,
     clear_db_runs,
     clear_db_teams,
@@ -3701,3 +3704,68 @@ class TestDeleteDagAssetQueuedEvent(TestQueuedEventEndpoint):
             response.json()["detail"]
             == "Queued event with dag_id: `not_exists` and asset_id: `1` was not found"
         )
+
+
+class TestGetAssetDeadlines(TestAssets):
+    @pytest.fixture(autouse=True)
+    def cleanup_deadlines(self, setup):
+        clear_db_deadline()
+        clear_db_deadline_alert()
+
+        yield
+
+        clear_db_deadline()
+        clear_db_deadline_alert()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_should_respond_200_with_dag_id(self, test_client, dag_maker, session):
+        (asset,) = self.create_assets(session=session, num=1)
+        with dag_maker("deadline_producer_dag", serialized=True):
+            EmptyOperator(task_id="produce")
+
+        sdm = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == "deadline_producer_dag")
+        )
+        assert sdm is not None
+
+        linked_alert = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=sdm.id,
+            is_producer=True,
+            name="producer_sla",
+            cron="0 9 * * *",
+            callback_def={"path": "example.cb"},
+        )
+        unlinked_alert = DeadlineAlert(
+            asset_id=asset.id,
+            serialized_dag_id=None,
+            is_producer=False,
+            name="consumer_sla",
+            cron="0 10 * * *",
+            callback_def={"path": "example.cb"},
+        )
+        session.add_all([linked_alert, unlinked_alert])
+        session.commit()
+
+        response = test_client.get(f"/assets/{asset.id}/deadlines")
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body["alerts"]) == 2
+        assert body["alerts"][0]["name"] == "producer_sla"
+        assert body["alerts"][0]["dag_id"] == "deadline_producer_dag"
+        assert body["alerts"][0]["is_producer"] is True
+        assert body["alerts"][1]["name"] == "consumer_sla"
+        assert body["alerts"][1]["dag_id"] is None
+        assert body["alerts"][1]["is_producer"] is False
+
+    def test_should_respond_404(self, test_client):
+        response = test_client.get("/assets/999999/deadlines")
+        assert response.status_code == 404
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get("/assets/1/deadlines")
+        assert response.status_code == 403
