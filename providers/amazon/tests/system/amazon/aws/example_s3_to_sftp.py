@@ -18,7 +18,11 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from airflow.providers.amazon.aws.operators.s3 import S3CreateBucketOperator, S3DeleteBucketOperator
+from airflow.providers.amazon.aws.operators.s3 import (
+    S3CreateBucketOperator,
+    S3CreateObjectOperator,
+    S3DeleteBucketOperator,
+)
 from airflow.providers.amazon.aws.transfers.s3_to_sftp import S3ToSFTPOperator
 from airflow.providers.common.compat.sdk import DAG, chain
 
@@ -48,6 +52,13 @@ with DAG(
 
     create_s3_bucket = S3CreateBucketOperator(task_id="create_s3_bucket", bucket_name=s3_bucket)
 
+    create_s3_object = S3CreateObjectOperator(
+        task_id="create_s3_object",
+        s3_bucket=s3_bucket,
+        s3_key=s3_key,
+        data="Test data for the S3 to SFTP transfer.",
+    )
+
     # [START howto_transfer_s3_to_sftp]
     create_s3_to_sftp_job = S3ToSFTPOperator(
         task_id="create_s3_to_sftp_job",
@@ -68,6 +79,7 @@ with DAG(
         # TEST SETUP
         test_context,
         create_s3_bucket,
+        create_s3_object,
         # TEST BODY
         create_s3_to_sftp_job,
         # TEST TEARDOWN
