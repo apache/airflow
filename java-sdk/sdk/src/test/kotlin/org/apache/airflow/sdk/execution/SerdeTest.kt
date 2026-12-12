@@ -163,6 +163,18 @@ internal class SerdeTest {
   }
 
   @Test
+  @DisplayName("Should leave unset task config fields out for Airflow to fill")
+  fun shouldLeaveUnsetTaskConfigFieldsOut() {
+    val task = TaskDef("task", SerdeNoopTask::class.java)
+    val serialized = serializeDag(DagDef("d").addTask(task), "", ".")
+    val data = taskData(serialized, 0)
+
+    for (key in listOf("retries", "queue", "retry_delay", "weight_rule", "execution_timeout")) {
+      assertFalse(key in data, "$key should be omitted when unset")
+    }
+  }
+
+  @Test
   @DisplayName("Should serialize tasks with identity fields, config, and sorted downstream ids")
   fun shouldSerializeTasks() {
     val extractDef =
@@ -175,7 +187,7 @@ internal class SerdeTest {
     val transformDef =
       TaskDef("transform", SerdeNoopTask::class.java)
         .dependsOn(extractDef)
-        // Explicitly at schema defaults: omitted from the serialized form.
+        // Explicitly set at schema defaults: these must override Airflow's config defaults.
         .config("retries", 0)
         .config("queue", "default")
         .config("retry_delay", Duration.ofMinutes(5))
@@ -198,9 +210,9 @@ internal class SerdeTest {
 
     val transform = taskData(serialized, 1)
     assertEquals("transform", transform["task_id"])
-    assertFalse("retries" in transform)
-    assertFalse("queue" in transform)
-    assertFalse("retry_delay" in transform)
+    assertEquals(0, transform["retries"])
+    assertEquals("default", transform["queue"])
+    assertEquals(300.0, transform["retry_delay"])
     assertFalse("downstream_task_ids" in transform)
 
     assertEquals(
@@ -227,7 +239,7 @@ internal class SerdeTest {
       mapOf(
         "extract" to "java",
         "heavy" to "java_large",
-        "on_default" to null,
+        "on_default" to "default",
         "has_rows" to "java",
         "pick" to "java",
         "trigger" to "java",
@@ -239,14 +251,14 @@ internal class SerdeTest {
   }
 
   @Test
-  @DisplayName("Should leave the queue out when the Dag's queue is the schema default or unset")
-  fun shouldLeaveOutDefaultOrUnsetDagQueue() {
+  @DisplayName("Should preserve the Dag's default queue and omit an unset queue")
+  fun shouldPreserveDefaultDagQueueAndOmitUnsetQueue() {
     val onDefault = DagDef("d").config("queue", "default")
     onDefault.task<Unit>("t", SerdeNoopTask::class.java)
     val unset = DagDef("d")
     unset.task<Unit>("t", SerdeNoopTask::class.java)
 
-    assertFalse("queue" in taskData(serializeDag(onDefault, "", "."), 0))
+    assertEquals("default", taskData(serializeDag(onDefault, "", "."), 0)["queue"])
     assertFalse("queue" in taskData(serializeDag(unset, "", "."), 0))
   }
 
