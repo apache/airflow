@@ -123,7 +123,10 @@ export const Header = ({
           {
             label: translate(`taskInstance.stateReasonSummary.${stateReasonDisplayed.titleKey}`, {
               totalTries: taskInstance.max_tries + 1,
-              tryNumber: taskInstance.try_number,
+              // An up_for_retry row is already the next attempt, so the try that failed is the one
+              // before it, as next_retry_datetime counts it on the backend.
+              tryNumber:
+                taskInstance.state === "up_for_retry" ? taskInstance.try_number - 1 : taskInstance.try_number,
             }),
             value: (
               // A reason can run to a whole traceback, so the stat shows its first line and the
