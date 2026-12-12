@@ -1117,9 +1117,13 @@ extra-paths = [
     "./task-sdk/tests",
     "./scripts/ci/prek"
 ]
+[tool.ty.src]
+include = [
+    "providers/edge3/src",
+]
 
-#[tool.ty.project-manager]
-#script = "uv"
+[tool.ty.project-manager]
+script = "uv"
 
 ## mypy settings ##
 [tool.mypy]

@@ -143,7 +143,6 @@ class EdgeExecutor(BaseExecutor):
         Store queued_tasks in own var to be able to access this in execute_async function.
         """
         self.edge_queued_tasks = deepcopy(self.queued_tasks)
-        super()._process_tasks(task_tuples)  # type: ignore[misc]
 
     def queue_workload(
         self,
@@ -228,7 +227,7 @@ class EdgeExecutor(BaseExecutor):
         # Added before the caller commits. On rollback, the reconciliation in _purge_jobs() drops the key.
         self.running.add(key)
 
-    def _process_workloads(self, workloads: Sequence[workloads.All]) -> None:
+    def _process_workloads(self, workload_items: Sequence[Any]) -> None:
         """
         No-op: EdgeExecutor does not use the BaseExecutor workload pipeline.
 
