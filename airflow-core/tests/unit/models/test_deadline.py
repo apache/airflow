@@ -30,10 +30,12 @@ from sqlalchemy import select
 
 from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
 from airflow.models import DagRun
+from airflow.models.dagbag import DBDagBag
 from airflow.models.deadline import Deadline, ReferenceModels
 from airflow.models.trigger import Trigger
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import serde, timezone
+from airflow.sdk import serde, task, task_group, timezone
 from airflow.sdk.definitions.callback import AsyncCallback, SyncCallback
 from airflow.sdk.definitions.deadline import (
     DAGRUN_CREATED_TIMING,
@@ -44,13 +46,14 @@ from airflow.sdk.definitions.deadline import (
     DagRunExecutionStartedDeadline,
     DagRunLogicalDateDeadline,
     DagRunQueuedAtDeadline,
+    DeadlineAlert,
     DeadlineReference,
     FixedDatetimeDeadline,
     deadline_reference,
 )
 from airflow.sdk.exceptions import RemovedInAirflow4Warning
 from airflow.serialization.definitions.deadline import SerializedReferenceModels
-from airflow.utils.state import CallbackState, DagRunState
+from airflow.utils.state import CallbackState, DagRunState, TaskInstanceState
 
 from tests_common.test_utils import db
 from unit.models import DEFAULT_DATE
@@ -1339,3 +1342,320 @@ class TestDeadlineMetricsTeamName:
                 deadline.handle_miss(session)
 
         mock_stats.incr.assert_any_call("deadline_alerts.deadline_missed", tags=expected_tags)
+
+
+TASK_DEADLINE_INTERVAL = timedelta(hours=1)
+TASK_DEADLINE_TIME = DEFAULT_DATE + TASK_DEADLINE_INTERVAL
+TASK_DEADLINE_ALERT = DeadlineAlert(
+    reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+    interval=TASK_DEADLINE_INTERVAL,
+    callback=TEST_ASYNC_CALLBACK,
+)
+
+
+@pytest.mark.db_test
+class TestTaskDeadline:
+    @staticmethod
+    def setup_method():
+        _clean_db()
+
+    @staticmethod
+    def teardown_method():
+        _clean_db()
+
+    @staticmethod
+    def _task_deadlines(session):
+        return session.scalars(select(Deadline).where(Deadline.task_id.is_not(None))).all()
+
+    @staticmethod
+    def _create_dagrun(dag_maker, session, **dag_kwargs):
+        with dag_maker("task_deadline_dag", schedule=None, session=session, **dag_kwargs):
+            EmptyOperator(task_id="watched", deadline=TASK_DEADLINE_ALERT)
+            EmptyOperator(task_id="unwatched")
+            BashOperator.partial(
+                task_id="mapped",
+                deadline=[
+                    TASK_DEADLINE_ALERT,
+                    DeadlineAlert(
+                        reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                        interval=2 * TASK_DEADLINE_INTERVAL,
+                        callback=TEST_SYNC_CALLBACK,
+                    ),
+                ],
+            ).expand(bash_command=["echo 1", "echo 2"])
+        return dag_maker.create_dagrun(logical_date=DEFAULT_DATE)
+
+    @staticmethod
+    def _set_state(dagrun, session, task_id, state, end_date=None, map_index=-1):
+        ti = dagrun.get_task_instance(task_id, map_index=map_index, session=session)
+        ti.state = state
+        ti.end_date = end_date
+        session.merge(ti)
+        session.flush()
+
+    def test_dagrun_creation_creates_task_deadlines(self, dag_maker, session):
+        dagrun = self._create_dagrun(dag_maker, session)
+
+        deadlines = session.scalars(select(Deadline)).all()
+        assert sorted((d.task_id, d.map_index, d.deadline_time) for d in deadlines) == [
+            ("mapped", None, TASK_DEADLINE_TIME),
+            ("mapped", None, DEFAULT_DATE + 2 * TASK_DEADLINE_INTERVAL),
+            ("watched", None, TASK_DEADLINE_TIME),
+        ]
+        assert all(d.dagrun_id == dagrun.id and not d.missed for d in deadlines)
+        assert all(d.deadline_alert_id is None for d in deadlines)
+
+    def test_dagrun_creation_evaluates_a_shared_reference_once(self, dag_maker, session):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_QUEUED_AT,
+            interval=TASK_DEADLINE_INTERVAL,
+            callback=TEST_ASYNC_CALLBACK,
+        )
+        with dag_maker(
+            "shared_reference_dag", schedule=None, session=session, default_args={"deadline": alert}
+        ):
+            for i in range(3):
+                EmptyOperator(task_id=f"t{i}")
+        reference = SerializedReferenceModels.DagRunQueuedAtDeadline
+        with mock.patch.object(
+            reference, "_evaluate_with", autospec=True, return_value=DEFAULT_DATE
+        ) as evaluate:
+            dag_maker.create_dagrun(logical_date=DEFAULT_DATE, state=DagRunState.QUEUED)
+
+        evaluate.assert_called_once()
+        assert sorted((d.task_id, d.deadline_time) for d in self._task_deadlines(session)) == [
+            (f"t{i}", TASK_DEADLINE_TIME) for i in range(3)
+        ]
+
+    def test_execution_started_task_deadline_is_created_when_the_run_starts(self, dag_maker, session):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+            interval=TASK_DEADLINE_INTERVAL,
+            callback=TEST_ASYNC_CALLBACK,
+        )
+        with dag_maker("started_task_deadline_dag", schedule=None, session=session):
+            EmptyOperator(task_id="watched", deadline=alert)
+        dagrun = dag_maker.create_dagrun(logical_date=DEFAULT_DATE, state=DagRunState.QUEUED)
+        assert self._task_deadlines(session) == []
+
+        started_at = DEFAULT_DATE + timedelta(minutes=5)
+        dagrun.state = DagRunState.RUNNING
+        dagrun.start_date = started_at
+        dag_maker.serialized_dag._process_task_deadline_alerts(
+            dagrun, session, evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,)
+        )
+        session.flush()
+
+        assert [(d.task_id, d.deadline_time) for d in self._task_deadlines(session)] == [
+            ("watched", started_at + TASK_DEADLINE_INTERVAL)
+        ]
+
+    def test_execution_started_task_deadline_is_created_with_a_running_run(self, dag_maker, session):
+        alert = DeadlineAlert(
+            reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+            interval=TASK_DEADLINE_INTERVAL,
+            callback=TEST_ASYNC_CALLBACK,
+        )
+        with dag_maker("running_task_deadline_dag", schedule=None, session=session):
+            EmptyOperator(task_id="watched", deadline=alert)
+        dagrun = dag_maker.create_dagrun(logical_date=DEFAULT_DATE, state=DagRunState.RUNNING)
+
+        assert [(d.task_id, d.deadline_time) for d in self._task_deadlines(session)] == [
+            ("watched", dagrun.start_date + TASK_DEADLINE_INTERVAL)
+        ]
+
+    def test_dagrun_creation_without_task_deadlines_skips_them(self, dag_maker, session):
+        with dag_maker("no_task_deadline_dag", schedule=None, session=session):
+            EmptyOperator(task_id="unwatched")
+        with mock.patch(
+            "airflow.serialization.definitions.dag.SerializedDAG._process_task_deadline_alerts",
+            autospec=True,
+        ) as process:
+            dag_maker.create_dagrun(logical_date=DEFAULT_DATE)
+        process.assert_not_called()
+        assert self._task_deadlines(session) == []
+
+    @pytest.mark.parametrize(
+        ("state", "end_date", "missed"),
+        [
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                TASK_DEADLINE_TIME - timedelta(minutes=1),
+                False,
+                id="success_in_time",
+            ),
+            pytest.param(TaskInstanceState.SKIPPED, TASK_DEADLINE_TIME, False, id="skipped_in_time"),
+            pytest.param(TaskInstanceState.REMOVED, None, False, id="removed"),
+            pytest.param(
+                TaskInstanceState.SUCCESS, TASK_DEADLINE_TIME + timedelta(minutes=1), True, id="success_late"
+            ),
+            pytest.param(TaskInstanceState.RUNNING, None, True, id="running"),
+            pytest.param(TaskInstanceState.DEFERRED, None, True, id="deferred"),
+            pytest.param(TaskInstanceState.UP_FOR_RETRY, None, True, id="up_for_retry"),
+            pytest.param(TaskInstanceState.UP_FOR_RESCHEDULE, None, True, id="up_for_reschedule"),
+            pytest.param(TaskInstanceState.QUEUED, None, True, id="queued"),
+            pytest.param(None, None, True, id="not_started"),
+            pytest.param(
+                TaskInstanceState.FAILED, TASK_DEADLINE_TIME - timedelta(minutes=1), True, id="failed"
+            ),
+        ],
+    )
+    def test_prune_finished_task_deadlines(self, dag_maker, session, state, end_date, missed):
+        dagrun = self._create_dagrun(dag_maker, session)
+        self._set_state(dagrun, session, "watched", state, end_date)
+        deadline = session.scalar(select(Deadline).where(Deadline.task_id == "watched"))
+
+        result = Deadline.prune_finished_task_deadlines([deadline], dag_bag=DBDagBag(), session=session)
+        session.flush()
+
+        assert result == ([deadline] if missed else [])
+        assert (session.get(Deadline, deadline.id) is not None) is missed
+
+    @pytest.mark.parametrize(
+        ("second_state", "missed"),
+        [
+            pytest.param(TaskInstanceState.SUCCESS, False, id="all_done"),
+            pytest.param(TaskInstanceState.RUNNING, True, id="one_running"),
+        ],
+    )
+    def test_prune_finished_task_deadlines_covers_every_mapped_instance(
+        self, dag_maker, session, second_state, missed
+    ):
+        dagrun = self._create_dagrun(dag_maker, session)
+        dagrun.task_instance_scheduling_decisions(session=session)  # expands the mapped task
+        early = TASK_DEADLINE_TIME - timedelta(minutes=1)
+        self._set_state(dagrun, session, "mapped", TaskInstanceState.SUCCESS, early, map_index=0)
+        self._set_state(dagrun, session, "mapped", second_state, early, map_index=1)
+        deadlines = session.scalars(select(Deadline).where(Deadline.task_id == "mapped")).all()
+        assert len(deadlines) == 2
+
+        result = Deadline.prune_finished_task_deadlines(deadlines, dag_bag=DBDagBag(), session=session)
+
+        assert len(result) == (2 if missed else 0)
+
+    @pytest.mark.parametrize(
+        ("gate_state", "gate_end_date", "missed"),
+        [
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                TASK_DEADLINE_TIME - timedelta(minutes=1),
+                False,
+                id="loop_stopped_in_time",
+            ),
+            pytest.param(TaskInstanceState.RUNNING, None, True, id="loop_deciding"),
+            pytest.param(
+                TaskInstanceState.SUCCESS,
+                TASK_DEADLINE_TIME + timedelta(minutes=1),
+                True,
+                id="loop_stopped_late",
+            ),
+        ],
+    )
+    def test_prune_finished_task_deadlines_waits_for_the_loop_to_stop(
+        self, dag_maker, session, gate_state, gate_end_date, missed
+    ):
+        @task(deadline=TASK_DEADLINE_ALERT)
+        def step():
+            pass
+
+        @task_group
+        def looped():
+            step()
+
+        with dag_maker("task_deadline_loop_dag", schedule=None, session=session):
+            loop = looped.loop(max_iterations=1)
+        dagrun = dag_maker.create_dagrun(logical_date=DEFAULT_DATE)
+        states = {
+            "looped.step": (TaskInstanceState.SUCCESS, TASK_DEADLINE_TIME - timedelta(minutes=1)),
+            loop.gate_task_id: (gate_state, gate_end_date),
+        }
+        for ti in dagrun.get_task_instances(session=session):
+            ti.state, ti.end_date = states[ti.task_id]
+        session.flush()
+        deadline = session.scalar(select(Deadline).where(Deadline.task_id == "looped.step"))
+
+        result = Deadline.prune_finished_task_deadlines([deadline], dag_bag=DBDagBag(), session=session)
+
+        assert result == ([deadline] if missed else [])
+
+    def test_prune_finished_task_deadlines_loads_the_dag_once_per_run(self, dag_maker, session):
+        self._create_dagrun(dag_maker, session)
+        deadlines = self._task_deadlines(session)
+        assert len(deadlines) == 3
+        dag_bag = mock.create_autospec(DBDagBag, instance=True)
+        dag_bag.get_dag_for_run.return_value = None
+
+        Deadline.prune_finished_task_deadlines(deadlines, dag_bag=dag_bag, session=session)
+
+        dag_bag.get_dag_for_run.assert_called_once()
+
+    def test_prune_finished_task_deadlines_keeps_dagrun_deadlines(self, dagrun, deadline_orm, session):
+        dag_bag = mock.create_autospec(DBDagBag, instance=True)
+        with mock.patch.object(session, "execute", autospec=True) as execute:
+            assert Deadline.prune_finished_task_deadlines(
+                [deadline_orm], dag_bag=dag_bag, session=session
+            ) == [deadline_orm]
+        execute.assert_not_called()
+        dag_bag.get_dag_for_run.assert_not_called()
+
+    def test_handle_miss_adds_task_context(self, dag_maker, session):
+        dagrun = self._create_dagrun(dag_maker, session)
+        self._set_state(dagrun, session, "watched", TaskInstanceState.RUNNING)
+        deadline = session.scalar(select(Deadline).where(Deadline.task_id == "watched"))
+
+        with mock.patch.object(deadline.callback, "queue", autospec=True):
+            deadline.handle_miss(session)
+
+        context = deadline.callback.data["kwargs"]["context"]
+        assert context["deadline"]["task_id"] == "watched"
+        assert context["deadline"]["map_index"] is None
+        assert context["task_instance"] == {
+            "dag_id": "task_deadline_dag",
+            "run_id": dagrun.run_id,
+            "task_id": "watched",
+            "map_index": -1,
+            "state": "running",
+            "try_number": 0,
+            "start_date": None,
+            "end_date": None,
+        }
+        assert "[Task Deadline]" in repr(deadline)
+        assert "Task: watched" in repr(deadline)
+
+    def test_handle_miss_omits_task_instance_for_several_mapped_instances(self, dag_maker, session):
+        dagrun = self._create_dagrun(dag_maker, session)
+        dagrun.task_instance_scheduling_decisions(session=session)
+        deadline = session.scalars(select(Deadline).where(Deadline.task_id == "mapped")).first()
+
+        deadline.handle_miss(session)
+
+        context = deadline.callback.data["kwargs"]["context"]
+        assert context["deadline"]["task_id"] == "mapped"
+        assert "task_instance" not in context
+
+    def test_dag_deadline_context_is_unchanged(self, deadline_orm, session):
+        with mock.patch.object(deadline_orm.callback, "queue", autospec=True):
+            deadline_orm.handle_miss(session)
+
+        context = deadline_orm.callback.data["kwargs"]["context"]
+        assert set(context) == {"dag_run", "deadline"}
+        assert set(context["deadline"]) == {"id", "deadline_time"}
+
+    def test_dagrun_success_prunes_task_deadlines(self, dag_maker, session):
+        with dag_maker("task_deadline_success", schedule=None, session=session):
+            EmptyOperator(
+                task_id="watched",
+                deadline=DeadlineAlert(
+                    reference=DeadlineReference.FIXED_DATETIME(timezone.utcnow() + timedelta(days=1)),
+                    interval=timedelta(0),
+                    callback=TEST_ASYNC_CALLBACK,
+                ),
+            )
+        dagrun = dag_maker.create_dagrun(logical_date=DEFAULT_DATE)
+        self._set_state(dagrun, session, "watched", TaskInstanceState.SUCCESS, timezone.utcnow())
+        assert len(self._task_deadlines(session)) == 1
+
+        dagrun.update_state(session=session)
+
+        assert dagrun.state == DagRunState.SUCCESS
+        assert self._task_deadlines(session) == []

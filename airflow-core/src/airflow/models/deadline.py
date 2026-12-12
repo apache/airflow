@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import warnings
 from abc import ABC, abstractmethod
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -34,7 +35,7 @@ from airflow._shared.observability.metrics import stats
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf
 from airflow.exceptions import RemovedInAirflow4Warning
-from airflow.models.base import Base
+from airflow.models.base import Base, StringID
 from airflow.models.callback import (
     Callback,
     ExecutorCallback,
@@ -44,14 +45,17 @@ from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name, with_row_locks
-from airflow.utils.state import CallbackState
+from airflow.utils.state import CallbackState, State, TaskInstanceState
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import ColumnElement
 
     from airflow.models.callback import CallbackDefinitionProtocol
+    from airflow.models.dagbag import DBDagBag
+    from airflow.models.dagrun import DagRun
     from airflow.models.deadline_alert import DeadlineAlert
+    from airflow.serialization.definitions.dag import SerializedDAG
 
 
 logger = logging.getLogger(__name__)
@@ -142,6 +146,11 @@ class Deadline(Base):
     )
     dagrun = relationship("DagRun", back_populates="deadlines")
 
+    # Set when the Deadline Alert is for a task. map_index is None when the deadline covers every
+    # mapped instance of the task, and set when it belongs to a single task instance.
+    task_id: Mapped[str | None] = mapped_column(StringID(), nullable=True)
+    map_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # The time after which the Deadline has passed and the callback should be triggered.
     deadline_time: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
 
@@ -163,6 +172,7 @@ class Deadline(Base):
     __table_args__ = (
         Index("deadline_missed_deadline_time_idx", missed, deadline_time, unique=False),
         Index("deadline_callback_id_idx", callback_id, unique=False),
+        Index("deadline_task_id_dagrun_id_idx", task_id, dagrun_id, unique=False),
     )
 
     def __init__(
@@ -173,10 +183,14 @@ class Deadline(Base):
         deadline_alert_id: UUID | None,
         dag_id: str | None = None,
         bundle_name: str | None = None,
+        task_id: str | None = None,
+        map_index: int | None = None,
     ):
         super().__init__()
         self.deadline_time = deadline_time
         self.dagrun_id = dagrun_id
+        self.task_id = task_id
+        self.map_index = map_index
         self.missed = False
         self.callback = Callback.create_from_sdk_def(
             callback_def=callback, prefix=CALLBACK_METRICS_PREFIX, dag_id=dag_id
@@ -191,6 +205,9 @@ class Deadline(Base):
                 # Guard the relationship: the FK can be set while ``dagrun`` resolves to None (e.g.
                 # after a cascade delete). __repr__ must not raise, so fall back to the id-only form.
                 dag_id = self.dagrun.dag_id if self.dagrun is not None else "<unknown>"
+                if self.task_id:
+                    task = self.task_id if self.map_index is None else f"{self.task_id}[{self.map_index}]"
+                    return "Task", f"Dag: {dag_id} Run: {self.dagrun_id} Task: {task}"
                 return "DagRun", f"Dag: {dag_id} Run: {self.dagrun_id}"
 
             return "Unknown", ""
@@ -294,6 +311,123 @@ class Deadline(Base):
         for deadline in session.scalars(stmt).all():
             session.delete(deadline)
 
+    @classmethod
+    def prune_finished_task_deadlines(
+        cls, deadlines: Sequence[Deadline], *, dag_bag: DBDagBag, session: Session
+    ) -> list[Deadline]:
+        """
+        Delete the expired task deadlines whose task finished in time and return the rest.
+
+        A task deadline is met when every instance it covers, ignoring removed ones, succeeded or was
+        skipped no later than the deadline. A task inside a loop is only finished once every loop around
+        it has stopped, so the gate tasks of those loops must have finished in time too. Task deadlines
+        are not removed when each task finishes, so this check runs once, when the deadline expires.
+
+        :param deadlines: Expired deadlines that are not marked as missed yet.
+        :param dag_bag: Dag bag to look up the loops around each task.
+        :param session: Session to use.
+        """
+        from airflow.models import DagRun, TaskInstance
+        from airflow.models.dag import DagModel
+        from airflow.models.task_coordinates import enclosing_loop, enclosing_loop_of_group
+
+        # (task_id, map_index) pairs each task deadline waits for; a map_index of None covers every instance.
+        covered: dict[UUID, list[tuple[str, int | None]]] = {}
+        dags: dict[int | None, SerializedDAG | None] = {}
+        for deadline in deadlines:
+            if (task_id := deadline.task_id) is None:
+                continue
+            covered[deadline.id] = [(task_id, deadline.map_index)]
+            if deadline.dagrun_id not in dags:
+                dags[deadline.dagrun_id] = dag_bag.get_dag_for_run(deadline.dagrun, session=session)
+            dag = dags[deadline.dagrun_id]
+            if dag is None or not dag.has_task(task_id):
+                continue
+            loop = enclosing_loop(dag.get_task(task_id))
+            while loop is not None:
+                covered[deadline.id].append((loop.gate_task_id, None))
+                loop = enclosing_loop_of_group(loop.parent_group)
+        if not covered:
+            return list(deadlines)
+
+        rows = session.execute(
+            select(
+                DagRun.id,
+                TaskInstance.task_id,
+                TaskInstance.map_index,
+                TaskInstance.state,
+                TaskInstance.end_date,
+            )
+            .join(DagRun, and_(TaskInstance.dag_id == DagRun.dag_id, TaskInstance.run_id == DagRun.run_id))
+            .where(
+                DagRun.id.in_({deadline.dagrun_id for deadline in deadlines if deadline.id in covered}),
+                TaskInstance.task_id.in_({task_id for pairs in covered.values() for task_id, _ in pairs}),
+            )
+        ).all()
+        task_instances = defaultdict(list)
+        for dagrun_id, task_id, map_index, state, end_date in rows:
+            if state != TaskInstanceState.REMOVED:
+                task_instances[(dagrun_id, task_id)].append((map_index, state, end_date))
+
+        missed = []
+        for deadline in deadlines:
+            if deadline.id not in covered:
+                missed.append(deadline)
+                continue
+            finished_in_time = all(
+                state in State.success_states and (end_date is None or end_date <= deadline.deadline_time)
+                for task_id, map_index in covered[deadline.id]
+                for ti_map_index, state, end_date in task_instances[(deadline.dagrun_id, task_id)]
+                if map_index is None or ti_map_index == map_index
+            )
+            if not finished_in_time:
+                missed.append(deadline)
+                continue
+            session.delete(deadline)
+            team_name = (
+                DagModel.get_team_name(deadline.dagrun.dag_id, session=session)
+                if conf.getboolean("core", "multi_team")
+                else None
+            )
+            stats.incr(
+                "deadline_alerts.deadline_not_missed",
+                tags=prune_dict(
+                    {
+                        "dag_id": deadline.dagrun.dag_id,
+                        "dagrun_id": deadline.dagrun.run_id,
+                        "task_id": deadline.task_id,
+                        "team_name": team_name,
+                    }
+                ),
+            )
+        return missed
+
+    def _task_context(self, dagrun: DagRun, session: Session) -> dict[str, Any] | None:
+        """Describe the task instance this deadline belongs to, or None if it covers several."""
+        from airflow.models.taskinstance import TaskInstance
+
+        query = select(TaskInstance).where(
+            TaskInstance.dag_id == dagrun.dag_id,
+            TaskInstance.run_id == dagrun.run_id,
+            TaskInstance.task_id == self.task_id,
+        )
+        if self.map_index is not None:
+            query = query.where(TaskInstance.map_index == self.map_index)
+        task_instances = session.scalars(query.limit(2)).all()
+        if len(task_instances) != 1:
+            return None
+        ti = task_instances[0]
+        return {
+            "dag_id": ti.dag_id,
+            "run_id": ti.run_id,
+            "task_id": ti.task_id,
+            "map_index": ti.map_index,
+            "state": None if ti.state is None else str(ti.state),
+            "try_number": ti.try_number,
+            "start_date": ti.start_date,
+            "end_date": ti.end_date,
+        }
+
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
@@ -309,10 +443,15 @@ class Deadline(Base):
             # are not in the current session.
             dagrun = session.get(DagRun, self.dagrun_id)
 
-            return {
+            context = {
                 "dag_run": DAGRunResponse.model_validate(dagrun).model_dump(mode="json"),
                 "deadline": {"id": str(self.id), "deadline_time": self.deadline_time},
             }
+            if self.task_id:
+                context["deadline"] |= {"task_id": self.task_id, "map_index": self.map_index}
+                if (task_instance := self._task_context(dagrun, session)) is not None:
+                    context["task_instance"] = task_instance
+            return context
 
         def callback_data_with_context():
             data = self.callback.data.copy()
@@ -376,7 +515,12 @@ class Deadline(Base):
         stats.incr(
             "deadline_alerts.deadline_missed",
             tags=prune_dict(
-                {"dag_id": self.dagrun.dag_id, "dagrun_id": self.dagrun.run_id, "team_name": team_name}
+                {
+                    "dag_id": self.dagrun.dag_id,
+                    "dagrun_id": self.dagrun.run_id,
+                    "task_id": self.task_id,
+                    "team_name": team_name,
+                }
             ),
         )
         if callback_failed:

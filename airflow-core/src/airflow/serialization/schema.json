@@ -322,6 +322,10 @@
         "pool": { "type": "string", "default": "default_pool" },
         "pool_slots": { "type": "number", "default": 1 },
         "execution_timeout": { "$ref": "#/definitions/timedelta" },
+        "deadline": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/dict" }
+        },
         "retry_delay": { "$ref": "#/definitions/timedelta", "default": 300.0 },
         "retry_exponential_backoff": { "type": "number", "default": 0 },
         "max_retry_delay": { "$ref": "#/definitions/timedelta" },

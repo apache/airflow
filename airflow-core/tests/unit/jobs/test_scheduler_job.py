@@ -9896,6 +9896,55 @@ class TestSchedulerJob:
 
         decode_alert.assert_not_called()
 
+    @pytest.mark.need_serialized_dag
+    @pytest.mark.parametrize(
+        ("clear_number", "scheduled_by_job_id", "created"),
+        [
+            pytest.param(0, None, True, id="first-start"),
+            pytest.param(1, None, True, id="cleared-before-first-start"),
+            pytest.param(1, 1, False, id="restarted-after-clear"),
+        ],
+    )
+    def test_start_queued_dagruns_creates_task_execution_start_deadline_once(
+        self, testing_dag_bundle, session, clear_number, scheduled_by_job_id, created
+    ):
+        started_at = DEFAULT_DATE + timedelta(minutes=10)
+        interval = timedelta(minutes=30)
+        with DAG(dag_id="test_scheduler_task_start_deadline", start_date=DEFAULT_DATE, schedule=None) as dag:
+            EmptyOperator(
+                task_id="watched",
+                deadline=SDKDeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                    interval=interval,
+                    callback=AsyncCallback("classpath.notify"),
+                ),
+            )
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        session.get(DagModel, dag.dag_id).is_paused = False
+        dag_run = scheduler_dag.create_dagrun(
+            run_id="manual__task_start_deadline",
+            run_type=DagRunType.MANUAL,
+            state=DagRunState.QUEUED,
+            logical_date=DEFAULT_DATE,
+            run_after=DEFAULT_DATE,
+            triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
+        )
+        dag_run.clear_number = clear_number
+        dag_run.scheduled_by_job_id = scheduled_by_job_id
+        session.flush()
+        assert session.scalars(select(Deadline)).all() == []
+
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[self.null_exec])
+        with time_machine.travel(started_at, tick=False):
+            self.job_runner._start_queued_dagruns(session)
+            session.flush()
+
+        assert dag_run.state == DagRunState.RUNNING
+        assert [(d.task_id, d.deadline_time) for d in session.scalars(select(Deadline))] == (
+            [("watched", started_at + interval)] if created else []
+        )
+
     def test_start_queued_dagruns_does_not_crash_on_dag_deserialization_error(
         self, dag_maker, caplog, session
     ):
@@ -14114,6 +14163,33 @@ class TestSchedulerJob:
         # The shared cleanup deletes triggers before callbacks.
         session.execute(update(Callback).values(trigger_id=None))
         session.commit()
+
+    @mock.patch("airflow.models.Deadline.handle_miss", autospec=True)
+    def test_expired_task_deadline_fires_only_for_unfinished_task(self, mock_handle_miss, session, dag_maker):
+        logical_date = timezone.utcnow() - timedelta(hours=2)
+        alert = SDKDeadlineAlert(
+            reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+            interval=timedelta(hours=1),
+            callback=AsyncCallback("classpath.notify"),
+        )
+        with dag_maker(dag_id="test_task_deadline_sweep", schedule=None, session=session):
+            EmptyOperator(task_id="late", deadline=alert)
+            EmptyOperator(task_id="on_time", deadline=alert)
+        dag_run = dag_maker.create_dagrun(logical_date=logical_date)
+        late = dag_run.get_task_instance("late", session=session)
+        late.state = TaskInstanceState.RUNNING
+        on_time = dag_run.get_task_instance("on_time", session=session)
+        on_time.state = TaskInstanceState.SUCCESS
+        on_time.end_date = logical_date + timedelta(minutes=30)
+        session.merge(late)
+        session.merge(on_time)
+        session.commit()
+
+        self.job_runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[MockExecutor()])
+        self.job_runner._execute()
+
+        assert mock_handle_miss.call_count == 1
+        assert session.scalars(select(Deadline.task_id)).all() == ["late"]
 
     @mock.patch("airflow.models.Deadline.handle_miss")
     def test_process_expired_deadlines_no_deadlines_found(self, mock_handle_miss, session):

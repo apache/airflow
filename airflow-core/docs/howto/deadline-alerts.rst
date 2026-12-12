@@ -25,8 +25,8 @@ Deadline Alerts
 
 |experimental|
 
-Deadline Alerts allow you to set time thresholds for your Dag runs and automatically respond when those
-thresholds are exceeded. You configure Deadline Alerts by choosing a reference point, setting an interval,
+Deadline Alerts allow you to set time thresholds for your Dag runs and tasks and automatically respond
+when those thresholds are exceeded. You configure Deadline Alerts by choosing a reference point, setting an interval,
 and defining a callback to execute if the deadline is missed. A reference may be one of the built-in
 DeadlineReference options such as when the dagrun is queued or any custom method that returns a timestamp.
 The callback can either be one of Airflow's Notifiers or a custom callback function.
@@ -625,3 +625,66 @@ followed by a more urgent escalation if the Dag is still running.
   needs. It still works but is deprecated and will be removed in Airflow 4.0 — declare the keyword-only
   parameters your ``_evaluate_with()`` needs instead.
 * **Database Access**: Use the ``session`` parameter for Airflow database queries if needed.
+
+.. _task-deadline-alerts:
+
+Deadline Alerts on Tasks
+------------------------
+
+A task accepts the same ``deadline`` parameter as a Dag, as a single ``DeadlineAlert`` or a list. The
+callback runs if the task has not finished successfully by the deadline. The task itself keeps running;
+use ``execution_timeout`` if it should be stopped instead.
+
+.. code-block:: python
+
+    from datetime import timedelta
+    from airflow.sdk import AsyncCallback, DAG, DeadlineAlert, DeadlineReference, task
+    from airflow.providers.slack.notifications.slack_webhook import SlackWebhookNotifier
+
+    with DAG(dag_id="nightly_load", schedule="@daily"):
+
+        @task(
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_LOGICAL_DATE,
+                interval=timedelta(hours=2),
+                callback=AsyncCallback(
+                    SlackWebhookNotifier,
+                    kwargs={"text": "{{ deadline.task_id }} in {{ dag_run.dag_id }} is not done yet."},
+                ),
+            )
+        )
+        def load(): ...
+
+        load()
+
+Here the ``load`` task must be done two hours after the logical date of its Dag run.
+
+A Dag run reference on a task (``DAGRUN_LOGICAL_DATE``, ``DAGRUN_QUEUED_AT``, ``FIXED_DATETIME``,
+``AVERAGE_RUNTIME`` or a custom reference) is evaluated when the Dag run is created, the same way as on a
+Dag; ``DAGRUN_EXECUTION_STARTED`` is evaluated when the Dag run starts. The deadline is met when every
+instance of the task in that Dag run has succeeded or been skipped by then. Otherwise the callback runs
+when the deadline passes, including when the task:
+
+* is still running, deferred, queued, or waiting for a free slot,
+* is waiting for, or running, a retry,
+* has not started yet because an upstream task is late,
+* failed before the deadline. In that case the callback runs at the deadline, as it does for a Dag run
+  that fails.
+
+A mapped task gets one deadline that covers all of its mapped instances, so it raises at most one alert.
+
+A task inside a loop is not finished until the loop has stopped, so its deadline is only met if the
+loop stopped by then.
+
+Task deadlines are set once per Dag run. Clearing tasks or the Dag run does not move them or set new
+ones, so a deadline whose callback already ran does not run it again.
+
+Setting ``deadline`` in ``default_args`` gives every task in the Dag its own deadline, which is the
+equivalent of the task ``sla`` parameter of Airflow 2. Each task with a deadline adds one row per
+alert to the metadata database for every Dag run, so prefer a Dag-level deadline when you only care
+about the Dag run as a whole.
+
+The callback context has the same ``dag_run`` and ``deadline`` entries as for a Dag. In addition,
+``deadline`` includes ``task_id`` and ``map_index``, and when the deadline belongs to a single task
+instance the context includes ``task_instance`` with its ``task_id``, ``map_index``, ``state``,
+``try_number``, ``start_date`` and ``end_date``.
