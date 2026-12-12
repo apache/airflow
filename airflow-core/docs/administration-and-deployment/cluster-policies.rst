@@ -201,6 +201,8 @@ Here's an example of re-routing tasks that are on their second (or greater) retr
 Note that since priority weight is determined dynamically using weight rules, you cannot alter the ``priority_weight`` of a task instance within the mutation hook.
 
 
+.. _administration-and-deployment:metadata-engine-hooks:
+
 Metadata Engine Hooks
 ---------------------
 
@@ -220,18 +222,22 @@ The default implementations call ``sqlalchemy.create_engine`` / ``sqlalchemy.ext
 with the same arguments Airflow has always used, so there is **no behavioral change** unless you provide an
 override.
 
-Example: registering a ``do_connect`` handler that refreshes a JWT token before every new physical connection:
+Example: registering a ``do_connect`` handler that puts a fresh token in place of the password before every
+new physical connection:
 
 .. code-block:: python
 
     # airflow_local_settings.py
     from sqlalchemy import create_engine, event
+    from sqlalchemy.engine import Engine
+    from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
 
-    def _refresh_jwt(dbapi_connection, connection_record):
-        """Called before every physical connection (including after pool recycle)."""
-        token = my_token_provider.get_token()
-        dbapi_connection.execute(f"SET SESSION AUTHORIZATION '{token}'")
+    def _provide_token(dialect, conn_rec, cargs, cparams):
+        """Called before every new physical connection (including after pool recycle)."""
+        cparams["password"] = my_token_provider.get_token(
+            user=cparams["user"], host=cparams["host"], port=cparams["port"]
+        )
 
 
     def create_metadata_engine(sql_alchemy_conn, *, engine_args, connect_args) -> Engine:
@@ -241,22 +247,23 @@ Example: registering a ``do_connect`` handler that refreshes a JWT token before 
             **engine_args,
             future=True,
         )
-        event.listen(engine, "do_connect", _refresh_jwt)
+        event.listen(engine, "do_connect", _provide_token)
         return engine
 
 
     def create_async_metadata_engine(sql_alchemy_conn_async, *, connect_args, engine_args) -> AsyncEngine:
-        connect_args["ssl"] = "require"
         engine = create_async_engine(
             sql_alchemy_conn_async,
             connect_args=connect_args,
             **engine_args,
             future=True,
         )
-
-        @event.listens_for(engine.sync_engine, "do_connect")
-        def provide_token(dialect, conn_rec, cargs, cparams):
-            token = my_token_provider.get_token(user=cparams["user"], host=cparams["host"], port=cparams["port"])
-            cparams["password"] = token
-
+        # do_connect is a sync event, so register it on the engine's sync_engine.
+        event.listen(engine.sync_engine, "do_connect", _provide_token)
         return engine
+
+A ``do_connect`` handler receives ``(dialect, conn_rec, cargs, cparams)`` and runs before the connection is
+opened, so it changes the connection parameters in ``cparams`` rather than running SQL on a connection.
+
+For a complete example that connects to Amazon RDS or Aurora PostgreSQL with IAM database authentication,
+see :ref:`set-up-database:rds-iam-authentication`.
