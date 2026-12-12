@@ -436,7 +436,14 @@ class Trigger(Base):
         if trigger.callback:
             trigger.callback.handle_event(event, session)
         # Recorded for every kind of trigger; written with the rest of this transaction.
-        trigger.last_event_at = timezone.utcnow()
+        # Use a Core UPDATE so a concurrently deleted trigger row is a no-op instead of
+        # raising SQLAlchemy StaleDataError at commit.
+        session.execute(
+            update(cls)
+            .where(cls.id == trigger_id)
+            .values(last_event_at=timezone.utcnow())
+            .execution_options(synchronize_session=False)
+        )
 
     @classmethod
     @provide_session

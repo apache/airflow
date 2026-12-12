@@ -535,6 +535,37 @@ def test_submit_event_records_the_event_time_for_every_kind(session, create_task
     assert session.get(Trigger, trigger.id).last_event_at == t0
 
 
+def test_submit_event_tolerates_concurrently_deleted_trigger(session):
+    """Deleting the trigger row mid-transaction must not raise StaleDataError at commit."""
+    trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+    session.add(trigger)
+    session.flush()
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.trigger = trigger
+    session.add(callback)
+    session.commit()
+    trigger_id = trigger.id
+    callback_id = callback.id
+
+    def delete_trigger_row(*args, **kwargs):
+        # Simulate another session deleting the callback and trigger row before commit.
+        session.execute(
+            delete(TriggererCallback)
+            .where(TriggererCallback.id == callback_id)
+            .execution_options(synchronize_session=False)
+        )
+        session.execute(
+            delete(Trigger).where(Trigger.id == trigger_id).execution_options(synchronize_session=False)
+        )
+
+    with patch.object(TriggererCallback, "handle_event", side_effect=delete_trigger_row):
+        Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
+    session.commit()
+
+    session.expire_all()
+    assert session.get(Trigger, trigger_id) is None
+
+
 @pytest.mark.parametrize("partition_key", [None, "2026-10-16", " region-west ", "x" * 250])
 def test_submit_event_preserves_native_asset_partition(session, partition_key):
     trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
