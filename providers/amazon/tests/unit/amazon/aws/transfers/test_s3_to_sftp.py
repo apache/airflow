@@ -17,9 +17,12 @@
 # under the License.
 from __future__ import annotations
 
+import errno
+import stat
 from unittest import mock
 
 import boto3
+import paramiko
 import pytest
 from moto import mock_aws
 
@@ -354,6 +357,12 @@ class TestS3ToSFTPOperatorInit:
                 ["pre_dir/other.txt"],
                 id="nested-keys-keep-their-directory",
             ),
+            pytest.param(
+                ["source/pre_dir/", "source/pre_dir/pre_two.txt", "source/pre_dir/other.txt"],
+                [("source/pre_dir/pre_two.txt", "/destination/pre_dir/new_two.txt")],
+                ["pre_dir/other.txt"],
+                id="folder-marker-is-not-selected-or-reported",
+            ),
         ],
     )
     @mock.patch.object(S3ToSFTPOperator, "_download_from_s3")
@@ -364,7 +373,8 @@ class TestS3ToSFTPOperatorInit:
     ):
         """The prefix matches only the start of the file name, and only that leading occurrence is
         renamed. ``list_keys`` recurses, so a nested key is matched on its file name and keeps its
-        directory, while the old substring rule still decides which skipped keys are reported."""
+        directory, while the old substring rule still decides which skipped keys are reported. A
+        folder marker has no file name, so it is neither selected, created nor reported."""
         mock_s3_hook = mock_s3_hook_class.return_value
         mock_s3_hook.list_keys.return_value = keys
         sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
@@ -385,6 +395,154 @@ class TestS3ToSFTPOperatorInit:
             mock.call(sftp_client, mock_s3_hook, *call) for call in expected
         ]
         mock_log_warning.assert_called_once_with(mock.ANY, len(skipped), "pre_", skipped, "")
+        sftp_client.mkdir.assert_not_called()
+
+    @staticmethod
+    def _fake_sftp_server(sftp_client, *, dirs, files, events):
+        """Back ``stat`` and ``mkdir`` of the mocked SFTP client with in-memory paths."""
+
+        def attributes(st_mode):
+            attrs = paramiko.SFTPAttributes()
+            attrs.st_mode = st_mode
+            return attrs
+
+        def fake_stat(path):
+            if path in dirs:
+                return attributes(stat.S_IFDIR | 0o755)
+            if path in files:
+                return attributes(stat.S_IFREG | 0o644)
+            raise FileNotFoundError(errno.ENOENT, "No such file", path)
+
+        def fake_mkdir(path, mode=0o777):
+            dirs.add(path)
+            events.append(("mkdir", path))
+
+        sftp_client.stat.side_effect = fake_stat
+        sftp_client.mkdir.side_effect = fake_mkdir
+
+    @pytest.mark.parametrize(
+        ("sftp_path", "keys", "expected"),
+        [
+            pytest.param(
+                "/destination/",
+                [
+                    "source/",
+                    "source/deep/nested/",
+                    "source/empty/",
+                    "source/one.txt",
+                    "source/sub/",
+                    "source/sub/two.txt",
+                ],
+                [
+                    ("mkdir", "/destination/deep"),
+                    ("mkdir", "/destination/deep/nested"),
+                    ("mkdir", "/destination/empty"),
+                    ("mkdir", "/destination/sub"),
+                    ("put", "source/one.txt", "/destination/one.txt"),
+                    ("put", "source/sub/two.txt", "/destination/sub/two.txt"),
+                ],
+                id="folder-markers",
+            ),
+            pytest.param(
+                "/destination/",
+                ["source/a/b/one.txt", "source/a/two.txt", "source/c/three.txt", "source/top.txt"],
+                [
+                    ("mkdir", "/destination/a"),
+                    ("mkdir", "/destination/a/b"),
+                    ("put", "source/a/b/one.txt", "/destination/a/b/one.txt"),
+                    ("put", "source/a/two.txt", "/destination/a/two.txt"),
+                    ("mkdir", "/destination/c"),
+                    ("put", "source/c/three.txt", "/destination/c/three.txt"),
+                    ("put", "source/top.txt", "/destination/top.txt"),
+                ],
+                id="files-without-folder-markers",
+            ),
+            pytest.param(
+                "upload/",
+                ["source/sub/", "source/sub/two.txt"],
+                [
+                    ("mkdir", "upload"),
+                    ("mkdir", "upload/sub"),
+                    ("put", "source/sub/two.txt", "upload/sub/two.txt"),
+                ],
+                id="missing-relative-destination",
+            ),
+        ],
+    )
+    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3")
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook")
+    def test_execute_creates_destination_directories(
+        self, mock_s3_hook_class, mock_ssh_hook_class, mock_download_from_s3, sftp_path, keys, expected
+    ):
+        """With ``"*"`` the directory of each file is created, with any missing parents, before the
+        file is stored, whether or not S3 has a folder marker for it: only the console's *Create
+        folder* writes one, the CLI and ``put_object`` do not. A folder marker, a key ending in
+        ``/``, is created before any file, so an empty folder is kept. A directory that exists is
+        kept, and each directory is checked once. A relative destination whose first segment is
+        missing is created from that segment down."""
+        events: list[tuple[str, ...]] = []
+        sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
+        self._fake_sftp_server(sftp_client, dirs={"/", "/destination"}, files=set(), events=events)
+        mock_download_from_s3.side_effect = lambda client, hook, key, path: events.append(("put", key, path))
+        mock_s3_hook_class.return_value.list_keys.return_value = keys
+        operator = S3ToSFTPOperator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key="source/",
+            sftp_path=sftp_path,
+            sftp_conn_id=SFTP_CONN_ID,
+            s3_filenames="*",
+        )
+
+        operator.execute(None)
+
+        assert events == expected
+        checked = [call.args[0] for call in sftp_client.stat.call_args_list]
+        assert len(checked) == len(set(checked))
+
+    @pytest.mark.parametrize(
+        ("keys", "files", "error", "match"),
+        [
+            pytest.param(
+                ["source/", "source/sub/"],
+                {"/destination/sub"},
+                FileExistsError,
+                "a file exists there",
+                id="file-at-marker-path",
+            ),
+            pytest.param(
+                ["source/../../etc/"],
+                set(),
+                ValueError,
+                "escapes configured sftp_path",
+                id="marker-escapes-sftp-path",
+            ),
+        ],
+    )
+    @mock.patch.object(S3ToSFTPOperator, "_download_from_s3")
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.SSHHook")
+    @mock.patch("airflow.providers.amazon.aws.transfers.s3_to_sftp.S3Hook")
+    def test_execute_fails_on_folder_marker_that_cannot_be_a_directory(
+        self, mock_s3_hook_class, mock_ssh_hook_class, mock_download_from_s3, keys, files, error, match
+    ):
+        sftp_client = mock_ssh_hook_class.return_value.get_conn.return_value.open_sftp.return_value
+        self._fake_sftp_server(sftp_client, dirs={"/", "/destination"}, files=files, events=[])
+        mock_s3_hook_class.return_value.list_keys.return_value = keys
+        operator = S3ToSFTPOperator(
+            task_id=TASK_ID,
+            s3_bucket=BUCKET,
+            s3_key="source/",
+            sftp_path="/destination/",
+            sftp_conn_id=SFTP_CONN_ID,
+            s3_filenames="*",
+        )
+
+        with pytest.raises(error, match=match):
+            operator.execute(None)
+
+        sftp_client.mkdir.assert_not_called()
+        mock_download_from_s3.assert_not_called()
 
     @pytest.mark.parametrize(
         ("s3_filenames", "sftp_filenames"),
