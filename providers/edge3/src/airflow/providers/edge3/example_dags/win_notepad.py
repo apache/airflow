@@ -25,7 +25,7 @@ and serves as a PoC test for the Windows worker.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection
 from datetime import datetime
 from pathlib import Path
 from subprocess import check_call
@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 class NotepadOperator(BaseOperator):
     """Example Operator Implementation which starts a ``Notepad.exe`` on Windows."""
 
-    template_fields: Sequence[str] = ("text",)
+    template_fields: Collection[str] = ("text",)
 
     def __init__(self, text: str, **kwargs):
         self.text = text

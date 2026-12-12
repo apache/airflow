@@ -38,8 +38,8 @@ logger = logging.getLogger(__name__)
 
 
 def _status_signal() -> signal.Signals:
-    if IS_WINDOWS:
-        return signal.SIGBREAK  # type: ignore[attr-defined]
+    if IS_WINDOWS and hasattr(signal, "SIGBREAK"):
+        return signal.SIGBREAK
     return signal.SIGUSR2
 
 
