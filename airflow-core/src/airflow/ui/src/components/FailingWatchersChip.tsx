@@ -24,7 +24,7 @@ import { useDagServiceGetDagDetails, useTriggerServiceGetTriggers } from "openap
 
 import { StatusChip } from "src/components/StatusChip";
 
-import { useAutoRefresh } from "src/utils";
+import { getRefetchIntervalUnlessGone, useAutoRefresh } from "src/utils";
 
 import { FailingWatchersModal } from "./FailingWatchersModal";
 import { getFailingWatchersParams } from "./failingWatchersParams";
@@ -39,7 +39,7 @@ export const DagFailingWatchersChip = ({ dagId }: { readonly dagId: string }) =>
   // Only the count is needed: the modal reads them a page at a time.
   const { data } = useTriggerServiceGetTriggers({ ...getFailingWatchersParams(dagId), limit: 0 }, undefined, {
     enabled: Boolean(dag?.asset_expression),
-    refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
+    refetchInterval: ({ state }) => getRefetchIntervalUnlessGone(state, refetchInterval),
   });
   const count = data?.total_entries ?? 0;
 

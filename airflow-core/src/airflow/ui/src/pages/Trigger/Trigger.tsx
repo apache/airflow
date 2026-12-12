@@ -37,7 +37,7 @@ import { ErrorAlert } from "src/components/ErrorAlert";
 import { HeaderCard } from "src/components/HeaderCard";
 import { TriggerStatusBadge } from "src/components/TriggerStatusBadge";
 
-import { getErrorStatus, useAutoRefresh, useDocumentTitle } from "src/utils";
+import { getErrorStatus, getRefetchIntervalUnlessGone, useAutoRefresh, useDocumentTitle } from "src/utils";
 
 export const Trigger = () => {
   const { t: translate } = useTranslation(["browse", "common", "dag"]);
@@ -46,13 +46,13 @@ export const Trigger = () => {
   const refetchInterval = useAutoRefresh({});
 
   // Kept current for the tabs too, which read the same query: a trigger's status and failures change
-  // on their own. Polling stops on an error, which is a 404 once the trigger has fired or is no longer used.
+  // on their own. Polling stops on a 404, once the trigger has fired or is no longer used, and on a 403.
   const {
     data: trigger,
     error,
     isLoading,
   } = useTriggerServiceGetTrigger({ triggerId: Number(triggerId) }, undefined, {
-    refetchInterval: ({ state }) => state.status !== "error" && refetchInterval,
+    refetchInterval: ({ state }) => getRefetchIntervalUnlessGone(state, refetchInterval),
   });
 
   useDocumentTitle(`${translate("common:trigger_one")} ${triggerId}`);

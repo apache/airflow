@@ -16,10 +16,13 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import type { QueryState } from "@tanstack/react-query";
+
 import { useDagRunServiceGetDagRuns, useDagServiceGetDagDetails } from "openapi/queries";
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
 import { useConfig } from "src/queries/useConfig";
+import { getErrorStatus } from "src/utils/errorHandling";
 
 export const isStatePending = (state?: TaskInstanceState | null) =>
   state === "awaiting_input" ||
@@ -31,6 +34,19 @@ export const isStatePending = (state?: TaskInstanceState | null) =>
   state === "queued" ||
   state === "restarting" ||
   !Boolean(state);
+
+/**
+ * Stop polling once the resource is gone (404) or may not be read (403). Any other error, such as the
+ * API server restarting, passes: a callback that stops on every error never polls again after it.
+ */
+export const getRefetchIntervalUnlessGone = (
+  { error, status }: Pick<QueryState<unknown, unknown>, "error" | "status">,
+  refetchInterval: number | false,
+): number | false => {
+  const errorStatus = status === "error" ? getErrorStatus(error) : undefined;
+
+  return errorStatus === 403 || errorStatus === 404 ? false : refetchInterval;
+};
 
 // checkPendingRuns=false assumes that the component is already handling pending, setting to true will have useAutoRefresh handle it
 export const useAutoRefresh = ({

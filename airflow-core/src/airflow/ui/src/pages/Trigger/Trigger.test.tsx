@@ -219,4 +219,27 @@ describe("Trigger details", () => {
     expect(await screen.findByRole("row", { name: /^state/u })).toHaveTextContent("states.pending");
     expect(screen.getByTestId("state-badge")).toBeInTheDocument();
   });
+
+  it("keeps refreshing a trigger after a request fails on the network", async () => {
+    const running = triggers.find(({ id }) => id === 1) as TriggerDetailResponse;
+    let requests = 0;
+
+    server.use(
+      http.get("/ui/config", () => HttpResponse.json({ auto_refresh_interval: 0.05 })),
+      http.get("/api/v2/triggers/:triggerId", () => {
+        requests += 1;
+
+        return requests === 2
+          ? HttpResponse.error()
+          : HttpResponse.json({ ...running, consecutive_failures: requests > 2 ? 2 : 0 });
+      }),
+    );
+
+    renderAt("/triggers/1");
+
+    expect(
+      await screen.findByRole("row", { name: /triggers\.columns\.failures\s*2/u }, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("error-alert")).not.toBeInTheDocument();
+  });
 });
