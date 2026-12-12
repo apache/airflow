@@ -542,6 +542,47 @@ class TestGetDagRuns:
         body = response.json()
         assert body["detail"] == "The Dag with ID: `invalid` was not found"
 
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_get_dag_runs_does_not_load_dag_without_partition_filter(self, test_client):
+        with (
+            mock.patch.object(DBDagBag, "get_latest_version_of_dag") as get_latest,
+            mock.patch.object(SerializedDagModel, "get") as serdag_get,
+            mock.patch.object(SerializedDagModel, "dag", new_callable=mock.PropertyMock) as dag_prop,
+        ):
+            response = test_client.get(f"/dags/{DAG1_ID}/dagRuns")
+        assert response.status_code == 200
+        assert response.json()["total_entries"] == 2
+        get_latest.assert_not_called()
+        serdag_get.assert_not_called()
+        dag_prop.assert_not_called()
+
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_get_dag_runs_not_found_does_not_load_dag(self, test_client):
+        with mock.patch.object(DBDagBag, "get_latest_version_of_dag") as get_latest:
+            response = test_client.get("/dags/invalid/dagRuns")
+        assert response.status_code == 404
+        assert response.json()["detail"] == "The Dag with ID: `invalid` was not found"
+        get_latest.assert_not_called()
+
+    @pytest.mark.parametrize("param", ["partition_date_gte", "partition_date_lte"])
+    def test_get_dag_runs_with_partition_filter_loads_dag(self, test_client, param):
+        with mock.patch.object(
+            DBDagBag,
+            "get_latest_version_of_dag",
+            autospec=True,
+            side_effect=DBDagBag.get_latest_version_of_dag,
+        ) as get_latest:
+            response = test_client.get(f"/dags/{DAG1_ID}/dagRuns", params={param: "2025-01-01"})
+        # DAG1 is not partitioned, so the timetable check from the loaded Dag rejects the filter.
+        assert response.status_code == 400
+        assert "is not partitioned" in response.json()["detail"]
+        get_latest.assert_called_once()
+
+    def test_get_dag_runs_with_partition_filter_not_found(self, test_client):
+        response = test_client.get("/dags/invalid/dagRuns", params={"partition_date_gte": "2025-01-01"})
+        assert response.status_code == 404
+        assert response.json()["detail"] == "The Dag with ID: `invalid` was not found"
+
     def test_partition_date_day_filters_reject_all_dags_selector(self, test_client):
         response = test_client.get("/dags/~/dagRuns", params={"partition_date_gte": "2025-01-01"})
         assert response.status_code == 400
