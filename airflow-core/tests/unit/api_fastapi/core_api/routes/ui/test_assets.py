@@ -1069,8 +1069,9 @@ class TestGetAssetsUi:
         session.commit()
 
         # Two of these queries resolve the caller's readable assets and readable Dags, so the list
-        # and its nested Dag and task references can be scoped to them.
-        with assert_queries_count(10):
+        # and its nested Dag and task references can be scoped to them. One more loads every
+        # watcher of each watcher's trigger, which the trigger's paused status is derived from.
+        with assert_queries_count(11):
             assert test_client.get("/assets").status_code == 200
 
     @conf_vars({("core", "multi_team"): "True"})

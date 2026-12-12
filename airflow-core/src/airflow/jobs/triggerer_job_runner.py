@@ -192,6 +192,9 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 # Private sentinel passed as the cancel message when a trigger's row moved to another triggerer, so
 # run_trigger() drops it locally without invoking on_kill()
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
+# Private sentinel passed as the cancel message when a trigger is paused or unassigned, so
+# run_trigger() invokes on_kill() while logging the pause/unassignment distinctly
+_PAUSED_CANCEL_MSG = "__airflow_paused__"
 
 _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
 # The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
@@ -491,6 +494,8 @@ class messages:
         to_cancel: set[int]
         # Triggers whose row now belongs to another triggerer; the runner drops them without on_kill()
         to_release: set[int] = Field(default_factory=set)
+        # Triggers whose row is paused or unassigned; the runner invokes on_kill()
+        to_pause: set[int] = Field(default_factory=set)
         # Seqs of shared-stream trigger events the supervisor has persisted
         # since the previous sync; the runner releases the matching broker
         # advances on receipt.
@@ -739,6 +744,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     cancelling_triggers: set[int] = attrs.field(factory=set, init=False)
 
     releasing_triggers: set[int] = attrs.field(factory=set, init=False)
+    pausing_triggers: set[int] = attrs.field(factory=set, init=False)
 
     # A list of RunTrigger workloads to send to the async process when it next checks in. We can't send it
     # directly as all comms has to be initiated by the subprocess
@@ -856,6 +862,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
+                self.pausing_triggers.discard(id)
                 self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
@@ -869,6 +876,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 to_create=[],
                 to_cancel=self.cancelling_triggers,
                 to_release=self.releasing_triggers,
+                to_pause=self.pausing_triggers,
                 events_persisted=events_persisted or None,
             )
 
@@ -1220,6 +1228,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.running_triggers -= unhandled
         self.cancelling_triggers -= unhandled
         self.releasing_triggers -= unhandled
+        self.pausing_triggers -= unhandled
         for trigger_id in unhandled:
             self.finalize_trigger_log(trigger_id)
         stats.incr("triggers.state_mismatch", len(unhandled), tags=prune_dict({"team_name": self.team_name}))
@@ -1573,6 +1582,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             (x[0] for x in self.events),
             self.cancelling_triggers,
             self.releasing_triggers,
+            self.pausing_triggers,
             (trigger[0] for trigger in self.failed_triggers),
             (trigger.id for trigger in self.creating_triggers),
         )
@@ -1580,7 +1590,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         # in running_triggers until the runner reports them finished; don't classify them again.
         new_trigger_ids = requested_trigger_ids - known_trigger_ids
         cancel_trigger_ids = (
-            self.running_triggers - requested_trigger_ids - self.cancelling_triggers - self.releasing_triggers
+            self.running_triggers
+            - requested_trigger_ids
+            - self.cancelling_triggers
+            - self.releasing_triggers
+            - self.pausing_triggers
         )
 
         for trigger_id in self.trigger_kinds.keys() - requested_trigger_ids - known_trigger_ids:
@@ -1601,16 +1615,25 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             self.creating_triggers.extend(workloads_to_create)
 
         if cancel_trigger_ids:
-            # Only the DB tells the two cases apart: a gone row means the task left the
-            # deferred state (user action), a surviving row means assign_unassigned handed
-            # the trigger to a triggerer that is now polling the remote work.
+            # Only the DB tells the cases apart: a gone row means the task left the
+            # deferred state (user action), a surviving row with an owner means
+            # assign_unassigned handed the trigger to another triggerer, and a surviving
+            # row without an owner means it was paused or unassigned.
             assignments = self.fetch_trigger_assignments(cancel_trigger_ids)
-            if assignments:
+            reassigned = {tid: owner for tid, owner in assignments.items() if owner is not None}
+            unassigned = [tid for tid, owner in assignments.items() if owner is None]
+            if reassigned:
                 log.info(
                     "Triggers were reassigned to another triggerer, releasing them without on_kill",
-                    new_owners=assignments,
+                    new_owners=reassigned,
                 )
-                self.releasing_triggers.update(assignments)
+                self.releasing_triggers.update(reassigned)
+            if unassigned:
+                log.info(
+                    "Triggers were paused or unassigned, invoking on_kill",
+                    triggers=unassigned,
+                )
+                self.pausing_triggers.update(unassigned)
             self.cancelling_triggers.update(cancel_trigger_ids - assignments.keys())
 
         for trigger_id in [t for t, f in self.logger_cache.items() if isinstance(f, WatcherLoggingFactory)]:
@@ -1817,6 +1840,9 @@ class TriggerRunner:
     # Inbound queue of triggers reassigned to another triggerer (dropped locally; on_kill() skipped)
     to_release: deque[int]
 
+    # Inbound queue of triggers paused or unassigned (on_kill() runs)
+    to_pause: deque[int]
+
     # time.monotonic() at which each id's cancel/release was delivered to its task. The supervisor
     # re-sends the full cancelling/releasing sets on every sync until a trigger reports finished, and
     # a repeat task.cancel() would land inside run_trigger()'s on_kill() await and abort it long
@@ -1850,6 +1876,7 @@ class TriggerRunner:
         self.to_create = deque()
         self.to_cancel = deque()
         self.to_release = deque()
+        self.to_pause = deque()
         self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
@@ -2094,10 +2121,11 @@ class TriggerRunner:
             )
 
     async def cancel_triggers(self):
-        """Drain to_cancel and to_release; the cancel message tells run_trigger() if on_kill() applies."""
+        """Drain to_cancel, to_release, and to_pause; the cancel message tells run_trigger() if on_kill() applies."""
         for queue, cancel_msg in (
             (self.to_cancel, _USER_ACTION_CANCEL_MSG),
             (self.to_release, _REASSIGNED_CANCEL_MSG),
+            (self.to_pause, _PAUSED_CANCEL_MSG),
         ):
             while queue:
                 trigger_id = queue.popleft()
@@ -2237,6 +2265,7 @@ class TriggerRunner:
             self.to_create.extend(resp.to_create)
             self.to_cancel.extend(resp.to_cancel)
             self.to_release.extend(resp.to_release)
+            self.to_pause.extend(resp.to_pause)
             if resp.events_persisted:
                 self._shared_streams.confirm_persisted(resp.events_persisted)
 
@@ -2374,13 +2403,14 @@ class TriggerRunner:
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
-                # A trigger can be cancelled for three reasons:
+                # A trigger can be cancelled for four reasons:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
+                #   - The trigger was paused or unassigned (no other triggerer takes it over).
                 #   - The trigger was reassigned to another triggerer (see
                 #     TriggerRunnerSupervisor.update_triggers); the new owner keeps running it.
                 #   - The triggerer is shutting down, here cancel_triggers() is not
                 #     involved — the shutdown path cancels tasks directly without a message.
-                # Only the first case should invoke on_kill().
+                # Only the first two cases should invoke on_kill().
                 #
                 # For timeout, raise immediately without calling on_kill().
                 if timeout := timeout_after:
@@ -2393,8 +2423,11 @@ class TriggerRunner:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
                     )
-                elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
-                    await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
+                elif e.args and e.args[0] in (_PAUSED_CANCEL_MSG, _USER_ACTION_CANCEL_MSG):
+                    if e.args[0] == _PAUSED_CANCEL_MSG:
+                        await self.log.ainfo("Trigger paused or unassigned, invoking on_kill", name=name)
+                    else:
+                        await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
                         await asyncio.wait_for(trigger.on_kill(), timeout=_ON_CANCEL_TIMEOUT)
                     except TimeoutError:
