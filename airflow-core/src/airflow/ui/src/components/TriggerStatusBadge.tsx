@@ -28,6 +28,8 @@ import { StateBadge, type Props as StateBadgeProps } from "src/components/StateB
 // like a failed task and a running one like a running task, in light and dark mode alike.
 const taskStates: Record<TriggerStatus, TaskInstanceState> = {
   failing: "failed",
+  // It failed and nothing uses it any more: kept for a while, then deleted.
+  finished: "removed",
   // Its triggerer stopped sending heartbeats; another triggerer picks it up again.
   orphaned: "up_for_retry",
   pending: "queued",
@@ -36,9 +38,15 @@ const taskStates: Record<TriggerStatus, TaskInstanceState> = {
 
 const labelKeys: Record<TriggerStatus, string> = {
   failing: "browse:triggers.status.failing",
+  finished: "browse:triggers.status.finished",
   orphaned: "browse:triggers.status.orphaned",
   pending: "common:states.pending",
   running: "common:states.running",
+};
+
+const hintKeys: Partial<Record<TriggerStatus, string>> = {
+  finished: "browse:triggers.statusHint.finished",
+  orphaned: "browse:triggers.statusHint.orphaned",
 };
 
 export const TriggerStatusBadge = ({
@@ -53,9 +61,7 @@ export const TriggerStatusBadge = ({
     </StateBadge>
   );
 
-  return status === "orphaned" ? (
-    <Tooltip content={translate("browse:triggers.statusHint.orphaned")}>{badge}</Tooltip>
-  ) : (
-    badge
-  );
+  const hint = hintKeys[status];
+
+  return hint === undefined ? badge : <Tooltip content={translate(hint)}>{badge}</Tooltip>;
 };

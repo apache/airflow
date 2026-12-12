@@ -11161,7 +11161,20 @@ export const $TriggerDetailResponse = {
         },
         status: {
             '$ref': '#/components/schemas/TriggerStatus',
-            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it.`
+            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it. \`finished\`: its owner let go, it is kept for the failure-retention window, it will never run again, and it is then deleted.`
+        },
+        finished_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Finished At',
+            description: 'When it finished; set only for `finished` triggers.'
         },
         triggerer_hostname: {
             anyOf: [
@@ -11337,7 +11350,7 @@ export const $TriggerResponse = {
 
 export const $TriggerStatus = {
     type: 'string',
-    enum: ['pending', 'running', 'failing', 'orphaned'],
+    enum: ['pending', 'running', 'failing', 'orphaned', 'finished'],
     title: 'TriggerStatus',
     description: "How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat."
 } as const;
@@ -12040,6 +12053,26 @@ export const $XComUpdateBody = {
     description: 'Payload serializer for updating an XCom entry.'
 } as const;
 
+export const $AssetCollectionResponse1 = {
+    properties: {
+        assets: {
+            items: {
+                '$ref': '#/components/schemas/AssetResponse1'
+            },
+            type: 'array',
+            title: 'Assets'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['assets', 'total_entries'],
+    title: 'AssetCollectionResponse',
+    description: 'Asset collection response.'
+} as const;
+
 export const $AssetPartitionCollectionResponse = {
     properties: {
         partitions: {
@@ -12186,6 +12219,127 @@ export const $AssetPartitionStatusCounts = {
     type: 'object',
     title: 'AssetPartitionStatusCounts',
     description: 'Number of partition keys per status.'
+} as const;
+
+export const $AssetResponse1 = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        uri: {
+            type: 'string',
+            title: 'Uri'
+        },
+        group: {
+            type: 'string',
+            title: 'Group'
+        },
+        extra: {
+            anyOf: [
+                {
+                    additionalProperties: {
+                        '$ref': '#/components/schemas/JsonValue'
+                    },
+                    type: 'object'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        },
+        updated_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Updated At'
+        },
+        scheduled_dags: {
+            items: {
+                '$ref': '#/components/schemas/DagScheduleAssetReference'
+            },
+            type: 'array',
+            title: 'Scheduled Dags'
+        },
+        producing_tasks: {
+            items: {
+                '$ref': '#/components/schemas/TaskOutletAssetReference'
+            },
+            type: 'array',
+            title: 'Producing Tasks'
+        },
+        consuming_tasks: {
+            items: {
+                '$ref': '#/components/schemas/TaskInletAssetReference'
+            },
+            type: 'array',
+            title: 'Consuming Tasks'
+        },
+        aliases: {
+            items: {
+                '$ref': '#/components/schemas/AssetAliasResponse'
+            },
+            type: 'array',
+            title: 'Aliases'
+        },
+        watchers: {
+            items: {
+                '$ref': '#/components/schemas/AssetWatcherResponse1'
+            },
+            type: 'array',
+            title: 'Watchers'
+        },
+        last_asset_event: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/LastAssetEventResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['id', 'name', 'uri', 'group', 'created_at', 'updated_at', 'scheduled_dags', 'producing_tasks', 'consuming_tasks', 'aliases', 'watchers'],
+    title: 'AssetResponse',
+    description: 'Asset serializer for responses.'
+} as const;
+
+export const $AssetWatcherResponse1 = {
+    properties: {
+        name: {
+            type: 'string',
+            title: 'Name'
+        },
+        trigger_id: {
+            type: 'integer',
+            title: 'Trigger Id',
+            description: "The watcher's trigger; `GET /triggers/{trigger_id}` has its state."
+        },
+        created_date: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created Date'
+        },
+        status: {
+            '$ref': '#/components/schemas/TriggerStatus1',
+            description: "Status of the watcher's trigger, as in `GET /triggers`."
+        }
+    },
+    type: 'object',
+    required: ['name', 'trigger_id', 'created_date', 'status'],
+    title: 'AssetWatcherResponse',
+    description: 'Asset watcher serializer for responses.'
 } as const;
 
 export const $AuthenticatedMeResponse = {
@@ -12341,7 +12495,7 @@ export const $BaseNodeResponse = {
         trigger_status: {
             anyOf: [
                 {
-                    '$ref': '#/components/schemas/TriggerStatus'
+                    '$ref': '#/components/schemas/TriggerStatus1'
                 },
                 {
                     type: 'null'
@@ -14955,7 +15109,7 @@ export const $NodeResponse = {
         trigger_status: {
             anyOf: [
                 {
-                    '$ref': '#/components/schemas/TriggerStatus'
+                    '$ref': '#/components/schemas/TriggerStatus1'
                 },
                 {
                     type: 'null'
@@ -15753,6 +15907,13 @@ export const $TokenType = {
     enum: ['api', 'cli'],
     title: 'TokenType',
     description: 'Type of token to generate.'
+} as const;
+
+export const $TriggerStatus1 = {
+    type: 'string',
+    enum: ['pending', 'running', 'failing', 'orphaned'],
+    title: 'TriggerStatus',
+    description: "How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat."
 } as const;
 
 export const $UIAlert = {

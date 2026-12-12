@@ -383,6 +383,130 @@ class TestAssetModelOperation:
         assert len(asset_model.triggers) == expected_num_triggers
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_records_the_asset_on_the_trigger(self, dag_maker, session):
+        asset = Asset(
+            "records_the_asset",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+        )
+
+        with dag_maker(dag_id="records_the_asset_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        assert trigger.used_by_ref == {
+            "kind": "asset_watcher",
+            "asset_id": orm_assets[(asset.name, asset.uri)].id,
+            "watcher_name": "watcher",
+        }
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger(self, dag_maker, session):
+        asset = Asset(
+            "revives_finished",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+        )
+
+        with dag_maker(dag_id="revives_finished_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        session.execute(delete(Trigger))
+        for asset_model in orm_assets.values():
+            asset_model.watchers = []
+        session.flush()
+
+        # A deterministic encryption makes the second sync find the trigger it created, not a new one.
+        real_encrypt = Trigger.encrypt_kwargs
+        encrypted: list[str] = []
+
+        def encrypt_once(kwargs):
+            if not encrypted:
+                encrypted.append(real_encrypt(kwargs))
+            return encrypted[0]
+
+        with mock.patch.object(Trigger, "encrypt_kwargs", side_effect=encrypt_once):
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+            trigger = session.scalars(select(Trigger)).one()
+            trigger.finished_at = tz.utcnow()
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+            session.flush()
+            session.expire_all()
+
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+        session.expire_all()
+        assert session.get(Trigger, trigger.id).finished_at is None
+        assert session.scalar(select(func.count()).select_from(Trigger)) == 1
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_add_asset_trigger_references_revives_a_finished_trigger_with_its_watcher_attached(
+        self, dag_maker, session
+    ):
+        asset = Asset(
+            "revives_finished_with_watcher",
+            watchers=[AssetWatcher(name="watcher", trigger=FileDeleteTrigger(mock.Mock()))],
+        )
+
+        with dag_maker(dag_id="revives_finished_with_watcher_dag", schedule=[asset]) as dag:
+            EmptyOperator(task_id="mytask")
+
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+        orm_dags[dag.dag_id].is_stale = False
+        orm_dags[dag.dag_id].is_paused = False
+
+        asset_op = AssetModelOperation.collect(dags)
+        orm_assets = asset_op.sync_assets(session=session)
+        session.flush()
+        asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+        asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+        session.flush()
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        trigger = session.scalars(select(Trigger)).one()
+        # The cleanup marked it finished after the watcher attached, as when the two raced.
+        trigger.finished_at = tz.utcnow()
+        session.flush()
+        session.expire_all()
+
+        asset_op.add_asset_trigger_references(orm_assets, session=session)
+        session.flush()
+
+        assert session.get(Trigger, trigger.id).finished_at is None
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
     @pytest.mark.parametrize(
         ("use_team", "expected"),
         [
