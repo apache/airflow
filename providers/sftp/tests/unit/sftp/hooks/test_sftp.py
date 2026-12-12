@@ -197,6 +197,37 @@ class TestSFTPHook:
         mock_sftp_client.close.assert_called_once()
         mock_ssh_client.close.assert_called_once()
 
+    @patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_get_conn_after_managed_call_opens_new_client(self, mock_get_conn):
+        managed_sftp_client = MagicMock(spec=SFTPClient)
+        new_sftp_client = MagicMock(spec=SFTPClient)
+        mock_ssh_client = MagicMock(spec=SSHClient)
+        mock_ssh_client.open_sftp.side_effect = [managed_sftp_client, new_sftp_client]
+        mock_get_conn.return_value = mock_ssh_client
+
+        hook = SFTPHook()
+        hook.list_directory_with_attr("/")
+
+        managed_sftp_client.close.assert_called_once()
+        assert hook.conn is None
+        assert hook.get_conn() is new_sftp_client
+
+    @patch("airflow.providers.ssh.hooks.ssh.SSHHook.get_conn", autospec=True)
+    def test_managed_call_keeps_connection_opened_by_get_conn(self, mock_get_conn):
+        own_sftp_client = MagicMock(spec=SFTPClient)
+        managed_sftp_client = MagicMock(spec=SFTPClient)
+        mock_ssh_client = MagicMock(spec=SSHClient)
+        mock_ssh_client.open_sftp.side_effect = [own_sftp_client, managed_sftp_client]
+        mock_get_conn.return_value = mock_ssh_client
+
+        hook = SFTPHook()
+        assert hook.get_conn() is own_sftp_client
+        hook.list_directory_with_attr("/")
+
+        managed_sftp_client.listdir_attr.assert_called_once_with("/")
+        own_sftp_client.close.assert_not_called()
+        assert hook.get_conn() is own_sftp_client
+
     def test_describe_directory(self):
         output = self.hook.describe_directory(self.temp_dir)
         assert TMP_DIR_FOR_TESTS in output

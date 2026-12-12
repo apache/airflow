@@ -88,10 +88,13 @@ def handle_connection_management(func: Callable) -> Callable:
 
             return func(self, *args, **kwargs)
 
+        previous_conn = self.conn
         with self.get_managed_conn() as conn:
             self.conn = conn
-            result = func(self, *args, **kwargs)
-            return result
+            try:
+                return func(self, *args, **kwargs)
+            finally:
+                self.conn = previous_conn
 
     return handle_connection_management_wrapper
 
