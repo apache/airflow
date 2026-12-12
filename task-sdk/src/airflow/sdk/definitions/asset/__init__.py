@@ -170,7 +170,9 @@ def _sanitize_uri(inp: str | ObjectStoragePath) -> str:
     else:
         normalized_netloc = parsed.netloc
     if parsed.query:
-        normalized_query = urllib.parse.urlencode(sorted(urllib.parse.parse_qsl(parsed.query)))
+        normalized_query = urllib.parse.urlencode(
+            sorted(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+        )
     else:
         normalized_query = ""
     parsed = parsed._replace(
