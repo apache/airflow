@@ -84,16 +84,67 @@ LlamaIndex embeds each chunk with its document's metadata, one ``key: value`` li
 before the chunk's text, so a key such as ``file_name`` or ``page_number`` can help a query
 find the chunk. By default the operator leaves out ``content_sha256``, ``file_size`` and
 ``has_text``, which ``DocumentLoaderOperator`` adds for bookkeeping: a 64-character hash in every
-chunk would add noise to its vector and take room from its text. ``excluded_metadata_keys``
+chunk would add noise to its vector and take room from its text. It also leaves out
+``document_id`` (see `Adding the chunks to a vector store`_). ``excluded_metadata_keys``
 replaces that list: pass ``[]`` to embed every key, for example when ``file_size`` is a real
-field of your documents, or add a key such as a long ``file_path`` with
-``["content_sha256", "file_size", "has_text", "file_path"]``.
+field of your documents, or add a key such as a long ``file_path`` by naming the defaults with
+it: ``["content_sha256", "file_size", "has_text", "document_id", "file_path"]``.
 
 Left-out keys stay in each chunk's ``metadata`` in the output, so they can still filter
 results or tell a changed file from an unchanged one. They are also left out of the metadata
 text an LLM reads from a persisted index, since the splitter sizes each chunk by the longer of
 the two texts, so a query engine's LLM cannot cite them. Leaving out ``file_path`` shortens every
 chunk's embedded text, and also keeps the path out of the LLM's citations.
+
+Adding the chunks to a vector store
+-----------------------------------
+
+With ``vector_store``, the operator adds the chunks and their vectors to a LlamaIndex vector
+store, such as Postgres with pgvector, instead of saving an index as files. ``vector_store`` is
+a function that takes no arguments and returns the store. The operator calls it when the task
+runs, so the connection is read then, not each time the Dag file is parsed. Install the store's
+package, such as ``llama-index-vector-stores-postgres``:
+
+.. code-block:: python
+
+    from airflow.sdk import BaseHook
+
+
+    def filings_store():
+        from llama_index.vector_stores.postgres import PGVectorStore
+
+        conn = BaseHook.get_connection("pgvector_default")
+        return PGVectorStore.from_params(
+            host=conn.host,
+            port=str(conn.port or 5432),
+            database=conn.schema,
+            user=conn.login,
+            password=conn.password,
+            table_name="filings",
+            embed_dim=1536,
+        )
+
+
+    embed = LlamaIndexEmbeddingOperator(
+        task_id="embed",
+        documents=loader.output,
+        embed_model="text-embedding-3-small",
+        vector_store=filings_store,
+    )
+
+``LlamaIndexRetrievalOperator`` searches the same store when it is given the same function. The
+store must keep each chunk's text, as the database stores do. LlamaIndex's in-memory
+``SimpleVectorStore`` does not, so it is refused. ``vector_store`` and ``persist_dir`` cannot be
+used together.
+
+A ``document_id`` in a document's metadata names the source the document came from, such as a
+file's path; the pages of one file share it. By default it is left out of the embedded text, and every
+chunk of the document is stored under it as LlamaIndex's ``ref_doc_id``, so a store can delete
+all of a document's chunks by it. Without one, a document gets a new random ID on every run.
+
+If the task fails after it has added some of the chunks, a retry adds them again, so a chunk
+can be stored twice. With ``durable=True``, the retry reuses the vectors the failed attempt
+kept, and they are deleted only once every chunk is in the store.
 
 Resuming after a failure
 ------------------------
@@ -184,12 +235,18 @@ Parameters
    * - ``excluded_metadata_keys``
      - Metadata keys left out of the embedded text, and of the metadata text an LLM
        reads from a persisted index, so it cannot cite them. Defaults to
-       ``content_sha256``, ``file_size`` and ``has_text``; a list replaces the default,
-       and ``[]`` embeds every key. See `Metadata in the embedded text`_.
+       ``content_sha256``, ``file_size``, ``has_text`` and ``document_id``; a list
+       replaces the default, and ``[]`` embeds every key. See
+       `Metadata in the embedded text`_.
    * - ``persist_dir``
-     - Local path or storage URI to persist the LlamaIndex index. Templated.
+     - Local path or storage URI to persist the LlamaIndex index. Templated. Not
+       with ``vector_store``.
    * - ``persist_conn_id``
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
+   * - ``vector_store``
+     - A function that takes no arguments and returns the LlamaIndex vector store
+       to add the chunks to. Called when the task runs. See
+       `Adding the chunks to a vector store`_.
    * - ``durable``
      - ``True``: a retry reuses the batches an earlier attempt finished. ``False``
        (default): off. See `Resuming after a failure`_.
