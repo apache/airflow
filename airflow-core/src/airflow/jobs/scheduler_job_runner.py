@@ -2328,12 +2328,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self.log.debug("No available slots for callbacks; all executors at capacity")
             return
 
-        pending_callbacks = session.scalars(
+        pending_query = (
             select(ExecutorCallback)
             .where(ExecutorCallback.type == CallbackType.EXECUTOR)
             .where(ExecutorCallback.state == CallbackState.PENDING)
             .order_by(ExecutorCallback.priority_weight.desc())
             .limit(max_callbacks)
+        )
+        pending_callbacks = session.scalars(
+            with_row_locks(pending_query, session=session, skip_locked=True, of=ExecutorCallback)
         ).all()
 
         if not pending_callbacks:
@@ -2341,6 +2344,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         # Route callbacks to executors using the generalized routing method
         executor_to_callbacks = self._executor_to_workloads(pending_callbacks, session)
+
+        dag_run_ids = {
+            callback.data["dag_run_id"]
+            for callbacks in executor_to_callbacks.values()
+            for callback in callbacks
+            if isinstance(callback, ExecutorCallback)
+            and isinstance(callback.data, dict)
+            and "dag_run_id" in callback.data
+        }
+        dag_runs_by_id = (
+            {dr.id: dr for dr in session.scalars(select(DagRun).where(DagRun.id.in_(dag_run_ids)))}
+            if dag_run_ids
+            else {}
+        )
 
         # Enqueue callbacks for each executor
         for executor, callbacks in executor_to_callbacks.items():
@@ -2355,13 +2372,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 if not isinstance(callback.data, dict) or "dag_run_id" not in callback.data:
                     self.log.error(
                         "ExecutorCallback %s is missing required 'dag_run_id' in data dict. "
-                        "This indicates a bug in callback creation. Skipping callback.",
+                        "This indicates a bug in callback creation. Failing callback.",
                         callback.id,
                     )
+                    callback.state = CallbackState.FAILED
+                    callback.output = "ExecutorCallback is missing required 'dag_run_id' in data dict."
+                    session.add(callback)
                     continue
 
                 dag_run_id = callback.data["dag_run_id"]
-                dag_run = session.get(DagRun, dag_run_id)
+                dag_run = dag_runs_by_id.get(dag_run_id)
 
                 if dag_run is None:
                     self.log.warning(
@@ -2369,6 +2389,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         dag_run_id,
                         callback.id,
                     )
+                    callback.state = CallbackState.FAILED
+                    callback.output = f"Could not find DagRun with id={dag_run_id}."
+                    session.add(callback)
                     continue
 
                 workload = workloads.ExecuteCallback.make(

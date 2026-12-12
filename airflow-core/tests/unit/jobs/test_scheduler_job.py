@@ -1338,6 +1338,98 @@ class TestSchedulerJob:
         assert session.get(ExecutorCallback, queued_callback.id).state == CallbackState.QUEUED
         assert session.get(ExecutorCallback, running_callback.id).state == CallbackState.RUNNING
 
+    @mock.patch(
+        "airflow.jobs.scheduler_job_runner.with_row_locks",
+        spec=with_row_locks,
+        wraps=with_row_locks,
+    )
+    def test_enqueue_executor_callbacks_uses_row_locks_and_batches_dag_runs(
+        self, mock_with_row_locks, dag_maker, session
+    ):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_callback_batch_and_lock"):
+            pass
+        dag_runs = [
+            dag_maker.create_dagrun(run_id=f"run_{i}", logical_date=timezone.datetime(2026, 1, 1 + i))
+            for i in range(3)
+        ]
+        callbacks = []
+        for dr in dag_runs:
+            cb = Deadline(
+                deadline_time=timezone.utcnow(),
+                callback=SyncCallback(test_callback),
+                dagrun_id=dr.id,
+                deadline_alert_id=None,
+            ).callback
+            cb.state = CallbackState.PENDING
+            cb.data["dag_run_id"] = dr.id
+            cb.data["dag_id"] = dr.dag_id
+            callbacks.append(cb)
+        session.add_all(callbacks)
+        session.flush()
+        # Expire DagRuns so batch loading cannot hit the identity map without querying.
+        for dr in dag_runs:
+            session.expire(dr)
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        with capture_orm_selects("dag_run") as dag_run_selects:
+            self.job_runner._enqueue_executor_callbacks(session)
+
+        lock_calls = [
+            call
+            for call in mock_with_row_locks.call_args_list
+            if call.kwargs.get("of") is ExecutorCallback and call.kwargs.get("skip_locked") is True
+        ]
+        assert len(lock_calls) == 1, (
+            f"Expected one with_row_locks call for ExecutorCallback, got {lock_calls}"
+        )
+
+        assert len(dag_run_selects) == 1, f"Expected a single batched DagRun query, got {dag_run_selects}"
+        for cb in callbacks:
+            assert session.get(ExecutorCallback, cb.id).state == CallbackState.QUEUED
+
+    @pytest.mark.parametrize(
+        ("missing_key", "missing_dag_run"),
+        [
+            pytest.param(True, False, id="missing-dag-run-id"),
+            pytest.param(False, True, id="deleted-dag-run"),
+        ],
+    )
+    def test_enqueue_executor_callbacks_fails_invalid_callbacks(
+        self, dag_maker, session, missing_key, missing_dag_run
+    ):
+        def test_callback():
+            pass
+
+        with dag_maker(dag_id="test_callback_invalid"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+
+        cb = Deadline(
+            deadline_time=timezone.utcnow(),
+            callback=SyncCallback(test_callback),
+            dagrun_id=dag_run.id,
+            deadline_alert_id=None,
+        ).callback
+        cb.state = CallbackState.PENDING
+        cb.data["dag_id"] = dag_run.dag_id
+        if missing_key:
+            cb.data.pop("dag_run_id", None)
+        elif missing_dag_run:
+            cb.data["dag_run_id"] = -1
+        session.add(cb)
+        session.flush()
+
+        self.job_runner = SchedulerJobRunner(job=Job())
+        self.job_runner._enqueue_executor_callbacks(session)
+
+        stored = session.get(ExecutorCallback, cb.id)
+        assert stored.state == CallbackState.FAILED
+        assert stored.output
+
     @pytest.mark.parametrize(
         ("db_state", "event_state", "event_info", "expected_state", "expected_output"),
         [
