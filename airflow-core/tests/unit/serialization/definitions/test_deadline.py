@@ -17,7 +17,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -117,3 +117,67 @@ class TestDeadlineReferenceSerialization:
         assert isinstance(decoded, expected_class)
         assert decoded.evaluation_timing == expected_timing
         assert encode_deadline_reference(decoded) == encoded
+
+
+class TestSerializedReferenceModels:
+    @pytest.mark.parametrize(
+        "ref",
+        [
+            pytest.param(SerializedReferenceModels.DagRunLogicalDateDeadline(), id="logical_date"),
+            pytest.param(SerializedReferenceModels.DagRunQueuedAtDeadline(), id="queued_at"),
+            pytest.param(
+                SerializedReferenceModels.FixedDatetimeDeadline(datetime(2025, 6, 26, tzinfo=UTC)),
+                id="fixed_datetime",
+            ),
+            pytest.param(
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=5),
+                id="average_runtime",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("other", [None, "not a reference", 42])
+    def test_equality_with_non_reference_returns_false(self, ref, other):
+        assert (ref == other) is False
+        assert (ref != other) is True
+
+    @pytest.mark.parametrize(
+        ("ref1", "ref2", "should_equal"),
+        [
+            pytest.param(
+                SerializedReferenceModels.FixedDatetimeDeadline(datetime(2025, 6, 26, tzinfo=UTC)),
+                SerializedReferenceModels.FixedDatetimeDeadline(datetime(2025, 6, 26, tzinfo=UTC)),
+                True,
+                id="fixed_datetime_same",
+            ),
+            pytest.param(
+                SerializedReferenceModels.FixedDatetimeDeadline(datetime(2025, 6, 26, tzinfo=UTC)),
+                SerializedReferenceModels.FixedDatetimeDeadline(datetime(2025, 6, 27, tzinfo=UTC)),
+                False,
+                id="fixed_datetime_different",
+            ),
+            pytest.param(
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=5),
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=5),
+                True,
+                id="average_runtime_same",
+            ),
+            pytest.param(
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=5),
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10),
+                False,
+                id="average_runtime_different_max_runs",
+            ),
+            pytest.param(
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=2),
+                SerializedReferenceModels.AverageRuntimeDeadline(max_runs=10, min_runs=5),
+                False,
+                id="average_runtime_different_min_runs",
+            ),
+        ],
+    )
+    def test_parameterized_references_hashable_and_compare_by_value(self, ref1, ref2, should_equal):
+        assert (ref1 == ref2) is should_equal
+        assert (ref2 == ref1) is should_equal
+        assert len({ref1, ref2}) == (1 if should_equal else 2)
+        if should_equal:
+            assert hash(ref1) == hash(ref2)
