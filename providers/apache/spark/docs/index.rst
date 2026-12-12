@@ -34,7 +34,7 @@
     :caption: Guides
 
     Connection types <connections/index>
-    Decorators <decorators/pyspark>
+    Decorators <decorators/index>
     Operators <operators>
 
 .. toctree::
