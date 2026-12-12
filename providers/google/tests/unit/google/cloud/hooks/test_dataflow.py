@@ -1744,9 +1744,10 @@ class TestDataflow:
         )
         assert found_job_id is None
 
+    @mock.patch("os.set_blocking", autospec=True)
     @mock.patch("subprocess.Popen")
     @mock.patch("select.select")
-    def test_dataflow_wait_for_done_logging(self, mock_select, mock_popen, caplog):
+    def test_dataflow_wait_for_done_logging(self, mock_select, mock_popen, mock_set_blocking, caplog):
         logger_name = "fake-dataflow-wait-for-done-logger"
         fake_logger = logging.getLogger(logger_name)
         fake_logger.setLevel(logging.INFO)
@@ -1759,10 +1760,10 @@ class TestDataflow:
         mock_proc.stderr = fake_stderr_fd
         mock_proc.stdout = fake_stdout_fd
         fake_stderr_fd.readline.side_effect = [
-            b"dataflow-stderr-1",
-            b"dataflow-stderr-2",
+            b"dataflow-stderr-1\n",
+            b"dataflow-stderr-2\n",
             StopIteration,
-            b"dataflow-stderr-3",
+            b"dataflow-stderr-3\n",
             StopIteration,
             b"dataflow-other-stderr",
         ]
