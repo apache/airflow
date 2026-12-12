@@ -21,6 +21,7 @@ import asyncio
 import gc
 import os
 import signal
+import socket
 import threading
 import time
 import uuid
@@ -559,13 +560,13 @@ class TestCommsDecoder:
         raised: list[BaseException] = []
         original_get_response = CommsDecoder._get_response
 
-        def interrupted(self):
+        def interrupted(self, *args):
             # What a signal handler would do while this thread waits for the response.
             try:
                 self.send(GetVariable(key="from the handler"))
             except DeadlockImminentError as exc:
                 raised.append(exc)
-            return original_get_response(self)
+            return original_get_response(self, *args)
 
         with mock.patch.object(CommsDecoder, "_get_response", interrupted):
             result = decoder.send(GetVariable(key="outer"))
@@ -644,14 +645,14 @@ class TestCommsDecoder:
         from_the_handler: list = []
         original_exchange = CommsDecoder._exchange
 
-        def interrupted(self, msg, request_id, frame_bytes):
+        def interrupted(self, msg, frame):
             # Only the outer request is interrupted: the handler's own send() exchanges unpatched.
             if msg.key != "interrupted":
-                return original_exchange(self, msg, request_id, frame_bytes)
+                return original_exchange(self, msg, frame)
             if where == "before the request is written":
                 from_the_handler.append(self.send(GetVariable(key="from the handler")))
-                return original_exchange(self, msg, request_id, frame_bytes)
-            result = original_exchange(self, msg, request_id, frame_bytes)
+                return original_exchange(self, msg, frame)
+            result = original_exchange(self, msg, frame)
             from_the_handler.append(self.send(GetVariable(key="from the handler")))
             return result
 
@@ -772,9 +773,9 @@ class TestCommsDecoder:
         threads: set[str] = set()
         exchange = CommsDecoder._exchange
 
-        def recording_exchange(self, msg, request_id, frame_bytes):
+        def recording_exchange(self, msg, frame):
             threads.add(threading.current_thread().name)
-            return exchange(self, msg, request_id, frame_bytes)
+            return exchange(self, msg, frame)
 
         async def two_calls():
             await asyncio.gather(decoder.asend(GetVariable(key="a")), decoder.asend(GetVariable(key="b")))
@@ -878,3 +879,118 @@ class TestCommsDecoder:
         assert isinstance(result, VariableResult)
         assert result.key == "k"
         assert result.value == "v"
+
+    class _Interrupted(BaseException):
+        """Stands in for an exception raised from a signal handler, such as AirflowTaskTimeout."""
+
+    class _InterruptingSupervisor:
+        """
+        Fake supervisor end of the socket.
+
+        Every request gets a VariableResult echoing the requested key, using the request's id. When
+        ``interrupt_at`` is set, the read that would go past that many response bytes raises
+        ``_Interrupted`` once, like a signal handler raising while the task waits for a response.
+        """
+
+        def __init__(self, interrupt_at: int | None = None):
+            self.inbound = bytearray()
+            self.pos = 0
+            self.interrupt_at = interrupt_at
+
+        def setblocking(self, flag):
+            pass
+
+        def sendall(self, data):
+            request = msgspec.msgpack.decode(bytes(data[4:]), type=_RequestFrame)
+            resp = {"type": "VariableResult", "key": request.body["key"], "value": request.body["key"]}
+            encoded = msgspec.msgpack.encode(_ResponseFrame(request.id, resp, None))
+            self.inbound += len(encoded).to_bytes(4, byteorder="big") + encoded
+
+        def _take(self, n: int) -> bytes:
+            if self.interrupt_at is not None:
+                if self.pos >= self.interrupt_at:
+                    self.interrupt_at = None
+                    raise TestCommsDecoder._Interrupted()
+                n = min(n, self.interrupt_at - self.pos)
+            chunk = bytes(self.inbound[self.pos : self.pos + n])
+            self.pos += len(chunk)
+            return chunk
+
+        def recv(self, n):
+            return self._take(n)
+
+        def recv_into(self, buf):
+            chunk = self._take(len(buf))
+            buf[: len(chunk)] = chunk
+            return len(chunk)
+
+    @pytest.mark.parametrize(
+        "interrupt_at",
+        [
+            pytest.param(0, id="before-reading-the-response"),
+            pytest.param(2, id="inside-the-length-header"),
+            pytest.param(10, id="inside-the-body"),
+        ],
+    )
+    def test_interrupted_request_does_not_leak_its_response_into_the_next(self, interrupt_at):
+        sock = self._InterruptingSupervisor(interrupt_at=interrupt_at)
+        decoder = CommsDecoder(socket=sock, log=structlog.get_logger())
+
+        with pytest.raises(self._Interrupted):
+            decoder.send(GetVariable(key="first"))
+
+        result = decoder.send(GetVariable(key="second"))
+
+        assert isinstance(result, VariableResult)
+        assert result.key == "second"
+        # Both responses have been consumed, nothing is left for a later request to misread.
+        assert sock.pos == len(sock.inbound)
+
+    def test_fds_of_a_discarded_response_are_closed_when_the_next_request_asks_for_none(self, socket_pair):
+        """
+        A request that asked for fds can be interrupted after they arrived with the start of its
+        response. If the next request asks for no fds, finishing that stale frame must close them.
+        """
+        r, w = socket_pair
+
+        class _InterruptedOnce(socket.socket):
+            interrupt = True
+
+            def recv_into(self, *args, **kwargs):
+                if self.interrupt:
+                    self.interrupt = False
+                    raise TestCommsDecoder._Interrupted()
+                return super().recv_into(*args, **kwargs)
+
+        reader = _InterruptedOnce(fileno=r.detach())
+        pipe_r, pipe_w = os.pipe()
+        try:
+            decoder = CommsDecoder(socket=reader, log=structlog.get_logger())
+            stale = _ResponseFrame(id=0).as_bytes()
+            socket.send_fds(w, [stale[:4]], [pipe_r])
+            w.sendall(stale[4:])
+
+            with pytest.raises(self._Interrupted):
+                decoder._read_frame(maxfds=1)
+            [received] = decoder._rx_fds
+
+            w.sendall(_ResponseFrame(id=1).as_bytes())
+            frame, fds = decoder._read_response(1)
+
+            assert frame.id == 1
+            assert fds is None
+            with pytest.raises(OSError, match="Bad file descriptor"):
+                os.fstat(received)
+        finally:
+            reader.close()
+            os.close(pipe_r)
+            os.close(pipe_w)
+
+    def test_response_for_a_newer_request_raises(self, socket_pair):
+        r, w = socket_pair
+        decoder = CommsDecoder(socket=r, log=structlog.get_logger())
+        encoded = msgspec.msgpack.encode(_ResponseFrame(5, {"type": "VariableResult", "key": "k"}, None))
+        w.sendall(len(encoded).to_bytes(4, byteorder="big") + encoded)
+
+        with pytest.raises(RuntimeError, match="response for request 5 while waiting for request 0"):
+            decoder._get_response(0)
