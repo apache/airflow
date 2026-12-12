@@ -36,11 +36,12 @@ from airflow.api_fastapi.common.types import Mimetype
 from airflow.api_fastapi.core_api.datamodels.log import ExternalLogUrlResponse, TaskInstancesLogResponse
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.core_api.security import DagAccessEntity, requires_access_dag
-from airflow.api_fastapi.core_api.services.public.task_coordinates import TaskScopeDep
+from airflow.api_fastapi.core_api.services.public.task_coordinates import LogTaskScopeDep, TaskScopeDep
 from airflow.configuration import conf
 from airflow.exceptions import TaskNotFound
 from airflow.models import TaskInstance, Trigger
 from airflow.utils.log.log_reader import TaskLogReader
+from airflow.utils.session import create_session
 
 _NDJSON_BATCH_SIZE = conf.getint("api", "log_stream_buffer_size")
 
@@ -99,8 +100,7 @@ def get_log(
     accept: HeaderAcceptJsonOrNdjson,
     request: Request,
     dag_bag: DagBagDep,
-    session: SessionDep,
-    scope: TaskScopeDep,
+    scope: LogTaskScopeDep,
     full_content: bool = False,
     token: str | None = None,
 ):
@@ -140,19 +140,20 @@ def get_log(
         .options(joinedload(TaskInstance.dag_model))
         .execution_options(include_all_attempts=True)
     )
-    ti = session.scalar(query)
-    if ti is None:
-        metadata["end_of_log"] = True
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "TaskInstance not found")
+    with create_session(scoped=False) as session:
+        ti = session.scalar(query)
+        if ti is None:
+            metadata["end_of_log"] = True
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "TaskInstance not found")
 
-    dag = (
-        dag_bag.get_dag(ti.dag_version_id, session=session)
-        if ti.dag_version_id
-        else dag_bag.get_dag_for_run(ti.dag_run, session=session)
-    )
-    if dag:
-        with contextlib.suppress(TaskNotFound):
-            ti.task = dag.get_task(ti.task_id)
+        dag = (
+            dag_bag.get_dag(ti.dag_version_id, session=session)
+            if ti.dag_version_id
+            else dag_bag.get_dag_for_run(ti.dag_run, session=session)
+        )
+        if dag:
+            with contextlib.suppress(TaskNotFound):
+                ti.task = dag.get_task(ti.task_id)
 
     if accept == Mimetype.NDJSON:  # only specified application/x-ndjson will return streaming response
         # LogMetadata(TypedDict) is used as type annotation for log_reader; added ignore to suppress mypy error
