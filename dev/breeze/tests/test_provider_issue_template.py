@@ -99,3 +99,48 @@ def test_new_provider_without_commits_falls_back_to_smoke_tests():
     assert ":tada: New provider" in rendered
     assert "Please run smoke tests" in rendered
     assert "bootstrap and development commits" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("reporter", "expected_line"),
+    [
+        pytest.param(
+            "reporter",
+            "- [Linked Issue #111](https://github.com/apache/airflow/issues/111): @reporter\n",
+            id="reporter-is-pinged",
+        ),
+        pytest.param(
+            "author",
+            "- [Linked Issue #111](https://github.com/apache/airflow/issues/111)\n",
+            id="pr-author-is-not-pinged-twice",
+        ),
+    ],
+)
+def test_linked_issue_pings_its_reporter_unless_it_is_the_pr_author(reporter: str, expected_line: str):
+    pr = SimpleNamespace(
+        title="Fix a bug",
+        number=222,
+        html_url="https://github.com/apache/airflow/pull/222",
+        user=SimpleNamespace(login="author"),
+    )
+    linked_issue = SimpleNamespace(
+        number=111,
+        html_url="https://github.com/apache/airflow/issues/111",
+        user=SimpleNamespace(login=reporter),
+    )
+    provider_info = SimpleNamespace(
+        version="1.0.0",
+        suffix="rc1",
+        pypi_package_name="apache-airflow-providers-amazon",
+        pr_list=[pr],
+        is_new=False,
+    )
+    template = Template(TEMPLATE_PATH.read_text())
+
+    rendered = template.render(
+        providers={"amazon": provider_info},
+        linked_issues={222: [linked_issue]},
+        date="2026-04-24",
+    )
+
+    assert expected_line in rendered

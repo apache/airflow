@@ -226,6 +226,7 @@ if TYPE_CHECKING:
     from typing import TypeAlias
 
     from github import Issue, PullRequest
+    from github.Repository import Repository
     from packaging.version import Version
 
     PullRequestOrIssue: TypeAlias = PullRequest.PullRequest | Issue.Issue
@@ -281,7 +282,15 @@ MY_DIR_PATH = os.path.dirname(__file__)
 SOURCE_DIR_PATH = str(AIRFLOW_ROOT_PATH)
 PR_PATTERN = re.compile(r".*\(#([0-9]+)\)")
 PR_REFERENCE_PATTERN = re.compile(r"#([0-9]+)")
-ISSUE_MATCH_IN_BODY = re.compile(r" #([0-9]+)(?![0-9])")
+# Only references the PR author marked on purpose - a closing keyword or "related", as the PR
+# template asks. Any other "#N" in a PR body is usually a passing mention of another PR.
+ISSUE_REFERENCE = r"(?:https://github\.com/apache/airflow/issues/|(?:apache/airflow)?#)[0-9]+(?![0-9])"
+# The keyword covers the whole list that follows it on the same line, e.g. "related: #1, #2 and #3".
+ISSUE_MATCH_IN_BODY = re.compile(
+    r"(?<![\w/])(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|solve[sd]?|related)(?:[ \t]+to)?[ \t:*_]*"
+    rf"({ISSUE_REFERENCE}(?:[ \t]*,?[ \t]*(?:and|&)?[ \t]*{ISSUE_REFERENCE})*)",
+    re.IGNORECASE,
+)
 # Release-management commits (provider documentation / release preparation) are pure
 # release-process noise: they are not user-facing changes and existing providers already
 # exclude them (the release tooling parks them in the changelog's excluded section). Match
@@ -299,6 +308,39 @@ def remove_code_blocks(text: str) -> str:
     text = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
     text = re.sub(r"`[^`]+`", "", text)
     return text
+
+
+def find_linked_issue_numbers(body: str) -> list[int]:
+    """Return the numbers of the issues that a PR body closes or marks as related."""
+    return sorted(
+        {
+            int(number)
+            for match in ISSUE_MATCH_IN_BODY.finditer(body)
+            for number in re.findall(r"([0-9]+)(?![0-9/])", match.group(1))
+        }
+    )
+
+
+def get_linked_issues(repo: Repository, pr: PullRequestOrIssue) -> list[Issue.Issue]:
+    """Return the issues that the body of the PR closes or marks as related."""
+    from github import UnknownObjectException
+
+    linked_issues: list[Issue.Issue] = []
+    if not pr.body:
+        return linked_issues
+    for issue_number in find_linked_issue_numbers(remove_code_blocks(pr.body)):
+        console_print(
+            f"Retrieving linked issue #{issue_number}: https://github.com/apache/airflow/issues/{issue_number}"
+        )
+        try:
+            issue = repo.get_issue(issue_number)
+        except UnknownObjectException:
+            console_print(f"Failed to retrieve linked issue #{issue_number}: Unknown Issue")
+            continue
+        # GitHub serves a pull request as an issue too. A linked PR has no reporter to ask for testing.
+        if issue.pull_request is None:
+            linked_issues.append(issue)
+    return linked_issues
 
 
 class VersionedFile(NamedTuple):
@@ -3096,32 +3138,10 @@ def generate_issue_content_providers(
                         console_print(f"[red]The PR #{pr_number} could not be found[/]")
                 pull_requests[pr_number] = pr_or_issue  # type: ignore[assignment]
 
-                # Retrieve linked issues
-                if pr_number in pull_requests and pull_requests[pr_number].body:
-                    body = " ".join(pull_requests[pr_number].body.splitlines())
-                    linked_issue_numbers = {
-                        int(issue_match.group(1)) for issue_match in ISSUE_MATCH_IN_BODY.finditer(body)
-                    }
-                    for linked_issue_number in linked_issue_numbers:
-                        try:
-                            _ = repo.get_issue(linked_issue_number)
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: is not a issue,"
-                                f"likely a discussion is linked."
-                            )
-                        progress.console.print(
-                            f"Retrieving Linked issue PR#{linked_issue_number}: "
-                            f"https://github.com/apache/airflow/issues/{linked_issue_number}"
-                        )
-                        try:
-                            if pr_number not in linked_issues:
-                                linked_issues[pr_number] = []
-                            linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                        except UnknownObjectException:
-                            progress.console.print(
-                                f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                            )
+                if pr_or_issue is not None:
+                    issues_of_pr = get_linked_issues(repo, pr_or_issue)
+                    if issues_of_pr:
+                        linked_issues[pr_number] = issues_of_pr
                 progress.advance(task)
         providers: dict[str, ProviderPRInfo] = {}
         for provider_id in prepared_package_ids:
@@ -4917,26 +4937,7 @@ def generate_issue_content(
                         f"[warn]Could not retrieve commits for PR#{pr_number}: {e}, skipping[/]"
                     )
 
-            # GitHub does not have linked issues in PR - but we quite rigorously add Fixes/Closes
-            # Relate so we can find those from the body
-            if pr.body:
-                body = " ".join(pr.body.splitlines())
-                body_without_code_blocks = remove_code_blocks(body)
-                linked_issue_numbers = {
-                    int(issue_match.group(1))
-                    for issue_match in ISSUE_MATCH_IN_BODY.finditer(body_without_code_blocks)
-                }
-                for linked_issue_number in linked_issue_numbers:
-                    progress.console.print(
-                        f"Retrieving Linked issue PR#{linked_issue_number}: "
-                        f"https://github.com/apache/airflow/issue/{linked_issue_number}"
-                    )
-                    try:
-                        linked_issues[pr_number].append(repo.get_issue(linked_issue_number))
-                    except UnknownObjectException:
-                        progress.console.print(
-                            f"Failed to retrieve linked issue #{linked_issue_number}: Unknown Issue"
-                        )
+            linked_issues[pr_number] = get_linked_issues(repo, pr)
             # do not add bot users to the list of users
             if not pr.user.login.endswith("[bot]"):
                 users[pr_number].add(pr.user.login)
