@@ -43,15 +43,8 @@ kind: {{ if $stateful }}StatefulSet{{ else }}Deployment{{ end }}
 metadata:
   name: {{ include "airflow.fullname" . }}-scheduler
   labels:
-    tier: airflow
-    component: scheduler
-    release: {{ .Release.Name }}
-    chart: "{{ .Chart.Name }}-{{ .Chart.Version }}"
-    heritage: {{ .Release.Service }}
     executor: {{ .Values.executor | replace "," "-" | replace ":" "-" | replace ";" "-" | replace "=" "-" | trunc 63 | trimSuffix "-" | trimSuffix ":" | trimSuffix "_" | trimSuffix "." | quote }}
-    {{- with .Values.labels }}
-      {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- include "airflow.standardLabels" (dict "root" . "component" "scheduler") | nindent 4 }}
   {{- if .Values.scheduler.annotations }}
   annotations: {{- toYaml .Values.scheduler.annotations | nindent 4 }}
   {{- end }}
@@ -80,12 +73,7 @@ spec:
   template:
     metadata:
       labels:
-        tier: airflow
-        component: scheduler
-        release: {{ .Release.Name }}
-        {{- if or .Values.labels .Values.scheduler.labels }}
-          {{- mustMerge .Values.scheduler.labels .Values.labels | toYaml | nindent 8 }}
-        {{- end }}
+        {{- include "airflow.standardPodLabels" (dict "root" . "component" "scheduler" "labels" .Values.scheduler.labels) | nindent 8 }}
       annotations:
         checksum/metadata-secret: {{ include (print $.Template.BasePath "/secrets/metadata-connection-secret.yaml") . | sha256sum }}
         checksum/result-backend-secret: {{ include (print $.Template.BasePath "/secrets/result-backend-connection-secret.yaml") . | sha256sum }}
