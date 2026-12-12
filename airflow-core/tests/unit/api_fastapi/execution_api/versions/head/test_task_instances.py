@@ -59,6 +59,7 @@ from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, T
 from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span, ti_update_state
 from airflow.api_fastapi.execution_api.security import require_auth
+from airflow.api_fastapi.execution_api.versions import bundle
 from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
@@ -5849,6 +5850,322 @@ class TestTIPutRTIF:
 
         assert rtifs[0].task_instance_id == ti.id
         assert rtifs[0].rendered_fields == payload
+
+    @pytest.mark.parametrize("version", bundle.version_values)
+    def test_ti_put_rtif_updates_existing_record(self, client, session, create_task_instance, version):
+        ti = create_task_instance(
+            task_id="test_ti_put_rtif_updates_existing_record",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        first_payload = {"field1": "original_value"}
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/rtif",
+            json=first_payload,
+            headers={"Airflow-API-Version": version},
+        )
+        assert response.status_code == 201
+
+        updated_payload = {"field1": "updated_value"}
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/rtif",
+            json=updated_payload,
+            headers={"Airflow-API-Version": version},
+        )
+        assert response.status_code == 201
+
+        session.expire_all()
+
+        rtifs = session.scalars(
+            select(RenderedTaskInstanceFields).where(RenderedTaskInstanceFields.task_instance_id == ti.id)
+        ).all()
+
+        assert len(rtifs) == 1
+        assert rtifs[0].rendered_fields == updated_payload
+
+    def test_ti_put_rtif_query_count(self, client, session, create_task_instance):
+        ti = create_task_instance(
+            task_id="test_rtif_query_count",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        url = f"/execution/task-instances/{ti.id}/rtif"
+
+        response = client.put(url, json={"field1": "original"})
+        assert response.status_code == 201
+
+        expected_queries = 6 if session.get_bind().dialect.name == "mysql" else 4
+        with assert_queries_count(expected_queries):
+            response = client.put(url, json={"field1": "updated"})
+
+        assert response.status_code == 201
+
+    def test_ti_put_rtif_cleanup_failure_rolls_back_update(
+        self, client, session, create_task_instance, monkeypatch
+    ):
+        from sqlalchemy.exc import OperationalError
+        from sqlalchemy.ext.asyncio import AsyncSession
+        from sqlalchemy.sql.dml import Delete
+
+        ti = create_task_instance(
+            task_id="test_rtif_cleanup_failure",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        url = f"/execution/task-instances/{ti.id}/rtif"
+        original_payload = {"field1": "original_value"}
+        updated_payload = {"field1": "updated_value"}
+
+        response = client.put(url, json=original_payload)
+        assert response.status_code == 201
+
+        original_execute = AsyncSession.execute
+        failure_injected = False
+
+        async def execute_with_cleanup_failure(self, statement, *args, **kwargs):
+            nonlocal failure_injected
+
+            if isinstance(statement, Delete) and statement.table.name == "rtif_v2" and not failure_injected:
+                failure_injected = True
+                raise OperationalError(
+                    str(statement),
+                    {},
+                    RuntimeError("Simulated RTIF cleanup failure"),
+                )
+
+            return await original_execute(self, statement, *args, **kwargs)
+
+        monkeypatch.setattr(AsyncSession, "execute", execute_with_cleanup_failure)
+
+        response = client.put(url, json=updated_payload)
+
+        session.expire_all()
+
+        rtif = session.scalar(
+            select(RenderedTaskInstanceFields).where(RenderedTaskInstanceFields.task_instance_id == ti.id)
+        )
+
+        assert failure_injected
+        assert rtif is not None
+        assert rtif.rendered_fields == original_payload
+        assert response.status_code == 500
+
+    def test_ti_put_rtif_redacts_once_off_event_loop(
+        self, client, session, create_task_instance, monkeypatch
+    ):
+        import asyncio
+
+        from airflow._shared import secrets_masker
+
+        ti = create_task_instance(
+            task_id="test_rtif_redaction_thread",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        field_name = "rtif_thread_probe"
+        payload = {field_name: {"nested": ["example_value", {"key": "another_value"}]}}
+
+        original_redact = secrets_masker.redact
+        redaction_calls = []
+
+        def track_redaction(value, *args, **kwargs):
+            name = args[0] if args else kwargs.get("name")
+
+            if name == field_name:
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    on_event_loop = False
+                else:
+                    on_event_loop = True
+
+                redaction_calls.append(on_event_loop)
+
+            return original_redact(value, *args, **kwargs)
+
+        monkeypatch.setattr(secrets_masker, "redact", track_redaction)
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/rtif",
+            json=payload,
+        )
+
+        assert response.status_code == 201
+
+        session.expire_all()
+
+        rtif = session.scalar(
+            select(RenderedTaskInstanceFields).where(RenderedTaskInstanceFields.task_instance_id == ti.id)
+        )
+
+        assert rtif is not None
+        assert rtif.rendered_fields == payload
+        assert redaction_calls == [False]
+
+    @pytest.mark.enable_redact
+    def test_ti_put_rtif_masks_nested_secrets(self, client, session, create_task_instance):
+        from airflow._shared.secrets_masker import mask_secret
+
+        ti = create_task_instance(
+            task_id="test_rtif_nested_secrets",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        secret = "rtif-regression-test-secret-8492"
+        mask_secret(secret)
+
+        payload = {
+            "configuration": {
+                "nested": [
+                    {"value": secret},
+                    {"value": "public_value"},
+                ],
+            },
+        }
+
+        response = client.put(
+            f"/execution/task-instances/{ti.id}/rtif",
+            json=payload,
+        )
+
+        assert response.status_code == 201
+
+        session.expire_all()
+
+        rtif = session.scalar(
+            select(RenderedTaskInstanceFields).where(RenderedTaskInstanceFields.task_instance_id == ti.id)
+        )
+
+        assert rtif is not None
+        assert rtif.rendered_fields == {
+            "configuration": {
+                "nested": [
+                    {"value": "***"},
+                    {"value": "public_value"},
+                ],
+            },
+        }
+
+    def test_ti_put_rtif_kubernetes_does_not_block_event_loop(
+        self,
+        client,
+        session,
+        create_task_instance,
+        monkeypatch,
+        tmp_path,
+        event_loop_queries,
+        testing_team,
+    ):
+        import asyncio
+
+        from airflow.models.dag import DagModel, clear_team_name_cache
+        from airflow.providers.cncf.kubernetes import template_rendering
+
+        template = tmp_path / "pod_template.yaml"
+        template.write_text(
+            "apiVersion: v1\n"
+            "kind: Pod\n"
+            "metadata:\n"
+            "  labels:\n"
+            "    rtif-test: custom-template\n"
+            "spec:\n"
+            "  containers:\n"
+            "    - name: base\n"
+            "      image: airflow-test:latest\n"
+        )
+
+        ti = create_task_instance(
+            dag_id="test_rtif_kubernetes_event_loop",
+            task_id="test_rtif_kubernetes",
+            state=State.RUNNING,
+            executor_config={"pod_template_file": str(template)},
+            session=session,
+        )
+        from airflow.models.dagbundle import DagBundleModel
+
+        bundle = session.scalar(select(DagBundleModel).where(DagBundleModel.name == ti.dag_model.bundle_name))
+        assert bundle is not None
+        added_team = testing_team not in bundle.teams
+        if added_team:
+            bundle.teams.append(testing_team)
+        session.commit()
+
+        try:
+            expected_team = testing_team.name
+            clear_team_name_cache()
+
+            monkeypatch.setenv("AIRFLOW_IS_K8S_EXECUTOR_POD", "True")
+            monkeypatch.setenv("AIRFLOW__CORE__MULTI_TEAM", "True")
+
+            original_render = template_rendering.render_k8s_pod_yaml
+            render_calls = []
+            team_lookups = []
+
+            original_get_team_name = DagModel.get_team_name
+
+            def track_team_lookup(dag_id, **kwargs):
+                result = original_get_team_name(dag_id, **kwargs)
+                team_lookups.append(result)
+                return result
+
+            monkeypatch.setattr(DagModel, "get_team_name", staticmethod(track_team_lookup))
+
+            def track_render(task_instance):
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    on_event_loop = False
+                else:
+                    on_event_loop = True
+
+                render_calls.append(on_event_loop)
+                return original_render(task_instance)
+
+            monkeypatch.setattr(template_rendering, "render_k8s_pod_yaml", track_render)
+
+            payload = {"field1": "rendered_value"}
+            event_loop_queries.clear()
+
+            response = client.put(
+                f"/execution/task-instances/{ti.id}/rtif",
+                json=payload,
+            )
+
+            assert response.status_code == 201, response.text
+
+            session.expire_all()
+
+            rtif = session.scalar(
+                select(RenderedTaskInstanceFields).where(RenderedTaskInstanceFields.task_instance_id == ti.id)
+            )
+
+            assert rtif is not None
+            assert rtif.rendered_fields == payload
+            assert rtif.k8s_pod_yaml is not None
+            assert rtif.k8s_pod_yaml["metadata"]["labels"]["rtif-test"] == "custom-template"
+
+            assert expected_team in team_lookups
+            assert render_calls == [False]
+            assert [query.site for query in event_loop_queries] == []
+
+        finally:
+            try:
+                session.rollback()
+                if added_team:
+                    bundle.teams.remove(testing_team)
+                    session.commit()
+            finally:
+                clear_team_name_cache()
 
     def test_ti_put_rtif_missing_ti(self, client, session, create_task_instance):
         create_task_instance(
