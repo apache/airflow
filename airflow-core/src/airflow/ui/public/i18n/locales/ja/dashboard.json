@@ -1,4 +1,24 @@
 {
+  "alerts": {
+    "seeLessContext": "表示を減らす",
+    "seeMoreContext": "もっと見る",
+    "showMoreAlerts_one": "+{{count, number}} 件のアラート",
+    "showMoreAlerts_other": "+{{count, number}} 件のアラート"
+  },
+  "deadlines": {
+    "pending": {
+      "empty": "今後の期限はありません",
+      "title": "今後の期限"
+    },
+    "recentlyMissed": {
+      "empty": "期限超過はありません",
+      "title": "期限超過"
+    },
+    "showMore": "もっと見る",
+    "title": "期限"
+  },
+  "deferredSlotsNotCounted": "スロットにカウントされない延期分: {{count, number}}",
+  "deferredSlotsNotCountedTooltip": "バーの内側に表示される延期済みタスクは Pool スロットに対してカウントされます。バーの下に表示される延期済みタスクは、延期済みタスクをスロットに対してカウントしない Pool のものです。",
   "favorite": {
     "favoriteDags_one": "先頭 {{count, number}} 件のお気に入り Dag",
     "favoriteDags_other": "先頭 {{count, number}} 件のお気に入り Dag",
@@ -8,17 +28,34 @@
   "group": "グループ",
   "health": {
     "dagProcessor": "Dag プロセッサ",
+    "degraded": "低下",
+    "degradedHint": {
+      "dagProcessor": "設定された Dag バンドルの一部が、Dag プロセッサにパースされていません。",
+      "triggerer": "一部のチームでは、延期済みタスクを実行する Triggerer が動作していません。"
+    },
+    "down": "停止",
     "health": "健康状態",
     "healthy": "正常",
+    "instances": {
+      "bundles": "バンドル",
+      "hostname": "ホスト",
+      "team": "チーム",
+      "title_one": "{{title}} — {{status}} ({{count, number}} 件のインスタンス)",
+      "title_other": "{{title}} — {{status}} ({{count, number}} 件のインスタンス)",
+      "unknownHostname": "不明なホスト"
+    },
     "lastHeartbeat": "最終ハートビート",
     "metaDatabase": "メタデータベース",
     "scheduler": "スケジューラ",
     "status": "状態",
     "triggerer": "Triggerer",
-    "unhealthy": "異常"
+    "unhealthy": "異常",
+    "unknownStatus": "不明"
   },
   "history": "履歴",
   "importErrors": {
+    "bundle": "バンドル",
+    "copyStackTrace": "スタックトレースをコピー",
     "dagImportError_one": "Dag 取り込みエラー",
     "dagImportError_other": "Dag 取り込みエラー",
     "searchByFile": "ファイルで検索",
@@ -29,12 +66,14 @@
   "poolSlots": "プールスロット",
   "sortBy": {
     "newestFirst": "新しい順",
-    "oldestFirst": "古い順"
+    "oldestFirst": "古い順",
+    "placeholder": "並べ替え"
   },
   "source": "ソース",
   "stats": {
     "activeDags": "アクティブな Dag",
     "failedDags": "失敗した Dag",
+    "failingTriggers": "失敗しているトリガー",
     "queuedDags": "待機中の Dag",
     "requiredActions": "必要なアクション",
     "runningDags": "実行中の Dag",
