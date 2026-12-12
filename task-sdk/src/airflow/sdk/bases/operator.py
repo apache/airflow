@@ -175,6 +175,13 @@ def get_merged_defaults(
                 params_from_default_args._fill_missing_param_source("task")
                 params.update(params_from_default_args)
 
+    # ``executor_config`` is a mutable dict that users are documented to edit per task (for
+    # example to set a pod override). The shallow copies above would hand every task the same
+    # dict, so a change on one task would leak into its siblings and into other Dags built from
+    # the same ``default_args``. Copy only this value; the other defaults stay shallow.
+    if args.get("executor_config"):
+        args["executor_config"] = copy.deepcopy(args["executor_config"])
+
     return args, params
 
 
