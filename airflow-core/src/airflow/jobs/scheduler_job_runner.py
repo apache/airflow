@@ -2821,21 +2821,29 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         unprocessed_keys = [key for key in tis_with_right_state if key in event_buffer]
         if unprocessed_keys:
             # The lock query skips rows another transaction holds; only rows that are still live are retried.
-            live_ids = set(
-                session.scalars(
-                    select(TI.id).where(
-                        TI.working_set.is_(True), TI.id.in_([key.id for key in unprocessed_keys])
-                    )
+            existing_rows = {
+                ti_id: working_set
+                for ti_id, working_set in session.execute(
+                    select(TI.id, TI.working_set)
+                    .where(TI.id.in_([key.id for key in unprocessed_keys]))
+                    .execution_options(include_all_attempts=True)
                 )
-            )
+            }
             for key in unprocessed_keys:
-                if key.id in live_ids:
+                if existing_rows.get(key.id) is True:
                     executor.event_buffer.setdefault(key, event_buffer.pop(key))
                     num_requeued += 1
+                elif key.id in existing_rows:
+                    cls.logger().info(
+                        "Discarding executor event for superseded task instance %s (coordinates=%s): "
+                        "attempt is no longer current",
+                        key,
+                        event_coordinates.get(key),
+                    )
                 else:
                     cls.logger().warning(
-                        "Discarding executor event for task instance %s (coordinates=%s): the task instance "
-                        "no longer exists or is no longer current",
+                        "Discarding executor event for task instance %s (coordinates=%s): "
+                        "the task instance no longer exists",
                         key,
                         event_coordinates.get(key),
                     )
