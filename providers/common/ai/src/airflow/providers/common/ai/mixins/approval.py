@@ -42,6 +42,8 @@ if TYPE_CHECKING:
     from pydantic_ai.messages import UserContent
 
     from airflow.providers.common.compat.notifier import BaseNotifier
+    from airflow.providers.common.compat.sdk import SkipMixin
+    from airflow.providers.standard.exceptions import HITLRejectException
     from airflow.sdk import Context
     from airflow.sdk.execution_time.hitl import HITLUser
 
@@ -107,6 +109,30 @@ def normalize_assigned_users(value: Any, *, param: str) -> list[HITLUser]:
         ):
             raise TypeError(f"{param} entries must be {{'id': str, 'name': str}} dicts, got {user!r}")
     return users
+
+
+def skip_downstream_on_reject(
+    operator: SkipMixin,
+    context: Context,
+    error: HITLRejectException,
+    *,
+    ignore_downstream_trigger_rules: bool,
+) -> None:
+    """
+    Skip the downstream tasks of a rejected review, except teardowns.
+
+    Skips every downstream task with *ignore_downstream_trigger_rules*, else only the direct ones.
+    On an unmapped task ``skip()`` hands the skip to the supervisor by raising; on a mapped one it
+    records the skip in XCom and returns.
+    """
+    operator.log.info("%s Skipping downstream tasks...", error)
+    task = context["task"]
+    tasks = (
+        task.get_flat_relatives(upstream=False)
+        if ignore_downstream_trigger_rules
+        else task.get_direct_relatives(upstream=False)
+    )
+    operator.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
 
 
 class DeferForApprovalProtocol(Protocol):

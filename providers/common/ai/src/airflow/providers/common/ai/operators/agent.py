@@ -72,7 +72,11 @@ from airflow.providers.common.ai.exceptions import (
     UnsupportedToolDeferralError,
 )
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
-from airflow.providers.common.ai.mixins.approval import LLMApprovalMixin, normalize_assigned_users
+from airflow.providers.common.ai.mixins.approval import (
+    LLMApprovalMixin,
+    normalize_assigned_users,
+    skip_downstream_on_reject,
+)
 from airflow.providers.common.ai.mixins.cancellable_run import CancellableAgentRunMixin
 from airflow.providers.common.ai.mixins.hitl_review import HITLReviewMixin
 from airflow.providers.common.ai.mixins.usage_budget import UsageBudgetMixin
@@ -107,6 +111,7 @@ from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
     BaseOperatorLink,
+    SkipMixin,
     conf,
     redact,
 )
@@ -524,7 +529,7 @@ def _declares_agent_template_fields(toolset: Any) -> bool:
 # CancellableAgentRunMixin must precede BaseOperator so its on_kill overrides BaseOperator's
 # no-op. The other mixins only add methods, so they can trail BaseOperator. See the MRO guard
 # test in tests/unit/common/ai/mixins/test_cancellable_run.py.
-class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin):
+class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, UsageBudgetMixin, SkipMixin):
     """
     Run a pydantic-ai Agent with tools and multi-turn reasoning.
 
@@ -752,6 +757,15 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
+    :param fail_on_reject: If ``False``, a rejected review skips the direct
+        downstream tasks except teardowns and the task succeeds, as
+        :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`
+        does.  Only takes effect with ``enable_hitl_review``.  Default ``True``:
+        a rejection fails the task.
+    :param ignore_downstream_trigger_rules: If ``True``, a rejected review that
+        does not fail the task skips every downstream task except teardowns
+        rather than only the direct ones.  Only takes effect with
+        ``enable_hitl_review``.  Default ``False``.
 
     **Per-tool approval** (Airflow 3.3+):
 
@@ -807,6 +821,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         "usage_limits",
     )
 
+    # A mapped task reads this from the class, so it stays True there; __init__ narrows it per task.
+    _can_skip_downstream = True
+
     # HITL review needs Airflow 3.1. Airflow 2 would also log an error for the unregistered
     # link class every time the webserver loads a Dag with this operator.
     operator_extra_links = (HITLReviewLink(),) if AIRFLOW_V_3_1_PLUS else ()
@@ -834,6 +851,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 10.0,
+        fail_on_reject: bool = True,
+        ignore_downstream_trigger_rules: bool = False,
         serialize_output: bool = False,
         tool_approval_timeout: timedelta | None = None,
         on_tool_approval_timeout: Literal["fail", "deny"] = "fail",
@@ -932,6 +951,9 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.max_hitl_iterations = max_hitl_iterations
         self.hitl_timeout = hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
+        self.fail_on_reject = fail_on_reject
+        self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
+        self._can_skip_downstream = enable_hitl_review and not fail_on_reject
 
         if on_tool_approval_timeout not in ("fail", "deny"):
             raise ValueError(
@@ -1693,14 +1715,20 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
 
         if self.enable_hitl_review:
             self._output_under_review = output
-            with self._durable_review(context):
-                # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
-                approved = self.run_hitl_review(
-                    context,
-                    output,
-                    message_history=result.all_messages(),
-                )
-                return self.complete_hitl_review(context, approved, state=None)
+            try:
+                with self._durable_review(context):
+                    # On Airflow 3.3+ this parks the task, and the review ends in resume_hitl_review.
+                    approved = self.run_hitl_review(
+                        context,
+                        output,
+                        message_history=result.all_messages(),
+                    )
+                    return self.complete_hitl_review(context, approved, state=None)
+            except HITLRejectException as e:
+                if self.fail_on_reject:
+                    raise
+                self._skip_downstream_on_reject(context, e)
+                return None
 
         output = self._convert_output_for_xcom(output)
 
@@ -2210,14 +2238,24 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                     self.output_type, saved["output_json"], serialize_output=False, is_edited=False
                 )
             )
+        self._end_review(context)
+        return result
+
+    def _end_review(self, context: Context) -> None:
+        """Delete what the review kept for a retry, once the task ends on the reviewer's answer."""
         if self._durable_journal is not None:
-            # The approved output is the task's result, so nothing replays the review again.
+            # The answer is the task's result, so nothing replays the review again.
             self._durable_journal.cleanup()
             self._delete_review_answers(context)
         elif self._durable_off_reason is not None and "task_state_store" in context:
             self._delete_journal_of_changed_dag(context)
         self._clear_usage_budget(context)
-        return result
+
+    def _skip_downstream_on_reject(self, context: Context, error: HITLRejectException) -> None:
+        self._end_review(context)
+        skip_downstream_on_reject(
+            self, context, error, ignore_downstream_trigger_rules=self.ignore_downstream_trigger_rules
+        )
 
     def _delete_journal_of_changed_dag(self, context: Context) -> None:
         """
@@ -2245,16 +2283,25 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
             # The regeneration after round ``iteration`` is the journal's run ``iteration``, in this
             # process as on a retry that replays the rounds before it; run 0 made the first output.
             self._durable_journal = self._open_journal(context, first_run=iteration)
-        with self._durable_review(context):
-            return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+        try:
+            with self._durable_review(context):
+                return super().resume_hitl_review(context, iteration, deadline, state_sha256, event)
+        except HITLRejectException as e:
+            if self.fail_on_reject:
+                raise
+            self._skip_downstream_on_reject(context, e)
+            return None
 
     @contextmanager
     def _durable_review(self, context: Context) -> Iterator[None]:
         """Under durable, make a review that ends in a reject or ``max_hitl_iterations`` start over on retry."""
         try:
             yield
-        except (HITLRejectException, HITLMaxIterationsError):
-            if (journal := self._durable_journal) is not None:
+        except (HITLRejectException, HITLMaxIterationsError) as e:
+            # A rejection that skips the downstream tasks ends the task, so no retry starts over.
+            if (journal := self._durable_journal) is not None and (
+                self.fail_on_reject or isinstance(e, HITLMaxIterationsError)
+            ):
                 # Replaying would show the reviewer the outputs of this review again. The retry asks
                 # the model again for the first output, replaying the tool calls before it, and
                 # regenerates from there.
