@@ -119,6 +119,41 @@ describe("Trigger Logs tab", () => {
     expect(tokens).toEqual([null, "t1", "t1+"]);
   });
 
+  it("asks for the rest at once when a token read stopped at the most one request reads", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const tokens: Array<string | null> = [];
+
+    server.use(
+      http.get("/api/v2/triggers/:triggerId/logs", ({ request }) => {
+        const token = new URL(request.url).searchParams.get("token");
+
+        tokens.push(token);
+        if (token === null) {
+          return HttpResponse.json({ content: [], continuation_token: "t1" });
+        }
+
+        return HttpResponse.json(
+          token === "t1"
+            ? { content: logLines.slice(0, 1), continuation_token: "t2", has_more: true }
+            : { content: token === "t2" ? logLines.slice(1) : [], continuation_token: "t3", has_more: false },
+        );
+      }),
+    );
+    renderAt("/triggers/3/logs");
+    await waitFor(() => expect(tokens).toEqual([null]));
+
+    // One refresh interval: the capped read and the rest, in order, then nothing until the next interval.
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(tokens).toEqual([null, "t1", "t2"]);
+    const rest = await screen.findByText(/broker\.example\.com:9092 is unreachable/u);
+
+    expect(screen.getByText(/Trigger 3 starting/u).compareDocumentPosition(rest)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(tokens).toEqual([null, "t1", "t2", "t3"]);
+  });
+
   it("appends the lines logged since before the notices of what could not be read", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const notice = "Could not read remote logs: 403 Forbidden";

@@ -11284,6 +11284,48 @@ export const $TriggerKind = {
     description: 'What a trigger runs for, worked out from what it is used by rather than stored.'
 } as const;
 
+export const $TriggerLogsResponse = {
+    properties: {
+        content: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/StructuredLogMessage'
+                    },
+                    type: 'array'
+                },
+                {
+                    items: {
+                        type: 'string'
+                    },
+                    type: 'array'
+                }
+            ],
+            title: 'Content'
+        },
+        continuation_token: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Continuation Token'
+        },
+        has_more: {
+            type: 'boolean',
+            title: 'Has More',
+            default: false
+        }
+    },
+    type: 'object',
+    required: ['content', 'continuation_token'],
+    title: 'TriggerLogsResponse',
+    description: "A trigger's log lines, and whether its continuation token has more to read at once."
+} as const;
+
 export const $TriggerResponse = {
     properties: {
         id: {
