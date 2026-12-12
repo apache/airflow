@@ -64,6 +64,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagcode import DagCode
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.partition_mappers.base import RollupMapper
@@ -72,6 +73,7 @@ from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import StartOfDayMapper, StartOfMonthMapper
 from airflow.partition_mappers.window import DayWindow
 from airflow.plugins_manager import AirflowPlugin
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.triggers.file import FileDeleteTrigger
 from airflow.sdk import (
@@ -82,7 +84,12 @@ from airflow.sdk import (
     AssetAndTimeSchedule,
     AssetWatcher,
 )
-from airflow.sdk.definitions.deadline import AsyncCallback, BaseDeadlineReference, DeadlineAlert
+from airflow.sdk.definitions.deadline import (
+    AsyncCallback,
+    BaseDeadlineReference,
+    DeadlineAlert,
+    DeadlineReference,
+)
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
@@ -92,7 +99,8 @@ from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
 from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
-from airflow.utils.types import DagRunType
+from airflow.utils.state import DagRunState
+from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -981,6 +989,97 @@ class TestUpdateDagParsingResults:
         new_serialized_dags_count = session.scalar(select(func.count(SerializedDagModel.dag_id)))
         assert new_serialized_dags_count == 1
 
+    @staticmethod
+    def write_and_collect_import_errors(lazy_dag, session):
+        import_errors = {}
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors=import_errors,
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+        return import_errors
+
+    @staticmethod
+    def deadline_dag(dag_id, interval):
+        with DAG(
+            dag_id=dag_id,
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=interval,
+                callback=AsyncCallback(_deadline_callback),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task")
+        return dag
+
+    @pytest.fixture
+    def stored_deadline_dag(self, testing_dag_bundle, session):
+        lazy_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=1)))
+        self.write_and_collect_import_errors(lazy_dag, session)
+        (stored,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        stored_data, stored_hash = stored.data, stored.dag_hash
+        session.expunge_all()
+        return stored_data, stored_hash
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_its_stored_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        stored_data, stored_hash = stored_deadline_dag
+        deadline_uuids = list(stored_data["dag"]["deadline"])
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        assert import_errors == {}
+        assert rewritten.dag_hash == stored_hash
+        assert rewritten.data["dag"]["deadline"] == deadline_uuids
+        assert session.get(DagModel, "test").deadline == deadline_uuids
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_deadline_is_written_again_from_an_older_serialized_dag(
+        self, stored_deadline_dag, session
+    ):
+        older_data, _ = stored_deadline_dag
+        SerializedDagModel.get("test", session=session).dag.create_dagrun(
+            run_id="run",
+            run_after=tz.datetime(2025, 1, 1),
+            state=DagRunState.QUEUED,
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+            session=session,
+        )
+        newer_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("test", timedelta(hours=2)))
+        self.write_and_collect_import_errors(newer_dag, session)
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=older_data), session)
+
+        (rewritten,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["test"], session=session)
+        (alert,) = rewritten.deadline_alerts
+        assert import_errors == {}
+        assert alert.interval["__data__"] == 3600.0
+
+    @pytest.mark.usefixtures("clean_db")
+    @conf_vars({("core", "min_serialized_dag_update_interval"): "0"})
+    def test_dag_with_another_dags_deadline_uuid_gets_an_import_error(self, stored_deadline_dag, session):
+        stored_data, _ = stored_deadline_dag
+        other_dag = LazyDeserializedDAG.from_dag(self.deadline_dag("other", timedelta(hours=1)))
+        self.write_and_collect_import_errors(other_dag, session)
+        (other,) = SerializedDagModel.get_latest_serialized_dags(dag_ids=["other"], session=session)
+        (other_deadline_uuid,) = other.data["dag"]["deadline"]
+        stored_data["dag"]["deadline"] = [other_deadline_uuid]
+
+        import_errors = self.write_and_collect_import_errors(LazyDeserializedDAG(data=stored_data), session)
+
+        (import_error,) = import_errors.values()
+        assert f"Deadline alert {other_deadline_uuid} is not stored for this Dag" in import_error
+
     @pytest.mark.usefixtures("clean_db")
     def test_duplicate_dag_id_creates_dag_warning(self, testing_dag_bundle, session):
         session.add(
@@ -1145,6 +1244,87 @@ class TestUpdateDagParsingResults:
         )
 
         assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "fixed_dag")) is None
+
+    @pytest.mark.parametrize(
+        ("existing_pools", "expected_messages"),
+        [
+            pytest.param(["default_pool", "task_pool", "mapped_pool"], [], id="all-pools-exist"),
+            pytest.param(
+                ["default_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['mapped_pool', 'task_pool']"],
+                id="explicit-pools-missing",
+            ),
+            pytest.param(
+                ["task_pool", "mapped_pool"],
+                ["Dag 'pool_dag' references non-existent pools: ['default_pool']"],
+                id="default-pool-missing",
+            ),
+        ],
+    )
+    def test_nonexistent_pool_dag_warning(
+        self, testing_dag_bundle, session, existing_pools, expected_messages
+    ):
+        session.execute(delete(Pool))
+        session.add_all(Pool(pool=name, slots=1, include_deferred=False) for name in existing_pools)
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+            EmptyOperator(task_id="task", pool="task_pool")
+            BashOperator.partial(task_id="mapped", pool="mapped_pool").expand(bash_command=["true"])
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        warnings = session.scalars(select(DagWarning).where(DagWarning.dag_id == "pool_dag")).all()
+        assert [warning.warning_type for warning in warnings] == [
+            DagWarningType.NONEXISTENT_POOL for _ in expected_messages
+        ]
+        assert [warning.message for warning in warnings] == expected_messages
+
+    def test_nonexistent_pool_dag_warning_uses_client_default_pool(self, testing_dag_bundle, session):
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="default")
+        lazy_dag = LazyDeserializedDAG.from_dag(dag)
+        lazy_dag.data["client_defaults"] = {"tasks": {"pool": "client_pool"}}
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[lazy_dag],
+            import_errors={},
+            parse_duration=None,
+            warnings=set(),
+            session=session,
+        )
+
+        assert session.scalars(select(DagWarning.message).where(DagWarning.dag_id == "pool_dag")).all() == [
+            "Dag 'pool_dag' references non-existent pools: ['client_pool']"
+        ]
+
+    def test_nonexistent_pool_dag_warning_from_processor_is_dropped(self, testing_dag_bundle, session):
+        session.add(Pool(pool="task_pool", slots=1, include_deferred=False))
+        session.flush()
+        with DAG(dag_id="pool_dag") as dag:
+            EmptyOperator(task_id="task", pool="task_pool")
+
+        update_dag_parsing_results_in_db(
+            bundle_name="testing",
+            bundle_version=None,
+            dags=[LazyDeserializedDAG.from_dag(dag)],
+            import_errors={},
+            parse_duration=None,
+            warnings={DagWarning("pool_dag", DagWarningType.NONEXISTENT_POOL, "Reported by a processor")},
+            session=session,
+        )
+
+        assert session.scalar(select(DagWarning).where(DagWarning.dag_id == "pool_dag")) is None
 
     def test_parse_time_written_to_db_on_sync(self, testing_dag_bundle, session):
         """Test that the parse time is correctly written to the DB after parsing"""

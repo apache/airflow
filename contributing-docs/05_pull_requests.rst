@@ -92,8 +92,7 @@ these guidelines:
 -   Include tests, either as doctests, unit tests, or both, to your pull request.
 
     The Airflow repo uses `GitHub Actions <https://help.github.com/en/actions>`_ to
-    run the tests and `codecov <https://codecov.io/gh/apache/airflow>`_ to track
-    coverage. If your pull request's CI runs in your fork (fork CI is being piloted), see
+    run the tests. If your pull request's CI runs in your fork (fork CI is being piloted), see
     `CI in your fork <18_contribution_workflow.rst#ci-in-your-fork>`__; ``breeze ci audit`` tells
     you whether it applies to you yet.
     Also we advise to install locally `prek hooks <08_static_code_checks.rst#prek-hooks>`_ to
@@ -120,6 +119,10 @@ these guidelines:
     commit, regardless of the number of commits in your PR. During the review cycle, you can keep a commit
     history for easier review, but if you need to, you can also squash all commits to reduce the
     maintenance burden during rebase.
+
+-   Do not put an issue or PR number in the PR title. **Squash and Merge** appends the PR number to
+    the title, so an extra number duplicates it, and readers cannot tell whether it refers to an issue
+    or a PR. Reference the issue in the PR description instead, for example ``closes: #12345``.
 
 -   Add an `Apache License <http://www.apache.org/legal/src-headers.html>`_ header to all new files. If you
     have ``prek`` installed, prek will do it automatically for you. If you hesitate to install
@@ -266,7 +269,9 @@ and approves them automatically when all of these hold:
 
 If your PR's CI runs in your fork (it carries the ``fork ci required`` label), the CI run in
 ``apache/airflow`` only checks that, so none of the rules above apply. The ``CI run started`` check
-waits until the fork CI monitor sees your fork's run, usually within 5 to 10 minutes, and then links it. Its runs are approved
+waits until the fork CI monitor sees your fork's run, and then links it. Your push starts a check of
+your PR, so this does not wait for the next scheduled check, unless your fork lists the run late or
+many pushes come at once. The PR's runs are approved
 automatically unless the PR changes files that decide which CI jobs run and on which runners (see
 `Changes to CI files <18_contribution_workflow.rst#changes-to-ci-files>`__). Then the runs wait for
 a maintainer and a comment on the PR explains why. Changes to the other files

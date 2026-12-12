@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from pydantic import (
@@ -33,7 +33,7 @@ from pydantic import (
     field_validator,
 )
 
-from airflow._shared.secrets_masker import redact
+from airflow._shared.secrets_masker import redact, should_hide_value_for_key
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.core_api.datamodels.dag_run import TriggerDAGRunPostBody
@@ -202,6 +202,18 @@ class DagRunAssetReference(BaseModel):
     )
 
 
+def _redact_sensitive_keys(value: Any) -> Any:
+    """Mask the values of sensitive keys, returning every other value as it was written."""
+    if isinstance(value, dict):
+        return {
+            key: redact(item, key) if should_hide_value_for_key(key) else _redact_sensitive_keys(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_sensitive_keys(item) for item in value]
+    return value
+
+
 class AssetEventResponse(BaseModel):
     """Asset event serializer for responses."""
 
@@ -231,7 +243,9 @@ class AssetEventResponse(BaseModel):
     @field_validator("extra", mode="after")
     @classmethod
     def redact_extra(cls, v: dict):
-        return redact(v)
+        # Masked by key name only: the extra is written by API callers and tasks, so its values are
+        # not matched against the secrets registered in this process.
+        return _redact_sensitive_keys(v)
 
 
 class AssetEventCollectionResponse(BaseModel):
