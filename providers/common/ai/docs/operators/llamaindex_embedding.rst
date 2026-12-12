@@ -85,7 +85,7 @@ before the chunk's text, so a key such as ``file_name`` or ``page_number`` can h
 find the chunk. By default the operator leaves out ``content_sha256``, ``file_size`` and
 ``has_text``, which ``DocumentLoaderOperator`` adds for bookkeeping: a 64-character hash in every
 chunk would add noise to its vector and take room from its text. It also leaves out
-``document_id`` (see `Adding the chunks to a vector store`_). ``excluded_metadata_keys``
+``document_id`` (see `Replacing a document's chunks`_). ``excluded_metadata_keys``
 replaces that list: pass ``[]`` to embed every key, for example when ``file_size`` is a real
 field of your documents, or add a key such as a long ``file_path`` by naming the defaults with
 it: ``["content_sha256", "file_size", "has_text", "document_id", "file_path"]``.
@@ -137,14 +137,29 @@ store must keep each chunk's text, as the database stores do. LlamaIndex's in-me
 ``SimpleVectorStore`` does not, so it is refused. ``vector_store`` and ``persist_dir`` cannot be
 used together.
 
-A ``document_id`` in a document's metadata names the source the document came from, such as a
-file's path; the pages of one file share it. By default it is left out of the embedded text, and every
-chunk of the document is stored under it as LlamaIndex's ``ref_doc_id``, so a store can delete
-all of a document's chunks by it. Without one, a document gets a new random ID on every run.
+Replacing a document's chunks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If the task fails after it has added some of the chunks, a retry adds them again, so a chunk
-can be stored twice. With ``durable=True``, the retry reuses the vectors the failed attempt
-kept, and they are deleted only once every chunk is in the store.
+A ``document_id`` in a document's metadata names the source the document came from, such as a
+file's path; the pages of one file share it. Every chunk of the document is stored under it as
+LlamaIndex's ``ref_doc_id``, and by default it is left out of the embedded text. Before it adds
+the chunks,
+the operator deletes the chunks the store already holds under each ``document_id`` in the run,
+so:
+
+* a re-run, or a changed document, replaces the document's chunks instead of adding a second
+  copy;
+* a retry after a failure stores each chunk once. With ``durable=True``, the retry also reuses
+  the vectors the failed attempt kept, which are deleted only once every chunk is in the store;
+* a document the run does not include keeps its chunks.
+
+A document without a ``document_id`` gets a new random ID, so its chunks are added again on
+every run, and a retry can store some of them twice.
+
+The delete and the add are separate steps. If the task fails between them, the document has no
+chunks in the store until a retry succeeds. Chunks are only replaced by ID, so two Dags that use
+the same ``document_id`` for different documents in the same store replace each other's chunks.
+A store that cannot delete by document ID fails the task without retrying.
 
 Resuming after a failure
 ------------------------
@@ -245,7 +260,8 @@ Parameters
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
    * - ``vector_store``
      - A function that takes no arguments and returns the LlamaIndex vector store
-       to add the chunks to. Called when the task runs. See
+       to add the chunks to. Called when the task runs. The chunks of a document
+       with a ``document_id`` replace the ones the store holds under that ID. See
        `Adding the chunks to a vector store`_.
    * - ``durable``
      - ``True``: a retry reuses the batches an earlier attempt finished. ``False``
