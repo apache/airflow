@@ -44,6 +44,7 @@ if TYPE_CHECKING:
         Fields,
         InputField,
     )
+    from openlineage.client.generated.dataset_version_dataset import DatasetVersionDatasetFacet
     from openlineage.client.generated.documentation_dataset import DocumentationDatasetFacet
     from openlineage.client.generated.error_message_run import ErrorMessageRunFacet
     from openlineage.client.generated.external_query_run import ExternalQueryRunFacet
@@ -75,6 +76,7 @@ else:
                 Fields,
                 InputField,
             )
+            from openlineage.client.generated.dataset_version_dataset import DatasetVersionDatasetFacet
             from openlineage.client.generated.documentation_dataset import DocumentationDatasetFacet
             from openlineage.client.generated.error_message_run import ErrorMessageRunFacet
             from openlineage.client.generated.external_query_run import ExternalQueryRunFacet
@@ -101,6 +103,7 @@ else:
                 ColumnLineageDatasetFacet,
                 ColumnLineageDatasetFacetFieldsAdditional as Fields,
                 ColumnLineageDatasetFacetFieldsAdditionalInputFields as InputField,
+                DatasetVersionDatasetFacet,
                 DocumentationDatasetFacet,
                 ErrorMessageRunFacet,
                 ExternalQueryRunFacet,
@@ -128,6 +131,8 @@ else:
         ) = ExtractionErrorRunFacet = LifecycleStateChange = LifecycleStateChangeDatasetFacet = (
             PreviousIdentifier
         ) = OutputStatisticsOutputDatasetFacet = SchemaDatasetFacet = SchemaDatasetFacetFields = (
+            DatasetVersionDatasetFacet
+        ) = (
             SQLJobFacet
         ) = Identifier = SymlinksDatasetFacet = create_no_op
 
@@ -142,6 +147,7 @@ __all__ = [
     "Fields",
     "InputField",
     "DocumentationDatasetFacet",
+    "DatasetVersionDatasetFacet",
     "ErrorMessageRunFacet",
     "ExternalQueryRunFacet",
     "Error",

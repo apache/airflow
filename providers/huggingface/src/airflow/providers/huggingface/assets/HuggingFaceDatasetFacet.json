@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "HuggingFaceDatasetFacet": {
+      "allOf": [
+        {
+          "$ref": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/$defs/DatasetFacet"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "repository_id": {"type": ["string", "null"]},
+            "source_repository_id": {"type": ["string", "null"]},
+            "source_revision": {"type": ["string", "null"]},
+            "commit_sha": {"type": ["string", "null"]},
+            "commit_url": {"type": ["string", "null"]},
+            "fingerprint": {"type": ["string", "null"]},
+            "source_config_name": {"type": ["string", "null"]},
+            "source_split": {"type": ["string", "null"]},
+            "row_count": {"type": ["integer", "null"], "minimum": 0},
+            "file_format": {"type": ["string", "null"]}
+          }
+        }
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object",
+  "properties": {
+    "huggingface": {
+      "$ref": "#/$defs/HuggingFaceDatasetFacet"
+    }
+  }
+}
