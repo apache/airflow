@@ -861,6 +861,35 @@ def test_submit_failure_starts_a_new_streak_at_the_first_failure(session):
     assert _failure_state(session, trigger.id)[1] == t0 + datetime.timedelta(hours=1)
 
 
+def test_submit_failure_records_the_next_attempt(session):
+    t0 = timezone.datetime(2026, 10, 21, 12, 0, 0)
+    trigger = _watcher_trigger(session)
+
+    with time_machine.travel(t0, tick=False):
+        Trigger.submit_failure(
+            trigger.id,
+            failure=RecordedFailure(
+                1, "ConnectionError: expired", next_attempt_at=t0 + datetime.timedelta(seconds=30)
+            ),
+            session=session,
+        )
+    session.commit()
+
+    session.expire_all()
+    assert session.get(Trigger, trigger.id).next_attempt_at == t0 + datetime.timedelta(seconds=30)
+
+
+def test_clear_recorded_failures_clears_the_next_attempt(session):
+    t0 = timezone.datetime(2026, 10, 21, 12, 0, 0)
+    trigger = _watcher_trigger(session, consecutive_failures=1, next_attempt_at=t0)
+
+    Trigger.clear_recorded_failures({trigger.id}, session=session)
+    session.commit()
+
+    session.expire_all()
+    assert session.get(Trigger, trigger.id).next_attempt_at is None
+
+
 @pytest.mark.parametrize(
     ("caller_triggerer_id", "cleared"),
     [pytest.param(1, True, id="owning-triggerer"), pytest.param(2, False, id="previous-owner")],
