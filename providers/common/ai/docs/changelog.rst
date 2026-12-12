@@ -167,6 +167,13 @@ Changelog
   1.2.0 they held the text itself. A task that pulls them reads the text from ``["text"]``.
   See :doc:`hitl_review`.
 
+.. note::
+  ``invoke_durably()`` for Strands Agents no longer returns the result of an agent that stopped at an interrupt;
+  the task fails with ``UnsupportedToolDeferralError`` instead. The saved state is kept, so clearing
+  the task with its task state kept resumes from the last pause. Earlier versions returned the
+  result with its ``result.interrupts`` and deleted the saved state. Code that answered them after
+  ``invoke_durably()`` should call the agent itself and handle ``result.interrupts``.
+
 Breaking changes
 ~~~~~~~~~~~~~~~~
 
