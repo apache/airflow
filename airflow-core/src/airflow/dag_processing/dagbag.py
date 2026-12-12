@@ -184,7 +184,6 @@ class DagBag(LoggingMixin):
         de-serializing the DAG? This flag is set to False in Scheduler so that Extra Operator links
         are not loaded to not run User code in Scheduler.
     :param collect_dags: when True, collects dags during class initialization.
-    :param known_pools: If not none, then generate warnings if a Task attempts to use an unknown pool.
     :param parse_lang_sdk_files: when ``True``, parses each file a coordinator's Dag importer claims with
         the coordinator's runtime and bags its Dags as ``SerializedDAG`` objects. When ``False``, such a
         file is an import error.
@@ -196,7 +195,7 @@ class DagBag(LoggingMixin):
         safe_mode: bool | ArgNotSet = NOTSET,
         load_op_links: bool = True,
         collect_dags: bool = True,
-        known_pools: set[str] | None = None,
+        *,
         bundle_path: Path | None = None,
         bundle_name: str | None = None,
         parse_lang_sdk_files: bool = False,
@@ -221,7 +220,6 @@ class DagBag(LoggingMixin):
         # Only used by SchedulerJob to compare the dag_hash to identify change in DAGs
         self.dags_hash: dict[str, str] = {}
 
-        self.known_pools = known_pools
         self._importer_registry = get_importer_registry(bundle_name)
         # Importers only read the bundle's name and path, so a bag built without a bundle
         # hands them its Dag folder instead.
@@ -462,21 +460,6 @@ class DagBag(LoggingMixin):
                     dag_warnings.add(
                         DagWarning(dag.dag_id, import_warning.warning_type, import_warning.message)
                     )
-
-        # None means this feature is not enabled. Empty set means we don't know about any pools at all!
-        if self.known_pools is None:
-            return dag_warnings
-
-        for dag in self.dags.values():
-            nonexistent_pools = {task.pool for task in dag.tasks} - self.known_pools
-            if nonexistent_pools:
-                dag_warnings.add(
-                    DagWarning(
-                        dag.dag_id,
-                        DagWarningType.NONEXISTENT_POOL,
-                        f"Dag '{dag.dag_id}' references non-existent pools: {sorted(nonexistent_pools)!r}",
-                    )
-                )
         return dag_warnings
 
     def _get_relative_fileloc(self, filepath: str) -> str:

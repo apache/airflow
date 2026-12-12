@@ -754,6 +754,13 @@ The command does the following:
 breeze workflow-run publish-docs --ref airflow-ctl/${VERSION_RC} apache-airflow-ctl
 ```
 
+> [!NOTE]
+> `breeze workflow-run publish-docs` runs the publishing workflows of the ref you pass. Refs created
+> before the docs upload moved to the workflows of `main` (#78517), such as older tags or `-docs` fix
+> branches made from them, have workflows that upload with AWS keys that are being retired. For such a
+> ref, add `--workflow-branch main`. A ref old enough to lack Breeze options or scripts that the workflows
+> of `main` use cannot be built that way: make a `-docs` branch from it with those backported first.
+
 The `--ref` parameter should be the tag of the release candidate you are publishing.
 
 You can also add the `--site-env` parameter should be set to `staging` for pre-release
@@ -763,7 +770,7 @@ publishes to `staging` bucket, otherwise it publishes to `live` bucket.
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:

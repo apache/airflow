@@ -62,6 +62,7 @@ from airflow.sdk._shared.secrets_masker import mask_secret
 from airflow.sdk.api import client as sdk_client
 from airflow.sdk.api.client import ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetEventResponse,
     AssetProfile,
     AssetResponse,
@@ -1629,6 +1630,7 @@ class TestWatchedSubprocess:
             pytest.param(TaskInstanceState.FAILED, 9.0, 10, True, id="above_threshold_failed_state"),
             pytest.param(TaskInstanceState.SKIPPED, 9.0, 10, True, id="above_threshold_skipped_state"),
             pytest.param(TaskInstanceState.SUCCESS, None, 20, False, id="task_end_datetime_none"),
+            pytest.param(SERVER_TERMINATED, 9.0, 10, True, id="above_threshold_server_terminated"),
         ],
     )
     def test_overtime_handling(
@@ -1641,10 +1643,6 @@ class TestWatchedSubprocess:
         monkeypatch,
     ):
         """Test handling of overtime under various conditions."""
-        # Mocking logger since we are only interested that it is called with the expected message
-        # and not the actual log output
-        mock_logger = mocker.patch("airflow.sdk.execution_time.supervisor.log")
-
         # Mock the kill method at the class level so we can assert it was called with the correct signal
         mock_kill = mocker.patch("airflow.sdk.execution_time.supervisor.WatchedSubprocess.kill")
 
@@ -1675,16 +1673,20 @@ class TestWatchedSubprocess:
 
         # Validate process kill behavior and log messages
         if expected_kill:
+            reported = terminal_state not in (None, SERVER_TERMINATED)
             mock_kill.assert_called_once_with(signal.SIGTERM, force=True)
-            mock_logger.warning.assert_called_once_with(
+            mock_watched_subprocess.process_log.warning.assert_called_once_with(
                 "Task success overtime reached; terminating process. "
-                "Modify `task_success_overtime` setting in [core] section of "
+                + ("The exit code from this kill does not change the reported state. " if reported else "")
+                + "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
                 ti_id=TI_ID,
+                reported_state=terminal_state if reported else None,
             )
+            assert mock_watched_subprocess._overtime_killed
         else:
             mock_kill.assert_not_called()
-            mock_logger.warning.assert_not_called()
+            mock_watched_subprocess.process_log.warning.assert_not_called()
 
     def test_server_terminated_task_gets_killed_task_cleanup_time(self, mocker):
         mocker.patch("airflow.sdk.execution_time.supervisor.KILLED_TASK_CLEANUP_TIME", 42.0)
@@ -2587,7 +2589,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2600,7 +2602,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", 2, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value="test_value"),
         ),
         expected_body={"key": "test_key", "value": "test_value", "type": "XComResult"},
@@ -2611,7 +2613,7 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, False),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
@@ -2628,10 +2630,28 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="xcoms.get",
             args=("test_dag", "test_run", "test_task", "test_key", None, True),
-            kwargs={"previous_iteration": False},
+            kwargs={"previous_iteration": False, "region_id": None, "region_index": None},
             response=XComResult(key="test_key", value=None, type="XComResult"),
         ),
         expected_body={"key": "test_key", "value": None, "type": "XComResult"},
+    ),
+    RequestTestCase(
+        message=GetXCom(
+            dag_id="test_dag",
+            run_id="test_run",
+            task_id="test_task",
+            key="test_key",
+            region_id=UUID(int=7),
+            region_index=1,
+        ),
+        test_id="get_xcom_in_a_named_region",
+        client_mock=ClientMock(
+            method_path="xcoms.get",
+            args=("test_dag", "test_run", "test_task", "test_key", None, False),
+            kwargs={"previous_iteration": False, "region_id": UUID(int=7), "region_index": 1},
+            response=XComResult(key="test_key", value="value"),
+        ),
+        expected_body={"key": "test_key", "value": "value", "type": "XComResult"},
     ),
     RequestTestCase(
         message=SetXCom(
@@ -4379,6 +4399,60 @@ class TestHandleRequest:
         process.client.task_instances.succeed.assert_called_once()
         process.client.task_instances.finish.assert_not_called()
         assert process.final_state == TaskInstanceState.SUCCESS
+
+    @pytest.mark.parametrize(
+        ("exit_code", "msg", "overtime_killed", "expect_warning"),
+        [
+            pytest.param(
+                -signal.SIGTERM,
+                SucceedTask(end_date=timezone.utcnow()),
+                False,
+                True,
+                id="killed-after-success",
+            ),
+            pytest.param(
+                -signal.SIGTERM,
+                SucceedTask(end_date=timezone.utcnow()),
+                True,
+                False,
+                id="overtime-kill-already-logged",
+            ),
+            pytest.param(0, SucceedTask(end_date=timezone.utcnow()), False, False, id="clean-exit"),
+            pytest.param(1, None, False, False, id="no-reported-state"),
+            pytest.param(-signal.SIGTERM, SERVER_TERMINATED, False, False, id="server-terminated"),
+        ],
+    )
+    def test_wait_warns_on_nonzero_exit_after_report(
+        self, watched_subprocess, mocker, exit_code, msg, overtime_killed, expect_warning
+    ):
+        process, _ = watched_subprocess
+        mocker.patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True)
+        mocker.patch.object(ActivitySubprocess, "_upload_logs", autospec=True)
+        if msg is SERVER_TERMINATED:
+            process._terminal_state = SERVER_TERMINATED
+        elif msg is not None:
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+        process._overtime_killed = overtime_killed
+        process._exit_code = exit_code
+
+        process.wait()
+
+        warnings = [
+            c
+            for c in process.process_log.warning.call_args_list
+            if c.args and c.args[0].startswith("Task process exited with a non-zero code")
+        ]
+        if expect_warning:
+            assert warnings == [
+                mocker.call(
+                    "Task process exited with a non-zero code after reporting its state; "
+                    "the exit code does not change the reported state",
+                    exit_code=exit_code,
+                    reported_state=TaskInstanceState.SUCCESS,
+                )
+            ]
+        else:
+            assert warnings == []
 
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
@@ -6383,6 +6457,14 @@ def test_nondumpable_noop_on_non_linux():
     _make_process_nondumpable()
 
 
+def test_in_process_api_server_serves_only_this_sdk_api_version():
+    in_process_api_server.cache_clear()
+    try:
+        assert in_process_api_server().only_version == API_VERSION
+    finally:
+        in_process_api_server.cache_clear()
+
+
 def test_in_process_api_server_caches_instance():
     """in_process_api_server() returns the same instance on repeated calls."""
     in_process_api_server.cache_clear()
@@ -6956,6 +7038,20 @@ class TestMakeBufferedSocketReader:
         finally:
             r.close()
             w.close()
+
+    def test_unterminated_line_sent_once_when_eof_is_seen_twice(self):
+        received: list[bytes] = []
+        r, w = socket.socketpair()
+        try:
+            cb, _ = make_buffered_socket_reader(
+                self._collecting_gen(received), data=b"partial", on_close=lambda sock: None
+            )
+            w.close()
+            assert cb(r) is False
+            assert cb(r) is False
+            assert received == [b"partial"]
+        finally:
+            r.close()
 
 
 class TestLengthPrefixedFrameReader:

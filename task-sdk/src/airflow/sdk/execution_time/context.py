@@ -40,7 +40,7 @@ from airflow.sdk._shared.observability.metrics import stats
 from airflow.sdk._shared.secrets_backend.base import call_secrets_backend_method
 from airflow.sdk._shared.state import AssetScope
 from airflow.sdk.configuration import conf
-from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT
+from airflow.sdk.definitions._internal.contextmanager import _CURRENT_CONTEXT, _INDEXED_CONTEXT
 from airflow.sdk.definitions._internal.types import NOTSET
 from airflow.sdk.definitions.asset import (
     Asset,
@@ -153,7 +153,6 @@ AIRFLOW_VAR_NAME_FORMAT_MAPPING = {
     },
 }
 
-
 log = structlog.get_logger(logger_name="task")
 
 #: Pass as ``retention`` to ``task_state_store.set()`` to store a key that never expires,
@@ -170,8 +169,23 @@ def _wrap_external_ref(ref: str) -> dict[str, JsonValue]:
     return {_EXTERNAL_STATE_REF_KEY: ref}
 
 
-def _unwrap_external_ref(stored: dict) -> str | None:
-    return stored.get(_EXTERNAL_STATE_REF_KEY)
+def _unwrap_external_ref(stored: JsonValue) -> str | None:
+    """Return the reference inside a ``{marker: ref}`` wrapper, or ``None`` for any other value."""
+    if isinstance(stored, dict) and stored.keys() == {_EXTERNAL_STATE_REF_KEY}:
+        ref = stored[_EXTERNAL_STATE_REF_KEY]
+        if isinstance(ref, str):
+            return ref
+    return None
+
+
+def _validate_state_store_value(value: JsonValue) -> None:
+    if value is None:
+        raise ValueError("Cannot set value as None")
+    # get() reads the exact wrapper as a reference, and older SDKs read any dict holding this key as one.
+    if isinstance(value, dict) and _EXTERNAL_STATE_REF_KEY in value:
+        raise ValueError(
+            f"{_EXTERNAL_STATE_REF_KEY!r} is reserved and cannot be a top-level key of the value"
+        )
 
 
 def _json_size_exceeds(value: JsonValue, limit: int) -> bool:
@@ -819,32 +833,26 @@ class TaskStateStoreAccessor:
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         resp = SUPERVISOR_COMMS.send(GetTaskStateStore(ti_id=self._ti_id, key=key))
-        return self._extract_get_response(resp, key, default)
+        return self._extract_get_response(resp, default)
 
     async def aget(self, key: str, default: JsonValue = None) -> JsonValue:
         """Async version of :meth:`get` that awaits instead of blocking the event loop."""
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         resp = await SUPERVISOR_COMMS.asend(GetTaskStateStore(ti_id=self._ti_id, key=key))
-        return self._extract_get_response(resp, key, default)
+        return self._extract_get_response(resp, default)
 
-    def _extract_get_response(self, resp: Any, key: str, default: JsonValue) -> JsonValue:
+    def _extract_get_response(self, resp: Any, default: JsonValue) -> JsonValue:
         if isinstance(resp, ErrorResponse) and resp.error != ErrorType.TASK_STORE_NOT_FOUND:
             raise AirflowRuntimeError(resp)
         self._incr("read_found" if isinstance(resp, TaskStateStoreResult) else "read_absent")
         if isinstance(resp, TaskStateStoreResult):
             stored = resp.value
             backend = _get_worker_state_store_backend()
-            if backend is not None and isinstance(stored, dict) and (ref := _unwrap_external_ref(stored)):
+            if backend is not None and (ref := _unwrap_external_ref(stored)) is not None:
                 # unwrap the marker to get the ref, and retrieve the actual value from the backend using the ref
                 return backend.deserialize_task_state_store_from_ref(ref)
-            if backend is not None:
-                log.warning(
-                    "Task store key %r was not written through the configured state backend — returning raw "
-                    "stored value. To use the backend, ensure the task that wrote this key had the same "
-                    "backend configured.",
-                    key,
-                )
+            # no marker: the value was kept inline in the DB (or written through the REST API)
             return stored
         return default
 
@@ -875,8 +883,7 @@ class TaskStateStoreAccessor:
     def _build_set_message(
         self, key: str, value: JsonValue, retention: timedelta | None
     ) -> SetTaskStateStore:
-        if value is None:
-            raise ValueError("Cannot set value as None")
+        _validate_state_store_value(value)
 
         # expires_at is always resolved on the worker in UTC before being sent.
         now = datetime.now(tz=UTC)
@@ -893,14 +900,15 @@ class TaskStateStoreAccessor:
                 )
             expires_at = None if days == 0 else now + timedelta(days=days)
 
-        # if custom backend is configured, store the value on the custom backend, and return the reference
-        # to the stored value to store in the DB
+        # if a custom backend is configured, it may store the value externally and return a reference to keep
+        # in the DB, or return None to keep the value inline
         backend = _get_worker_state_store_backend()
         stored: JsonValue = value
         if backend is not None:
-            ref: str = backend.serialize_task_state_store_to_ref(value=value, key=key, scope=self._scope)
-            # wrap the value with a marker to indicate that it's stored externally, and include the ref to the external storage
-            stored = _wrap_external_ref(ref)
+            ref = backend.serialize_task_state_store_to_ref(value=value, key=key, scope=self._scope)
+            if ref is not None:
+                # wrap the ref with a marker so get() knows to resolve it through the backend
+                stored = _wrap_external_ref(ref)
 
         msg = SetTaskStateStore(ti_id=self._ti_id, key=key, value=stored, expires_at=expires_at)
 
@@ -953,6 +961,76 @@ class TaskStateStoreAccessor:
             await backend.aclear(self._scope)
 
 
+class IndexedTaskStateStoreAccessor(TaskStateStoreAccessor):
+    """
+    The parent task instance's state store as seen from one iteration of an iterated task.
+
+    Every iteration runs under the same task instance, so a key written from inside one would be
+    overwritten by its siblings. This view suffixes each key with the iteration's index, exactly as
+    ``IndexedTaskInstance.xcom_push`` does for XComs, so ``task_state_store.set("last_offset", 3)``
+    in iteration 2 lands under ``last_offset_2``. Clearing is refused: it would wipe the siblings'
+    state and the operator's own checkpoints; an iteration deletes its own keys instead. Keys
+    starting with ``_iterable`` are refused as well: the operator keeps its checkpoints in this
+    store under ``_iterable_batch_<n>``, which is what ``_iterable_batch`` would become once suffixed.
+
+    The view wraps the parent's accessor instead of being one: it has no ``_ti_id`` or ``_scope``
+    of its own, so every inherited member that reads them is overridden here.
+    """
+
+    # The namespace of CheckpointBatch.KEY_PREFIX and Checkpoints.COMPLETION_KEY.
+    RESERVED_PREFIX = "_iterable"
+
+    def __init__(self, store: TaskStateStoreAccessor, index: int) -> None:
+        self._store = store
+        self._index = index
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, IndexedTaskStateStoreAccessor):
+            return False
+        return self._store == other._store and self._index == other._index
+
+    def __hash__(self) -> int:
+        return hash((self._store, self._index))
+
+    def __repr__(self) -> str:
+        return f"<IndexedTaskStateStoreAccessor index={self._index} store={self._store!r}>"
+
+    def _indexed(self, key: str) -> str:
+        if key.startswith(self.RESERVED_PREFIX):
+            raise ValueError(
+                f"task_state_store keys starting with {self.RESERVED_PREFIX!r} are reserved for the "
+                f"checkpoints of the iterated task, got {key!r}"
+            )
+        return f"{key}_{self._index}"
+
+    def get(self, key: str, default: JsonValue = None) -> JsonValue:
+        return self._store.get(self._indexed(key), default)
+
+    async def aget(self, key: str, default: JsonValue = None) -> JsonValue:
+        return await self._store.aget(self._indexed(key), default)
+
+    def set(self, key: str, value: JsonValue, *, retention: timedelta | None = None) -> None:
+        self._store.set(self._indexed(key), value, retention=retention)
+
+    async def aset(self, key: str, value: JsonValue, *, retention: timedelta | None = None) -> None:
+        await self._store.aset(self._indexed(key), value, retention=retention)
+
+    def delete(self, key: str) -> None:
+        self._store.delete(self._indexed(key))
+
+    async def adelete(self, key: str) -> None:
+        await self._store.adelete(self._indexed(key))
+
+    def clear(self) -> None:
+        raise RuntimeError(
+            "task_state_store.clear() is not available inside an iterated task: the store is shared "
+            "with the other iterations and the operator's checkpoints; delete your own keys instead"
+        )
+
+    async def aclear(self) -> None:
+        self.clear()
+
+
 @attrs.define(kw_only=True, unsafe_hash=True)
 class AssetStateStoreAccessor:
     """
@@ -983,14 +1061,14 @@ class AssetStateStoreAccessor:
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         resp = SUPERVISOR_COMMS.send(self._build_get_message(key))
-        return self._extract_get_response(resp, key, default)
+        return self._extract_get_response(resp, default)
 
     async def aget(self, key: str, default: JsonValue = None) -> JsonValue:
         """Async version of `get` that awaits instead of blocking the event loop."""
         from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
 
         resp = await SUPERVISOR_COMMS.asend(self._build_get_message(key))
-        return self._extract_get_response(resp, key, default)
+        return self._extract_get_response(resp, default)
 
     def _build_get_message(self, key: str) -> ToSupervisor:
         msg: ToSupervisor
@@ -1000,24 +1078,17 @@ class AssetStateStoreAccessor:
             msg = GetAssetStateStoreByUri(uri=self._uri, key=key)
         return msg
 
-    def _extract_get_response(self, resp: Any, key: str, default: JsonValue) -> JsonValue:
+    def _extract_get_response(self, resp: Any, default: JsonValue) -> JsonValue:
         if isinstance(resp, ErrorResponse) and resp.error != ErrorType.ASSET_STORE_NOT_FOUND:
             raise AirflowRuntimeError(resp)
         self._incr("read_found" if isinstance(resp, AssetStateStoreResult) else "read_absent")
         if isinstance(resp, AssetStateStoreResult):
             stored = resp.value
             backend = _get_worker_state_store_backend()
-            if backend is not None and isinstance(stored, dict) and (ref := _unwrap_external_ref(stored)):
+            if backend is not None and (ref := _unwrap_external_ref(stored)) is not None:
                 # unwrap the marker to get the ref, and retrieve the actual value from the backend using the ref
                 return backend.deserialize_asset_state_store_from_ref(ref)
-            if backend is not None:
-                log.warning(
-                    "Asset store key %r for asset %r was not written through the configured state backend — "
-                    "returning raw stored value. To use the backend, ensure the task that wrote this key had "
-                    "the same backend configured.",
-                    key,
-                    self._name or self._uri,
-                )
+            # no marker: the value was kept inline in the DB (or written through the REST API)
             return stored
         return default
 
@@ -1036,17 +1107,18 @@ class AssetStateStoreAccessor:
         self._incr("write")
 
     def _build_set_message(self, key: str, value: JsonValue) -> ToSupervisor:
-        if value is None:
-            raise ValueError("Cannot set value as None")
+        _validate_state_store_value(value)
 
-        # if custom backend is configured, store the value on the custom backend, and return the reference
-        # to the stored value to store in the DB
+        # if a custom backend is configured, it may store the value externally and return a reference to keep
+        # in the DB, or return None to keep the value inline
         backend = _get_worker_state_store_backend()
         stored: JsonValue = value
         if backend is not None:
             scope = AssetScope(name=self._name, uri=self._uri)
             ref = backend.serialize_asset_state_store_to_ref(value=value, key=key, scope=scope)
-            stored = _wrap_external_ref(ref)
+            if ref is not None:
+                # wrap the ref with a marker so get() knows to resolve it through the backend
+                stored = _wrap_external_ref(ref)
 
         _warn_if_oversized("Asset", key, stored)
 
@@ -1825,6 +1897,22 @@ def create_asset_state_store(ti: RuntimeTaskInstanceProtocol) -> AssetStateStore
     return AssetStateStoreAccessors(inlets, outlets, stats_tags=build_state_store_stats_tags(ti))
 
 
+@contextlib.contextmanager
+def set_indexed_context(context: Context) -> Generator[Context, None, None]:
+    """
+    Make ``context`` the current context of one iteration of an iterated task, for this block.
+
+    Seen only by the thread or asyncio task that entered the block, so iterations running
+    concurrently never see each other's context. Anything else, a thread the iteration starts
+    included, sees the task's own context set by :func:`set_current_context`.
+    """
+    token = _INDEXED_CONTEXT.set((*_INDEXED_CONTEXT.get(), context))
+    try:
+        yield context
+    finally:
+        _INDEXED_CONTEXT.reset(token)
+
+
 def context_update_for_unmapped(context: Context, task: BaseOperator) -> None:
     """
     Update context after task unmapping.
@@ -1846,13 +1934,29 @@ def context_update_for_unmapped(context: Context, task: BaseOperator) -> None:
         context["dag"], task, context["dag_run"].conf, suppress_exception=False
     )
 
-    context["inlets"] = task.inlets
-    context["outlets"] = task.outlets
-    context["inlet_events"] = InletEventsAccessors(task.inlets)
-    if (asset_state_store := create_asset_state_store(ti)) is None:
-        context.pop("asset_state_store", None)
-    else:
-        context["asset_state_store"] = asset_state_store
+    context.pop("asset_state_store", None)
+    context.update(build_asset_context(ti))
+
+
+def build_asset_context(ti: RuntimeTaskInstanceProtocol) -> Context:
+    """
+    Return the asset keys of the context for a task instance's task.
+
+    ``inlets`` and ``outlets``, the ``inlet_events`` accessors and, when the task has an asset
+    among them, the ``asset_state_store`` accessors. This makes no supervisor calls; the
+    accessors are built when first used, or by their ``build_lookups``.
+
+    :meta private:
+    """
+    task = ti.task
+    asset_context: Context = {
+        "inlets": task.inlets,
+        "outlets": task.outlets,
+        "inlet_events": InletEventsAccessors(task.inlets),
+    }
+    if (asset_state_store := create_asset_state_store(ti)) is not None:
+        asset_context["asset_state_store"] = asset_state_store
+    return asset_context
 
 
 def context_to_airflow_vars(context: Mapping[str, Any], in_env_var_format: bool = False) -> dict[str, str]:

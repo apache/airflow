@@ -626,7 +626,10 @@ still works but is no longer recommended.
 - Run `git commit` without a message to update versions in `docs`.
 - Add supported Airflow version to `./scripts/ci/prek/supported_versions.py` and let prek do the job again.
   The `update-supported-versions` hook also rewrites the "Stable version" header and the installation
-  `pip install` / constraints pins in `README.md` - verify that installation instructions work fine.
+  `pip install` / constraints pins in `README.md`, and the latest published version constant in
+  `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts` - verify that
+  installation instructions work fine, and commit those files too.
 - Update the build status badge in `README.md` to point to the new `vX-Y-test` branch (the `3.x` row in the
   build status table). The `uv run dev/update_github_branch_config.py X Y` script does this automatically.
 - Add entry for default python version to `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py`
@@ -854,13 +857,19 @@ The command does the following:
 3. Triggers S3 to GitHub Sync
 
 ```shell script
-breeze workflow-run publish-docs --ref <tag> --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref <tag> --workflow-branch main --site-env <staging/live/auto> apache-airflow docker-stack task-sdk
 
 # Example for RC
-breeze workflow-run publish-docs --ref ${VERSION_RC} --site-env staging apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION_RC} --workflow-branch main --site-env staging apache-airflow docker-stack task-sdk
 ```
 
 The `--ref` parameter should be the tag of the release candidate you are publishing.
+
+The `--workflow-branch main` parameter is required: Airflow is tagged on a `v3-*-test` branch, which has
+no publishing workflows of its own, so its docs are built and published by the workflows of `main`.
+These workflows build refs from Airflow 3.4 onwards. Refs of older releases, including `-docs` branches
+made from them, lack Breeze options and scripts that the workflows use, so they cannot be republished
+this way unless those are backported to the ref first.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -878,14 +887,14 @@ be automatically derived from tag name. Normally both are automatically derived 
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it. (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
 
 ```shell script
-breeze workflow-run publish-docs --ref 3.0.3 --site-env staging \
-  --apply-commits 4ae273cbedec66c87dc40218c7a94863390a380d,e61e9618bdd6be8213d277b1427f67079fcb1d9b \
+breeze workflow-run publish-docs --ref 3.4.0 --workflow-branch main --site-env staging \
+  --apply-commits <commit-sha-1>,<commit-sha-2> \
   --skip-write-to-stable-folder \
   apache-airflow docker-stack task-sdk
 ```
@@ -927,6 +936,9 @@ to have an environment prepared to build multi-platform images. You can achieve 
 
 Building the image is triggered by running the
 [Release PROD Images](https://github.com/apache/airflow/actions/workflows/release_dockerhub_image.yml) workflow.
+
+Run it from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``: the
+Docker Hub credentials are only available to runs from ``main`` and the ``vX-Y-stable`` branches.
 
 When you trigger it you need to pass Airflow Version (including the right `rc` suffix). The workflow will
 normalize and verify version passed. When you are testing or want to release image faster you can also
@@ -1688,7 +1700,7 @@ When you trigger it you need to pass:
 * Airflow Version
 * Optional "true" in skip latest field if you do not want to re-tag the latest image
 
-Make sure you use ``v3-*-test`` branch to run the workflow.
+Run the workflow from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``.
 
 ![Release prod image](images/release_prod_image.png)
 
@@ -1739,10 +1751,11 @@ The command does the following:
 
 ```shell script
 # Example for final release
-breeze workflow-run publish-docs --ref ${VERSION} --site-env live apache-airflow docker-stack task-sdk
+breeze workflow-run publish-docs --ref ${VERSION} --workflow-branch main --site-env live apache-airflow docker-stack task-sdk
 ```
 
-The `--ref` parameter should be the tag of the final version you are publishing.
+The `--ref` parameter should be the tag of the final version you are publishing. As for the release
+candidate, `--workflow-branch main` is required.
 
 The `--site-env` parameter should be set to `staging` for pre-release versions or `live` for final releases. the default option is `auto`
 if the tag is rc it publishes to `staging` bucket, otherwise it publishes to `live` bucket.
@@ -1913,7 +1926,9 @@ If you don't have access to the account ask a PMC member to post.
 This includes:
 
 - Modify `./scripts/ci/prek/supported_versions.py` and let prek do the job (it also updates the stable
-  version pins in the `README.md` installation instructions).
+  version pins in the `README.md` installation instructions and the latest published version constant
+  in `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts`; commit them all).
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
@@ -2007,7 +2022,7 @@ In this case the process is as follows:
 In case you are releasing latest released version of Airflow (which should be most of the cases), run this:
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    apache-airflow
 ```
@@ -2015,7 +2030,7 @@ breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
 In case you are releasing an older version of Airflow, you should skip writing to the stable folder
 
 ```bash
-breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs \
+breeze workflow-run publish-docs --site-env live --ref 3.X.Y-docs --workflow-branch main \
    --skip-tag-validation --airflow-version 3.X.Y \
    --skip-write-to-stable-folder \
    apache-airflow
