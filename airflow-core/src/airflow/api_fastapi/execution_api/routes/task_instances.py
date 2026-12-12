@@ -437,34 +437,67 @@ def ti_run(
     "/{task_instance_id}/state",
     status_code=status.HTTP_204_NO_CONTENT,
     responses={
-        status.HTTP_200_OK: {"description": "The TI was already in the requested state"},
         status.HTTP_404_NOT_FOUND: {"description": "Task Instance not found"},
-        status.HTTP_409_CONFLICT: {"description": "The TI is not in a valid state for this transition"},
-        status.HTTP_410_GONE: {"description": "The task attempt has been archived"},
-        HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid payload for the state transition"},
+        status.HTTP_409_CONFLICT: {"description": "The TI is already in the requested state"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid payload for the state transition"},
     },
 )
 @skip_auto_ti_attempt_live
-def ti_update_state(
+async def ti_update_state(
     task_instance_id: UUID,
     ti_patch_payload: Annotated[TIStateUpdate, Body()],
-    session: SessionDep,
+    session: AsyncSessionDep,
     dag_bag: DagBagDep,
 ):
     """
     Update the state of a TaskInstance.
 
     Not all state transitions are valid, and transitioning to some states requires extra information to be
-    passed along. (Check out the datamodels for details, the rendered docs might not reflect this accurately)
+    passed along. (Check out the payload types for details).
     """
     bind_contextvars(ti_id=str(task_instance_id))
     log.debug("Updating task instance state", new_state=ti_patch_payload.state)
 
+    # Validate outlet event partition keys early, before opening DB locks or entering the
+    # transactional catch-all block that would otherwise swallow the HTTPException.
+    if isinstance(ti_patch_payload, TISuccessStatePayload):
+        try:
+            _validate_outlet_event_partition_keys(ti_patch_payload.outlet_events)
+        except InvalidPartitionKeyError as e:
+            raise HTTPException(
+                status_code=HTTP_422_UNPROCESSABLE_CONTENT,
+                detail={"reason": "invalid_partition_key", "message": str(e)},
+            ) from e
+
+    # Offload the pure-SQL transactional state machine via run_sync so SQLAlchemy greenlet
+    # adaptation yields the event loop during DB I/O while preserving row-lock ordering
+    # (FOR UPDATE), rollback recovery, MySQL dialect checks, and pre-listener commit().
+    outcome = await session.run_sync(
+        _run_ti_state_update,
+        task_instance_id=task_instance_id,
+        ti_patch_payload=ti_patch_payload,
+        dag_bag=dag_bag,
+    )
+    if isinstance(outcome, Response):
+        return outcome
+
+    for callback in outcome:
+        callback()
+
+
+def _run_ti_state_update(
+    sync_session: Session,
+    *,
+    task_instance_id: UUID,
+    ti_patch_payload: TIStateUpdate,
+    dag_bag: DagBagDep,
+) -> Response | Sequence[Callable[[], None]]:
+
     if isinstance(ti_patch_payload, TITerminalStatePayload) and (
         ti_patch_payload.state == TerminalStateNonSuccess.SERVER_TERMINATED
     ):
-        if session.scalar(select(regional_expression(TI)).where(TI.id == task_instance_id)):
-            session.execute(
+        if sync_session.scalar(select(regional_expression(TI)).where(TI.id == task_instance_id)):
+            sync_session.execute(
                 select(DR.id)
                 .where(
                     exists().where(
@@ -475,7 +508,7 @@ def ti_update_state(
                 )
                 .with_for_update()
             ).all()
-        ti = session.scalar(
+        ti = sync_session.scalar(
             select(TI)
             .where(TI.id == task_instance_id)
             .with_for_update(of=TI)
@@ -490,14 +523,14 @@ def ti_update_state(
         ):
             raise HTTPException(status_code=409, detail={"reason": "running_elsewhere"})
         if ti.state == TaskInstanceState.RESTARTING:
-            dag = dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=session)
+            dag = dag_bag.get_dag_for_run(dag_run=ti.dag_run, session=sync_session)
             ti.task = None
             if dag is not None:
                 with contextlib.suppress(TaskNotFound):
                     ti.task = dag.get_task(ti.task_id)
             ti.end_date = ti_patch_payload.end_date
             ti.set_duration()
-            ti.complete_restart(session=session)
+            ti.complete_restart(session=sync_session)
         elif ti.state not in set(TerminalTIState):
             raise HTTPException(status_code=409, detail={"reason": "invalid_state"})
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -505,7 +538,7 @@ def ti_update_state(
     loop_group = None
     loop_gate = None
     if isinstance(ti_patch_payload, (TISuccessStatePayload, TITerminalStatePayload)):
-        gate_run = session.execute(
+        gate_run = sync_session.execute(
             select(TI.dag_id, TI.run_id).where(
                 TI.id == task_instance_id,
                 TI.working_set.is_(True),
@@ -513,10 +546,10 @@ def ti_update_state(
             )
         ).one_or_none()
         if gate_run is not None:
-            session.execute(
+            sync_session.execute(
                 select(DR).where(DR.dag_id == gate_run.dag_id, DR.run_id == gate_run.run_id).with_for_update()
             ).scalar_one()
-            loop_gate = session.scalar(
+            loop_gate = sync_session.scalar(
                 select(TI)
                 .where(TI.id == task_instance_id, TI.working_set.is_(True))
                 .with_for_update(of=TI)
@@ -524,7 +557,7 @@ def ti_update_state(
             )
             if loop_gate is not None:
                 try:
-                    loop_context = TaskCoordinateResolver(dag_bag, session).loop_context(loop_gate)
+                    loop_context = TaskCoordinateResolver(dag_bag, sync_session).loop_context(loop_gate)
                 except TaskNotFound:
                     # A gate renamed mid-run on an unversioned bundle leaves this attempt without a loop.
                     log.warning("Loop gate is missing from its pinned Dag version; failing it")
@@ -594,7 +627,7 @@ def ti_update_state(
             owners,
             working_set,
             ti_queue,
-        ) = tuple(session.execute(old).one())
+        ) = tuple(sync_session.execute(old).one())
         log.debug(
             "Retrieved current task instance state",
             previous_state=previous_state,
@@ -634,17 +667,6 @@ def ti_update_state(
             },
         )
 
-    # Validate outlet event partition keys early, before entering the catch-all
-    # except block that would otherwise swallow the HTTPException and mark the TI failed.
-    if isinstance(ti_patch_payload, TISuccessStatePayload):
-        try:
-            _validate_outlet_event_partition_keys(ti_patch_payload.outlet_events)
-        except InvalidPartitionKeyError as e:
-            raise HTTPException(
-                status_code=HTTP_422_UNPROCESSABLE_CONTENT,
-                detail={"reason": "invalid_partition_key", "message": str(e)},
-            ) from e
-
     gate_completed = False
     if (
         loop_gate is not None
@@ -659,7 +681,7 @@ def ti_update_state(
                 TaskInstanceState.SUCCESS,
                 stop=decision.stop if decision is not None else None,
                 reason=decision.reason if decision is not None else None,
-                session=session,
+                session=sync_session,
             )
             gate_completed = True
         except InvalidLoopDecision as error:
@@ -691,7 +713,7 @@ def ti_update_state(
         query, updated_state, asset_callbacks = _create_ti_state_update_query_and_update_state(
             ti_patch_payload=ti_patch_payload,
             task_instance_id=task_instance_id,
-            session=session,
+            session=sync_session,
             query=query,
             dag_id=dag_id,
             dag_bag=dag_bag,
@@ -709,31 +731,31 @@ def ti_update_state(
             "Error updating Task Instance state. Setting the task to failed.",
             payload=ti_patch_payload,
         )
-        session.rollback()
-        ti = session.scalar(select(TI).where(TI.id == task_instance_id).with_for_update(of=TI))
-        if session.bind is not None:
-            query = TI.duration_expression_update(timezone.utcnow(), query, session.bind)
+        sync_session.rollback()
+        ti = sync_session.scalar(select(TI).where(TI.id == task_instance_id).with_for_update(of=TI))
+        if sync_session.bind is not None:
+            query = TI.duration_expression_update(timezone.utcnow(), query, sync_session.bind)
         query = query.values(state=(updated_state := TaskInstanceState.FAILED))
         if ti is not None:
-            _handle_fail_fast_for_dag(ti=ti, dag_id=dag_id, session=session, dag_bag=dag_bag)
+            _handle_fail_fast_for_dag(ti=ti, dag_id=dag_id, session=sync_session, dag_bag=dag_bag)
 
     # TODO: Replace this with FastAPI's Custom Exception handling:
     # https://fastapi.tiangolo.com/tutorial/handling-errors/#install-custom-exception-handlers
     try:
-        result = session.execute(query)
+        result = sync_session.execute(query)
         if (
             isinstance(ti_patch_payload, TIRetryStatePayload)
             and updated_state == TaskInstanceState.UP_FOR_RETRY
         ):
-            ti = session.scalar(select(TI).where(TI.id == task_instance_id))
+            ti = sync_session.scalar(select(TI).where(TI.id == task_instance_id))
             if ti is not None:
-                ti = ti.prepare_db_for_next_try(session)
+                ti = ti.prepare_db_for_next_try(sync_session)
         log.info(
             "Task instance state updated",
             new_state=updated_state,
             rows_affected=getattr(result, "rowcount", 0),
         )
-        session.add(
+        sync_session.add(
             Log(
                 event=updated_state.value,
                 task_instance_id=task_instance_id,
@@ -764,7 +786,7 @@ def ti_update_state(
             updated_state,
             stop=None,
             reason=decision.reason if decision is not None else None,
-            session=session,
+            session=sync_session,
         )
 
     if updated_state == TaskInstanceState.SUCCESS:
@@ -777,7 +799,7 @@ def ti_update_state(
                 task_instance_id=task_instance_id,
                 key=EXTERNAL_CLEAR_TARGET_XCOM_KEY,
                 value=target.model_dump(mode="json"),
-                session=session,
+                session=sync_session,
             )
         if conf.getboolean("state_store", "clear_on_success"):
             scope = TaskScope(
@@ -788,7 +810,7 @@ def ti_update_state(
                 region_id=region_id,
             )
             try:
-                get_state_backend().clear(scope, session=session)
+                get_state_backend().clear(scope, session=sync_session)
                 log.info(
                     "Cleared task state on success",
                     dag_id=dag_id,
@@ -805,10 +827,8 @@ def ti_update_state(
                 )
 
     # Release the task_instance row lock before running listener callbacks.
-    session.commit()
-
-    for callback in asset_callbacks:
-        callback()
+    sync_session.commit()
+    return asset_callbacks
 
 
 def _build_rejected_gate_payload(
