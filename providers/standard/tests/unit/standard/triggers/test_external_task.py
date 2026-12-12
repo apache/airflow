@@ -48,11 +48,11 @@ class TestWorkflowTrigger:
     LOGICAL_DATE = timezone.datetime(2022, 1, 1)
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
     @pytest.mark.asyncio
-    async def test_task_workflow_trigger_success(self, mock_get_count):
-        """check the db count get called correctly."""
-        mock_get_count.side_effect = mocked_get_count
+    async def test_task_workflow_trigger_success(self, mock_get_task_states):
+        """check the task states get read correctly."""
+        mock_get_task_states.side_effect = mocked_get_task_states({self.TASK_ID: "success"})
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -67,27 +67,26 @@ class TestWorkflowTrigger:
         fake_task = asyncio.create_task(fake_async_fun())
         await trigger_task
         await fake_task
-        assert fake_task.done()  # confirm that get_count is done in an async fashion
+        assert fake_task.done()  # confirm that get_task_states is done in an async fashion
         assert trigger_task.done()
         result = trigger_task.result()
         assert result.payload == {"status": "success"}
 
-        mock_get_count.assert_called_once_with(
+        mock_get_task_states.assert_called_once_with(
             dag_id="external_task",
             task_ids=["external_task_op"],
             logical_dates=[self.LOGICAL_DATE],
             run_ids=None,
-            states=["success", "fail"],
         )
         # test that it returns after yielding
         with pytest.raises(StopAsyncIteration):
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
     @pytest.mark.asyncio
-    async def test_task_workflow_trigger_failed(self, mock_get_count):
-        mock_get_count.side_effect = mocked_get_count
+    async def test_task_workflow_trigger_failed(self, mock_get_task_states):
+        mock_get_task_states.side_effect = mocked_get_task_states({self.TASK_ID: "fail"})
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -103,34 +102,34 @@ class TestWorkflowTrigger:
         fake_task = asyncio.create_task(fake_async_fun())
         await trigger_task
         await fake_task
-        assert fake_task.done()  # confirm that get_count is done in an async fashion
+        assert fake_task.done()  # confirm that get_task_states is done in an async fashion
         assert trigger_task.done()
         result = trigger_task.result()
         assert isinstance(result, TriggerEvent)
         assert result.payload == {"status": "failed"}
-        mock_get_count.assert_called_once_with(
+        mock_get_task_states.assert_called_once_with(
             dag_id="external_task",
             task_ids=["external_task_op"],
             logical_dates=[self.LOGICAL_DATE],
             run_ids=[self.RUN_ID],
-            states=["success", "fail"],
         )
         # test that it returns after yielding
         with pytest.raises(StopAsyncIteration):
             await gen.__anext__()
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
-    async def test_task_workflow_trigger_fail_count_eq_0(self, mock_get_count):
-        mock_get_count.side_effect = [0, 1]  # First 0 for failed_states, then 1 for allowed_states
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
+    async def test_task_workflow_trigger_fail_count_eq_0(self, mock_get_task_states):
+        # Not in a failed state, so the allowed check runs next and succeeds.
+        mock_get_task_states.return_value = {self.RUN_ID: {self.TASK_ID: "success"}}
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
             logical_dates=[self.LOGICAL_DATE],
             run_ids=[self.RUN_ID],
             external_task_ids=[self.TASK_ID],
-            failed_states=self.STATES,
-            allowed_states=self.STATES,
+            failed_states=["failed"],
+            allowed_states=["success"],
             poke_interval=0.2,
         )
 
@@ -142,19 +141,12 @@ class TestWorkflowTrigger:
         assert isinstance(result, TriggerEvent)
         assert result.payload == {"status": "success"}
 
-        # Verify both calls were made
-        assert mock_get_count.call_count == 2
-        mock_get_count.assert_has_calls(
-            [
-                mock.call(
-                    dag_id="external_task",
-                    task_ids=["external_task_op"],
-                    logical_dates=[self.LOGICAL_DATE],
-                    run_ids=[self.RUN_ID],
-                    states=["success", "fail"],
-                ),
-            ]
-            * 2
+        # One read of the task states serves both the failed and the allowed check.
+        mock_get_task_states.assert_called_once_with(
+            dag_id="external_task",
+            task_ids=["external_task_op"],
+            logical_dates=[self.LOGICAL_DATE],
+            run_ids=[self.RUN_ID],
         )
 
         # test that it returns after yielding
@@ -162,10 +154,10 @@ class TestWorkflowTrigger:
             await gen.__anext__()
 
     @pytest.mark.flaky(reruns=5)
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
     @pytest.mark.asyncio
-    async def test_task_workflow_trigger_skipped(self, mock_get_count):
-        mock_get_count.side_effect = mocked_get_count
+    async def test_task_workflow_trigger_skipped(self, mock_get_task_states):
+        mock_get_task_states.side_effect = mocked_get_task_states({self.TASK_ID: "success"})
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
@@ -180,29 +172,32 @@ class TestWorkflowTrigger:
         fake_task = asyncio.create_task(fake_async_fun())
         await trigger_task
         await fake_task
-        assert fake_task.done()  # confirm that get_count is done in an async fashion
+        assert fake_task.done()  # confirm that get_task_states is done in an async fashion
         assert trigger_task.done()
         result = trigger_task.result()
         assert isinstance(result, TriggerEvent)
         assert result.payload == {"status": "skipped"}
-        mock_get_count.assert_called_once_with(
+        mock_get_task_states.assert_called_once_with(
             dag_id="external_task",
             task_ids=["external_task_op"],
             logical_dates=[self.LOGICAL_DATE],
             run_ids=None,
-            states=["success", "fail"],
         )
 
-    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_ti_count")
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states")
     @mock.patch("asyncio.sleep")
     @pytest.mark.asyncio
-    async def test_task_workflow_trigger_sleep_success(self, mock_sleep, mock_get_count):
-        mock_get_count.side_effect = [0, 1]
+    async def test_task_workflow_trigger_sleep_success(self, mock_sleep, mock_get_task_states):
+        mock_get_task_states.side_effect = [
+            {"run_id": {self.TASK_ID: "running"}},
+            {"run_id": {self.TASK_ID: "success"}},
+        ]
 
         trigger = WorkflowTrigger(
             external_dag_id=self.DAG_ID,
             logical_dates=[self.LOGICAL_DATE],
             external_task_ids=[self.TASK_ID],
+            allowed_states=["success"],
             poke_interval=0.2,
         )
 
@@ -213,8 +208,8 @@ class TestWorkflowTrigger:
         result = trigger_task.result()
         assert isinstance(result, TriggerEvent)
         assert result.payload == {"status": "success"}
-        mock_get_count.assert_called()
-        assert mock_get_count.call_count == 2
+        mock_get_task_states.assert_called()
+        assert mock_get_task_states.call_count == 2
 
         # test that it returns after yielding
         with pytest.raises(StopAsyncIteration):
@@ -222,6 +217,113 @@ class TestWorkflowTrigger:
 
         mock_sleep.assert_awaited()
         assert mock_sleep.await_count == 1
+
+    @pytest.mark.parametrize(
+        ("task_ids", "polls", "expected_status"),
+        [
+            pytest.param(
+                ["mapped"],
+                [{"mapped_0": "success", "mapped_1": "success", "mapped_2": "success"}],
+                "success",
+                id="mapped-task-with-all-map-indexes-done",
+            ),
+            pytest.param(
+                ["a", "b"],
+                [
+                    {"a_0": "success", "a_1": "success", "b": "running"},
+                    {"a_0": "success", "a_1": "success", "b": "success"},
+                ],
+                "success",
+                id="waits-for-the-unmapped-task-next-to-a-done-mapped-one",
+            ),
+            pytest.param(
+                ["a", "b"],
+                [{"a": "failed", "b": "success"}],
+                "failed",
+                id="one-of-two-tasks-failed",
+            ),
+            pytest.param(
+                ["a", "b"],
+                [{"a_0": "success", "a_1": "failed", "b": "running"}],
+                "failed",
+                id="one-failed-map-index",
+            ),
+            pytest.param(
+                ["a", "b"],
+                [{"a": "skipped", "b": "success"}],
+                "skipped",
+                id="one-of-two-tasks-skipped",
+            ),
+            pytest.param(
+                ["mapped"],
+                [{"mapped_0": "success", "mapped_1": "success", "mapped_2": "removed"}],
+                "success",
+                id="removed-map-index-after-a-shorter-rerun",
+            ),
+        ],
+    )
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    @pytest.mark.asyncio
+    async def test_task_workflow_trigger_with_mapped_tasks_and_partial_outcomes(
+        self, mock_get_task_states, mock_sleep, task_ids, polls, expected_status
+    ):
+        # Each poll reads the task states once, for the failed, skipped and allowed checks.
+        mock_get_task_states.side_effect = [{self.RUN_ID: poll} for poll in polls]
+
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_ids=task_ids,
+            allowed_states=["success"],
+            failed_states=["failed"],
+            skipped_states=["skipped"],
+            poke_interval=0.2,
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": expected_status})
+        assert mock_sleep.await_count == len(polls) - 1
+
+    @pytest.mark.asyncio
+    @mock.patch("airflow.providers.standard.triggers.external_task.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.sdk.execution_time.task_runner.RuntimeTaskInstance.get_task_states", autospec=True)
+    async def test_task_workflow_trigger_with_task_ids_whose_state_keys_could_be_confused(
+        self, mock_get_task_states, mock_sleep
+    ):
+        # Map index 1 of "load" and the task "load_1" have the same key in get_task_states; the trigger asks
+        # for them in separate calls, so it waits while "load_1" runs although "load" is done.
+        polls = [
+            {"load": {"load_0": "success", "load_1": "success"}, "load_1": {"load_1": "running"}},
+            {"load": {"load_0": "success", "load_1": "success"}, "load_1": {"load_1": "success"}},
+        ]
+        calls = iter(polls)
+        current: dict = {}
+
+        def get_task_states(*, task_ids, **_):
+            nonlocal current
+            if task_ids == ["load"]:
+                current = next(calls)
+            return {self.RUN_ID: current[task_ids[0]]}
+
+        mock_get_task_states.side_effect = get_task_states
+        trigger = WorkflowTrigger(
+            external_dag_id=self.DAG_ID,
+            run_ids=[self.RUN_ID],
+            external_task_ids=["load", "load_1"],
+            allowed_states=["success"],
+            poke_interval=0.2,
+        )
+
+        event = await trigger.run().__anext__()
+
+        assert event == TriggerEvent({"status": "success"})
+        assert mock_sleep.await_count == 1
+        assert [c.kwargs["task_ids"] for c in mock_get_task_states.call_args_list] == [
+            ["load"],
+            ["load_1"],
+        ] * 2
 
     @pytest.mark.parametrize(
         (
@@ -243,8 +345,11 @@ class TestWorkflowTrigger:
                     timezone.datetime(2020, 7, 6, 13, tzinfo=timezone.utc),
                     timezone.datetime(2020, 7, 6, 13, tzinfo=timezone.utc),
                 ],
-                4,
                 None,
+                {
+                    "run_id_one": {"task_id_one": "success", "task_id_two": "success"},
+                    "run_id_two": {"task_id_one": "success", "task_id_two": "success"},
+                },
                 None,
                 2,
             ),
@@ -334,8 +439,7 @@ class TestWorkflowTrigger:
         expected,
     ):
         """
-        case1: when provided two task_ids, and two dag runs, the get_ti_count should return 4(each dag run returns two tasks)
-                and normalized count becomes 2
+        case1: when provided two task_ids, and two dag runs where both tasks succeeded, the count is 2 runs
         case2: when provided task_group_id, and two dag runs, the get_ti_count should return 2(each dag run returns 1 task group)
         case3: when not provided any task_ids or task_group_id, the get_dr_count should return 2(total dag runs 2)
         """
@@ -357,12 +461,9 @@ class TestWorkflowTrigger:
         assert get_count_af_3 == expected
 
         if task_ids:
-            mock_get_ti_count.assert_called_once()
-            assert mock_get_ti_count.call_count == 1
-            mock_get_task_states.assert_not_called()
-            assert mock_get_task_states.call_count == 0
+            mock_get_task_states.assert_called_once()
+            mock_get_ti_count.assert_not_called()
             mock_get_dr_count.assert_not_called()
-            assert mock_get_dr_count.call_count == 0
 
         elif task_group_id:
             mock_get_task_states.assert_called_once()
@@ -838,6 +939,16 @@ class TestDagStateTrigger:
 def mocked_get_count(*args, **kwargs):
     time.sleep(0.0001)
     return 1
+
+
+def mocked_get_task_states(task_states):
+    """Side effect for RuntimeTaskInstance.get_task_states returning ``task_states`` for one run, slowly."""
+
+    def get_task_states(*args, **kwargs):
+        time.sleep(0.0001)
+        return {"run_id": dict(task_states)}
+
+    return get_task_states
 
 
 async def fake_async_fun():

@@ -28,9 +28,13 @@ import pytest
 from airflow.models import DagBag, TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.utils.sensor_helper import (
+    _count_runs_by_task_states,
     _count_stmt,
     _get_count,
     _get_external_task_group_task_ids,
+    _states_by_run_and_task,
+    _task_id_of_state_key,
+    _unambiguous_task_id_groups,
 )
 from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
@@ -495,3 +499,124 @@ def test_get_count_by_matched_states(
 
     count = _get_count_by_matched_states(run_id_task_state_map=run_id_task_state_map, states=states)
     assert count == expected_count
+
+
+@pytest.mark.parametrize(
+    ("key", "task_ids", "expected"),
+    [
+        pytest.param("a", ["a"], "a", id="unmapped"),
+        pytest.param("a_3", ["a"], "a", id="map-index"),
+        pytest.param("group.a_12", ["group.a"], "group.a", id="map-index-in-task-group"),
+        # Never asked for together (see _unambiguous_task_id_groups), but the lookup is still deterministic.
+        pytest.param("a_1", ["a_1", "a"], "a_1", id="exact-task-id-first"),
+        pytest.param("a_x", ["a"], None, id="suffix-is-not-a-map-index"),
+        pytest.param("b_0", ["a"], None, id="other-task"),
+    ],
+)
+def test_task_id_of_state_key(key, task_ids, expected):
+    assert _task_id_of_state_key(key, task_ids) == expected
+
+
+@pytest.mark.parametrize(
+    ("run_id_task_state_map", "task_ids", "states", "any_instance", "expected_count"),
+    [
+        pytest.param(
+            {"r1": {"a_0": "success", "a_1": "success"}, "r2": {"a_0": "success", "a_1": "running"}},
+            ["a"],
+            ["success"],
+            False,
+            1,
+            id="all-map-indexes-must-match",
+        ),
+        pytest.param(
+            {"r1": {"a_0": "success", "a_1": "success", "b": "running"}},
+            ["a", "b"],
+            ["success"],
+            False,
+            0,
+            id="map-indexes-do-not-stand-in-for-another-task",
+        ),
+        pytest.param({"r1": {"a": "success"}}, ["a", "b"], ["success"], False, 0, id="missing-task"),
+        pytest.param({"r1": {}}, ["a"], ["success"], False, 0, id="run-without-task-instances"),
+        pytest.param(
+            {"r1": {"a": "running", "b": "queued"}},
+            ["a", "b"],
+            None,
+            False,
+            1,
+            id="no-states-matches-any-state",
+        ),
+        pytest.param(
+            {
+                "r1": {"a_0": "success", "a_1": "failed", "b": "running"},
+                "r2": {"a": "success", "b": "success"},
+            },
+            ["a", "b"],
+            ["failed"],
+            True,
+            1,
+            id="any-instance-in-states",
+        ),
+        pytest.param(
+            {"r1": {"a": "success", "b": "success", "other": "failed"}},
+            ["a", "b"],
+            ["failed"],
+            True,
+            0,
+            id="other-tasks-are-ignored",
+        ),
+        pytest.param(
+            {"r1": {"a_0": "success", "a_1": "success", "a_2": "removed"}},
+            ["a"],
+            ["success"],
+            False,
+            1,
+            id="removed-map-indexes-are-ignored",
+        ),
+        pytest.param({"r1": {"a_0": "removed"}}, ["a"], ["success"], False, 0, id="only-removed-is-not-done"),
+        pytest.param({"r1": {"a_0": "removed"}}, ["a"], ["removed"], False, 1, id="removed-when-asked-for"),
+        pytest.param(
+            {"r1": {"a_0": "success", "a_1": "removed"}},
+            ["a"],
+            ["failed"],
+            True,
+            0,
+            id="removed-is-not-failed",
+        ),
+    ],
+)
+def test_count_runs_by_task_states(run_id_task_state_map, task_ids, states, any_instance, expected_count):
+    states_by_run = _states_by_run_and_task([(task_ids, run_id_task_state_map)])
+    count = _count_runs_by_task_states(states_by_run, task_ids, states, any_instance=any_instance)
+    assert count == expected_count
+
+
+@pytest.mark.parametrize(
+    ("task_ids", "expected_groups"),
+    [
+        pytest.param(["a", "b"], [["a", "b"]], id="nothing-to-confuse"),
+        pytest.param(["load", "load_1"], [["load"], ["load_1"]], id="map-index-key-of-another-id"),
+        pytest.param(["load_1", "load"], [["load_1"], ["load"]], id="order-kept"),
+        pytest.param(
+            ["load", "load_1", "load_1_2", "other"],
+            [["load", "load_1_2", "other"], ["load_1"]],
+            id="chain",
+        ),
+        pytest.param(["load", "load_x", "load_1a"], [["load", "load_x", "load_1a"]], id="not-digits"),
+    ],
+)
+def test_unambiguous_task_id_groups(task_ids, expected_groups):
+    assert _unambiguous_task_id_groups(task_ids) == expected_groups
+
+
+def test_states_by_run_and_task_keeps_ids_of_one_key_apart():
+    # "load_1" is map index 1 of the mapped task "load" in the first response and the unmapped task
+    # "load_1" in the second; each response is read with the ids it was asked for.
+    states_by_run = _states_by_run_and_task(
+        [
+            (["load"], {"run": {"load_0": "success", "load_1": "success"}}),
+            (["load_1"], {"run": {"load_1": "running"}}),
+        ]
+    )
+
+    assert states_by_run == {"run": {"load": ["success", "success"], "load_1": ["running"]}}
