@@ -1534,12 +1534,16 @@ def test_retry_policy_fail_persists_reason(create_runtime_ti, mock_supervisor_co
         ),
     )
     ti = create_runtime_ti(task=task)
-
-    state, msg, error = run(ti, ti.get_template_context(), mock.MagicMock())
+    log = mock.MagicMock()
+    state, msg, error = run(ti, ti.get_template_context(), log)
 
     assert state == TaskInstanceState.FAILED
     assert isinstance(msg, TaskState)
     assert msg.retry_reason == "do not retry"
+    # A FAIL decision is final even though retries remain, so the failure
+    # is logged at error level, not as a warning.
+    log.exception.assert_called_once_with("Task failed with exception")
+    assert mock.call("Task failed with exception") not in log.warning.call_args_list
 
 
 @pytest.mark.parametrize(
@@ -1749,6 +1753,62 @@ def test_retry_policy_decision_logged_outside_post_execute_group(create_runtime_
         "::endgroup::",
     ]
 
+
+@pytest.mark.parametrize(
+    ("reason", "expected_order"),
+    [
+        pytest.param(
+            "auth error, do not retry",
+            [
+                "::endgroup::",
+                "::group::Post Execute",
+                "Task failed with exception",
+                "::endgroup::",
+                "Retry policy decision",
+                "::endgroup::",
+            ],
+            id="with-reason",
+        ),
+        pytest.param(
+            None,
+            [
+                "::endgroup::",
+                "::group::Post Execute",
+                "Task failed with exception",
+                "::endgroup::",
+            ],
+            id="without-reason",
+        ),
+    ],
+)
+def test_failure_logged_inside_post_execute_group(
+    create_runtime_ti, mock_supervisor_comms, reason, expected_order
+):
+    """Failure stays inside 'Post Execute'; a retry-policy reason is logged after the group closes."""
+    call_order: list[str] = []
+    tracked = {"::group::Post Execute", "::endgroup::", "Retry policy decision", "Task failed with exception"}
+
+    class _FailPolicy(RetryPolicy):
+        def evaluate(self, exception, try_number, max_tries, context=None):
+            return RetryDecision(action=RetryAction.FAIL, reason=reason)
+
+    class _AlwaysFails(BaseOperator):
+        def execute(self, context):
+            raise RuntimeError("boom")
+
+    task = _AlwaysFails(task_id="fail_policy_group_task", retry_policy=_FailPolicy())
+    ti = create_runtime_ti(task=task, should_retry=True)
+    log = mock.MagicMock(spec=["info", "debug", "warning", "error", "exception", "bind"])
+
+    def tracking(msg, *args, **kwargs):
+        if msg in tracked:
+            call_order.append(msg)
+
+    log.info.side_effect = tracking
+    log.exception.side_effect = tracking
+    state, msg, error = run(ti, context=ti.get_template_context(), log=log)
+    finalize(ti, state=state, context=ti.get_template_context(), log=log)
+    assert call_order == expected_order
 
 def test_exhausted_logs_about_retry_policy_decision(create_runtime_ti, mock_supervisor_comms):
     class _AlwaysFails(BaseOperator):
@@ -2082,6 +2142,27 @@ def test_run_raises_system_exit(time_machine, create_runtime_ti, mock_supervisor
     log.exception.assert_not_called()
     log.error.assert_called_with(mock.ANY, exit_code=10)
 
+
+@pytest.mark.parametrize(
+    ("should_retry", "expected_state", "expected_log_method"),
+    [
+        (True, TaskInstanceState.UP_FOR_RETRY, "warning"),
+        (False, TaskInstanceState.FAILED, "error"),
+    ],
+)
+def test_run_raises_system_exit_logs_at_retry_severity(
+    time_machine, create_runtime_ti, mock_supervisor_comms, should_retry, expected_state, expected_log_method
+):
+    """SystemExit is logged as a warning while a retry remains, and as an error on the final attempt."""
+    task = PythonOperator(task_id="system_exit_severity_task", python_callable=lambda: exit(10))
+    ti = create_runtime_ti(task=task, dag_id="basic_dag_system_exit_severity", should_retry=should_retry)
+    time_machine.move_to(timezone.datetime(2024, 12, 3, 10, 0), tick=False)
+    log = mock.MagicMock()
+    run(ti, context=ti.get_template_context(), log=log)
+    assert ti.state == expected_state
+    getattr(log, expected_log_method).assert_any_call(mock.ANY, exit_code=10)
+    other_log_method = "error" if expected_log_method == "warning" else "warning"
+    assert mock.call(mock.ANY, exit_code=10) not in getattr(log, other_log_method).call_args_list
 
 def test_run_raises_airflow_exception(time_machine, create_runtime_ti, mock_supervisor_comms):
     """Test running a basic task that exits with AirflowException."""
@@ -7728,7 +7809,7 @@ class TestTaskRunnerCallsCallbacks:
                 True,
                 TaskInstanceState.UP_FOR_RETRY,
                 ["on-execute 1", "on-execute 3", "execute failure", "on-retry 1", "on-retry 3"],
-                [(1, mock.call("Task failed with exception"))],
+                [],
                 id="retry",
             ),
         ],
@@ -7802,6 +7883,9 @@ class TestTaskRunnerCallsCallbacks:
         for index, calls in extra_exceptions:
             expected_exception_logs.insert(index, calls)
         assert log.exception.mock_calls == expected_exception_logs
+        if expected_state == TaskInstanceState.UP_FOR_RETRY:
+            # A failure that will be retried is logged as a warning, not an error.
+            log.warning.assert_any_call("Task failed with exception", exc_info=True)
 
 
 class TestTriggerDagRunOperator:
