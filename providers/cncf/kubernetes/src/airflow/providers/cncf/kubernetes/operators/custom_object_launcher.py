@@ -346,9 +346,11 @@ class CustomObjectLauncher(LoggingMixin):
 
     def check_pod_start_failure(self):
         try:
-            waiting_status = (
-                self.pod_manager.read_pod(self.pod_spec).status.container_statuses[0].state.waiting
-            )
+            container_statuses = self.pod_manager.read_pod(self.pod_spec).status.container_statuses
+            # Statuses are sorted by container name, so a sidecar can come before the driver.
+            waiting_status = next(
+                status for status in container_statuses if status.name == "spark-kubernetes-driver"
+            ).state.waiting
             waiting_reason = waiting_status.reason
             waiting_message = waiting_status.message
         except Exception:
