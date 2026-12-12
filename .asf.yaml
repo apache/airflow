@@ -93,6 +93,7 @@ github:
       bypass_users:
         - aaron-y-chen
         - Andrushika
+        - combax
         - Dev-iL
         - justinpakzad
         - meel-ayush
@@ -236,16 +237,15 @@ github:
           - name: main
             type: branch
     # Holds the Docker Hub credentials that push the released images
-    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main and
-    # the release branches, which are all protected, so no other branch can read the credentials.
+    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main or the
+    # vX-Y-stable branches. vX-Y-test is left out on purpose: a committer can merge their own PR there,
+    # while main and vX-Y-stable need a second committer.
     dockerhub-release:
       wait_timer: 0
       deployment_branch_policy:
         protected_branches: false
         policies:
           - name: main
-            type: branch
-          - name: "v*-test"
             type: branch
           - name: "v*-stable"
             type: branch

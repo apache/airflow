@@ -37,10 +37,11 @@ import { SearchBar } from "src/components/SearchBar";
 import type { SearchParamsKeysType } from "src/constants/searchParams";
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
-import { useDocumentTitle } from "src/utils";
+import { useAutoRefresh, useDocumentTitle } from "src/utils";
 
 import AddPoolButton from "./AddPoolButton";
 import PoolBarCard from "./PoolBarCard";
+import { getPoolsRefetchInterval } from "./getPoolsRefetchInterval";
 
 const cardDef = (): CardDef<PoolResponse> => ({
   card: ({ row }) => <PoolBarCard key={row.name} pool={row} />,
@@ -70,14 +71,20 @@ export const Pools = () => {
   const [sort] = sorting;
   const orderBy = sort ? [`${sort.desc ? "-" : ""}${sort.id}`] : ["name"];
 
-  const { data, error, isLoading } = usePoolServiceGetPools({
-    limit: pagination.pageSize,
-    offset: pagination.pageIndex * pagination.pageSize,
-    orderBy,
-    ...(advancedSearch.enabled
-      ? { poolNamePattern: poolNamePattern ?? undefined }
-      : { poolNamePrefixPattern: poolNamePattern ?? undefined }),
-  });
+  const refetchInterval = useAutoRefresh({});
+
+  const { data, error, isLoading } = usePoolServiceGetPools(
+    {
+      limit: pagination.pageSize,
+      offset: pagination.pageIndex * pagination.pageSize,
+      orderBy,
+      ...(advancedSearch.enabled
+        ? { poolNamePattern: poolNamePattern ?? undefined }
+        : { poolNamePrefixPattern: poolNamePattern ?? undefined }),
+    },
+    undefined,
+    { refetchInterval: (query) => getPoolsRefetchInterval(query.state.data?.pools, refetchInterval) },
+  );
 
   const handleSearchChange = (value: string) => {
     if (value) {

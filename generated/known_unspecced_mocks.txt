@@ -974,7 +974,7 @@ providers/google/tests/unit/google/common/test_deprecated.py::19
 providers/google/tests/unit/google/common/utils/test_get_secret.py::6
 providers/google/tests/unit/google/common/utils/test_id_token_credentials.py::11
 providers/google/tests/unit/google/firebase/hooks/test_firestore.py::27
-providers/google/tests/unit/google/firebase/operators/test_firestore.py::4
+providers/google/tests/unit/google/firebase/operators/test_firestore.py::2
 providers/google/tests/unit/google/leveldb/operators/test_leveldb.py::1
 providers/google/tests/unit/google/marketing_platform/hooks/test_analytics_admin.py::22
 providers/google/tests/unit/google/marketing_platform/hooks/test_bid_manager.py::10
@@ -1040,7 +1040,7 @@ providers/jdbc/tests/unit/jdbc/hooks/test_jdbc.py::13
 providers/jenkins/tests/unit/jenkins/hooks/test_jenkins.py::8
 providers/jenkins/tests/unit/jenkins/operators/test_jenkins_job_trigger.py::12
 providers/jenkins/tests/unit/jenkins/sensors/test_jenkins.py::8
-providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::94
+providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::92
 providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
