@@ -571,6 +571,24 @@ def test_a_task_trigger_skips_host_after_first_failed_dead_job_fetch(
     assert len(trig_b_calls) == 1
 
 
+@pytest.mark.usefixtures("base_log_folder", "no_remote")
+@mock.patch.object(trigger_log_reader, "READ_MAX_JOBS", 3)
+def test_a_task_trigger_is_looked_for_on_at_most_the_newest_triggerer_jobs(
+    fetch, task_trigger, triggerer_jobs, all_dead_jobs_on_live_hosts
+):
+    triggerer_jobs.return_value = [100, 99, 98, 97]
+    all_dead_jobs_on_live_hosts.return_value = {98: "trig-a"}
+    fetch.side_effect = lambda url, relative_path, **_: (
+        _live(_line(1, "job 98")) if url == _url(f"{TRY_LOG}.trigger.98.log") else _live(_line(2, "job 100"))
+    )
+
+    messages = _read(trigger=task_trigger((100, "trig-a")))
+
+    assert triggerer_jobs.call_args.kwargs["limit"] == 4
+    assert _events(messages) == ["job 98", "job 100"]
+    assert messages[0].sources[-1] == "Logs of triggerer jobs before 98 were not looked for."
+
+
 def test_a_callback_trigger_reads_the_callback_log(fetch, base_log_folder, no_remote):
     data = {"dag_id": "d", "kwargs": {"context": {"dag_run": {"dag_run_id": "r"}}}}
     callback = mock.Mock(spec=Callback, id="0199", data=data)

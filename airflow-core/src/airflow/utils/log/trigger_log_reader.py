@@ -324,7 +324,8 @@ def _read_task_trigger_tail(
         tail_lines=tail_lines,
         max_bytes=READ_MAX_BYTES,
     )
-    job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
+    recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+    job_ids, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
     other_job_ids = [job_id for job_id in job_ids if owner is None or job_id != owner[0]]
     dead_on_live_host = _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
     found = sum(1 for _ in _merge_lines(lines)) if dead_on_live_host else 0
@@ -353,8 +354,12 @@ def _read_task_trigger_tail(
         elif older_source and _is_unread(older_source):
             sources.append(older_source)
             failed_hosts.add(hostname)
-    if size > READ_MAX_BYTES and _NOT_READ_PAST_CAP not in sources:
-        sources.append(_NOT_READ_PAST_CAP)
+    else:
+        if size > READ_MAX_BYTES:
+            if _NOT_READ_PAST_CAP not in sources:
+                sources.append(_NOT_READ_PAST_CAP)
+        elif more_jobs:
+            sources.append(f"Logs of triggerer jobs before {min(job_ids)} were not looked for.")
     return _build_tail(sources, lines, tail_lines=tail_lines)
 
 

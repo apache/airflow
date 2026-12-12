@@ -294,6 +294,43 @@ class TestFileTaskHandlerLogServer:
         ]
         assert len(trig_b_calls) == 1
 
+    @patch("airflow.utils.log.trigger_log_reader.READ_MAX_JOBS", 3)
+    @patch("airflow.utils.session.create_session", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_dead_jobs_on_live_hosts", autospec=True)
+    @patch("airflow.utils.log.trigger_log_reader._get_triggerer_job_ids", autospec=True)
+    @patch("airflow.utils.log.file_task_handler.fetch_logs_from_service", autospec=True)
+    def test_read_from_logs_server_notes_truncated_triggerer_jobs(
+        self,
+        mock_fetch,
+        mock_job_ids,
+        mock_dead_jobs,
+        mock_create_session,
+    ):
+        """Notice when more than READ_MAX_JOBS triggerer jobs exist for a deferred task."""
+        mock_create_session.return_value.__enter__.return_value = MagicMock(spec=Session)
+        self.ti.trigger = MagicMock(spec=Trigger)
+        self.ti.trigger.created_date = datetime(2026, 10, 21, 12, 0, 0, tzinfo=UTC)
+        self.ti.triggerer_job = MagicMock(spec=Job, id=100, hostname="trig-a")
+        mock_job_ids.return_value = [100, 99, 98, 97]
+        mock_dead_jobs.return_value = {98: "trig-a"}
+
+        def fake_fetch(url, rel_path):
+            resp = MagicMock(spec=requests.Response)
+            resp.status_code = 200
+            resp.headers = {"Content-Length": "12"}
+            resp.raw = io.BytesIO(
+                b"job 98 line\n" if rel_path.endswith(".trigger.98.log") else b"job 100 ln\n"
+            )
+            return resp
+
+        mock_fetch.side_effect = fake_fetch
+
+        sources, streams = self.handler._read_from_logs_server(self.ti, "dag/run/task/1.log")
+
+        assert mock_job_ids.call_args.kwargs["limit"] == 4
+        assert len(streams) == 2
+        assert "Logs of triggerer jobs before 98 were not looked for." in sources
+
 
 class TestFileTaskHandlerReadFromLocal:
     """Tests for ``FileTaskHandler._read_from_local`` path containment."""

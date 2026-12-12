@@ -968,7 +968,8 @@ class FileTaskHandler(logging.Handler):
 
         current_job_id = getattr(ti.triggerer_job, "id", None)
         with create_session() as session:
-            job_ids = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS)
+            recent = _get_triggerer_job_ids(trigger, session=session, limit=READ_MAX_JOBS + 1)
+            job_ids, more_jobs = recent[:READ_MAX_JOBS], len(recent) > READ_MAX_JOBS
             other_job_ids = [job_id for job_id in job_ids if job_id != current_job_id]
             dead_on_live_host = (
                 _get_dead_jobs_on_live_hosts(other_job_ids, session=session) if other_job_ids else {}
@@ -998,6 +999,8 @@ class FileTaskHandler(logging.Handler):
                 sources.append(f"Could not read served logs: {e}")
                 logger.exception("Could not read served logs")
                 failed_hosts.add(hostname)
+        if more_jobs:
+            sources.append(f"Logs of triggerer jobs before {min(job_ids)} were not looked for.")
         return sources, log_streams
 
     def _read_remote_logs(self, ti, try_number, metadata=None) -> LogResponse | StreamingLogResponse:
