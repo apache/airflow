@@ -19,7 +19,7 @@
 import "@testing-library/jest-dom/vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { delay, http, HttpResponse } from "msw";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { DagSchedulingState } from "openapi/requests/types.gen";
 
@@ -29,7 +29,7 @@ import { server } from "src/mocks/server";
 import { AppWrapper } from "src/utils/AppWrapper";
 import { preloadAppRoutes } from "src/utils/preloadAppRoutes";
 
-beforeAll(() => preloadAppRoutes(["/dags"]));
+await preloadAppRoutes(["/dags"]);
 
 afterEach(() => {
   localStorage.clear();
@@ -449,10 +449,8 @@ const serveRefreshingDagsList = () => {
   return async () => {
     const next = String(countsResponses + 1);
 
-    await waitFor(
-      () =>
-        expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
-      { timeout: 3000 },
+    await waitFor(() =>
+      expect(screen.getByTestId(`run-state-count-running-${runningDag.dag_id}`)).toHaveTextContent(next),
     );
   };
 };

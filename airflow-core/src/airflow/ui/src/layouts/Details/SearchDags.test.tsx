@@ -20,7 +20,7 @@ import type { ReactNode } from "react";
 
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useMatches, useNavigate } from "react-router-dom";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DagService } from "openapi/requests/services.gen";
 import type { DAGWithLatestDagRunsCollectionResponse } from "openapi/requests/types.gen";
@@ -30,6 +30,7 @@ import { BaseWrapper } from "src/utils/Wrapper";
 import type { DagSearchOption } from "src/utils/option";
 
 import { SearchDags } from "./SearchDags";
+import { typeSearch } from "./typeSearch.testUtils";
 
 vi.mock("react-router-dom", async (importOriginal) => {
   const original = await importOriginal();
@@ -110,9 +111,6 @@ const renderSearch = ({
   return onClose;
 };
 
-const typeSearch = (value: string) =>
-  fireEvent.change(screen.getByLabelText("Search"), { target: { value } });
-
 const selectDag = (name = "New Dag") => fireEvent.click(screen.getByRole("button", { name }));
 
 describe("SearchDags", () => {
@@ -127,10 +125,6 @@ describe("SearchDags", () => {
         pathname: "/dags/old_dag/details",
       },
     ]);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   it("matches the start of the name by default", async () => {
