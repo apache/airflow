@@ -443,6 +443,11 @@ class TestCloudRemoteLogIO:
             pytest.param("triggers/trigger_id=7/", ["7/3 rotated", "7/3", "7/30", "7/4"], id="watcher"),
             pytest.param("triggers/trigger_id=7/triggerer_job_id=3/", ["7/3 rotated", "7/3"], id="one-job"),
             pytest.param("triggers/trigger_id=8/", [], id="without-streams"),
+            pytest.param(
+                "dag_id=a/attempt=2.log.trigger.",
+                ["attempt 2/3", "attempt 2/4"],
+                id="task-trigger-prefix",
+            ),
         ],
     )
     def test_stream_of_a_directory_reads_the_streams_under_it(self, path, expected):
@@ -454,6 +459,9 @@ class TestCloudRemoteLogIO:
                 "triggers/trigger_id=7/triggerer_job_id=30/trigger.log": ["7/30"],
                 "triggers/trigger_id=7/triggerer_job_id=4/trigger.log": ["7/4"],
                 "triggers/trigger_id=70/triggerer_job_id=3/trigger.log": ["70/3"],
+                "dag_id=a/attempt=2.log.trigger.3.log": ["attempt 2/3"],
+                "dag_id=a/attempt=2.log.trigger.4.log": ["attempt 2/4"],
+                "dag_id=a/attempt=1.log.trigger.3.log": ["attempt 1/3"],
             },
         )
 

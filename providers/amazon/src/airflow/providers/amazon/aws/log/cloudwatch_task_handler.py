@@ -285,7 +285,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         self, relative_path: str, ti: RuntimeTI | None, *, tail_lines: int | None = None
     ) -> StreamingLogResponse:
         """
-        Read the stream at the path, or every stream under a path ending in ``/``.
+        Read the stream at the path, or every stream with a prefix ending in ``/`` or ``.``.
 
         For a task's log, also read its trigger's streams, which the path is a prefix of.
 
@@ -295,8 +295,8 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         state = getattr(ti, "state", None)
         job = getattr(ti, "triggerer_job", None) if state == TaskInstanceState.DEFERRED else None
         job_id = job.id if job else None
-        if relative_path.endswith("/"):
-            # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
+        if relative_path.endswith(("/", ".")):
+            # Read as a stream name, a prefix would give a "No log stream found" notice as a log line.
             # One that can't be listed raises, as the S3 reader does.
             names = self._list_log_stream_names(relative_path)
         elif ti is None or (state == TaskInstanceState.RUNNING and getattr(ti, "next_method", None) is None):
