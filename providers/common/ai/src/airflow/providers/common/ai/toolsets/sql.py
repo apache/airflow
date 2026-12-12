@@ -18,6 +18,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -253,6 +255,14 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
     :param db_conn_id: Airflow connection ID for the database. Templated when the
         toolset is passed to ``AgentOperator`` / ``@task.agent``, so each task
         instance can reach its own database, e.g. one connection per customer.
+    :param hook_params: Keyword arguments for the constructor of the connection's hook,
+        as on the SQL operators, e.g. ``{"database": "ANALYTICS"}`` to query a database other
+        than the connection's default with the same credentials. Which keys a hook takes
+        is up to the hook, and most ignore a key they do not know, so check the spelling
+        against the hook's parameters. The agent still sees one database: the one the
+        hook is built with. Templated like ``db_conn_id``. When set, the toolset's
+        ``id`` ends in a digest of the values, so a different database is a different
+        toolset to durable execution and to tool approval.
     :param allowed_tables: Restrict the agent to a fixed set of tables. Omit the
         argument (the default) to expose every table in ``schema``. No *value* means
         allow-all: ``None`` and an empty list both raise ``ValueError``, so an allow-list
@@ -352,12 +362,13 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
 
     # Rendered, on a copy, by AgentOperator. Deliberately not ``template_fields``, which
     # Airflow's templater would render in place wherever the toolset is nested.
-    agent_template_fields: Sequence[str] = ("_db_conn_id",)
+    agent_template_fields: Sequence[str] = ("_db_conn_id", "_hook_params")
 
     def __init__(
         self,
         db_conn_id: str,
         *,
+        hook_params: dict[str, Any] | None = None,
         allowed_tables: list[str] = _UNSET,
         allowed_functions: list[str] | None = None,
         schema: str | None = None,
@@ -386,6 +397,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
         else:
             self._allowed_tables = frozenset(allowed_tables)
         self._db_conn_id = db_conn_id
+        self._hook_params = hook_params
         # Case-folded so matching a query's function names (also case-folded) is
         # case-insensitive, mirroring how allowed_tables is compared.
         self._allowed_functions: frozenset[str] = (
@@ -457,7 +469,16 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
 
     @property
     def id(self) -> str:
-        return f"sql-{self._db_conn_id}{self._get_tool_prefix_id_suffix()}"
+        # The id is what the approval-resume check, durable step names and the "Rendered
+        # toolset" log line compare, so anything that changes which database the hook
+        # reaches is part of it. A digest, since hook_params values may be credentials.
+        return f"sql-{self._db_conn_id}{self._get_tool_prefix_id_suffix()}{self._get_hook_params_id_suffix()}"
+
+    def _get_hook_params_id_suffix(self) -> str:
+        if not self._hook_params:
+            return ""
+        serialized = json.dumps(self._hook_params, sort_keys=True, default=str)
+        return f"-{hashlib.sha256(serialized.encode()).hexdigest()[:8]}"
 
     # ------------------------------------------------------------------
     # Lazy hook resolution
@@ -466,7 +487,7 @@ class SQLToolset(ToolPrefixMixin, AirflowToolset):
     def _get_db_hook(self) -> DbApiHook:
         if self._hook is None:
             try:
-                hook = BaseHook.get_connection(self._db_conn_id).get_hook()
+                hook = BaseHook.get_connection(self._db_conn_id).get_hook(hook_params=self._hook_params)
             except Exception as e:
                 raise _build_connection_error(self._db_conn_id, e) from e
             if not isinstance(hook, DbApiHook):

@@ -109,6 +109,16 @@ class TestSQLToolsetInit:
         ts = SQLToolset("my_pg")
         assert ts.id == "sql-my_pg"
 
+    def test_id_tells_hook_params_apart(self):
+        """Tool approval and durable replay compare ids, so another database is another toolset."""
+        analytics = SQLToolset("my_pg", hook_params={"database": "ANALYTICS", "role": "analyst"})
+        same = SQLToolset("my_pg", hook_params={"role": "analyst", "database": "ANALYTICS"})
+        raw = SQLToolset("my_pg", hook_params={"database": "RAW", "role": "analyst"})
+
+        assert analytics.id == same.id
+        assert len({SQLToolset("my_pg").id, analytics.id, raw.id}) == 3
+        assert "ANALYTICS" not in analytics.id
+
     @pytest.mark.parametrize("value", [None, []], ids=["none", "empty-list"])
     def test_falsy_allowed_tables_raises(self, value):
         """Only omitting the argument grants allow-all; no explicit value does."""
@@ -811,6 +821,27 @@ class TestSQLToolsetHookResolution:
 
         # Only called once because result is cached.
         mock_base_hook.get_connection.assert_called_once()
+
+    @pytest.mark.parametrize("hook_params", [None, {"database": "ANALYTICS"}], ids=["default", "override"])
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_builds_the_hook_with_hook_params(self, mock_base_hook, hook_params):
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.return_value = MagicMock(spec=DbApiHook)
+        mock_base_hook.get_connection.return_value = mock_conn
+
+        SQLToolset("snowflake_default", hook_params=hook_params)._get_db_hook()
+
+        mock_conn.get_hook.assert_called_once_with(hook_params=hook_params)
+
+    @patch("airflow.providers.common.ai.toolsets.sql.BaseHook", autospec=True)
+    def test_hook_param_the_hook_rejects_fails_the_call_instead_of_reaching_the_model(self, mock_base_hook):
+        mock_conn = MagicMock(spec=["get_hook"])
+        mock_conn.get_hook.side_effect = TypeError("__init__() got an unexpected keyword argument 'dbname'")
+        mock_base_hook.get_connection.return_value = mock_conn
+        ts = SQLToolset("pg_default", hook_params={"dbname": "ANALYTICS"})
+
+        with pytest.raises(SQLToolsetConnectionError, match="unexpected keyword argument 'dbname'"):
+            _call(ts, "list_tables", {})
 
 
 class TestSQLToolsetConnectionFailures:
