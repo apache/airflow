@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, TypeVar
 
 from jwt import InvalidTokenError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
@@ -162,7 +163,7 @@ class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
             raise e
 
         # A synchronous DB lookup, kept off the event loop
-        if (jti := payload.get("jti")) and await run_in_threadpool(RevokedToken.is_revoked, jti):
+        if (jti := payload.get("jti")) and await run_in_threadpool(self._is_token_revoked, jti):
             raise InvalidTokenError("Token has been revoked")
 
         try:
@@ -170,6 +171,22 @@ class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
         except (ValueError, KeyError) as e:
             log.error("Couldn't deserialize user from token, JWT token is not valid: %s", e)
             raise InvalidTokenError(str(e))
+
+    @staticmethod
+    def _is_token_revoked(jti: str) -> bool:
+        """
+        Return whether the token ``jti`` has been revoked.
+
+        The first check can hit a connection the database dropped while idle, so retry it once.
+        """
+        try:
+            return RevokedToken.is_revoked(jti)
+        except SQLAlchemyError:
+            log.warning(
+                "Revoked-token check failed on a stale DB session; retrying once.",
+                exc_info=True,
+            )
+            return RevokedToken.is_revoked(jti)
 
     def get_fastapi_middlewares(self) -> list[tuple[_MiddlewareFactory[Any], dict[str, Any]]]:
         """
