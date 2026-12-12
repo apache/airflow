@@ -36,7 +36,7 @@ from airflow.utils.log.file_task_handler import (
 if TYPE_CHECKING:
     from airflow._shared.logging.remote import LogSourceInfo, RawLogStream, StreamingLogResponse
 
-_SAFE_PATH_COMPONENT = re.compile(r"[A-Za-z0-9._:+\-~@]+")
+_SAFE_PATH_COMPONENT = re.compile(r"[\w.:+\-~@]+")
 
 
 def validate_log_path_component(component: str) -> str:

@@ -28,11 +28,13 @@ PATH = "executor_callbacks/dag1/run1/cb1"
 
 
 class TestValidateLogPathComponent:
-    @pytest.mark.parametrize("component", ["my_dag", "manual__2024-01-01T00:00:00+00:00", "abc.123~x@y"])
+    @pytest.mark.parametrize(
+        "component", ["my_dag", "café_alerts", "東京", "manual__2024-01-01T00:00:00+00:00", "abc.123~x@y"]
+    )
     def test_valid_components_pass(self, component):
         assert validate_log_path_component(component) == component
 
-    @pytest.mark.parametrize("component", ["..", ".", "a/b", "a\\b", "", "a b", "../etc"])
+    @pytest.mark.parametrize("component", ["..", ".", "a/b", "a\\b", "", "a b", "../etc", "café/alerts"])
     def test_unsafe_components_raise(self, component):
         with pytest.raises(ValueError, match="Invalid log path component"):
             validate_log_path_component(component)
