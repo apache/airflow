@@ -50,9 +50,10 @@ SIGTERM permits exit after local processes stop even if reports remain unsent.
 Pending reports are lost if the worker process exits or is forcibly terminated.
 Log upload remains best effort. Lost responses to a committed job fetch and
 durable recovery across worker restarts require additional protocol support.
-If acquisition is paused while a job fetch is in flight, a returned claim is
-reported failed rather than launched. Releasing or replaying an ambiguous claim
-requires a separate claim protocol.
+A job that a fetch returns after the worker entered drain or maintenance, or no
+longer has the capacity for it, is handed back to the queue for any worker to fetch.
+A returned job is still launched while other reports are pending or communication
+is failing.
 
 Deployment requirements
 -----------------------
