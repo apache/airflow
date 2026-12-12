@@ -166,14 +166,14 @@ dependencies = [
 "langchain" = [
     "langchain>=1.0.0",
 ]
-# llama-index-llms-openai 0.6.8 is the first release that works with openai 2.x and whose
-# metadata matches its imports (0.6.0 declares llama-index-core>=0.13.0 but needs the
-# ThinkingBlock type core only gained in 0.14); it requires llama-index-core>=0.14.5.
+# llama-index-llms-openai 0.8.4 and llama-index-embeddings-openai 0.7.0 are the first releases
+# that accept openai 3, which the openai extra needs. llama-index-llms-openai 0.8.4 requires
+# llama-index-core>=0.14.5.
 "llamaindex" = [
     "dataclasses-json>=0.6.7",
     "llama-index-core>=0.14.5",
-    "llama-index-embeddings-openai>=0.6.0",
-    "llama-index-llms-openai>=0.6.8",
+    "llama-index-embeddings-openai>=0.7.0",
+    "llama-index-llms-openai>=0.8.4",
 ]
 "pdf" = ["pypdf>=4.0.0"]
 # python-docx 1.1.1 added grid_cols_before/grid_cols_after but pins lxml<=4.9.2, which does
@@ -208,11 +208,12 @@ dev = [
     "pydantic-ai-skills>=1.2.0,<2",
     "apache-airflow-providers-common-sql[datafusion]",
     "langchain>=1.0.0",
+    "llama-index-core>=0.14.5",
+    "llama-index-embeddings-openai>=0.7.0",
+    "llama-index-llms-openai>=0.8.4",
     # @task.llm_batch's adapters build real pydantic-ai models on these SDKs.
     # The dev group needs them so those tests run instead of skipping.
-    # Not raised to the extra's 3.31.0 floor: the llamaindex extra caps openai below 3 (see the conflicts
-    # declared in the root pyproject.toml), and the dev group is resolved with it.
-    "openai>=2.47.0",
+    "openai>=3.31.0",
     "anthropic>=1.15.0,<2",
     "google-genai>=2.30.0",
     # The code-mode extra, so the tests that run a real CodeMode under durable execution run.

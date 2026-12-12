@@ -102,6 +102,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.deadline import (
+    DAGRUN_EXECUTION_STARTED_TIMING,
     DAGRUN_QUEUED_TIMING,
     EVALUATION_TIMING_FIELD,
     Deadline,
@@ -640,7 +641,16 @@ def clear_task_instances(
                 _recalculate_dagrun_queued_at_deadlines(dr, session=session)
 
                 if was_finished:
-                    dr.state = dag_run_state
+                    if dag_run_state == DagRunState.QUEUED:
+                        dr.requeue(session=session)
+                    else:
+                        if dag_run_state == DagRunState.RUNNING:
+                            Deadline.remove_pending_execution_started_deadlines(
+                                dr.id,
+                                session=session,
+                            )
+                        dr.state = dag_run_state
+
                     dr.start_date = timezone.utcnow()
 
             # The run selects the code for cleared tasks, including successors of restarting attempts.
@@ -662,6 +672,18 @@ def clear_task_instances(
                     )
             elif was_finished and not scheduler_dagbag.get_dag_for_run(dag_run=dr, session=session):
                 log.warning("No serialized dag found for dag '%s'", dr.dag_id)
+
+            if reset_dag_runs and was_finished and dag_run_state == DagRunState.RUNNING:
+                execution_dag = scheduler_dagbag.get_dag_for_run(
+                    dag_run=dr,
+                    session=session,
+                )
+                if execution_dag is not None:
+                    execution_dag._process_dagrun_deadline_alerts(
+                        dr,
+                        session,
+                        evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                    )
 
             if reset_dag_runs and was_finished and dag_run_state == DagRunState.QUEUED:
                 dr.last_scheduling_decision = None
@@ -2934,9 +2956,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
                 team_name = DagModel.get_team_name(self.dag_id, session=session)
 
+            # The scheduler has only the classpath, so unlike the Task SDK's `_defer_task` it cannot
+            # skip trigger classes that set `trigger_queue_inherited_from_task = False`.
             trigger_row = Trigger(
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
+                queue=self.queue if conf.getboolean("triggerer", "queues_enabled") else None,
                 team_name=team_name,
                 dag_id=self.dag_id,
                 used_by_ref={"ti_id": str(self.id)},

@@ -18,20 +18,39 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import os
+import sys
+from array import array
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
+from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX
+from airflow.providers.common.ai.durable.journal import build_task_storage
+from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
+    conf,
 )
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_3_PLUS
 
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
     from llama_index.core.schema import TextNode
 
+    from airflow.providers.common.ai.durable.base import DurableStorageProtocol
     from airflow.sdk import Context
+
+# One journal entry per batch, keyed by the batch's position; the entry's fingerprint decides
+# whether a later attempt can reuse it.
+_BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
+# The most batches any attempt planned, so cleanup reaches every batch an attempt kept.
+_BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
+_UNREADABLE = "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them"
+_UNRECORDED = "Durable: could not record how many batches this attempt keeps, so it keeps none of them"
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -86,6 +105,15 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         :class:`~airflow.sdk.ObjectStoragePath`.
     :param persist_conn_id: Airflow connection ID for cloud-storage
         credentials when ``persist_dir`` is a URI.
+    :param durable: Whether a retry reuses the batches an earlier attempt already
+        embedded instead of embedding them again. Off by default. On Airflow 3.3+ the
+        batches are kept in the task state store; before that, in a file under
+        ``[common.ai] durable_cache_path``. When there is nowhere to keep them, the task
+        logs why and embeds without keeping them. The kept batches are deleted once the
+        task succeeds.
+    :param durable_batch_size: Number of chunks embedded, and kept, per batch when
+        ``durable`` is on. A retry re-embeds only the batches an earlier attempt did not
+        finish. Must be above 0.
     """
 
     template_fields: Sequence[str] = (
@@ -110,9 +138,13 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         chunk_overlap: int = 50,
         persist_dir: str | None = None,
         persist_conn_id: str | None = None,
+        durable: bool = False,
+        durable_batch_size: int = 100,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
+        if durable_batch_size <= 0:
+            raise ValueError(f"durable_batch_size must be above 0, got {durable_batch_size}.")
         self.documents = documents
         self.embed_model = embed_model
         self.llm_conn_id = llm_conn_id
@@ -122,6 +154,8 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         self.chunk_overlap = chunk_overlap
         self.persist_dir = persist_dir
         self.persist_conn_id = persist_conn_id
+        self.durable = durable
+        self.durable_batch_size = durable_batch_size
 
     def execute(self, context: Context) -> dict[str, Any]:
         try:
@@ -148,7 +182,12 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         # index embeds (includes metadata, respects
         # ``excluded_embed_metadata_keys``).
         texts = [node.get_content(metadata_mode=MetadataMode.EMBED) for node in nodes]
-        vectors = embed_model.get_text_embedding_batch(texts, show_progress=False)
+        storage = self._durable_storage(context)
+        if storage is None:
+            vectors = embed_model.get_text_embedding_batch(texts, show_progress=False)
+            batch_keys: list[str] = []
+        else:
+            vectors, batch_keys = self._embed_durably(texts, embed_model, storage)
         for node, vector in zip(nodes, vectors, strict=True):
             node.embedding = vector
 
@@ -159,6 +198,10 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             # re-calling the embedding API.
             index = VectorStoreIndex(nodes, embed_model=embed_model, show_progress=False)
             self._persist(index, self.persist_dir)
+
+        if storage is not None and batch_keys:
+            # Only now has every step a retry could replay succeeded.
+            storage.delete_steps(batch_keys)
 
         # ``SentenceSplitter`` always returns ``TextNode`` instances, but the
         # base ``get_nodes_from_documents`` signature is typed as
@@ -225,6 +268,115 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             f"``BaseEmbedding`` instance, or None. Got {type(self.embed_model).__name__!r}."
         )
 
+    def _durable_storage(self, context: Context) -> DurableStorageProtocol | None:
+        """Return where finished batches are kept, or ``None`` when ``durable`` is off."""
+        if not self.durable:
+            return None
+        # Embedding again is always safe, so a task with nowhere to keep its batches runs
+        # without durability instead of failing; ``default_args={"durable": True}`` reaches
+        # this operator too.
+        if AIRFLOW_V_3_3_PLUS:
+            if "task_state_store" not in context:
+                self.log.warning(
+                    "Durable: off for this attempt, since there is no task state store to keep "
+                    "the batches in; a retry embeds every batch again"
+                )
+                return None
+        elif not conf.get("common.ai", "durable_cache_path", fallback=""):
+            self.log.warning(
+                "Durable: off for this attempt, since [common.ai] durable_cache_path is not set "
+                "to say where to keep the batches; a retry embeds every batch again"
+            )
+            return None
+        return build_task_storage(context)
+
+    def _embed_durably(
+        self, texts: list[str], embed_model: BaseEmbedding, storage: DurableStorageProtocol
+    ) -> tuple[list[list[float]], list[str]]:
+        """
+        Embed ``texts`` in batches, reusing each batch an earlier attempt kept for the same input.
+
+        Return the vectors and the keys to delete once the task succeeds.
+        """
+        model = _model_identity(embed_model)
+        batches = [
+            texts[start : start + self.durable_batch_size]
+            for start in range(0, len(texts), self.durable_batch_size)
+        ]
+        keys = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(len(batches))]
+        fingerprints = [_fingerprint(model, batch) for batch in batches]
+
+        # Embedding again is always safe, unlike repeating an agent's tool calls, so an attempt
+        # that cannot read the kept batches goes on without them instead of failing.
+        try:
+            recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
+        except DurableJournalError:
+            # A corrupt journal file before Airflow 3.3, which every later read and write,
+            # cleanup included, would hit too.
+            self.log.warning(_UNREADABLE, exc_info=True)
+            return embed_model.get_text_embedding_batch(texts, show_progress=False), []
+        except Exception:
+            # Such as an error response from the task state store on Airflow 3.3+. Once this
+            # attempt succeeds it deletes the batches at its own positions; the count stays,
+            # since it is the only record of any higher positions an earlier attempt kept.
+            self.log.warning(_UNREADABLE, exc_info=True)
+            return embed_model.get_text_embedding_batch(texts, show_progress=False), keys
+        # Record how many batches this attempt may keep before it keeps any. An earlier
+        # attempt may have kept more (more chunks, a smaller durable_batch_size, or a clear
+        # that kept task state), and a refused save leaves gaps, so cleanup deletes every
+        # position up to the highest count recorded instead of probing for the last key. It
+        # reaches only the positions a recorded count covers, so an attempt whose count is
+        # refused keeps no batch, and cleans up only what the earlier count covers.
+        planned = max(recorded, len(batches))
+        keeping = planned == recorded or storage.save_step(_BATCH_COUNT_KEY, {"count": planned})
+        if not keeping:
+            self.log.warning(_UNRECORDED)
+            planned = recorded
+        cleanup = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(planned)] + [_BATCH_COUNT_KEY]
+
+        readable = True
+
+        def embed_and_keep(position: int) -> list[list[float]]:
+            embedded = embed_model.get_text_embedding_batch(batches[position], show_progress=False)
+            if readable and keeping:
+                storage.save_step(
+                    keys[position], {"fingerprint": fingerprints[position], **_encode_batch(embedded)}
+                )
+            return embedded
+
+        results: list[list[list[float]]] = []
+        reused: list[int] = []
+        for position, batch in enumerate(batches):
+            kept = None
+            if readable:
+                try:
+                    entry = storage.load_step(keys[position])
+                except Exception:
+                    self.log.warning(_UNREADABLE, exc_info=True)
+                    readable = False
+                else:
+                    kept = _decode_batch(entry, fingerprints[position], len(batch))
+            if kept is None:
+                results.append(embed_and_keep(position))
+            else:
+                results.append(kept)
+                reused.append(position)
+
+        # The fingerprint covers the settings known to change the vectors, but a pre-built
+        # model can have others. Vectors of two sizes mean one of those changed, so the
+        # kept batches are embedded again, which keeps every vector from the same model.
+        if len({len(vectors[0]) for vectors in results if vectors}) > 1:
+            self.log.warning(
+                "Durable: the kept batches hold vectors of a different size from this attempt's, "
+                "so they are embedded again"
+            )
+            for position in reused:
+                results[position] = embed_and_keep(position)
+            reused = []
+
+        self.log.info("Durable: reused %d of %d batches from an earlier attempt", len(reused), len(keys))
+        return [vector for vectors in results for vector in vectors], cleanup
+
     def _persist(self, index: Any, persist_dir: str) -> None:
         """Persist the index to ``persist_dir``; cloud URIs go through ObjectStoragePath."""
         if "://" in persist_dir:
@@ -241,3 +393,71 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
             os.makedirs(persist_dir, exist_ok=True)
             index.storage_context.persist(persist_dir=persist_dir)
         self.log.info("Index persisted to %s", persist_dir)
+
+
+# The embedding model settings that change the vectors it returns, read by name:
+# ``to_payload()`` does not exist at the llama-index-core floor and leaves out
+# ``dimensions`` where it does, and ``model_dump()`` includes the API key and the
+# embeddings cache.
+_MODEL_SETTINGS = ("model_name", "dimensions", "api_base", "api_version", "additional_kwargs")
+
+
+def _model_identity(embed_model: BaseEmbedding) -> str:
+    """Describe the embedding model by its class and the settings that change its vectors."""
+    model_class = type(embed_model)
+    return json.dumps(
+        {
+            "class": f"{model_class.__module__}.{model_class.__qualname__}",
+            **{name: getattr(embed_model, name, None) for name in _MODEL_SETTINGS},
+        },
+        sort_keys=True,
+        # A value JSON cannot hold, such as an object in additional_kwargs, rarely has a
+        # stable repr; a changed fingerprint only means the batch is embedded again.
+        default=repr,
+    )
+
+
+def _fingerprint(model: str, texts: list[str]) -> str:
+    """Identify a batch by the embedding model and the exact texts, so changed input is embedded again."""
+    # A JSON list keeps where each text ends, so ["a\x00b", "c"] and ["a", "b\x00c"] differ.
+    return hashlib.sha256(json.dumps([model, texts]).encode()).hexdigest()
+
+
+def _recorded_count(entry: dict[str, Any] | None) -> int:
+    """Return the batch count an earlier attempt recorded, or 0 when there is none."""
+    count = entry.get("count") if entry else None
+    return count if isinstance(count, int) and count > 0 else 0
+
+
+def _encode_batch(vectors: list[list[float]]) -> dict[str, Any]:
+    """
+    Pack a batch's vectors for the journal.
+
+    Base64 of little-endian float64 keeps every value exact at about half the size of JSON
+    numbers, which matters for the task state store's value limit.
+    """
+    packed = array("d", (value for vector in vectors for value in vector))
+    if sys.byteorder == "big":
+        packed.byteswap()
+    return {
+        "dim": len(vectors[0]) if vectors else 0,
+        "data": base64.b64encode(packed.tobytes()).decode("ascii"),
+    }
+
+
+def _decode_batch(entry: dict[str, Any] | None, fingerprint: str, count: int) -> list[list[float]] | None:
+    """Return the kept vectors of a batch, or ``None`` when there are none for this exact input."""
+    if not entry or entry.get("fingerprint") != fingerprint:
+        return None
+    dim = entry.get("dim")
+    packed = array("d")
+    try:
+        packed.frombytes(base64.b64decode(entry["data"], validate=True))
+    except (KeyError, TypeError, ValueError):
+        # A malformed entry is embedded again, like one for other input.
+        return None
+    if sys.byteorder == "big":
+        packed.byteswap()
+    if not isinstance(dim, int) or dim <= 0 or len(packed) != count * dim:
+        return None
+    return [packed[i : i + dim].tolist() for i in range(0, len(packed), dim)]
