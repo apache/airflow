@@ -99,6 +99,18 @@ class AssetScope:
             raise ValueError("AssetScope requires at least one of: asset_id, name, or uri")
 
 
+class WatcherScope:
+    """Identify persistent state owned by an event watcher."""
+
+    __slots__ = ("fingerprint",)
+
+    def __init__(self, fingerprint: str) -> None:
+        if len(fingerprint) != 64 or any(char not in "0123456789abcdef" for char in fingerprint):
+            raise ValueError("Invalid watcher state fingerprint")
+
+        self.fingerprint = fingerprint
+
+
 StoreScope = TaskScope | AssetScope
 
 
