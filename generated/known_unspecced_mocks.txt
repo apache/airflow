@@ -710,7 +710,7 @@ providers/edge3/tests/unit/edge3/cli/test_definition.py::2
 providers/edge3/tests/unit/edge3/cli/test_edge_command.py::3
 providers/edge3/tests/unit/edge3/cli/test_example_extended_sysinfo.py::7
 providers/edge3/tests/unit/edge3/cli/test_signalling.py::2
-providers/edge3/tests/unit/edge3/cli/test_worker.py::82
+providers/edge3/tests/unit/edge3/cli/test_worker.py::79
 providers/edge3/tests/unit/edge3/executors/test_edge_executor.py::14
 providers/edge3/tests/unit/edge3/models/test_db.py::31
 providers/edge3/tests/unit/edge3/models/test_edge_worker.py::3

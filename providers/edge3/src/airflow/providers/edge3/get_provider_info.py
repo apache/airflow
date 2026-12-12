@@ -109,6 +109,27 @@ def get_provider_info():
                         "example": "10",
                         "default": "30",
                     },
+                    "api_request_timeout": {
+                        "description": "Maximum seconds for one Edge API HTTP request, including reading the response.\nMust be greater than zero. Requests may be retried within the worker operation timeout.\n",
+                        "version_added": "5.3.0",
+                        "type": "float",
+                        "example": "10.0",
+                        "default": "5.0",
+                    },
+                    "api_operation_timeout": {
+                        "description": "Maximum seconds for an Edge worker API operation, including HTTP requests and retry waits.\nMust be greater than zero. Recoverable failures pause new job acquisition while existing\nprocesses continue to be monitored and their state reports are retained for recovery.\n",
+                        "version_added": "5.3.0",
+                        "type": "float",
+                        "example": "60.0",
+                        "default": "30.0",
+                    },
+                    "api_outage_timeout": {
+                        "description": "Seconds of failed Edge API communication before the worker enters drain permanently.\nSet to zero to keep recovering without automatically entering drain. Must be nonnegative.\nExisting drain timeout and kill-grace settings apply after entering drain.\nTask SDK and scheduler heartbeat limits apply independently to running tasks.\n",
+                        "version_added": "5.3.0",
+                        "type": "float",
+                        "example": "300.0",
+                        "default": "0.0",
+                    },
                     "drain_timeout_sec": {
                         "description": "Maximum seconds the worker waits for running jobs to finish after entering drain\n(shutdown requested via SIGINT / SIGTERM / SHUTDOWN_REQUEST / version mismatch).\nOnce this timeout elapses the worker sends SIGTERM to each running job, then SIGKILL\nafter ``drain_kill_grace_sec``, and exits regardless of remaining jobs.\nSet to 0 (the default) to wait indefinitely and preserve legacy behavior.\n",
                         "version_added": "3.6.0",
