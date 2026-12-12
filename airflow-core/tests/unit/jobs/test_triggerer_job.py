@@ -6127,6 +6127,20 @@ class TestTriggerFailureRecording:
         assert supervisor.failure_tracker.consecutive(1) == 0
         assert "Trigger recovered" in cap_structlog
 
+    def test_a_trigger_being_torn_down_does_not_recover(self, supervisor, mocker, clock):
+        mocker.patch.object(Trigger, "submit_failure", autospec=True)
+        clear = mocker.patch.object(Trigger, "clear_recorded_failures", autospec=True)
+        self._fail(supervisor, 1)
+        supervisor.handle_failed_triggers()
+        self._start(supervisor, 1, req_id=2)
+        supervisor.cancelling_triggers.add(1)
+
+        clock.return_value = 1000.0 + FAILED_TRIGGER_BACKOFF_MAX
+        supervisor.handle_recovered_triggers()
+
+        clear.assert_not_called()
+        assert supervisor.failure_tracker.consecutive(1) == 1
+
     def test_a_trigger_that_has_not_been_restarted_yet_does_not_recover(self, supervisor, clock):
         self._fail(supervisor, 1)
         clock.return_value = 1000.0 + 10 * FAILED_TRIGGER_BACKOFF_MAX

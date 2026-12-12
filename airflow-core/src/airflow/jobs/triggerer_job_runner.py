@@ -540,12 +540,14 @@ class TriggerFailureTracker:
             if (state := self.failures.get(trigger_id)) is not None:
                 state.started_at = now
 
-    def pop_recovered(self, now: float) -> dict[int, int]:
+    def pop_recovered(self, now: float, up: set[int] | None = None) -> dict[int, int]:
         """Forget the triggers that stayed up long enough; return the failures each recovered from."""
         recovered = {
             trigger_id: state.consecutive
             for trigger_id, state in self.failures.items()
-            if state.started_at is not None and now - state.started_at >= self.recovery_uptime
+            if (up is None or trigger_id in up)
+            and state.started_at is not None
+            and now - state.started_at >= self.recovery_uptime
         }
         for trigger_id in recovered:
             del self.failures[trigger_id]
@@ -1323,7 +1325,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def handle_recovered_triggers(self) -> None:
         """Clear the recorded failures of triggers that fired an event or have stayed up long enough."""
-        for trigger_id, after_failures in self.failure_tracker.pop_recovered(time.monotonic()).items():
+        up = self.running_triggers - self.cancelling_triggers - self.releasing_triggers
+        for trigger_id, after_failures in self.failure_tracker.pop_recovered(time.monotonic(), up).items():
             self._mark_recovered(trigger_id, after_failures)
         if self.recovered_triggers:
             trigger_ids, self.recovered_triggers = self.recovered_triggers, set()
