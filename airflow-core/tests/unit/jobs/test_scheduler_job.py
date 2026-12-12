@@ -3956,6 +3956,7 @@ class TestSchedulerJob:
             "queued": TaskInstanceState.QUEUED,
             "deferred": TaskInstanceState.DEFERRED,
             "awaiting_input": TaskInstanceState.AWAITING_INPUT,
+            "restarting": TaskInstanceState.RESTARTING,
             "scheduled": TaskInstanceState.SCHEDULED,
             "success": TaskInstanceState.SUCCESS,
         }
@@ -3979,9 +3980,9 @@ class TestSchedulerJob:
         concurrency_map = ConcurrencyMap()
         concurrency_map.load(session=session)
 
-        # Only running and queued task instances count for their Dag run.
+        # Running, queued, and restarting task instances count for their Dag run.
         assert concurrency_map.dag_run_active_tasks_map == {
-            ("limited", "first"): 2,
+            ("limited", "first"): 3,
             ("limited", "second"): 1,
             ("other", "other"): 1,
         }
@@ -4000,6 +4001,7 @@ class TestSchedulerJob:
             "queued": (2, 1),
             "deferred": (1, 1),
             "awaiting_input": (1, 1),
+            "restarting": (1, 1),
             "scheduled": (0, 0),
             "success": (0, 0),
         }
