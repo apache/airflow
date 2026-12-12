@@ -543,6 +543,49 @@ class TestAssetModelOperation:
         ]
 
     @pytest.mark.usefixtures("testing_dag_bundle")
+    @conf_vars({("core", "fernet_key"): "YWlyZmxvdy10ZXN0LWZlcm5ldC1rZXktMzJieXRlISE="})
+    def test_add_asset_trigger_references_reuses_trigger_with_fernet_key(self, dag_maker, session):
+        """With a Fernet key set, an identical watcher declared in a later sync
+        reuses the existing Trigger row instead of creating a duplicate.
+
+        Fernet encrypts the same kwargs to a different ciphertext every time,
+        so matching on the stored ``encrypted_kwargs`` never finds the row
+        created by the first sync.
+        """
+
+        def sync_asset(dag_id: str, asset_name: str, watcher_name: str) -> None:
+            asset = Asset(
+                asset_name,
+                watchers=[AssetWatcher(name=watcher_name, trigger=FileDeleteTrigger(filepath="/tmp/x"))],
+            )
+            with dag_maker(dag_id=dag_id, schedule=[asset]) as dag:
+                EmptyOperator(task_id="mytask")
+            dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+            orm_dags = DagModelOperation(dags, "testing", None).add_dags(session=session)
+            orm_dags[dag.dag_id].is_paused = False
+            asset_op = AssetModelOperation.collect(dags)
+            orm_assets = asset_op.sync_assets(session=session)
+            session.flush()
+            asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
+            asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
+            asset_op.add_asset_trigger_references(orm_assets, session=session)
+            session.flush()
+
+        sync_asset("test_fernet_trigger_dag_a", "fernet_trigger_asset_a", "a_watcher")
+        sync_asset("test_fernet_trigger_dag_b", "fernet_trigger_asset_b", "b_watcher")
+
+        trigger = session.scalars(select(Trigger)).one()
+        watchers = session.execute(
+            select(AssetModel.name, AssetWatcherModel.name, AssetWatcherModel.trigger_id)
+            .join(AssetWatcherModel, AssetWatcherModel.asset_id == AssetModel.id)
+            .order_by(AssetModel.name)
+        ).all()
+        assert [tuple(row) for row in watchers] == [
+            ("fernet_trigger_asset_a", "a_watcher", trigger.id),
+            ("fernet_trigger_asset_b", "b_watcher", trigger.id),
+        ]
+
+    @pytest.mark.usefixtures("testing_dag_bundle")
     def test_add_asset_trigger_references_renamed_watcher(self, dag_maker, session, caplog):
         """Renaming a watcher without changing its trigger updates the stored watcher name."""
 
