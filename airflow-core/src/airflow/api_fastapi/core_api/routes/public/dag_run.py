@@ -126,6 +126,7 @@ from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import AssetEvent, association_table as dagrun_asset_event_table
 from airflow.models.dag_version import DagVersion
+from airflow.models.task_state_store import delete_task_state_of_run
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -190,6 +191,7 @@ def delete_dag_run(dag_id: str, dag_run_id: str, session: SessionDep):
             ),
         )
 
+    delete_task_state_of_run(dag_run.id, session=session)
     session.delete(dag_run)
 
 

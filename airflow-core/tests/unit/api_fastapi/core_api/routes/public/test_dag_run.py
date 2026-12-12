@@ -2202,11 +2202,30 @@ class TestPatchDagRun:
         assert listener.state[1] is DagRunState.SUCCESS
 
 
+@pytest.fixture
+def dag1_run1_task_state(session):
+    ti = session.scalars(
+        select(TaskInstance).where(TaskInstance.dag_id == DAG1_ID, TaskInstance.run_id == DAG1_RUN1_ID)
+    ).first()
+    MetastoreBackend().set(
+        TaskScope(dag_id=ti.dag_id, run_id=ti.run_id, task_id=ti.task_id, map_index=ti.map_index),
+        "job_id",
+        "app_1234",
+        session=session,
+    )
+    session.commit()
+
+
 class TestDeleteDagRun:
+    @pytest.mark.usefixtures("dag1_run1_task_state")
     def test_delete_dag_run(self, test_client, session):
         response = test_client.delete(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}")
         assert response.status_code == 204
         _check_last_log(session, dag_id=DAG1_ID, event="delete_dag_run", logical_date=None)
+        session.expire_all()
+        assert not session.scalars(
+            select(TaskStateStoreModel).where(TaskStateStoreModel.run_id == DAG1_RUN1_ID)
+        ).all()
 
     def test_delete_dag_run_not_found(self, test_client):
         response = test_client.delete(f"/dags/{DAG1_ID}/dagRuns/invalid")
@@ -5407,6 +5426,7 @@ class TestBulkDagRuns:
         remaining = session.scalars(select(DagRun).where(DagRun.dag_id == DAG1_ID)).all()
         assert remaining == []
 
+    @pytest.mark.usefixtures("dag1_run1_task_state")
     def test_bulk_delete_with_entity_object(self, test_client, session):
         response = test_client.patch(
             self.ENDPOINT_URL,
@@ -5425,6 +5445,9 @@ class TestBulkDagRuns:
         session.expire_all()
         dr = session.scalar(select(DagRun).where(DagRun.run_id == DAG1_RUN1_ID))
         assert dr is None
+        assert not session.scalars(
+            select(TaskStateStoreModel).where(TaskStateStoreModel.run_id == DAG1_RUN1_ID)
+        ).all()
 
     def test_bulk_delete_rejects_running_state(self, test_client, dag_maker, session):
         """Mirror the single-run DELETE: a RUNNING Dag Run can't be bulk-deleted (409)."""

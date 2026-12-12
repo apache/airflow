@@ -262,6 +262,12 @@ def clear_db_runs():
             session.execute(delete(TaskInstanceHistory))
         except ImportError:
             pass
+        try:
+            from airflow.models.task_state_store import TaskStateStoreModel
+
+            session.execute(delete(TaskStateStoreModel))
+        except ImportError:
+            pass
 
 
 @_retry_db

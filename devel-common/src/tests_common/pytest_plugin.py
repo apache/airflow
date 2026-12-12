@@ -1663,6 +1663,12 @@ def dag_maker(request) -> Generator[DagMaker, None, None]:
                         )
                         self.session.execute(delete(DagRun).where(DagRun.dag_id.in_(dag_ids)))
                         self.session.execute(delete(TaskInstance).where(TaskInstance.dag_id.in_(dag_ids)))
+                    if AIRFLOW_V_3_3_PLUS:
+                        from airflow.models.task_state_store import TaskStateStoreModel
+
+                        self.session.execute(
+                            delete(TaskStateStoreModel).where(TaskStateStoreModel.dag_id.in_(dag_ids))
+                        )
                     if not AIRFLOW_V_3_4_PLUS:
                         self.session.execute(delete(XCom).where(XCom.dag_id.in_(dag_ids)))
                     self.session.execute(delete(DagModel).where(DagModel.dag_id.in_(dag_ids)))
