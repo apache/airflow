@@ -179,7 +179,6 @@ apache-airflow-task-sdk = false
 apache-airflow-task-sdk-integration-tests = false
 gremlinpython = "2026-12-01T00:00:00Z"
 pip = false
-ty = false
 uv = false
 
 [manifest]
