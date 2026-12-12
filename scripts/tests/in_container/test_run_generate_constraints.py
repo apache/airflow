@@ -20,9 +20,36 @@ import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import run_generate_constraints as m
+
+
+@mock.patch.object(m, "download_latest_constraint_file", autospec=True)
+@mock.patch.object(m, "find_pre_release_provider_pins", autospec=True, return_value={})
+@mock.patch.object(
+    m,
+    "build_pinned_provider_requirements",
+    autospec=True,
+    return_value=["apache-airflow-providers-http==5.3.4"],
+)
+@mock.patch.object(m, "run_command", autospec=True, side_effect=RuntimeError("installation captured"))
+def test_pypi_install_does_not_reintroduce_excluded_providers_through_all(
+    mock_run, mock_requirements, mock_candidates, mock_download, tmp_path
+):
+    config = _config(tmp_path / "latest.txt", tmp_path / "current.txt")
+    config.fail_on_pending_provider_candidates = False
+    config.github_actions = False
+
+    with pytest.raises(RuntimeError, match="installation captured"):
+        m.generate_constraints_pypi_providers(config)
+
+    command = mock_run.call_args.kwargs["cmd"]
+    assert f"apache-airflow=={m.AIRFLOW_VERSION}" in command
+    assert f"apache-airflow-core[all]=={m.AIRFLOW_CORE_VERSION}" in command
+    assert "apache-airflow-providers-http==5.3.4" in command
+    assert not any(arg.startswith("apache-airflow[all]") for arg in command)
 
 
 def _config(
