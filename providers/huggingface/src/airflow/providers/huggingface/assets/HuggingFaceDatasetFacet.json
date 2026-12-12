@@ -16,7 +16,9 @@
             "commit_url": {"type": ["string", "null"]},
             "fingerprint": {"type": ["string", "null"]},
             "source_config_name": {"type": ["string", "null"]},
-            "source_split": {"type": ["string", "null"]}
+            "source_split": {"type": ["string", "null"]},
+            "row_count": {"type": ["integer", "null"], "minimum": 0},
+            "file_format": {"type": ["string", "null"]}
           }
         }
       ],

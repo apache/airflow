@@ -344,6 +344,7 @@ def _get_dataset_source_inlets(
 
 
 def _get_publication_result(operator: Any, task_instance: Any) -> dict[str, Any] | None:
+    """Get the successful publication result from the operator or its XCom."""
     publication = getattr(operator, "_publication_result", None)
     if not isinstance(publication, dict):
         publication = task_instance.xcom_pull(task_ids=operator.task_id)
@@ -351,6 +352,7 @@ def _get_publication_result(operator: Any, task_instance: Any) -> dict[str, Any]
 
 
 def _get_publication_output(operator: Any, publication: dict[str, Any]):
+    """Convert the published Hugging Face asset and its provenance to lineage."""
     if operator.published_asset is None:
         return None
     asset = Asset(uri=operator.published_asset.uri, extra=publication)
@@ -358,6 +360,7 @@ def _get_publication_output(operator: Any, publication: dict[str, Any]):
 
 
 def _get_publication_lineage(operator: Any, task_instance: Any):
+    """Build lineage for publishing an artifact to a Hugging Face repository."""
     from airflow.providers.openlineage.extractors import OperatorLineage
 
     publication = _get_publication_result(operator, task_instance)
@@ -373,6 +376,7 @@ def _get_publication_lineage(operator: Any, task_instance: Any):
 
 
 def _get_stream_publication_lineage(operator: Any, task_instance: Any):
+    """Build lineage for publishing a streamed dataset to the Hub."""
     from airflow.providers.openlineage.extractors import OperatorLineage
 
     publication = _get_publication_result(operator, task_instance)
@@ -399,6 +403,7 @@ def _get_stream_publication_lineage(operator: Any, task_instance: Any):
 
 
 def _get_object_storage_lineage(uri: str):
+    """Convert a local or object storage URI to an OpenLineage dataset."""
     from airflow.providers.common.compat.openlineage.facet import Dataset
     from airflow.providers.openlineage.extractors import ExtractorManager
 
@@ -414,6 +419,7 @@ def _get_object_storage_lineage(uri: str):
 
 
 def _resolve_artifact_reference(reference: Any, task_instance: Any = None) -> str:
+    """Resolve an artifact reference, including upstream operator XCom values."""
     if isinstance(reference, (str, dict)):
         return _reference(reference)
     upstream = getattr(reference, "operator", None)
@@ -429,6 +435,7 @@ def _resolve_artifact_reference(reference: Any, task_instance: Any = None) -> st
 
 
 def _get_load_lineage(operator: Any, task_instance: Any):
+    """Build lineage for loading a Hub dataset into one or more artifacts."""
     from airflow.providers.openlineage.extractors import OperatorLineage
 
     result = getattr(operator, "_load_result", None)
@@ -459,6 +466,7 @@ def _get_load_lineage(operator: Any, task_instance: Any):
 
 
 def _get_map_lineage(operator: Any, task_instance: Any = None, *, include_inputs: bool = True):
+    """Build lineage for mapping an artifact, optionally including its input."""
     from airflow.providers.openlineage.extractors import OperatorLineage
 
     inputs = []
@@ -529,9 +537,11 @@ class LoadDatasetOperator(BaseOperator):
         self.durable = durable
 
     def get_openlineage_facets_on_complete(self, task_instance):
+        """Return lineage for the loaded dataset and its output artifacts."""
         return _get_load_lineage(self, task_instance)
 
     def get_openlineage_facets_on_start(self):
+        """Return declared Hub dataset inputs before loading starts."""
         from airflow.providers.openlineage.extractors import OperatorLineage
 
         inputs = []
@@ -795,6 +805,7 @@ class StreamDatasetOperator(BaseOperator):
             events[self.published_asset].extra = extra
 
     def get_openlineage_facets_on_complete(self, task_instance):
+        """Return lineage for the published dataset and its source dataset."""
         return _get_stream_publication_lineage(self, task_instance)
 
 
@@ -853,9 +864,11 @@ class MapDatasetOperator(BaseOperator):
             return result
 
     def get_openlineage_facets_on_start(self):
+        """Return the input lineage available before the artifact transform."""
         return _get_map_lineage(self, include_inputs=False)
 
     def get_openlineage_facets_on_complete(self, task_instance):
+        """Return input and output lineage after the artifact transform."""
         return _get_map_lineage(self, task_instance)
 
 
@@ -988,6 +1001,10 @@ class PushToHubOperator(BaseOperator):
             "source_revision": source.get("revision"),
             "source_config_name": source.get("source_config_name", source.get("configuration")),
             "source_split": source.get("source_split", source.get("split")),
+            "row_count": (
+                sum(split.get("rows", 0) for split in source["splits"].values()) if source.get("splits") else None
+            ),
+            "file_format": source.get("format"),
         }
         self._publication_result = result
         if state is not None:
@@ -1010,10 +1027,13 @@ class PushToHubOperator(BaseOperator):
                 "source_revision": publication.get("source_revision"),
                 "source_config_name": publication.get("source_config_name", publication.get("configuration")),
                 "source_split": publication.get("source_split", publication.get("split")),
+                "row_count": publication.get("row_count"),
+                "file_format": publication.get("file_format"),
             }.items():
                 if value is not None:
                     extra[key] = value
             events[self.published_asset].extra = extra
 
     def get_openlineage_facets_on_complete(self, task_instance):
+        """Return lineage for the published dataset and its source artifact."""
         return _get_publication_lineage(self, task_instance)

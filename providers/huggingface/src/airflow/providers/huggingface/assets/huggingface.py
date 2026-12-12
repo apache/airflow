@@ -67,6 +67,8 @@ def _provenance_facet_cls():
         fingerprint: str | None = None
         source_config_name: str | None = None
         source_split: str | None = None
+        row_count: int | None = None
+        file_format: str | None = None
 
         @staticmethod
         def _get_schema() -> str:
@@ -106,6 +108,8 @@ def convert_asset_to_openlineage(asset, lineage_context):
         "fingerprint": extra.get("fingerprint"),
         "source_config_name": extra.get("source_config_name") or extra.get("configuration"),
         "source_split": extra.get("source_split") or extra.get("split"),
+        "row_count": extra.get("row_count"),
+        "file_format": extra.get("file_format"),
     }
     if any(provenance.values()):
         facets["huggingface"] = _provenance_facet_cls()(**provenance)
