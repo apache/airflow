@@ -89,7 +89,8 @@ state sync (typically one sync round, a second or two — well within the
 ack timeout). The subscriber's resolution only completes once all of its
 sequence numbers for the event are confirmed. If a confirmation never arrives — the persist
 failed, or the triggerer crashed in between — the ack timeout fails the
-event, the producer does not commit, and the broker redelivers. The
+event, the producer does not commit, and the broker redelivers. An event
+the database refuses for good is confirmed instead. The
 binding between a trigger event and the raw event it came from relies on
 the filter yielding each derived event before pulling the next raw event
 from the shared stream (the natural way to write a filter).
@@ -1260,7 +1261,7 @@ class SharedStreamManager:
 
     def confirm_persisted(self, seqs: Iterable[int]) -> None:
         """
-        Record that the trigger events behind ``seqs`` were persisted.
+        Record that the trigger events behind ``seqs`` were persisted, or refused for good.
 
         Broadcast to every live group; each group resolves the sequence
         numbers it owns and ignores the rest. Sequence numbers whose binding
