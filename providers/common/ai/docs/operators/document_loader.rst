@@ -37,8 +37,8 @@ LangChain, or any other AI framework.
 Basic usage
 -----------
 
-``.txt``, ``.md``, ``.csv``, ``.json``, and ``.jsonl`` are handled with zero
-extra dependencies:
+``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.html`` and ``.htm`` are handled
+with zero extra dependencies (HTML is described under `HTML parsing`_ below):
 
 .. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_document_loader.py
     :language: python
@@ -129,6 +129,50 @@ for being longer than about 1,000,000 characters still counts toward the
    not included. For richer DOCX parsing, use a dedicated extraction tool
    (``Unstructured``, ``docling``) in a ``@task`` that returns the same
    ``list[dict(text, metadata)]`` shape.
+
+HTML parsing
+------------
+
+``.html`` and ``.htm`` files are parsed with Python's standard library, so no
+extra is needed. Each file becomes one document holding the text the page
+shows, in document order:
+
+- Paragraphs, headings, list items and other block elements each start a new
+  block, with a blank line between blocks, and ``<br>`` starts a new line.
+  Other whitespace collapses to single spaces, except inside ``<pre>``.
+  Headings are not marked: they read as ordinary blocks.
+- Each table row becomes one line, as in DOCX parsing, and rows with no text
+  are skipped. Merged cells (``colspan``, ``rowspan``) are not expanded, so a
+  row has one cell per ``<td>`` or ``<th>``. A table nested inside a cell is
+  flattened into that cell, with ``/`` between its cells and ``;`` between its
+  rows.
+- Entities are decoded, so ``Item&#160;1A`` reads ``Item 1A``.
+- Content a browser would not show is left out: ``<head>``, ``<script>``,
+  ``<style>``, ``<template>`` and ``<noscript>``, elements with the ``hidden``
+  attribute or ``display: none`` in their ``style``, and the hidden header of an
+  inline XBRL filing (``ix:header``), such as a 10-K on SEC EDGAR. Content
+  hidden any other way, such as by a style sheet rule, ``visibility: hidden``
+  or a closed ``<details>``, comes through.
+- Missing end tags are closed where HTML implies them, as a browser does: a
+  new ``<p>``, ``<li>``, ``<tr>`` or ``<td>`` closes the open one, without
+  reaching into an enclosing list or table, and a page without a ``<body>``
+  tag shows what follows its head. So a hidden ``<p>`` without ``</p>`` hides
+  only its own text.
+
+.. code-block:: text
+
+    Item 1A. Risk Factors
+
+    The Company's business can be affected by many factors.
+
+    | Net sales | $ | 391,035 |
+
+The file is decoded with ``encoding`` (UTF-8 by default); a ``<meta charset>``
+declaration is not read, and a leading byte-order mark is dropped. For HTML in
+a file with another extension, such as ``.xhtml``, set ``parser="html"``. When
+``source_path`` is a directory, also set ``file_extensions=[".xhtml"]``:
+directory mode leaves out extensions without a built-in parser unless
+``file_extensions`` names them.
 
 Directory mode and filtering
 ----------------------------
@@ -241,11 +285,10 @@ operator (LlamaIndex's ``LlamaIndexEmbeddingOperator``, LangChain's text splitte
 Formats without a built-in parser
 ---------------------------------
 
-The built-in dispatch covers ``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.pdf``
-and ``.docx``. There is no built-in parser for ``.pptx`` (``python-pptx``), ``.epub``
-(``ebooklib``), ``.xlsx`` (``openpyxl``), ``.html`` (``beautifulsoup4``) or image OCR
-(``pytesseract``); the library in brackets is the usual choice for a ``@task`` that does
-it. For audio, a model call through ``LLMOperator`` or ``AgentOperator`` is a better fit
+The built-in dispatch covers ``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``, ``.pdf``,
+``.docx``, ``.html`` and ``.htm``. There is no built-in parser for ``.pptx`` (``python-pptx``),
+``.epub`` (``ebooklib``), ``.xlsx`` (``openpyxl``) or image OCR (``pytesseract``); the library
+in brackets is the usual choice for a ``@task`` that does it. For audio, a model call through ``LLMOperator`` or ``AgentOperator`` is a better fit
 than a parser.
 
 For anything not in the dispatch map, set ``parser`` explicitly (``"text"``
@@ -317,8 +360,8 @@ download-then-parse pattern still works:
 Non-UTF-8 inputs
 ----------------
 
-The text parsers (``.txt`` / ``.md`` / ``.csv`` / ``.json`` / ``.jsonl``) and
-the bytes path default to UTF-8. To handle Windows-1252 CSVs, files with a
+The text parsers (``.txt`` / ``.md`` / ``.csv`` / ``.json`` / ``.jsonl`` /
+``.html`` / ``.htm``) and the bytes path default to UTF-8. To handle Windows-1252 CSVs, files with a
 leading ``utf-8-sig`` byte-order mark, or any other encoding, set the
 ``encoding`` parameter on the operator (and optionally
 ``encoding_errors="replace"`` to tolerate mixed-encoding sources at the cost
@@ -376,7 +419,7 @@ Parameters
        not override auto-extracted keys.
    * - ``encoding``
      - Text encoding for the bytes path and ``.txt`` / ``.md`` / ``.csv`` /
-       ``.json`` / ``.jsonl`` files. Defaults to ``"utf-8"``.
+       ``.json`` / ``.jsonl`` / ``.html`` / ``.htm`` files. Defaults to ``"utf-8"``.
    * - ``encoding_errors``
      - How decode errors are handled (``"strict"`` / ``"replace"`` /
        ``"ignore"``). Defaults to ``"strict"``.

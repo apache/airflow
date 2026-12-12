@@ -88,7 +88,7 @@ AgentOperator *works* without toolsets, since pydantic-ai supports tool-less age
 reasoning, but if you don't need tools, ``LLMOperator`` is simpler and more explicit.
 
 **DocumentLoaderOperator**: framework-agnostic file parsing. Use this to convert files
-(text, CSV, JSON, PDF, DOCX) into ``list[dict(text, metadata)]`` for downstream embedding.
+(text, CSV, JSON, PDF, DOCX, HTML) into ``list[dict(text, metadata)]`` for downstream embedding.
 No AI framework dependency.
 
 What the operators cover

@@ -25,6 +25,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
+from airflow.providers.common.ai.document_parsers.html import html_to_text
 from airflow.providers.common.compat.sdk import (
     AirflowException,
     AirflowFailException,
@@ -183,8 +184,8 @@ class DocumentLoaderOperator(BaseOperator):
     with metadata). Framework-agnostic: no LlamaIndex, LangChain, or other
     AI framework dependency.
 
-    Built-in parsers handle ``.txt``, ``.md``, ``.csv``, ``.json``, and
-    ``.jsonl`` with zero extra dependencies. PDF and DOCX support require
+    Built-in parsers handle ``.txt``, ``.md``, ``.csv``, ``.json``, ``.jsonl``,
+    ``.html`` and ``.htm`` with zero extra dependencies. PDF and DOCX support require
     optional packages installable via extras::
 
         pip install apache-airflow-providers-common-ai[pdf]    # pypdf
@@ -227,7 +228,7 @@ class DocumentLoaderOperator(BaseOperator):
         ``page_number``, ``has_text``, and ``content_sha256`` and ``file_size`` when
         ``content_hash=True`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
-        ``.txt``/``.md``/``.csv``/``.json``/``.jsonl`` and for the bytes path.
+        ``.txt``/``.md``/``.csv``/``.json``/``.jsonl``/``.html``/``.htm`` and for the bytes path.
         Defaults to ``"utf-8"``.
     :param encoding_errors: How decode errors are handled. Defaults to
         ``"strict"``; set to ``"replace"`` or ``"ignore"`` to tolerate
@@ -281,6 +282,8 @@ class DocumentLoaderOperator(BaseOperator):
         ".jsonl": "jsonl",
         ".pdf": "pypdf",
         ".docx": "python-docx",
+        ".html": "html",
+        ".htm": "html",
     }
 
     def __init__(
@@ -547,6 +550,8 @@ class DocumentLoaderOperator(BaseOperator):
             return self._parse_json_text(text)
         if backend == "jsonl":
             return self._parse_json_lines_text(text, source_hint=source_hint)
+        if backend == "html":
+            return [{"text": html_to_text(text), "metadata": {}}]
         return [{"text": text, "metadata": {}}]
 
     def _resolve_backend(self, ext: str) -> str:
