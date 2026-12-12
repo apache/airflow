@@ -22,7 +22,7 @@ from uuid import UUID
 from cadwyn import VersionedAPIRouter
 from fastapi import Body, HTTPException, Response, Security, status
 
-from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_exception_doc
 from airflow.api_fastapi.execution_api.datamodels.callback import CallbackTerminalStatePayload
 from airflow.api_fastapi.execution_api.deps import DepContainer
@@ -53,14 +53,14 @@ router = VersionedAPIRouter(
         ]
     ),
 )
-def run_callback(
+async def run_callback(
     callback_id: UUID,
     response: Response,
-    session: SessionDep,
+    session: AsyncSessionDep,
     services=DepContainer,
 ) -> None:
     """Exchange a single-use callback token for a short-lived execution token."""
-    callback = session.get(Callback, callback_id, with_for_update=True)
+    callback = await session.get(Callback, callback_id, with_for_update=True)
     if callback is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -98,13 +98,13 @@ def run_callback(
         ]
     ),
 )
-def update_callback_state(
+async def update_callback_state(
     callback_id: UUID,
     payload: Annotated[CallbackTerminalStatePayload, Body()],
-    session: SessionDep,
+    session: AsyncSessionDep,
 ) -> None:
     """Report the final state of a callback that has finished running."""
-    callback = session.get(Callback, callback_id, with_for_update=True)
+    callback = await session.get(Callback, callback_id, with_for_update=True)
     if callback is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
