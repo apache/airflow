@@ -26,12 +26,20 @@ and reads them back in a downstream task. ``pydanticai_default`` is a
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from airflow.providers.common.ai.batch.repair import merge_repair, plan_repair
 from airflow.providers.common.ai.operators.llm_batch import LLMBatchOperator
-from airflow.providers.common.compat.sdk import ObjectStoragePath, dag, task
+from airflow.providers.common.compat.sdk import (
+    AirflowSkipException,
+    ObjectStoragePath,
+    TriggerRule,
+    dag,
+    task,
+)
 
 REVIEWS = [
     "Absolutely loved it, would buy again.",
@@ -214,3 +222,80 @@ def example_llm_batch_per_request_overrides():
 # [END howto_operator_llm_batch_per_request]
 
 example_llm_batch_per_request_overrides()
+
+
+# [START howto_operator_llm_batch_repair]
+def _iter_rows(result_uri: str) -> Iterator[dict]:
+    # One row at a time: a batch can have 100,000 rows.
+    with ObjectStoragePath(result_uri).open() as fh:
+        for line in fh:
+            if line.strip():
+                yield json.loads(line)
+
+
+@dag(tags=["example"])
+def example_llm_batch_repair():
+    @task
+    def build_requests() -> list[str]:
+        # Built in a task, so the XCom holds exactly the prompts the batch submits and ``plan`` gets
+        # the same list. A Dag-file list with Jinja in it would reach ``plan`` unrendered.
+        return [f"Review: {review!r}" for review in REVIEWS]
+
+    requests = build_requests()
+    classify = LLMBatchOperator(
+        task_id="classify_reviews",
+        requests=requests,
+        result_path=f"{RESULT_ROOT}/classify",
+        llm_conn_id="pydanticai_default",
+        model_id="openai:gpt-6.1-terra",
+        system_prompt="Classify the sentiment of this product review.",
+        output_type=Sentiment,
+        # Both batches keep the default False: True fails the task on exactly the rows this repairs.
+        fail_on_partial_error=False,
+        deferrable=True,
+    )
+
+    @task(multiple_outputs=True)
+    def plan(requests: list[str], manifest: dict) -> dict:
+        # An ``invalid_output`` request is asked again with its previous answer and the validation
+        # error. One that got no answer at all is asked again with a bigger token budget.
+        result = plan_repair(requests, _iter_rows(manifest["result_uri"]), empty_output_max_tokens=4096)
+        if not result["requests"]:
+            raise AirflowSkipException("Every request has a valid result.")
+        return dict(result)
+
+    repair_plan = plan(requests, classify.output)
+    repair = LLMBatchOperator(
+        task_id="repair_reviews",
+        requests=repair_plan["requests"],
+        result_path=f"{RESULT_ROOT}/repair",
+        llm_conn_id="pydanticai_default",
+        model_id="openai:gpt-6.1-terra",
+        system_prompt="Classify the sentiment of this product review.",
+        output_type=Sentiment,
+        fail_on_partial_error=False,
+        deferrable=True,
+    )
+
+    @task(trigger_rule=TriggerRule.NONE_FAILED)
+    def merge(manifest: dict, repair_manifest: dict | None, indexes: list[int] | None) -> str:
+        """Return the URI of the final results, whether or not a repair ran."""
+        if repair_manifest is None or indexes is None:
+            # Nothing needed a repair, so the first batch's results are the final ones.
+            return manifest["result_uri"]
+        merged = merge_repair(
+            _iter_rows(manifest["result_uri"]), _iter_rows(repair_manifest["result_uri"]), indexes
+        )
+        # Next to the first batch's results, so each Dag run keeps its own merged file.
+        destination = ObjectStoragePath(manifest["result_uri"]).parent / "merged.jsonl"
+        with destination.open("w") as fh:
+            for row in merged:
+                fh.write(json.dumps(row) + "\n")
+        return str(destination)
+
+    merge(classify.output, repair.output, repair_plan["indexes"])
+
+
+# [END howto_operator_llm_batch_repair]
+
+example_llm_batch_repair()
