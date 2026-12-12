@@ -221,9 +221,12 @@ Four markers opt a value into special handling:
     meaning. For example, ``{$const: {$x: 1}}`` is the dict ``{"$x": 1}``, not
     an XCom.
 
+``$import`` gives a Python object, and is described in `Python objects`_.
+
 The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
 the operator as template-able (listed in ``template_fields``). Using them on any
-other field causes an error. ``$const`` and plain values may be used anywhere.
+other field causes an error. ``$const``, ``$import``, and plain values may be
+used anywhere.
 For an operator you write yourself, the operator decides which fields may accept
 markers; see `Using your own operators`_. ``$expand`` is not limited this way;
 see `Mapped tasks`_.
@@ -412,8 +415,10 @@ Scheduling
 
 Values under a timetable's ``with:`` receive the same date and delta coercion as
 operator arguments (see `Dates, datetimes, and deltas`_), matched against the
-timetable's constructor annotations. Value markers (``$t``, ``$x``, ``$f``) are
-not interpreted there since timetables do not accept execution-time resolution.
+timetable's constructor annotations. Otherwise they are taken as written, and no
+marker is interpreted there: a timetable cannot resolve ``$t``, ``$x`` or ``$f``
+when a task runs, and cannot take a Python object from ``$import`` yet. A
+mapping with a marker key is passed to the timetable as a plain mapping.
 
 Support for asset-triggering is planned for a future release.
 
@@ -442,8 +447,9 @@ Each argument in ``run:`` is either a JSON-serializable literal, or an upstream
 task's output, in the ``{$x: task}`` form, which also wires the dependency.
 ``$f`` and ``$const`` resolve to literals. Due to restrictions imposed by the
 cross-language task handler design, the ``run:`` syntax does not support
-a template (``$t``), a ``$x`` referencing a custom XCom key (not the return
-value), or an ``$x`` nested inside a larger value.
+a template (``$t``), a Python object (``$import``), a ``$x`` referencing a
+custom XCom key (not the return value), or an ``$x`` nested inside a larger
+value.
 
 Mapped tasks
 ------------
@@ -468,7 +474,7 @@ as ``.partial()`` does:
 The value of ``$expand`` is the source to expand over:
 
 * A literal list gives one instance per item. Its items are taken literally;
-  a marker inside the list is an error.
+  a marker inside the list, such as ``$x`` or ``$import``, is an error.
 * ``{$x: task}`` gives one instance per item of an upstream task's return value.
   If that task is itself mapped, each of its non-null results gives one
   instance. A custom XCom ``key`` is not allowed.
@@ -546,22 +552,234 @@ Mapped tasks in YAML do not support ``map_index_template``, and there is no
 equivalent of ``.map()`` to transform each element yet. Transform the elements
 in an upstream task instead.
 
+Python objects
+--------------
+
+``{$import: path}`` gives the Python object at an import path, such as a
+function, a class, or a module-level value. With ``args`` or ``kwargs`` beside
+it, the object is called instead, and the result is used:
+
+.. list-table::
+    :header-rows: 1
+
+    * - YAML
+      - Python
+    * - ``{$import: my_pkg.f}``
+      - ``my_pkg.f``
+    * - ``{$import: my_pkg.f, args: []}``
+      - ``my_pkg.f()``
+    * - ``{$import: my_pkg.f, args: [1]}``
+      - ``my_pkg.f(1)``
+    * - ``{$import: my_pkg.f, kwargs: {x: 2}}``
+      - ``my_pkg.f(x=2)``
+    * - ``{$import: my_pkg.f, args: [1], kwargs: {x: 2}}``
+      - ``my_pkg.f(1, x=2)``
+
+A class is a callable, so constructing an object is a call too. ``args`` and
+``kwargs`` may also be null, which means the same as empty: ``{$import: f,
+args:}`` calls ``f()``. ``args`` and ``kwargs`` are the only keys allowed beside
+``$import``; the called object's own arguments always go under ``kwargs:``.
+
+``$import`` needs ``$schema`` version 2027-02-28 or later. In a document pinned
+to an older version, it is an error in a task's ``with:``, a callback,
+``inlets`` or ``outlets``, and a plain mapping anywhere else.
+
+The operand can itself be an ``$import``, which is evaluated first. This calls
+what a call returns:
+
+.. code-block:: yaml
+
+    # make_handler(env="prod")()
+    handler:
+      $import: {$import: my_pkg.make_handler, kwargs: {env: prod}}
+      args: []
+
+An argument can be a plain value, ``$const``, ``$f``, or another ``$import``,
+also nested in a list or mapping. ``$x`` and ``$expand`` cannot be passed, since
+the call happens once, when the Dag is parsed, before any task runs. ``$t``
+cannot be passed either. Arguments get the date, datetime and delta conversion
+described in `Dates, datetimes, and deltas`_, matched against the annotations of
+the called object's parameters. The result itself is passed on as it is
+returned, and is not converted again for the operator's argument.
+
+.. code-block:: yaml
+
+    # IngestOperator(
+    #     client=make_client(),
+    #     target=ObjectStoragePath("s3://bucket/incoming", conn_id="aws"),
+    # )
+    - id: ingest
+      uses: my_company.operators.IngestOperator
+      with:
+        client: {$import: my_company.clients.make_client, args: []}
+        target:
+          $import: airflow.sdk.ObjectStoragePath
+          args: ["s3://bucket/incoming"]
+          kwargs: {conn_id: aws}
+
+Resolving the import path
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The path is resolved the same way as ``uses:``: it is split at its last dot
+into a module and a name, the module is imported, and the name is looked up on
+it. The module is found on ``sys.path``, as an import in a Python Dag is; see
+:doc:`../administration-and-deployment/modules_management` for what Airflow
+adds to it. Note that the directory containing the YAML file is not
+necessarily on ``sys.path``; it is only if Airflow adds it for another reason,
+such as being the Dag bundle's root. An error raised while importing the module,
+such as a missing dependency, is reported as it is.
+
+Only a name defined at the top level of a module can be named. There is no
+spelling for a class's method, a nested class, an attribute of a result, or a
+subscript. Write a function in your bundle that returns what you need, and
+import that instead.
+
+Where ``$import`` can be used
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``$import`` is recognized in three places:
+
+* Under a ``uses:`` task's ``with:``, as an argument's value or nested in one,
+  on any field. It does not make the field render. If the field renders because
+  of a ``$t`` elsewhere in it, the object is kept as it is, and never rendered.
+  In a literal row of an ``$expand`` key, it works the same way.
+* On the callback keys of a Dag or a task; see `Callbacks`_.
+* On a task's ``inlets`` and ``outlets``; see `Inlets and outlets`_.
+
+Other Dag- and task-level keys, such as ``params`` or ``executor_config``, and a
+timetable's ``with:``, take their values as written, so an ``$import`` mapping
+there is a literal mapping. ``$import`` is an error in ``run:``.
+
+A call must not create a task or a task group. The Dag is built inside its own
+context, so creating one would add it to the Dag; this is reported as an error.
+Add tasks under ``tasks:`` instead.
+
+When ``$import`` is evaluated
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``$import`` is evaluated when the Dag is built, every time the file is parsed.
+Each occurrence is evaluated on its own, after ``extends`` is merged, so each
+task that extends a template with a call gets its own object. An import or call
+that fails is reported as a Dag import error.
+
+Since the call runs on every parse, it should be quick, and should give the same
+result each time; a call that reads the clock or a remote service can make the
+Dag change between parses. Every object must be importable wherever the file is
+parsed, such as the Dag processor and workers.
+
+.. warning::
+
+    ``$import`` can import and call any Python object that is importable where
+    the Dag is parsed, so a YAML Dag runs code as a Python Dag does. Only let
+    people who are trusted to write Python Dags write YAML Dags.
+
+Callbacks
+~~~~~~~~~
+
+The ``on_*_callback`` keys of a Dag or a task take the same callbacks as in a
+Python Dag (see :doc:`../administration-and-deployment/logging-monitoring/callbacks`).
+In YAML, each is given as an ``$import``, or a list of them. Any other value is
+an error; null means no callback.
+
+.. code-block:: yaml
+
+    dag_id: nightly
+    on_failure_callback: {$import: my_pkg.alerts.page_oncall}
+
+    tasks:
+      - id: load
+        uses: my_pkg.operators.LoadOperator
+        # A list of callbacks
+        on_failure_callback:
+          - $import: my_pkg.alerts.page_oncall
+          - $import: airflow.providers.slack.notifications.slack.SlackNotifier
+            kwargs: {slack_conn_id: slack, channel: "#etl", text: "Load failed"}
+
+A callback is often a notifier, which is constructed by a call, as above. On a
+callback key, a call must return a callable, so a callback function written with
+``args`` or ``kwargs`` by mistake is reported when the Dag is parsed; drop
+``args`` and ``kwargs`` to use the function itself. The opposite mistake is not
+caught: a factory that returns a callback, written without ``args`` or
+``kwargs``, is itself called as the callback when the callback fires.
+
+Task callbacks can be set in a template and shared through ``extends``, as any
+task-level key. Each task gets its own callback object.
+
+A ``run:`` task cannot have callbacks yet. It runs code in another language as
+a stub task, and a stub task gets no task callbacks. A callback on a ``run:``
+task is an error, including one from a template it extends; set it to null on
+the task to clear it.
+
+Inlets and outlets
+~~~~~~~~~~~~~~~~~~
+
+A task's ``inlets`` and ``outlets`` take the same objects as in a Python Dag,
+usually assets (see :doc:`assets`). In YAML, each is given as an ``$import``, or
+a list of them. Any other value is an error; null means none.
+
+.. code-block:: yaml
+
+    tasks:
+      - id: load
+        uses: my_pkg.operators.LoadOperator
+        outlets:
+          # An asset defined in a module of the bundle, shared with Python Dags
+          - $import: my_pkg.assets.orders
+          - $import: airflow.sdk.Asset
+            kwargs: {name: orders_raw, uri: "s3://warehouse/orders/raw"}
+
+A ``run:`` task cannot have ``inlets`` or ``outlets`` yet. Its task handler, not
+the stub task, reports what the task produced, so outlets set in YAML would
+emit no asset events. As with callbacks, setting either on a ``run:`` task is an
+error, including from a template it extends; set it to null on the task to
+clear it.
+
+Calling a Python function
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A ``PythonOperator`` can be given its callable with ``$import``:
+
+.. code-block:: yaml
+
+    - id: send
+      uses: airflow.providers.standard.operators.python.PythonOperator
+      with:
+        python_callable: {$import: my_pkg.send}
+        op_kwargs: {channel: "#etl"}
+
+For new code, a ``run:`` task with a Python task handler is recommended instead
+(see `Code tasks`_).
+
+Migrating from DagFactory
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A DagFactory custom object translates directly. A ``__type__`` mapping becomes
+``$import``, with its other keys under ``kwargs:``, and ``__args__`` becomes
+``args``. A callback written as a mapping with arguments is a call, and must
+return a callable, such as a notifier; to bind arguments to a plain function,
+call ``functools.partial`` with ``$import``. A ``*_check_lambda`` key becomes a
+function in your bundle, named with ``$import``.
+
 Current limitations
 -------------------
 
 Some features are not yet available when a Dag is defined in YAML. These may be
 implemented in a future release.
 
-* **Assets.** A task's ``inlets`` and ``outlets`` are rejected, and a Dag cannot
-  be scheduled on an asset (see `Scheduling`_).
+* **Assets.** A task's ``inlets`` and ``outlets`` can only be given as Python
+  objects with ``$import``, and not on a ``run:`` task (see `Inlets and
+  outlets`_). A Dag cannot be scheduled on an asset (see `Scheduling`_).
 * **Task groups.** Tasks cannot be nested into groups (see `Reserved
   arguments`_).
 * **Arguments of a mapped code task.** A ``run:`` task can be mapped (see
   `Mapped tasks`_), but its task handler does not receive the arguments yet.
-* **Arguments that must be a Python object.** This particularly affects
-  callbacks (which need a Python function). Note that using ``PythonOperator``
-  is generally not needed in a YAML Dag; implement a Python task handler to use
-  with a ``run:`` task instead (see `Code tasks`_).
+* **Python objects on other keys.** ``$import`` is recognized only under
+  ``with:``, on callback keys, and on ``inlets`` and ``outlets`` (see `Python
+  objects`_). A Python object cannot yet be given for other Dag- and task-level
+  keys, such as ``executor_config`` or a ``Param`` in ``params``, or for a
+  timetable's arguments.
+* **Templates in notifier arguments.** ``$t`` cannot be passed to ``$import``,
+  so a notifier's message cannot be marked as a template yet.
 
 A rejected key is reported as an error rather than silently ignored, as is any
 other argument the target operator does not accept.
