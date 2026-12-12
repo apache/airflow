@@ -22,6 +22,8 @@ import re
 from typing import Any
 from urllib.parse import quote
 
+from huggingface_hub import HfApi, sync_bucket
+from huggingface_hub.utils import RepositoryNotFoundError, RevisionNotFoundError
 from huggingface_hub import HfApi, constants
 from huggingface_hub.hf_api import DatasetInfo, GitCommitInfo
 from huggingface_hub.utils import (
@@ -288,3 +290,10 @@ class HuggingFaceHook(BaseHook):
         if token is not None and "token" not in kwargs:
             kwargs["token"] = token
         return dataset.push_to_hub(repo_id, **kwargs)
+
+    def sync_bucket(self, source: str, destination: str, **kwargs: Any) -> Any:
+        """Synchronize a local directory with a Hugging Face Bucket."""
+        token = self.get_token()
+        if token is not None and "token" not in kwargs:
+            kwargs["token"] = token
+        return sync_bucket(source, destination, **kwargs)

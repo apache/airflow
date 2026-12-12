@@ -217,6 +217,14 @@ def test_load_dataset_passes_token_and_propagates_library_exception(connection_e
     load.assert_called_once_with("org/private-data", token="test-secret")
 
 
+def test_sync_bucket_passes_connection_token(connection_env):
+    with patch("airflow.providers.huggingface.hooks.huggingface.sync_bucket", autospec=True) as sync:
+        hook = HuggingFaceHook("huggingface_test")
+        hook.sync_bucket("./local", "hf://buckets/org/checkpoints")
+
+    sync.assert_called_once_with("./local", "hf://buckets/org/checkpoints", token="test-secret")
+
+
 def test_connection_extra_token_is_ignored(monkeypatch):
     monkeypatch.setenv(
         "AIRFLOW_CONN_HUGGINGFACE_EXTRA_TEST",

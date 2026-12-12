@@ -28,6 +28,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from datasets import Dataset, DatasetDict
@@ -797,3 +798,58 @@ class PushToHubOperator(BaseOperator):
                 "commit_url": publication["commit_url"],
                 "fingerprint": publication["fingerprint"],
             }
+
+
+class HuggingFaceBucketOperator(BaseOperator):
+    """Synchronize a local directory with a Hugging Face Bucket."""
+
+    template_fields = ("source", "destination", "huggingface_conn_id")
+
+    def __init__(
+        self,
+        *,
+        source: str,
+        destination: str,
+        huggingface_conn_id: str | None = "huggingface_default",
+        include: list[str] | None = None,
+        exclude: list[str] | None = None,
+        delete: bool = False,
+        dry_run: bool = False,
+        **kwargs: Any,
+    ) -> None:
+        """Configure a local-to-bucket upload or bucket-to-local download."""
+        source_is_bucket = _is_bucket_uri(source)
+        destination_is_bucket = _is_bucket_uri(destination)
+        if source_is_bucket == destination_is_bucket:
+            raise ValueError("Exactly one of source and destination must be an hf://buckets/ URI")
+        bucket_uri = source if source_is_bucket else destination
+        if len(urlsplit(bucket_uri).path.strip("/").split("/")) < 2:
+            raise ValueError("Bucket URIs must include a namespace and bucket name")
+
+        super().__init__(**kwargs)
+        self.source = source
+        self.destination = destination
+        self.bucket_uri = bucket_uri
+        self.huggingface_conn_id = huggingface_conn_id
+        self.include = include
+        self.exclude = exclude
+        self.delete = delete
+        self.dry_run = dry_run
+
+    def execute(self, context: Context) -> str:
+        """Sync files and return the Bucket URI."""
+        HuggingFaceHook(self.huggingface_conn_id).sync_bucket(
+            self.source,
+            self.destination,
+            include=self.include,
+            exclude=self.exclude,
+            delete=self.delete,
+            dry_run=self.dry_run,
+            quiet=True,
+        )
+        return self.bucket_uri
+
+
+def _is_bucket_uri(value: str) -> bool:
+    parsed = urlsplit(value)
+    return parsed.scheme == "hf" and parsed.netloc == "buckets"
