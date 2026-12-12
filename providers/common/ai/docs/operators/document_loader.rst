@@ -126,11 +126,16 @@ A ``.docx`` file is a zip archive, and its parts are checked before it is parsed
 Loading fails with ``ValueError`` when the XML parts that ``python-docx`` parses
 total more than 50 MB uncompressed, or all its parts more than 512 MB. Both
 limits are on the uncompressed size, which can be far larger or smaller than the
-``.docx`` file itself; 50 MB of XML holds about 1.5 million characters in a file
-saved by Word. Loading also fails with ``ValueError`` when a part is compressed
-with a method other than stored or deflated, the only two that Word writes, and
-with ``ValueError`` or ``zipfile.BadZipFile`` when a part holds more data than
-the zip archive declares for it.
+``.docx`` file itself. How much text 50 MB of XML holds depends on the
+formatting around it: a heavily formatted file saved by Word can reach it at
+under 2 million characters, while plain paragraphs written by ``python-docx``
+hold over 40 million. So a long document saved by Word can fail here as a whole,
+instead of being read up to 10,000,000 characters and coming back with
+``"truncated": True``. Loading also fails with ``ValueError`` when a part is
+compressed with a method other than stored or deflated, the only two that Word
+writes, and with ``ValueError`` or ``zipfile.BadZipFile`` when a part holds more
+data than the zip archive declares for it. Like any file that cannot be parsed,
+a file that fails these checks is handled as ``on_file_error`` sets.
 
 .. note::
 

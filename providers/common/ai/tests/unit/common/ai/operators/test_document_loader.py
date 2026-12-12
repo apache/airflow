@@ -466,6 +466,10 @@ _HEADER_OVERRIDE = (
     b'<Override PartName="/word/media/a.png" '
     b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
 )
+_HEADER_DEFAULT_UPPERCASE = (
+    b'<Default Extension="PNG" '
+    b'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+)
 _SVG_DEFAULT = b'<Default Extension="svg" ContentType="image/svg+xml"/>'
 # python-docx does not expand entities, so it never sees this Override for the document part.
 _HIDE_DOCUMENT_DOCTYPE = (
@@ -1215,7 +1219,30 @@ class TestDocxParser:
                     add={"word/media/A.png": b" " * 300_000},
                 ),
                 "XML parts total",
+                id="zip-member-name-matched-ignoring-case",
+            ),
+            pytest.param(
+                lambda raw: _rewrite_docx_parts(
+                    _edit_docx_part(
+                        raw,
+                        _CONTENT_TYPES,
+                        b"</Types>",
+                        _HEADER_OVERRIDE.replace(b"/word/media/a.png", b"/WORD/MEDIA/A.PNG") + b"</Types>",
+                    ),
+                    add={"word/media/a.png": b" " * 300_000},
+                ),
+                "XML parts total",
                 id="override-matched-ignoring-case",
+            ),
+            pytest.param(
+                lambda raw: _rewrite_docx_parts(
+                    _edit_docx_part(
+                        raw, _CONTENT_TYPES, b"</Types>", _HEADER_DEFAULT_UPPERCASE + b"</Types>"
+                    ),
+                    add={"word/media/a.png": b" " * 300_000},
+                ),
+                "XML parts total",
+                id="default-extension-matched-ignoring-case",
             ),
             pytest.param(
                 lambda raw: _edit_docx_part(
