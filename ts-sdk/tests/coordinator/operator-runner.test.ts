@@ -56,6 +56,7 @@ function makeContext(tiContext: Record<string, unknown> = {}) {
     scope: { ctx, client },
     logs: { error } as unknown as LogChannel,
     fail: fail as unknown as OperatorContext["fail"],
+    doXcomPush: true,
   });
   return { op, setXCom, skipDownstreamTasks, error, fail };
 }

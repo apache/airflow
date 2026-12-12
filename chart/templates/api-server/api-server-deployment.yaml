@@ -167,8 +167,8 @@ spec:
         {{- end }}
       containers:
         - name: api-server
-          image: {{ template "airflow_image" . }}
-          imagePullPolicy: {{ .Values.images.airflow.pullPolicy }}
+          image: {{ include "airflow_component_image" (dict "root" . "image" .Values.apiServer.image) }}
+          imagePullPolicy: {{ (.Values.apiServer.image | default dict).pullPolicy | default .Values.images.airflow.pullPolicy }}
           {{- if $containerSecurityContext }}
           securityContext: {{ $containerSecurityContext | nindent 12 }}
           {{- end }}
