@@ -24,11 +24,14 @@ from unittest import mock
 from unittest.mock import Mock
 
 import pytest
+import time_machine
 from fastapi import HTTPException
+from requests import Response
 from sqlalchemy import select, update
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.routes.ui.deadlines import get_dag_deadline_alerts
+from airflow.jobs.job import Job
 from airflow.logging.remote import RemoteLogStreamIO
 from airflow.models.callback import Callback, CallbackType
 from airflow.models.dag_version import DagVersion
@@ -36,6 +39,7 @@ from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.trigger import Trigger
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk.definitions.callback import AsyncCallback
 from airflow.sdk.definitions.deadline import DeadlineReference, VariableInterval
@@ -50,6 +54,7 @@ from tests_common.test_utils.db import (
     clear_db_dags,
     clear_db_deadline,
     clear_db_deadline_alert,
+    clear_db_jobs,
     clear_db_runs,
     clear_db_serialized_dags,
     clear_db_teams,
@@ -96,6 +101,7 @@ def _clear_db():
     # A queued triggerer callback references its trigger.
     clear_db_callbacks()
     clear_db_triggers()
+    clear_db_jobs()
     clear_db_runs()
     clear_db_dags()
     clear_db_serialized_dags()
@@ -904,6 +910,47 @@ class TestGetCallbackLogs:
         expected_path = log_file.format(dag_id=DAG_ID, run_id=RUN_MISSED, cb_id=missed_callback_id)
         remote_io.stream.assert_called_once_with(expected_path, None)
         assert f"remote log at {expected_path}" in [entry["event"] for entry in response.json()["content"]]
+
+    @pytest.mark.parametrize("accept", ["application/json", "application/x-ndjson"])
+    @time_machine.travel("2026-12-08T12:00:00Z", tick=False)
+    @mock.patch("airflow.utils.log.trigger_log_reader.fetch_logs_from_service", autospec=True)
+    def test_reads_logs_from_the_callback_triggerer(
+        self, fetch_logs, test_client, session, missed_callback_id, tmp_path, accept
+    ):
+        callback = session.get(Callback, uuid.UUID(missed_callback_id))
+        callback.type = CallbackType.TRIGGERER
+        job = Job(job_type="TriggererJob", heartrate=5)
+        job.hostname = "callback-triggerer"
+        job.latest_heartbeat = timezone.utcnow()
+        session.add(job)
+        session.flush()
+        trigger = Trigger(classpath="airflow.triggers.base.StartCallback", kwargs={})
+        trigger.triggerer_id = job.id
+        callback.trigger = trigger
+        session.commit()
+
+        live_response = mock.create_autospec(Response(), spec_set=True)
+        live_response.status_code = 200
+        live_response.headers = {}
+        live_response.iter_content.return_value = iter([b'{"event":"callback still running"}\n'])
+        fetch_logs.return_value = live_response
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            response = test_client.get(
+                f"/dags/{DAG_ID}/dagRuns/{RUN_MISSED}/callbacks/{missed_callback_id}/logs",
+                headers={"Accept": accept},
+            )
+
+        assert response.status_code == 200
+        if accept == "application/x-ndjson":
+            entries = [json.loads(line) for line in response.text.splitlines()]
+        else:
+            entries = response.json()["content"]
+        assert "callback still running" in [entry["event"] for entry in entries]
+        path = f"triggerer_callbacks/{DAG_ID}/{RUN_MISSED}/{missed_callback_id}/callback.log"
+        url, fetched_path = fetch_logs.call_args.args
+        assert url.startswith("http://callback-triggerer:")
+        assert fetched_path == path
 
     @pytest.mark.parametrize(
         ("run_id", "known_callback"),
