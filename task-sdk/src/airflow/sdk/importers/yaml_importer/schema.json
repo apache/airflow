@@ -598,6 +598,25 @@
       },
       "title": "Tasks",
       "type": "array"
+    },
+    "doc_md": {
+      "anyOf": [
+        {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/FileRef"
+            }
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Dag documentation"
     }
   },
   "required": [

@@ -31,6 +31,7 @@ from airflow.sdk.importers.yaml_importer.models import (
     DagDocument,
     Task,
     XComRef,
+    is_marker_key,
 )
 
 
@@ -130,3 +131,27 @@ class AddTaskMapping(VersionChange):
 
     description = __doc__
     instructions_to_migrate_to_previous_version = (schema(Task).validator(_reject_task_mapping).existed,)
+
+
+@model_validator(mode="before")
+def _reject_dag_doc_md_marker(cls: type[DagDocument], data: Any) -> Any:
+    """Reject a marker as the Dag's ``doc_md`` with the error this version gave for one."""
+    if isinstance(data, dict) and isinstance(doc_md := data.get("doc_md"), dict):
+        if marker := next((k for k in doc_md if is_marker_key(k)), None):
+            raise ValueError(f"marker key {marker!r} may only be used in 'with:' or 'run:'")
+    return data
+
+
+class AddDagDocMdFile(VersionChange):
+    """
+    Read the Dag's ``doc_md`` from a file with ``$f``.
+
+    The Dag's ``doc_md`` was passed to the Dag as-is before, and a marker in it
+    was rejected when the Dag was built. A document of an older version that
+    uses one is rejected with the same error.
+    """
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (
+        schema(DagDocument).validator(_reject_dag_doc_md_marker).existed,
+    )

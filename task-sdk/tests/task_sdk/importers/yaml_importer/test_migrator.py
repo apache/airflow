@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 from cadwyn_core import (
     HeadVersion,
@@ -203,6 +205,14 @@ def test_2027_02_28_rejects_task_mapping_in_older_versions(task):
         ValidationError, match=r"tasks\.1\n.*task mapping \(\$expand\) needs \$schema version 2027-02-28"
     ):
         _migrate_from_2026_10_30(tasks=[{"id": "a"}, task])
+
+
+@pytest.mark.parametrize("marker", ["$f", "$file", "$t"])
+def test_2027_02_28_rejects_dag_doc_md_marker_in_older_versions(marker):
+    with pytest.raises(
+        ValidationError, match=re.escape(f"marker key {marker!r} may only be used in 'with:'")
+    ):
+        _migrate_from_2026_10_30(tasks=[], doc_md={marker: "notes.md"})
 
 
 def test_2027_02_28_reports_head_failure_after_migration_as_validation_error():
