@@ -225,7 +225,8 @@ The ``$t``, ``$x`` and ``$f`` markers may only be used on a field specified by
 the operator as template-able (listed in ``template_fields``). Using them on any
 other field causes an error. ``$const`` and plain values may be used anywhere.
 For an operator you write yourself, the operator decides which fields may accept
-markers; see `Using your own operators`_.
+markers; see `Using your own operators`_. ``$expand`` is not limited this way;
+see `Mapped tasks`_.
 
 A marker object has exactly one ``$`` key, whose value is the marker's operand.
 Any options the marker takes are plain keys beside it, like ``key`` on ``$x``.
@@ -444,6 +445,107 @@ cross-language task handler design, the ``run:`` syntax does not support
 a template (``$t``), a ``$x`` referencing a custom XCom key (not the return
 value), or an ``$x`` nested inside a larger value.
 
+Mapped tasks
+------------
+
+A task can run once per element of a list, as :ref:`dynamic task mapping
+<dynamic-task-mapping>` does with ``.expand()`` in Python. Mark the argument
+that varies with ``$expand``; every other argument is shared by all instances,
+as ``.partial()`` does:
+
+.. code-block:: yaml
+
+    - id: list_commands
+      run: {}
+
+    # BashOperator.partial(env=...).expand(bash_command=list_commands)
+    - id: run_commands
+      uses: airflow.providers.standard.operators.bash.BashOperator
+      with:
+        env: {MODE: batch}
+        bash_command: {$expand: {$x: list_commands}}
+
+The value of ``$expand`` is the source to expand over:
+
+* A literal list gives one instance per item. Its items are taken literally;
+  a marker inside the list is an error.
+* ``{$x: task}`` gives one instance per item of an upstream task's return value.
+  If that task is itself mapped, each of its non-null results gives one
+  instance. A custom XCom ``key`` is not allowed.
+* ``{$zip: [a, b, ...]}`` pairs the items of several sources, as Python's
+  ``zip()``. It is as long as its shortest source, unless ``default`` is given
+  beside the ``$zip`` key (``{$zip: [...], default: null}``); it is then as long
+  as its longest source, and ``default`` fills in the missing items.
+* ``{$concat: [a, b, ...]}`` chains several sources, as Python's ``concat()``.
+
+The items of ``$zip`` and ``$concat`` are upstream outputs: each is a
+``{$x: task}``, or another ``$zip`` or ``$concat``. A literal list is not
+allowed there.
+
+Marking more than one argument with ``$expand`` creates one instance for every
+combination of their items, as several ``.expand()`` keywords do.
+
+``$expand`` works on any argument under ``with:``, not only on fields the
+operator templates. An expanded value is never rendered as a template, even when
+the field it sets is one. Task-level keys such as ``retries`` cannot be
+expanded.
+
+Expanding keyword arguments
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+To vary several arguments together, put ``$expand`` as a key of ``with:`` (or
+``run:``) instead, as ``.expand_kwargs()`` does. Each element of the source is
+one instance's arguments:
+
+.. code-block:: yaml
+
+    # S3CreateObjectOperator.partial(s3_bucket="reports").expand_kwargs([...])
+    - id: write_reports
+      uses: airflow.providers.amazon.aws.operators.s3.S3CreateObjectOperator
+      with:
+        s3_bucket: reports
+        $expand:
+          - {s3_key: {$t: "daily/{{ ds }}.txt"}, data: "daily"}
+          - {s3_key: weekly.txt, data: "weekly"}
+
+The source can be any of the forms above. A literal list's items must each be a
+mapping, or a ``{$x: task}`` that returns one. Inside a literal mapping, values
+are literal and markers work as they do directly under ``with:``: ``$t`` and
+``$x`` are allowed only on fields the operator templates. Every other value,
+including one that comes from an upstream task, is never rendered.
+
+A task uses either this form or argument-level ``$expand``, not both.
+
+On a ``run:`` task, the ``run:`` keys are the task handler's parameters, so they
+must be listed even when each element sets them. Mark those with
+``{$: expand}``:
+
+.. code-block:: yaml
+
+    - id: process
+      queue: go-workers
+      run:
+        path: {$: expand}
+        bucket: raw
+        size: {$: expand, default: 0}
+        $expand: {$x: list_files}
+
+Each element of ``list_files``'s output sets ``path`` and ``size``, and every
+instance shares ``bucket``. An element that leaves ``size`` out gets the
+``default``; one that leaves out an argument without a default fails its
+instance. A template may carry ``{$: expand}`` arguments, so tasks that extend
+it share one handler signature; ``$expand`` itself is only allowed on a task.
+
+Using the results of a mapped task
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``{$x: task}`` outside ``$expand`` gives a downstream task the non-null results
+of every instance of a mapped ``task``, in map-index order.
+
+Mapped tasks in YAML do not support ``map_index_template``, and there is no
+equivalent of ``.map()`` to transform each element yet. Transform the elements
+in an upstream task instead.
+
 Current limitations
 -------------------
 
@@ -454,7 +556,8 @@ implemented in a future release.
   be scheduled on an asset (see `Scheduling`_).
 * **Task groups.** Tasks cannot be nested into groups (see `Reserved
   arguments`_).
-* **Mapped tasks.** There is no equivalent of ``.expand()``.
+* **Arguments of a mapped code task.** A ``run:`` task can be mapped (see
+  `Mapped tasks`_), but its task handler does not receive the arguments yet.
 * **Arguments that must be a Python object.** This particularly affects
   callbacks (which need a Python function). Note that using ``PythonOperator``
   is generally not needed in a YAML Dag; implement a Python task handler to use
