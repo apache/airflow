@@ -235,3 +235,35 @@ def test_sqlalchemy_url_raises_when_sqlalchemy_is_not_installed(
             match=r"apache-airflow-providers-ydb\[sqlalchemy\]",
         ):
             hook.sqlalchemy_url
+
+
+@pytest.mark.parametrize(
+    ("host", "expect_tls"),
+    [
+        pytest.param("grpcs://localhost", True, id="grpcs"),
+        pytest.param("grpc://localhost", False, id="grpc"),
+    ],
+)
+@patch(f"{BASEHOOK_PATCH_PATH}.get_connection")
+@patch("ydb.QuerySessionPool")
+@patch("ydb.pool.ConnectionPool.__init__", return_value=None)
+@patch("ydb.Driver.wait")
+def test_login_credentials_use_tls_for_grpcs_endpoint(
+    mock_wait, mock_pool_init, mock_session_pool, mock_get_connection, host, expect_tls
+):
+    mock_get_connection.return_value = Connection(
+        conn_type="ydb",
+        host=host,
+        login="my_user",
+        password="my_pwd",
+        extra={"database": "/my_db1"},
+    )
+
+    YDBHook()
+
+    driver_config = mock_pool_init.call_args.args[0]
+    # The login request uses the credentials' own config, derived by the driver from the main one.
+    login_config = driver_config.credentials.driver_config
+    assert driver_config.secure_channel is expect_tls
+    # A channel is opened with TLS for a grpcs:// endpoint or when root certificates are set.
+    assert (login_config.secure_channel or login_config.root_certificates is not None) is expect_tls
