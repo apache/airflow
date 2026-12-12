@@ -84,6 +84,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TypedDict
@@ -361,7 +362,7 @@ def get_image_work_seconds(job: dict) -> float | None:
     for step in job.get("steps", []):
         if not step.get("name", "").startswith(IMAGE_WORK_STEP_PREFIXES):
             continue
-        seconds = duration_seconds(step.get("startedAt"), step.get("completedAt"))
+        seconds = duration_seconds(step.get("started_at"), step.get("completed_at"))
         if seconds is not None:
             total = seconds if total is None else total + seconds
     return total
@@ -395,31 +396,60 @@ def calculate_image_build_seconds(jobs: dict[str, JobDuration]) -> float | None:
     return median(values)
 
 
-def get_run_jobs(repo: str, run_id: int) -> dict[str, JobDuration]:
+# GitHub answers HTTP 502 for the jobs of a large run (ci-amd has ~250 jobs, each with its
+# steps) when they are asked for 100 at a time; 30 per page loads reliably.
+JOBS_PER_PAGE = 30
+JOBS_FETCH_ATTEMPTS = 3
+JOBS_FETCH_RETRY_DELAY_SECONDS = 10
+
+
+def fetch_run_jobs(repo: str, run_id: int) -> list[dict] | None:
+    """Return every job of a run from the REST API, or None when they could not be read."""
+    cmd = [
+        "gh",
+        "api",
+        "--method",
+        "GET",
+        "--paginate",
+        "--slurp",
+        f"repos/{repo}/actions/runs/{run_id}/jobs?per_page={JOBS_PER_PAGE}",
+    ]
+    for attempt in range(1, JOBS_FETCH_ATTEMPTS + 1):
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            try:
+                pages = json.loads(result.stdout)
+            except json.JSONDecodeError:
+                pages = None
+            if isinstance(pages, list):
+                return [job for page in pages for job in page.get("jobs", [])]
+        print(
+            f"Could not fetch jobs for run {run_id} (attempt {attempt}/{JOBS_FETCH_ATTEMPTS}): "
+            f"{result.stderr.strip()}",
+            file=sys.stderr,
+        )
+        if attempt < JOBS_FETCH_ATTEMPTS:
+            time.sleep(JOBS_FETCH_RETRY_DELAY_SECONDS)
+    return None
+
+
+def get_run_jobs(repo: str, run_id: int) -> dict[str, JobDuration] | None:
     """Return a mapping of job name -> duration details for a single run.
 
     Only jobs that completed successfully are included, so that a job which was
     cancelled or skipped on a particular run does not pollute its duration trend.
+    None when the run's jobs could not be read, which callers must not mistake for a
+    run without jobs.
     """
-    result = subprocess.run(
-        ["gh", "run", "view", str(run_id), "--repo", repo, "--json", "jobs"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        print(f"Could not fetch jobs for run {run_id}: {result.stderr}", file=sys.stderr)
-        return {}
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return {}
+    jobs = fetch_run_jobs(repo, run_id)
+    if jobs is None:
+        return None
 
     durations: dict[str, JobDuration] = {}
-    for job in data.get("jobs", []):
+    for job in jobs:
         if job.get("conclusion") != "success":
             continue
-        seconds = duration_seconds(job.get("startedAt"), job.get("completedAt"))
+        seconds = duration_seconds(job.get("started_at"), job.get("completed_at"))
         if seconds is None:
             continue
         name = job.get("name", "unknown")
@@ -473,8 +503,16 @@ def fetch_run_jobs_map(repo: str, runs: list[dict]) -> dict[int, dict[str, JobDu
 
     Shared by the per-job trend, the overall-run image-build discount, and the
     image-build persistence check so the jobs of each run are fetched only once.
+    A run whose jobs could not be read is left out of the map.
     """
-    return {run["id"]: get_run_jobs(repo, run["id"]) for run in runs}
+    jobs_by_run_id: dict[int, dict[str, JobDuration]] = {}
+    for run in runs:
+        jobs = get_run_jobs(repo, run["id"])
+        if jobs is None:
+            print(f"Leaving run {run['id']} out of the job trends: its jobs could not be read.")
+            continue
+        jobs_by_run_id[run["id"]] = jobs
+    return jobs_by_run_id
 
 
 def analyze_jobs(
@@ -508,6 +546,11 @@ def analyze_jobs(
     for name, latest_values in latest_job_durations.items():
         baseline_values = baseline_job_durations.get(name, [])
         if len(baseline_values) < min_baseline_runs:
+            continue
+        # "Slow on every run of the latest window" needs a value from every one of them: a run
+        # whose jobs could not be read, or that did not run the job, would otherwise shrink
+        # the window and let a single slow run pass as sustained.
+        if require_sustained and len(latest_values) < len(latest_runs):
             continue
         regression = detect_regression(
             latest_values, baseline_values, rel_threshold, min_abs_increase_seconds, require_sustained

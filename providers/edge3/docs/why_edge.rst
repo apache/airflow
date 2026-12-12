@@ -34,7 +34,7 @@ and flexibility of Kubernetes to run your Airflow tasks. However, it requires a 
 cluster and a Kubernetes service account with the necessary permissions to create and manage
 Pods.
 
-The Edge Worker is a execution option that allows you to run Airflow tasks on edge devices.
+The Edge Worker is an execution option that allows you to run Airflow tasks on edge devices.
 The Edge Worker is designed to be lightweight and easy to deploy. It allows you to run Airflow
 tasks on machines that are not part of your main data center, e.g. edge servers. This is
 especially useful when deployments need to cross multiple data centers or security perimeters

@@ -28,6 +28,7 @@ from sqlalchemy import func, select, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from airflow import settings
 from airflow._shared.timezones import timezone
 from airflow.models import DagModel, DagRun, TaskInstance
 from airflow.models.backfill import (
@@ -50,7 +51,8 @@ from airflow.models.backfill import (
     _handle_clear_run,
 )
 from airflow.providers.standard.operators.python import PythonOperator
-from airflow.sdk import Asset, CronPartitionTimetable, PartitionedAssetTimetable
+from airflow.sdk import Asset, CronPartitionTimetable, Param, PartitionedAssetTimetable
+from airflow.settings import get_policy_plugin_manager
 from airflow.ti_deps.dep_context import DepContext
 from airflow.timetables.base import DagRunInfo, DataInterval
 from airflow.utils.state import DagRunState, DagSchedulingState, TaskInstanceState
@@ -734,9 +736,58 @@ def test_backfill_empty_conf_overrides_existing_dag_run(dag_maker, session):
     assert reprocessed_dr.conf == {}
 
 
+@mock.patch.object(settings.task_instance_mutation_hook, "is_noop", False)
+@mock.patch.object(get_policy_plugin_manager().hook, "task_instance_mutation_hook", autospec=True)
+def test_reprocessed_dag_run_mutation_hook_sees_backfill(mock_hook, dag_maker, session):
+    """The mutation hook re-run when clearing a reprocessed run sees the backfill's run_type and conf."""
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+
+    existing_date = "2021-01-03"
+    dr = dag_maker.create_dagrun(
+        run_id=f"scheduled_{existing_date}",
+        logical_date=timezone.parse(existing_date),
+        run_type=DagRunType.SCHEDULED,
+        session=session,
+        state=DagRunState.SUCCESS,
+        conf={"route": "old"},
+    )
+    for ti in dr.get_task_instances(session=session):
+        ti.state = TaskInstanceState.SUCCESS
+    run_id = dr.run_id
+    session.commit()
+
+    seen = []
+
+    def route_backfill(task_instance, dag_run=None):
+        if dag_run is None or dag_run.run_id != run_id:
+            return
+        seen.append((dag_run.run_type, dag_run.conf))
+        if dag_run.run_type == DagRunType.BACKFILL_JOB:
+            task_instance.queue = "backfill_q"
+
+    mock_hook.side_effect = route_backfill
+    _create_backfill(
+        dag_id=dag.dag_id,
+        from_date=pendulum.parse("2021-01-01"),
+        to_date=pendulum.parse("2021-01-05"),
+        max_active_runs=10,
+        reverse=False,
+        triggering_user_name="pytest",
+        dag_run_conf={"route": "new"},
+        reprocess_behavior=ReprocessBehavior.COMPLETED,
+    )
+
+    session.expunge_all()
+    queue = session.scalar(
+        select(TaskInstance.queue).where(TaskInstance.dag_id == dag.dag_id, TaskInstance.run_id == run_id)
+    )
+    assert seen == [(DagRunType.BACKFILL_JOB, {"route": "new"})]
+    assert queue == "backfill_q"
+
+
 def test_backfill_rejects_invalid_conf(dag_maker, session):
     """Backfill with invalid conf should fail validation before creating any runs."""
-    from airflow.sdk import Param
 
     with dag_maker(
         schedule="@daily",
@@ -759,9 +810,30 @@ def test_backfill_rejects_invalid_conf(dag_maker, session):
     assert session.scalar(select(DagRun).where(DagRun.dag_id == dag.dag_id)) is None
 
 
+def test_backfill_without_conf_rejects_invalid_stored_default(dag_maker, session):
+    """A stored invalid default must fail validation even when no conf is given, before any row is written."""
+
+    with dag_maker(schedule="@daily") as dag:
+        PythonOperator(task_id="hi", python_callable=print)
+        # Bypass the parse-time check: simulates a Dag serialized before the stricter validation.
+        dag_maker.dag.params["d"] = Param("garbage", type="string", format="date-time")
+
+    with pytest.raises(InvalidBackfillConf, match="Invalid input for param d"):
+        _create_backfill(
+            dag_id=dag.dag_id,
+            from_date=pendulum.parse("2021-01-01"),
+            to_date=pendulum.parse("2021-01-05"),
+            max_active_runs=10,
+            reverse=False,
+            triggering_user_name="pytest",
+            dag_run_conf=None,
+        )
+
+    assert session.scalar(select(Backfill).where(Backfill.dag_id == dag.dag_id)) is None
+
+
 def test_do_dry_run_rejects_invalid_conf(dag_maker, session):
     """Dry run with invalid conf should fail validation."""
-    from airflow.sdk import Param
 
     with dag_maker(
         schedule="@daily",

@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -58,6 +59,7 @@ from airflow.api_fastapi.execution_api.datamodels.token import ExecutionToken, T
 from airflow.api_fastapi.execution_api.routes import task_instances as task_instances_route
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span, ti_update_state
 from airflow.api_fastapi.execution_api.security import require_auth
+from airflow.crypto import get_fernet
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagRun, RenderedTaskInstanceFields, TaskReschedule, Trigger
@@ -3772,24 +3774,34 @@ class TestTIUpdateState:
             "message": "Task Instance not found",
         }
 
-    def test_ti_update_state_running_errors(self, client, session, create_task_instance, time_machine):
+    @pytest.mark.parametrize(
+        "payload_state",
+        [State.RUNNING, State.SCHEDULED, State.QUEUED, State.RESTARTING],
+    )
+    def test_ti_update_state_rejects_unsupported_payload_state(
+        self, client, session, create_task_instance, payload_state
+    ):
         """
-        Test that a 422 error is returned when the Task Instance state is RUNNING in the payload.
+        Test that a 422 error is returned when the Task Instance state is unsupported in the payload.
 
-        Task should be set to Running state via the /execution/task-instances/{task_instance_id}/run endpoint.
+        Task states owned by the scheduler or executor should not be accepted as worker-reported
+        state transitions.
         """
         ti = create_task_instance(
-            task_id="test_ti_update_state_running_errors",
-            state=State.QUEUED,
+            task_id="test_ti_update_state_rejects_unsupported_payload_state",
+            state=State.RUNNING,
             session=session,
             start_date=DEFAULT_START_DATE,
         )
 
         session.commit()
 
-        response = client.patch(f"/execution/task-instances/{ti.id}/state", json={"state": "running"})
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json={"state": payload_state})
 
         assert response.status_code == 422
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == State.RUNNING
+        assert session.scalars(select(Log).where(Log.dag_id == ti.dag_id)).all() == []
 
     def test_ti_update_state_database_error(self, client, session, create_task_instance):
         """
@@ -4013,6 +4025,8 @@ class TestTIUpdateState:
             assert len(t) == 1
             assert t[0].created_date == instant
             assert t[0].classpath == "my-classpath"
+            stored = get_fernet().decrypt(t[0].encrypted_kwargs.encode("utf-8"))
+            assert json.loads(stored) == payload["trigger_kwargs"]
             assert t[0].kwargs == {
                 "key": "value",
                 "moment": datetime(2024, 12, 18, 00, 00, 1, tzinfo=timezone.utc),
@@ -4021,7 +4035,89 @@ class TestTIUpdateState:
                 assert t[0].queue == "default"
             else:
                 assert t[0].queue is None
-            assert (t[0].dag_id, t[0].owner_ref) == (ti.dag_id, {"ti_id": str(ti.id)})
+            assert (t[0].dag_id, t[0].used_by_ref) == (ti.dag_id, {"ti_id": str(ti.id)})
+
+    @pytest.mark.parametrize(
+        ("task_queue", "serialized", "ti_queue", "payload_queue", "expected_trigger_queue"),
+        [
+            pytest.param(
+                "dag_file_q", True, "policy_q", "dag_file_q", "policy_q", id="dag-file-queue-swapped"
+            ),
+            pytest.param(None, True, "policy_q", "default", "policy_q", id="default-queue-swapped"),
+            pytest.param(
+                "dag_file_q", True, "policy_q", "worker_q", "worker_q", id="worker-chosen-queue-kept"
+            ),
+            pytest.param(
+                "dag_file_q", False, "policy_q", "dag_file_q", "dag_file_q", id="no-serialized-task"
+            ),
+            pytest.param("dag_file_q", True, "policy_q", None, None, id="trigger-does-not-inherit"),
+            pytest.param(
+                "dag_file_q", True, None, "dag_file_q", "dag_file_q", id="task-instance-queue-unset"
+            ),
+        ],
+    )
+    def test_ti_update_state_to_deferred_trigger_queue(
+        self,
+        client,
+        session,
+        create_task_instance,
+        task_queue,
+        serialized,
+        ti_queue,
+        payload_queue,
+        expected_trigger_queue,
+    ):
+        """Only the Dag file's queue, which older Task SDKs send, is swapped for the task instance's."""
+        task_kwargs = {"queue": task_queue} if task_queue else {}
+        ti = create_task_instance(
+            task=EmptyOperator(task_id="test_ti_update_state_to_deferred_trigger_queue", **task_kwargs),
+            state=State.RUNNING,
+            session=session,
+        )
+        ti.queue = ti_queue
+        if not serialized:
+            ti.dag_version_id = None
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": {"key": "value"},
+                "queue": payload_queue,
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalars(select(Trigger)).one().queue == expected_trigger_queue
+
+    def test_ti_update_state_to_deferred_rejects_string_trigger_kwargs(
+        self, client, session, create_task_instance
+    ):
+        ti = create_task_instance(
+            task_id="test_ti_update_state_to_deferred_rejects_string_trigger_kwargs",
+            state=State.RUNNING,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "deferred",
+                "trigger_kwargs": '{"key": "value"}',
+                "classpath": "my-classpath",
+                "next_method": "execute_callback",
+            },
+        )
+
+        assert response.status_code == 422
+        session.expire_all()
+        assert session.scalar(select(TaskInstance.state).where(TaskInstance.id == ti.id)) == State.RUNNING
+        assert session.scalars(select(Trigger)).all() == []
 
     @staticmethod
     def _defer_ti_in_team_bundle(client, session, create_task_instance):

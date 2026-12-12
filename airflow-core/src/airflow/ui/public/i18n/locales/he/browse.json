@@ -63,6 +63,48 @@
     },
     "title": "מועדים"
   },
+  "triggers": {
+    "columns": {
+      "dagsAffected": "Dags מושפעים",
+      "failures": "כשלים",
+      "kind": "סוג",
+      "lastError": "שגיאה אחרונה",
+      "lastEvent": "אירוע אחרון",
+      "status": "מצב",
+      "triggerer": "תהליך מפעיל",
+      "usedBy": "בשימוש על-ידי"
+    },
+    "detail": {
+      "firstFailedAt": "מועד הכשל הראשון",
+      "lastFailedAt": "מועד הכשל האחרון",
+      "noReadableScheduledDags": "אין Dags שיש לך הרשאה לקרוא",
+      "scheduledDags": "Dags מתוזמנים"
+    },
+    "filters": {
+      "triggererHostname": "שם המארח של תהליך המפעיל"
+    },
+    "forbidden": {
+      "description": "כדי לראות מפעיל, נדרשת הרשאת צפייה במופעי המשימות או בהרצות של ה-Dag שעבורו הוא פועל, או בנכס שהוא עוקב אחריו. אין לך הרשאת צפייה באף אחד מהם.",
+      "title": "אין מפעילים להצגה"
+    },
+    "kind": {
+      "asset_watcher": "צופה בנכס",
+      "callback": "קריאה חוזרת",
+      "task": "משימה"
+    },
+    "notFound": {
+      "backToList": "חזרה לרשימת המפעילים",
+      "description": "מפעילים מוסרים לאחר שהופעלו או כשהפעילות שעבורה הם פועלים מסתיימת. סביר שגם המפעיל הזה סיים לפעול.",
+      "title": "המפעיל הזה כבר אינו קיים"
+    },
+    "status": {
+      "failing": "נכשל",
+      "orphaned": "ללא תהליך מפעיל"
+    },
+    "statusHint": {
+      "orphaned": "התהליך שהריץ את המפעיל נעצר. המפעיל ממתין שתהליך אחר ימשיך להריץ אותו."
+    }
+  },
   "xcom": {
     "add": {
       "error": "הוספת XCom נכשלה",

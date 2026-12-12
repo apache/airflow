@@ -1,0 +1,103 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+#
+---
+name: 'Attest PROD image'
+description: >-
+  Signs the provenance of a released multi-platform PROD image, and the SBOM of each of its platforms,
+  with Sigstore, through GitHub artifact attestations, and pushes them to the registry. They can be
+  verified with "gh attestation verify oci://<image> -R apache/airflow".
+  The job needs the id-token: write and attestations: write permissions and a registry login.
+inputs:
+  image:
+    description: 'The released image, with its tag (e.g. apache/airflow:3.4.1-python3.13)'
+    required: true
+  subject-name:
+    description: >-
+      The fully-qualified image name, without a tag, the attestation is pushed to
+      (e.g. docker.io/apache/airflow)
+    required: true
+runs:
+  using: "composite"
+  steps:
+    - name: "Find the digests of ${{ inputs.image }} and prepare the SBOMs to sign"
+      id: subject
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        TRIM_SBOM: ${{ github.action_path }}/trim-sbom.jq
+      run: |
+        set -euo pipefail
+        index=$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .Manifest}}')
+        index_digest=$(jq -r .digest <<< "${index}")
+        echo "digest=${index_digest}" >> "${GITHUB_OUTPUT}"
+        # The SBOMs are read through the digest, so they belong to the index whose digests are signed
+        # even if the tag is moved meanwhile.
+        pinned="${IMAGE%:*}@${index_digest}"
+        sbom_dir=$(mktemp -d "${RUNNER_TEMP}/sbom.XXXXXX")
+        for arch in amd64 arm64; do
+          digest=$(jq -r --arg arch "${arch}" '[.manifests[]
+            | select(.platform.os == "linux" and .platform.architecture == $arch)][0].digest // ""' \
+            <<< "${index}")
+          if [[ -z ${digest} ]]; then
+            continue
+          fi
+          sbom="${sbom_dir}/${arch}.spdx.json"
+          docker buildx imagetools inspect "${pinned}" \
+            --format "{{ json (index .SBOM \"linux/${arch}\").SPDX }}" | jq -c -f "${TRIM_SBOM}" > "${sbom}"
+          size=$(stat -c %s "${sbom}")
+          # The image stays verifiable through its signed provenance, so an SBOM that is still too
+          # big must not fail a release whose images are already published.
+          if (( size > 16000000 )); then
+            echo "::warning::The linux/${arch} SBOM of ${IMAGE} is ${size} bytes; not signing it"
+            continue
+          fi
+          echo "${arch}-digest=${digest}" >> "${GITHUB_OUTPUT}"
+          echo "${arch}-sbom=${sbom}" >> "${GITHUB_OUTPUT}"
+        done
+    # The provenance signed for the image index covers the full SBOMs too: the index lists the
+    # attestation manifests BuildKit stores them in, by their digests.
+    - name: "Attest the provenance of ${{ inputs.image }}"
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ steps.subject.outputs.digest }}
+        push-to-registry: true
+        # Storage records need the artifact-metadata permission and are not needed to verify.
+        create-storage-record: false
+    # A composite action cannot loop over an action, so each platform a PROD image is released for
+    # has its own step.
+    - name: "Attest the linux/amd64 SBOM of ${{ inputs.image }}"
+      if: steps.subject.outputs.amd64-digest != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ steps.subject.outputs.amd64-digest }}
+        predicate-type: https://spdx.dev/Document/v2.3
+        predicate-path: ${{ steps.subject.outputs.amd64-sbom }}
+        push-to-registry: true
+        create-storage-record: false
+    - name: "Attest the linux/arm64 SBOM of ${{ inputs.image }}"
+      if: steps.subject.outputs.arm64-digest != ''
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6  # v4.2.2
+      with:
+        subject-name: ${{ inputs.subject-name }}
+        subject-digest: ${{ steps.subject.outputs.arm64-digest }}
+        predicate-type: https://spdx.dev/Document/v2.3
+        predicate-path: ${{ steps.subject.outputs.arm64-sbom }}
+        push-to-registry: true
+        create-storage-record: false

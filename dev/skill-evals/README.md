@@ -38,24 +38,69 @@ Test whether changes to `AGENTS.md` break or improve agent decisions.
 The harness compares the `main` branch version against your working
 tree, running the same cases against both and reporting the diff.
 
-Each arm is a **git worktree** of the real repo — the agent sees
-actual source files (`pyproject.toml`, directory structure, etc.).
-The only difference between arms is which `AGENTS.md` is present.
+Each arm is a **shared clone** (`git clone --shared`) of the real repo in a
+temp directory — the agent sees actual source files (`pyproject.toml`,
+directory structure, etc.). The only difference between arms is which
+`AGENTS.md` is present. Unlike `git worktree add`, a shared clone writes
+nothing into the repo's own `.git`, so the eval also runs inside an agent
+sandbox where `.git` is read-only.
 
-The agent reads guidance through the `CLAUDE.md → AGENTS.md` symlink,
-so the harness verifies that symlink exists (in the working tree and
-on the base branch) before running and aborts if it is broken — a
-regular-file CLAUDE.md would make every arm read identical guidance.
+The agent reads `AGENTS.md` directly, as Claude Code does: the pinned
+Claude Agent SDK bundles a Claude Code CLI new enough (v2.1.277 or later)
+to load `AGENTS.md` without a `CLAUDE.md`. Keep that in mind when changing
+the SDK pin in `.pre-commit-config.yaml` — an older SDK would silently
+read no guidance in any arm.
 
 ## Prerequisites
 
 - **Claude authentication** (one of):
   - Claude Code session (`claude /login`) — Pro/Max subscription
   - `ANTHROPIC_API_KEY` environment variable — API credits
+  - `SKILL_EVAL_CLAUDE_TOKEN_FILE` — path to a file holding a token from
+    `claude setup-token` (Pro/Max subscription). See
+    [Running from an agent sandbox](#running-from-an-agent-sandbox).
 - **Codex authentication** (when using the Codex runtime): a Codex CLI
   session (`codex login`)
 
 That's it — prek provisions Node, promptfoo, and the agent SDKs automatically.
+
+### Running from an agent sandbox
+
+Agent sandboxes usually block the macOS keychain and the `~/.claude`
+credentials that a `/login` session stores, so every case fails with
+"Not logged in".
+
+The recommended fix is not to give the sandbox a credential at all: run the
+eval yourself, outside the sandbox, with your normal login (in Claude Code,
+type `! prek run run-skill-eval --hook-stage manual --all-files`). A token
+file readable from the sandbox stays readable to everything that runs there
+— prompt-injected commands and untrusted code under test included — for as
+long as it exists.
+
+If agents must run the eval unattended, give the eval its own credential:
+
+```bash
+claude setup-token          # run outside the agent; prints a long-lived token
+# save it to a file only you can read, at a path your sandbox allows reading
+chmod 600 /path/to/skill-eval-token
+SKILL_EVAL_CLAUDE_TOKEN_FILE=/path/to/skill-eval-token \
+  prek run run-skill-eval --hook-stage manual --all-files
+```
+
+Pick the path to suit your sandbox: sandboxes often deny reads across the
+home directory (including `~/.config`), so the file must sit somewhere the
+sandbox's read allowlist covers. Keep it outside the repository so it
+cannot be committed by accident.
+
+The harness reads the file and passes the token only to the promptfoo
+process, so it is not exported to every command in the session — prefer
+this over exporting `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY` in the
+agent's environment.
+
+This narrows the exposure but does not hide the token from the agent: the
+sandbox must allow reading the file, so anything the agent runs can read it
+too. Use a token made only for the eval, and revoke it if it may have
+leaked.
 
 ## Agent runtimes
 
@@ -110,8 +155,9 @@ EVAL_FULL=1 prek run run-skill-eval --hook-stage manual --all-files
 MODEL=claude-haiku-4-5-20251001 prek run run-skill-eval --hook-stage manual --all-files
 
 # Test a skill alongside AGENTS.md (not combinable with EVAL_FULL — the
-# baseline arm has no skill, so the skill-used assertion would always fail):
-SKILL_NAME=airflow-contribution prek run run-skill-eval --hook-stage manual --all-files
+# baseline arm has no skill, so the skill-used assertion would always fail).
+# A skill with its own suite runs that suite (see "Skill cases"):
+SKILL_NAME=airflow-pr-draft-summary prek run run-skill-eval --hook-stage manual --all-files
 
 # View results in browser (Ctrl-C to stop the server):
 prek run view-skill-eval --hook-stage manual --all-files
@@ -158,9 +204,27 @@ create a new one — no config changes needed.
 The agent returns structured JSON (`{should_create, type, rationale}`).
 Use `output.should_create` directly in assertions.
 
+### Skill cases
+
+A skill gets its own suite in `skills/<skill-name>/`, named after its
+directory in `.agents/skills/`:
+
+```text
+skills/airflow-pr-draft-summary/
+├── cases/*.yaml          # same format as above
+├── output-schema.json    # JSON schema the agent's answer must follow
+└── last-eval-hash.txt    # written by the run, like the top-level one
+```
+
+A skill's answers rarely fit the newsfragment schema, so each suite
+brings its own, and its assertions read that schema's fields (for
+example `output.title`). `SKILL_NAME=<skill-name>` runs only that
+suite's cases, and every case also checks that the skill was used.
+Without a suite, `SKILL_NAME` runs the `cases/*.yaml` above.
+
 ## How it works
 
-1. Creates git worktrees — one with `main`'s AGENTS.md, one with
+1. Creates shared clones — one with `main`'s AGENTS.md, one with
    your working tree version. Both are full repo checkouts.
 2. Generates a [promptfoo](https://github.com/promptfoo/promptfoo)
    config for the selected runtime. Claude uses promptfoo's
@@ -184,7 +248,14 @@ updated hash file together with your change.
   until the eval is re-run.
 - Can't run the eval (no Claude subscription or API key)? Ask a
   maintainer to run it and push the updated hash file to your PR branch.
-- `SKILL.md` files are not covered by the gate yet — there are no skill
-  cases, so a hash over them would prove nothing. Extend
-  `compute_guidance_hash` in `scripts/ci/prek/check_eval_hash.py` when
-  per-skill cases land.
+- A skill with a suite is gated the same way, by its own
+  `skills/<skill-name>/last-eval-hash.txt` over its `SKILL.md`, output
+  schema and cases. Changing any of them needs a
+  `SKILL_NAME=<skill-name>` run. A run tests one skill, so each suite
+  records its own hash, and `AGENTS.md` is left out of it: the
+  top-level hash already covers it.
+- Skills without a suite are not gated: with no cases, a hash over
+  them would prove nothing.
+- Run the eval on Linux or macOS. The hash is over file bytes, so a
+  Windows checkout with CRLF line endings records a hash CI never
+  matches.

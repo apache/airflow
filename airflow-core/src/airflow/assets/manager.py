@@ -53,6 +53,7 @@ if TYPE_CHECKING:
 
     from sqlalchemy.orm.session import Session
 
+    from airflow.models.asset import AssetWatcherModel
     from airflow.models.dag import DagModel
     from airflow.models.taskinstance import TaskInstance
     from airflow.serialization.definitions.assets import (
@@ -65,6 +66,7 @@ if TYPE_CHECKING:
 log = structlog.get_logger(__name__)
 
 _APDR_GET_OR_CREATE_ATTEMPTS = 2
+_ALIAS_ASSOCIATION_ATTEMPTS = 2
 
 
 class AssetManager(LoggingMixin):
@@ -112,16 +114,29 @@ class AssetManager(LoggingMixin):
         *,
         session: Session,
     ) -> None:
-        already_related = {m.name for m in asset_model.aliases}
-        existing_aliases = {
-            m.name: m
-            for m in session.scalars(select(AssetAliasModel).where(AssetAliasModel.name.in_(alias_names)))
-        }
-        asset_model.aliases.extend(
-            existing_aliases.get(name, AssetAliasModel(name=name))
-            for name in alias_names
-            if name not in already_related
-        )
+        # Tolerate a concurrent writer linking the same alias.
+        for attempt in range(1, _ALIAS_ASSOCIATION_ATTEMPTS + 1):
+            already_related = {m.name for m in asset_model.aliases}
+            missing = [name for name in alias_names if name not in already_related]
+            if not missing:
+                return
+            existing_aliases = {
+                m.name: m
+                for m in session.scalars(select(AssetAliasModel).where(AssetAliasModel.name.in_(missing)))
+            }
+            try:
+                with session.begin_nested():
+                    asset_model.aliases.extend(
+                        existing_aliases.get(name, AssetAliasModel(name=name)) for name in missing
+                    )
+            except exc.IntegrityError:
+                if attempt == _ALIAS_ASSOCIATION_ATTEMPTS:
+                    raise
+                cls.logger().debug(
+                    "Another process linked aliases %s to asset %s first; retrying",
+                    missing,
+                    asset_model.uri,
+                )
 
     @classmethod
     def _filter_dags_by_team(
@@ -230,6 +245,7 @@ class AssetManager(LoggingMixin):
         api_allow_consumer_teams: list[str] | None = None,
         api_allow_global_consumers: bool = True,
         callback_sink: list[Callable[[], None]] | None = None,
+        source_asset_watcher: AssetWatcherModel | None = None,
         **kwargs,
     ) -> AssetEvent | None:
         """
@@ -257,6 +273,7 @@ class AssetManager(LoggingMixin):
             API-triggered event. Only used when source_is_api=True. Defaults to True.
         :param callback_sink: If specified, registration callbacks are added
             into the list instead of executed inline.
+        :param source_asset_watcher: The asset watcher whose trigger emitted the event, if any.
         """
         from airflow.models.dag import DagModel
 
@@ -364,7 +381,13 @@ class AssetManager(LoggingMixin):
             source_aliases=[aam.to_serialized() for aam in asset_alias_models],
             partition_key=partition_key,
             partition_date=partition_date,
+            id=asset_event.id,
+            timestamp=asset_event.timestamp,
+            asset_id=asset_model.id,
         )
+        if source_asset_watcher is not None:
+            listener_asset_event.source_watcher_name = source_asset_watcher.name
+            listener_asset_event.source_trigger_classpath = source_asset_watcher.trigger.classpath
         if callback_sink is None:
             cls.notify_asset_changed(asset=asset)
             cls.nofity_asset_event_emitted(asset_event=listener_asset_event)
@@ -638,7 +661,9 @@ class AssetManager(LoggingMixin):
                 )
                 target_partition_date = None
 
-            for target_key in target_keys:
+            # Mappers can yield the same keys in different orders; acquire the pending-key
+            # unique-index entries consistently within each fan-out.
+            for target_key in sorted(target_keys):
                 apdr = cls._get_or_create_apdr(
                     target_key=target_key,
                     target_partition_date=target_partition_date,

@@ -40,10 +40,10 @@ Model
 
     Without Default Model Provider (below), the ``provider:`` prefix is required
     here: this generic connection type has no platform of its own (unlike the
-    vendor connection types below), so a bare name (e.g. ``gpt-5`` without
+    vendor connection types below), so a bare name (e.g. ``gpt-6.1-sol`` without
     ``openai:``) raises ``ValueError`` naming this connection.
 
-    Examples: ``openai:gpt-5``, ``anthropic:claude-sonnet-5``,
+    Examples: ``openai:gpt-6.1-sol``, ``anthropic:claude-sonnet-5``,
     ``bedrock:us.anthropic.claude-opus-4-6-v1:0``, ``google:gemini-2.5-flash``
 
     See `Anthropic's models overview <https://platform.claude.com/docs/en/about-claude/models/overview#latest-models-comparison>`__
@@ -73,13 +73,19 @@ Host (optional)
       use the dedicated :doc:`pydantic_ai_azure` connection instead.
     - Any OpenAI-compatible API: the base URL of that service
 
+    ``openai-codex:`` and ``openai-chatgpt:`` models are rejected when Host is set.
+    These providers take no credential from the connection: they authenticate with
+    the worker's own Codex CLI or ChatGPT sign-in, which would then be sent to the
+    host. To send it there on purpose, for example through a proxy you run, set
+    ``"allow_ambient_oauth_host": true`` in Extra.
+
 Extra (JSON, optional)
     A JSON object with additional configuration. Programmatic users can set the
     model directly in extra:
 
     .. code-block:: json
 
-        {"model": "openai:gpt-5"}
+        {"model": "openai:gpt-6.1-sol"}
 
     When using the UI, the "Model" field above writes to this same location
     automatically.
@@ -88,7 +94,7 @@ Default Model Provider
     The pydantic-ai provider to prefix a bare model name with, e.g.
     ``openai-chat``. Stored in ``extra["model_provider"]``. With it set, ``model_id``
     and the Model field can name a model the way the endpoint does (e.g.
-    ``claude-sonnet-4-5`` instead of ``openai-chat:claude-sonnet-4-5``). A name
+    ``claude-sonnet-5-5`` instead of ``openai-chat:claude-sonnet-5-5``). A name
     that already starts with a provider pydantic-ai recognizes is used as is.
     An unknown provider raises ``ValueError`` when the model is resolved.
     ``@task.llm_batch`` applies it the same way, and sends ``openai-chat`` models
@@ -117,7 +123,7 @@ OpenAI
     {
         "conn_type": "pydanticai",
         "password": "sk-...",
-        "extra": "{\"model\": \"openai:gpt-5\"}"
+        "extra": "{\"model\": \"openai:gpt-6.1-sol\"}"
     }
 
 .. _conn-example-anthropic:
@@ -167,7 +173,7 @@ gateway's own model names:
 
 .. code-block:: python
 
-    @task.llm(llm_conn_id="my_gateway", model_id="claude-sonnet-4-5")
+    @task.llm(llm_conn_id="my_gateway", model_id="claude-sonnet-5-5")
     def summarize(text: str) -> str:
         return f"Summarize: {text}"
 

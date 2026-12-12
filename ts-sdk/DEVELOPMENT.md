@@ -136,11 +136,12 @@ with `npm trust revoke` first.
 
 Because the registry cannot express "stage only" and "publish only" as separate
 relationships, what separates the two paths is the GitHub environment gate
-rather than an npm-side permission split. Require reviewers and prevent
-self-review on `ts-sdk-npm-release`, and restrict its deployment tags to
-`ts-sdk/*`. The "Protect language SDK release tags" ruleset in `.asf.yaml`
-keeps those tags from being updated or deleted by anyone but committers. The pinned `--environment` claim means a workflow edit that drops the
-gate loses the ability to publish at all.
+rather than an npm-side permission split. `.asf.yaml` declares
+`ts-sdk-npm-release` with release managers as required reviewers, prevents
+self-review, and restricts its deployment tags to `ts-sdk/*`. The "Protect
+language SDK release tags" ruleset in `.asf.yaml` keeps those tags from being
+updated or deleted by anyone but committers. The pinned `--environment` claim
+means a workflow edit that drops the gate loses the ability to publish at all.
 
 Create and push a `ts-sdk/<version>` tag whose version exactly matches
 `package.json`, then dispatch the workflow on that same tag so npm provenance
@@ -148,8 +149,8 @@ names the source commit that produced the tarball. The tag must already exist
 on `apache/airflow` before the dispatch below can reference it as `--ref`:
 
 ```bash
-git tag ts-sdk/1.0.0-beta2 <commit-sha>
-git push upstream ts-sdk/1.0.0-beta2
+git tag ts-sdk/1.0.0 <commit-sha>
+git push upstream ts-sdk/1.0.0
 ```
 
 The commit you tag must be on `main` or on a core release branch (`vX-Y-test`
@@ -160,11 +161,18 @@ change there first, then tag that branch's commit.
 To submit the package to npm's private staging area for review, run:
 
 ```bash
-gh workflow run ts-sdk-release.yml --repo apache/airflow --ref ts-sdk/1.0.0-beta2 \
+gh workflow run ts-sdk-release.yml --repo apache/airflow --ref ts-sdk/1.0.0 \
   -f release_type=staged \
-  -f tag=ts-sdk/1.0.0-beta2 \
-  -f npm_tag=beta
+  -f tag=ts-sdk/1.0.0 \
+  -f npm_tag=latest
 ```
+
+Both the staged and the formal path wait for approval before their publish job
+starts: after the build job passes, the run shows "Waiting for review" on the
+`ts-sdk-npm-release` environment. You cannot approve your own run. Ask another
+release manager listed as a reviewer of that environment in `.asf.yaml` to
+open the run, check that it is the dispatch you announced (tag, `release_type`
+and `npm_tag`), and approve it with *Review deployments*.
 
 The publish job calls `npm stage publish` only after the unprivileged build job
 has uploaded a checksummed tarball. The version is not publicly installable
@@ -186,10 +194,10 @@ that is already staged; approve or reject that staged version instead.
 To publish directly without npm's staging review, trigger the formal path:
 
 ```bash
-gh workflow run ts-sdk-release.yml --repo apache/airflow --ref ts-sdk/1.0.0-beta2 \
+gh workflow run ts-sdk-release.yml --repo apache/airflow --ref ts-sdk/1.0.0 \
   -f release_type=formal \
-  -f tag=ts-sdk/1.0.0-beta2 \
-  -f npm_tag=beta
+  -f tag=ts-sdk/1.0.0 \
+  -f npm_tag=latest
 ```
 
 Use `latest` for stable releases. A prerelease may only use the channel derived
