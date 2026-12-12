@@ -293,6 +293,7 @@ class LLMSQLQueryOperator(LLMOperator):
             "- Never generate data modification statements "
             "(INSERT, UPDATE, DELETE, DROP, etc.)\n"
             "- Use proper syntax for the specified dialect\n"
+            "- Do not include SQL comments or /*+ ... */ optimizer hints\n"
         )
         if self.system_prompt:
             prompt += f"\nAdditional instructions:\n{self.system_prompt}\n"
