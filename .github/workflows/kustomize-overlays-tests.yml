@@ -117,7 +117,8 @@ jobs:
       #                           image into the kind node, so kubelet
       #                           can resolve the chart's image reference
       #                           without hitting ghcr (which is private).
-      #   6. deploy-airflow
+      #   6. deploy-airflow -> installs the chart with optional test values
+      #                         from chart/tests/overlay_tests/<name>-values.yaml.
       #   7. smoke-test-overlay  -> renders and applies the overlay.
       #                             Discovers images from the rendered
       #                             manifest and preloads them before apply.
@@ -141,7 +142,15 @@ jobs:
       - name: "Upload kubernetes-variant image to the kind node"
         run: breeze k8s upload-k8s-image
       - name: "Deploy Airflow chart"
-        run: breeze k8s deploy-airflow --executor CeleryExecutor
+        env:
+          OVERLAY_NAME: "${{ matrix.overlay }}"
+        run: |
+          values_file="chart/tests/overlay_tests/${OVERLAY_NAME}-values.yaml"
+          if [[ -f "${values_file}" ]]; then
+            breeze k8s deploy-airflow --executor CeleryExecutor -- -f "${values_file}"
+          else
+            breeze k8s deploy-airflow --executor CeleryExecutor
+          fi
       - name: "Smoke-test overlay: ${{ matrix.overlay }}"
         env:
           OVERLAY_NAME: "${{ matrix.overlay }}"
