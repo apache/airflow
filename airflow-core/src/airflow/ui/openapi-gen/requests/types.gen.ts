@@ -3115,6 +3115,15 @@ export type AuthenticatedMeResponse = {
 };
 
 /**
+ * Dag run progress counts for a backfill.
+ */
+export type BackfillProgressResponse = {
+    success: number;
+    failed: number;
+    total: number;
+};
+
+/**
  * Base Edge serializer for responses.
  */
 export type BaseEdgeResponse = {
@@ -3674,6 +3683,7 @@ export type LightGridTaskInstanceSummary = {
     latest_region_id?: string | null;
     latest_region_index?: number | null;
     retry_at?: string | null;
+    mapped_count?: number | null;
 };
 
 /**
@@ -4223,13 +4233,54 @@ export type GetAssetPartitionsData = {
 export type GetAssetPartitionsResponse = AssetPartitionCollectionResponse;
 
 export type ListBackfillsData = {
-    dagId: string;
+    /**
+     * `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
+     */
+    active?: boolean | null;
+    completedAtGt?: string | null;
+    completedAtGte?: string | null;
+    completedAtLt?: string | null;
+    completedAtLte?: string | null;
+    createdAtGt?: string | null;
+    createdAtGte?: string | null;
+    createdAtLt?: string | null;
+    createdAtLte?: string | null;
+    dagId?: string | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGte?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLte?: number | null;
+    fromDateGt?: string | null;
+    fromDateGte?: string | null;
+    fromDateLt?: string | null;
+    fromDateLte?: string | null;
     limit?: number;
+    maxActiveRunsGt?: number | null;
+    maxActiveRunsGte?: number | null;
+    maxActiveRunsLt?: number | null;
+    maxActiveRunsLte?: number | null;
     offset?: number;
     /**
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
      */
     orderBy?: Array<(string)>;
+    reprocessBehavior?: ReprocessBehavior | null;
+    toDateGt?: string | null;
+    toDateGte?: string | null;
+    toDateLt?: string | null;
+    toDateLte?: string | null;
 };
 
 export type ListBackfillsResponse = BackfillCollectionResponse;
@@ -4319,6 +4370,12 @@ export type ListBackfillsUiData = {
 };
 
 export type ListBackfillsUiResponse = BackfillCollectionResponse;
+
+export type GetBackfillProgressData = {
+    backfillId: number;
+};
+
+export type GetBackfillProgressResponse = BackfillProgressResponse;
 
 export type DeleteConnectionData = {
     connectionId: string;
@@ -6281,6 +6338,18 @@ export type GetGanttDataData = {
     endDateGte?: string | null;
     endDateLt?: string | null;
     endDateLte?: string | null;
+    /**
+     * Lowest map index returned for `mapped_task_ids`.
+     */
+    mapIndexGte?: number | null;
+    /**
+     * Highest map index returned for `mapped_task_ids`.
+     */
+    mapIndexLte?: number | null;
+    /**
+     * Also return every try of these mapped tasks' instances, one row per map index.
+     */
+    mappedTaskIds?: Array<(string)> | null;
     runId: string;
     startDateGt?: string | null;
     startDateGte?: string | null;
@@ -6990,6 +7059,25 @@ export type $OpenApiTs = {
                  * Successful Response
                  */
                 200: BackfillCollectionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/ui/backfills/{backfill_id}/progress': {
+        get: {
+            req: GetBackfillProgressData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: BackfillProgressResponse;
                 /**
                  * Not Found
                  */

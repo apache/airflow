@@ -17,25 +17,28 @@
 """
 Schema version resolution and forward migration to the head shape.
 
-A document with an older ``$schema`` is migrated to the head shape by walking
-the Cadwyn version bundle and applying each ``VersionChange``'s forward request
-converters (``@convert_request_to_next_version_for(DagDocument)``), oldest to
-newest.
+A document with an older ``$schema`` is migrated to the head shape with
+Cadwyn's :func:`~cadwyn_core.migrate_request`. The document is validated
+against its own version's ``DagDocument``, each newer ``VersionChange``'s
+forward request converters
+(``@convert_request_to_next_version_for(DagDocument)``) run oldest to newest,
+and the result is validated against the head ``DagDocument``.
 
-Only whole-document request converters keyed on ``DagDocument`` are applied; a
-bundle carrying any other cadwyn instruction is rejected at construction rather
-than migrating a document with half its changes applied. (See documentation on
+Version changes may declare older schemas, and convert requests only on
+``DagDocument``; a bundle carrying any other cadwyn instruction is rejected at
+construction rather than migrating a document with half its changes applied.
+(See documentation on
 :meth:`DagDocumentMigrator._reject_unsupported_instructions` for rationale.)
 """
 
 from __future__ import annotations
 
-import copy
 import functools
 import re
 from typing import TYPE_CHECKING, Any
 
 import attrs
+from pydantic import ValidationError
 
 from airflow.sdk.importers.yaml_importer.models import DagDocument
 from airflow.sdk.importers.yaml_importer.versions import get_bundle
@@ -61,33 +64,10 @@ def version_from_schema(schema: str) -> str | None:
 
 
 @attrs.define
-class _RequestInfo:
-    """
-    Duck-type stand-in for Cadwyn's ``RequestInfo``.
-
-    ``cadwyn_core.structure.data._AlterDataInstruction.__call__`` only reads
-    and writes ``info.body``; the by-schema transformers we drive never
-    touch Starlette's Request/Response. Calling them with any object that
-    has a ``body`` attribute is supported Cadwyn API:
-    https://docs.cadwyn.dev/9.1/theory/design_decisions/#supported-api
-    """
-
-    body: dict[str, Any]
-
-
-def _calculate_version_values(migrator: DagDocumentMigrator) -> frozenset[str]:
-    return frozenset(v.value for v in migrator._bundle.versions)
-
-
-@attrs.define
 class DagDocumentMigrator:
     """YAML Dag document migrator; pins each document to its ``$schema`` version."""
 
     _bundle: VersionBundle
-    _version_values: frozenset[str] = attrs.field(
-        init=False,
-        default=attrs.Factory(_calculate_version_values, takes_self=True),
-    )
 
     def __attrs_post_init__(self) -> None:
         self._reject_unsupported_instructions()
@@ -96,10 +76,11 @@ class DagDocumentMigrator:
         """
         Fail if the bundle carries unsupported migrations.
 
-        Only forward request converters keyed on :class:`DagDocument` may run.
-        This is due to difficulties posed by things like templates and XCom,
-        which can present in nested locations inside task arguments. Technically
-        we could just ban model-level migration only for them, but that's
+        Version changes may declare older schemas, but only forward request
+        converters keyed on :class:`DagDocument` may run. Cadwyn does not run
+        converters keyed on nested models, and things like templates and XCom
+        can present in nested locations inside task arguments. Technically we
+        could just ban model-level migration only for them, but that's
         considered unnecessarily complicated since you can already do all
         per-model-level changes on :class:`DagDocument`. We can relax this
         restriction in the future if the ergonomics prove to be suboptimal.
@@ -110,7 +91,6 @@ class DagDocumentMigrator:
             "alter_request_by_path_instructions",
             "alter_response_by_path_instructions",
             "alter_response_by_schema_instructions",
-            "alter_schema_instructions",
         )
         for version in self._bundle.versions:
             for change in version.changes:
@@ -130,11 +110,11 @@ class DagDocumentMigrator:
 
     def resolve_version(self, version: str | None) -> str:
         """Validate *version* is a published version in the bundle."""
-        if version is None or version not in self._version_values:
+        if version is None or version not in self._bundle.version_values:
             raise ValueError(f"$schema version {version!r} is not valid")
         return version
 
-    def resolve_and_migrate(self, body: dict[str, Any]) -> dict[str, Any]:
+    def resolve_and_migrate(self, body: dict[str, Any]) -> DagDocument:
         """
         Resolve *body*'s ``$schema`` version and migrate it to the head shape.
 
@@ -143,8 +123,10 @@ class DagDocumentMigrator:
         unknown version is rejected.
 
         :raises ValueError: if the ``$schema`` version is not valid.
-        :return: The migrated result. If *body* is already at head, it is
-            returned as-is; otherwise a migrated copy is returned.
+        :raises ValidationError: if *body* is invalid for its version, or the
+            migrated document is invalid for head.
+        :return: The document validated against the head ``DagDocument``.
+            *body* is not mutated.
         """
         if (schema_version := version_from_schema(raw_schema := body["$schema"])) is None:
             raise ValueError(
@@ -152,16 +134,17 @@ class DagDocumentMigrator:
                 f"(expected {_SCHEMA_URL.format(date='YYYY-MM-DD')!r})"
             )
         if (source_version := self.resolve_version(schema_version)) == self._bundle.versions[0].value:
-            return body
-        info = _RequestInfo(copy.deepcopy(dict(body)))
-        for version in self._bundle.reversed_versions:
-            if version.value <= source_version:
-                continue
-            for change in version.changes:
-                for instruction in change.alter_request_by_schema_instructions.get(DagDocument, ()):
-                    # TODO: Replace this loop with Cadwyn's ``migrate_request()``.
-                    instruction(info)  # type: ignore[arg-type]
-        return info.body
+            return DagDocument.model_validate(body)
+
+        # Imported here so importing this module does not import cadwyn_core.
+        from cadwyn_core import migrate_request
+        from cadwyn_core.exceptions import CadwynHeadRequestValidationError
+
+        try:
+            return migrate_request(self._bundle, DagDocument, body=body, version=source_version).body
+        except CadwynHeadRequestValidationError as exc:
+            # Older versions can skip some of HEAD's checks; report what HEAD rejects as any other error.
+            raise ValidationError.from_exception_data(DagDocument.__name__, exc.errors) from exc
 
 
 @functools.cache

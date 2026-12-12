@@ -92,7 +92,7 @@ breeze down
 
 | Variable                   | Purpose                         |
 |----------------------------|---------------------------------|
-| `TERMNAL_MULTIPLEXER`      | Use mprocs when set to "mprocs" |
+| `TERMINAL_MULTIPLEXER`     | Use mprocs when set to "mprocs" |
 | `INTEGRATION_CELERY`       | Enable Celery components        |
 | `CELERY_FLOWER`            | Enable Flower UI                |
 | `STANDALONE_DAG_PROCESSOR` | Enable standalone Dag processor |

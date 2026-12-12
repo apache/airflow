@@ -210,13 +210,21 @@ def datetime_range_filter_factory(
 
 
 def float_range_filter_factory(
-    filter_name: str, model: Base
+    filter_name: str, model: Base, *, description: str | None = None
 ) -> Callable[[float | None, float | None, float | None, float | None], RangeFilter]:
     def depends_float(
-        lower_bound_gte: float | None = Query(alias=f"{filter_name}_gte", default=None),
-        lower_bound_gt: float | None = Query(alias=f"{filter_name}_gt", default=None),
-        upper_bound_lte: float | None = Query(alias=f"{filter_name}_lte", default=None),
-        upper_bound_lt: float | None = Query(alias=f"{filter_name}_lt", default=None),
+        lower_bound_gte: float | None = Query(
+            alias=f"{filter_name}_gte", default=None, description=description
+        ),
+        lower_bound_gt: float | None = Query(
+            alias=f"{filter_name}_gt", default=None, description=description
+        ),
+        upper_bound_lte: float | None = Query(
+            alias=f"{filter_name}_lte", default=None, description=description
+        ),
+        upper_bound_lt: float | None = Query(
+            alias=f"{filter_name}_lt", default=None, description=description
+        ),
     ) -> RangeFilter:
         return RangeFilter(
             Range(

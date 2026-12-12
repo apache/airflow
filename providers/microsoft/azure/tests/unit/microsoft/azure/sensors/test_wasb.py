@@ -78,6 +78,13 @@ class TestWasbBlobSensor:
         sensor.poke(None)
         mock_instance.check_for_blob.assert_called_once_with("container", "blob", timeout=2)
 
+    @pytest.mark.parametrize("public_read", [True, False])
+    @mock.patch("airflow.providers.microsoft.azure.sensors.wasb.WasbHook", autospec=True)
+    def test_poke_passes_public_read_to_hook(self, mock_hook, public_read):
+        sensor = WasbBlobSensor(task_id="wasb_sensor", dag=self.dag, public_read=public_read, **self._config)
+        sensor.poke(None)
+        mock_hook.assert_called_once_with(wasb_conn_id="conn_id", public_read=public_read)
+
 
 class TestWasbBlobAsyncSensor:
     def get_dag_run(self, dag_id: str = "test_dag_id", run_id: str = "test_dag_id") -> DagRun:

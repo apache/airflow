@@ -104,10 +104,6 @@ on:  # yamllint disable-line rule:truthy
         description: "The default version of the postgres to use"
         required: true
         type: string
-      run-coverage:
-        description: "Whether to run coverage or not (true/false)"
-        required: true
-        type: string
       use-uv:
         description: "Whether to use uv to build the image (true/false)"
         required: true
@@ -206,6 +202,10 @@ jobs:
     name: "Build documentation"
     runs-on: ${{ format(fromJSON(inputs.runners)[0], '32+64', '128+256') }}
     if: inputs.docs-build == 'true'
+    outputs:
+      inventory-notification: ${{ steps.inventory-notification.outputs.action }}
+      missing-inventories: ${{ steps.check-missing-inventories.outputs.packages }}
+      job-url: ${{ steps.get-job-url.outputs.url }}
     env:
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -236,7 +236,7 @@ jobs:
           make-mnt-writeable-and-cleanup: true
       - name: "Restore docs inventory cache"
         # yamllint disable-line rule:line-length
-        uses: apache/infrastructure-actions/stash/restore@c968777141a2afc98d1a09c9f6979455bfebaae3  # restore/v1.0.1
+        uses: apache/infrastructure-actions/stash/restore@e84a35faf2ba9e428ce1d22761e4edd5f381ad21  # restore/v1.0.2
         with:
           path: ./generated/_inventory_cache/
           key: cache-docs-inventory-v1
@@ -300,51 +300,6 @@ jobs:
           path: ./slack-state/
           retention-days: 7
           overwrite: true
-      - name: "Notify Slack about missing inventories (new/changed)"
-        if: >-
-          inputs.canary-run == 'true' &&
-          steps.inventory-notification.outputs.action == 'notify_new'
-        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
-        with:
-          method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
-          # yamllint disable rule:line-length
-          payload: |
-            channel: "internal-airflow-ci-cd"
-            text: "⚠️ Missing 3rd-party doc inventories in canary build on *${{ github.ref_name }}*: ${{ steps.check-missing-inventories.outputs.packages }}\n\n<${{ steps.get-job-url.outputs.url }}|View job log>"
-          # yamllint enable rule:line-length
-        env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-      - name: "Notify Slack about missing inventories (still not fixed)"
-        if: >-
-          inputs.canary-run == 'true' &&
-          steps.inventory-notification.outputs.action == 'notify_reminder'
-        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
-        with:
-          method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
-          # yamllint disable rule:line-length
-          payload: |
-            channel: "internal-airflow-ci-cd"
-            text: "⚠️🔁 Still not fixed: Missing 3rd-party doc inventories in canary build on *${{ github.ref_name }}*: ${{ steps.check-missing-inventories.outputs.packages }}\n\n<${{ steps.get-job-url.outputs.url }}|View job log>"
-          # yamllint enable rule:line-length
-        env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-      - name: "Notify Slack about inventory recovery"
-        if: >-
-          inputs.canary-run == 'true' &&
-          steps.inventory-notification.outputs.action == 'notify_recovery'
-        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
-        with:
-          method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
-          # yamllint disable rule:line-length
-          payload: |
-            channel: "internal-airflow-ci-cd"
-            text: "✅ All 3rd-party doc inventories are now available in canary build on *${{ github.ref_name }}*\n\n<${{ steps.get-job-url.outputs.url }}|View job log>"
-          # yamllint enable rule:line-length
-        env:
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
       - name: "Save docs inventory cache"
         uses: apache/infrastructure-actions/stash/save@7d3afde57801d8c9a2db9730c28ae4e036cc2ab9  # save/v1.0.2
         with:
@@ -360,6 +315,55 @@ jobs:
           path: './generated/_build'
           retention-days: '7'
           if-no-files-found: 'error'
+
+  notify-docs-inventories:
+    timeout-minutes: 10
+    name: "Notify Slack about docs inventories"
+    runs-on: ["ubuntu-slim"]
+    needs: [build-docs]
+    # The Slack token is a secret of the slack-notify environment, which pull requests cannot use: a
+    # pull request labelled "canary" builds the docs as a canary, but does not post.
+    if: >-
+      inputs.canary-run == 'true' && github.event_name != 'pull_request' &&
+      startsWith(needs.build-docs.outputs.inventory-notification, 'notify_')
+    environment: slack-notify
+    permissions: {}
+    env:
+      ACTION: ${{ needs.build-docs.outputs.inventory-notification }}
+    steps:
+      - name: "Notify Slack about missing inventories (new/changed)"
+        if: env.ACTION == 'notify_new'
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # yamllint disable rule:line-length
+          payload: |
+            channel: "internal-airflow-ci-cd"
+            text: "⚠️ Missing 3rd-party doc inventories in canary build on *${{ github.ref_name }}*: ${{ needs.build-docs.outputs.missing-inventories }}\n\n<${{ needs.build-docs.outputs.job-url }}|View job log>"
+          # yamllint enable rule:line-length
+      - name: "Notify Slack about missing inventories (still not fixed)"
+        if: env.ACTION == 'notify_reminder'
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # yamllint disable rule:line-length
+          payload: |
+            channel: "internal-airflow-ci-cd"
+            text: "⚠️🔁 Still not fixed: Missing 3rd-party doc inventories in canary build on *${{ github.ref_name }}*: ${{ needs.build-docs.outputs.missing-inventories }}\n\n<${{ needs.build-docs.outputs.job-url }}|View job log>"
+          # yamllint enable rule:line-length
+      - name: "Notify Slack about inventory recovery"
+        if: env.ACTION == 'notify_recovery'
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # yamllint disable rule:line-length
+          payload: |
+            channel: "internal-airflow-ci-cd"
+            text: "✅ All 3rd-party doc inventories are now available in canary build on *${{ github.ref_name }}*\n\n<${{ needs.build-docs.outputs.job-url }}|View job log>"
+          # yamllint enable rule:line-length
 
   publish-docs:
     timeout-minutes: 150
@@ -518,7 +522,6 @@ jobs:
       BACKEND: "postgres"
       BACKEND_VERSION: "${{ inputs.default-postgres-version }}"
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}

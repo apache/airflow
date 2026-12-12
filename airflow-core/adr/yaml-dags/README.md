@@ -29,3 +29,5 @@ every Language SDK, including how YAML `run:` tasks reach a task handler, are in
 - [ADR-0002](0002-python-values-and-callables.md): Python values and callables — the `$import` marker for callbacks and operator arguments.
 - [ADR-0003](0003-references-in-other-languages.md) (draft): references in other languages — the direction ADR-0002 leaves room for.
 - [ADR-0004](0004-templated-objects.md): templated objects — how a `$t` renders in a notifier constructed with `$import`.
+- [ADR-0005](0005-task-groups.md): task groups — `group:` items in `tasks:`, relative references, group templates, and group arguments read with `$arg`.
+- [ADR-0006](0006-mapped-task-groups.md): mapped task groups — ADR-0001's markers in a group's `with:`, and room for mapping inside a mapped group.

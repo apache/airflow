@@ -760,6 +760,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     recovered_triggers: set[int] = attrs.field(factory=set, init=False)
     # TriggerKind value of each trigger assigned here, for the trigger_kind metric tag
     trigger_kinds: dict[int, str] = attrs.field(factory=dict, init=False)
+    # Raised by _service_subprocess after the in-flight response is fully sent.
+    _output_handler_error: Exception | None = attrs.field(init=False, default=None)
 
     def is_alive(self) -> bool:
         # Set by `_service_subprocess` in the loop
@@ -985,6 +987,77 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.logger_cache.clear()
         self.watcher_logs.upload_and_close_all(factories)
 
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        """
+        Send ``data`` to the runner, reading its output sockets while the send is blocked.
+
+        The runner's event loop can be stuck writing to a full log socket, so it does not read this
+        response until we read its logs. A plain ``sendall()`` would leave both processes waiting on
+        each other. EOF on an output socket is left for the main select loop to handle.
+        """
+        view = memoryview(data)
+
+        def send_available() -> None:
+            nonlocal view
+            with suppress(BlockingIOError):
+                while view:
+                    view = view[self.stdin.send(view) :]
+
+        # Non-blocking mode rather than MSG_DONTWAIT: macOS ignores that flag for large AF_UNIX sends.
+        timeout = self.stdin.gettimeout()
+        self.stdin.setblocking(False)
+        try:
+            send_available()
+            if not view:
+                return
+            with selectors.DefaultSelector() as sel:
+                sel.register(self.stdin, selectors.EVENT_WRITE)
+                for key in list(self.selector.get_map().values()):
+                    sock: socket = key.fileobj  # type: ignore[assignment]
+                    if sock is not self.stdin:
+                        # The caller's select results may still list this socket as readable after
+                        # we drain it here; non-blocking makes that stale read return instead of hang.
+                        sock.setblocking(False)
+                        sel.register(sock, selectors.EVENT_READ, key.data)
+                while view:
+                    for key, _ in sel.select():
+                        if key.fileobj is self.stdin:
+                            send_available()
+                            continue
+                        socket_handler, _ = key.data
+                        try:
+                            need_more = socket_handler(key.fileobj)
+                        except BlockingIOError:
+                            need_more = True
+                        except (BrokenPipeError, ConnectionResetError):
+                            need_more = False
+                        except Exception as e:
+                            # Raising here would leave a partial frame, and the runner would wait
+                            # for the rest of it forever. Finish the frame first, and discard what
+                            # this socket still receives: a runner blocked writing to it does not
+                            # read the response.
+                            if self._output_handler_error is None:
+                                self._output_handler_error = e
+                            sel.modify(
+                                key.fileobj, selectors.EVENT_READ, (lambda sock: bool(sock.recv(65536)), None)
+                            )
+                            need_more = True
+                        if not need_more:
+                            sel.unregister(key.fileobj)
+        finally:
+            self.stdin.settimeout(timeout)
+
+    def _service_subprocess(
+        self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
+    ):
+        exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
+        if (error := self._output_handler_error) is not None:
+            # Raised outside the request handler, which would turn it into an error response. Here it
+            # stops the triggerer, like the same error does when no response is being sent.
+            self._output_handler_error = None
+            raise error
+        return exit_code
+
     def run(self) -> None:
         """Run synchronously and handle all database reads/writes."""
         with self.run_context():
@@ -1007,7 +1080,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass.
+        # Each call reads at most 4 KiB per output socket. Keep draining so the runner can keep writing.
         deadline = time.monotonic() + 1
         while (remaining := deadline - time.monotonic()) > 0:
             self._service_subprocess(remaining)
