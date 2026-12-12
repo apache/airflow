@@ -154,11 +154,11 @@ tracer = trace.get_tracer(__name__)
     ),
     response_model_exclude_unset=True,
 )
-def ti_run(
+async def ti_run(
     task_instance_id: UUID,
     ti_run_payload: Annotated[TIEnterRunningPayload, Body()],
     response: Response,
-    session: SessionDep,
+    session: AsyncSessionDep,
     dag_bag: DagBagDep,
     services=DepContainer,
     token: TIToken = CurrentTIToken,
@@ -211,7 +211,7 @@ def ti_run(
         .with_for_update(of=TI)
     )
     try:
-        ti = session.execute(old).one()
+        ti = (await session.execute(old)).one()
         log.debug("Retrieved task instance details", state=ti.state, dag_id=ti.dag_id, task_id=ti.task_id)
     except NoResultFound:
         log.error("Task Instance not found")
@@ -308,7 +308,7 @@ def ti_run(
     )
 
     try:
-        result = session.execute(query)
+        result = await session.execute(query)
         log.info("Task instance state updated", rows_affected=getattr(result, "rowcount", 0))
 
         # stats_tags lazy-loads dag_model.tags when dag tags are emitted as metric tags, and ti_run
@@ -320,14 +320,16 @@ def ti_run(
         )
 
         dr = (
-            session.scalars(
-                select(DR)
-                .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
-                .options(
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
-                    joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
-                    *eager_load_teams(DR.dag_model),
-                    *dag_tag_options,
+            (
+                await session.scalars(
+                    select(DR)
+                    .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
+                    .options(
+                        joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
+                        joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+                        *eager_load_teams(DR.dag_model),
+                        *dag_tag_options,
+                    )
                 )
             )
             .unique()
@@ -354,12 +356,14 @@ def ti_run(
         if not ti.next_method:
             read = build_xcom_read_query(producer_ids=select(TI.id).where(TI.id == task_instance_id))
             entity = xcom_entity(read)
-            xcom_keys = list(session.scalars(read.with_only_columns(entity.key)))
-        task_reschedule_count, first_task_reschedule_start_date = session.execute(
-            select(
-                func.count(TaskReschedule.id),
-                func.min(TaskReschedule.start_date),
-            ).where(TaskReschedule.ti_id == task_instance_id)
+            xcom_keys = list((await session.scalars(read.with_only_columns(entity.key))).all())
+        task_reschedule_count, first_task_reschedule_start_date = (
+            await session.execute(
+                select(
+                    func.count(TaskReschedule.id),
+                    func.min(TaskReschedule.start_date),
+                ).where(TaskReschedule.ti_id == task_instance_id)
+            )
         ).one()
 
         context = TIRunContext(
@@ -374,11 +378,19 @@ def ti_run(
             multi_team=conf.getboolean("core", "multi_team"),
         )
         if ti.region_id != SENTINEL_REGION_ID:
-            resolver = TaskCoordinateResolver(dag_bag, session)
-            task = resolver.get_task(ti.dag_id, ti.run_id, ti.task_id, dag_version_id=ti.dag_version_id)
-            if (expanded_ti_count := resolver.get_expanded_ti_count(ti, task=task)) is not None:
+
+            def _resolve_region_context(sync_session: Session):
+                resolver = TaskCoordinateResolver(dag_bag, sync_session)
+                task = resolver.get_task(ti.dag_id, ti.run_id, ti.task_id, dag_version_id=ti.dag_version_id)
+                return (
+                    resolver.get_expanded_ti_count(ti, task=task),
+                    resolver.get_loop_context(ti, task=task),
+                )
+
+            expanded_ti_count, loop = await session.run_sync(_resolve_region_context)
+            if expanded_ti_count is not None:
                 context.expanded_ti_count = expanded_ti_count
-            if (loop := resolver.get_loop_context(ti, task=task)) is not None:
+            if loop is not None:
                 context.loop = loop
         if first_task_reschedule_start_date is not None:
             context.first_task_reschedule_start_date = first_task_reschedule_start_date
@@ -390,7 +402,12 @@ def ti_run(
         if (
             client_supports_arg_bindings()
             and ti.is_stub
-            and (serialized_task := get_task(dag_bag, ti, session=session)) is not None
+            and (
+                serialized_task := await session.run_sync(
+                    lambda sync_session: get_task(dag_bag, ti, session=sync_session)
+                )
+            )
+            is not None
         ):
             # The route excludes unset fields, keeping responses without a captured TaskFlow arg spec lean.
             if arg_bindings := get_arg_bindings(serialized_task):

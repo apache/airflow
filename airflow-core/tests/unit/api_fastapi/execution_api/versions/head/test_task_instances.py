@@ -881,8 +881,15 @@ class TestTIRunState:
 
         # Patch only around the request so fixture setup above is untouched; force the DagRun
         # lookup (the only scalars() call before the guard) to return None.
-        with mock.patch("sqlalchemy.orm.Session.scalars", autospec=True) as mock_scalars:
-            mock_scalars.return_value.unique.return_value.one_or_none.return_value = None
+        from sqlalchemy import ScalarResult
+
+        with mock.patch(
+            "sqlalchemy.ext.asyncio.AsyncSession.scalars",
+            autospec=True,
+        ) as mock_scalars:
+            result_mock = mock.MagicMock(spec=ScalarResult)
+            result_mock.unique.return_value.one_or_none.return_value = None
+            mock_scalars.return_value = result_mock
             response = client.patch(
                 f"/execution/task-instances/{ti.id}/run",
                 json=self.RUN_PAYLOAD,
@@ -893,6 +900,25 @@ class TestTIRunState:
             "reason": "not_found",
             "message": f"DagRun with dag_id={ti.dag_id} and run_id={ti.run_id} not found",
         }
+
+    def test_ti_run_runs_no_sync_sql_on_event_loop(
+        self, client, session, create_task_instance, event_loop_queries
+    ):
+        """ti_run must use async DB I/O and execute zero sync SQL on the event loop."""
+        ti = create_task_instance(
+            task_id="test_ti_run_no_sync_sql_on_event_loop",
+            state=State.QUEUED,
+            session=session,
+        )
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/run",
+            json=self.RUN_PAYLOAD,
+        )
+
+        assert response.status_code == 200
+        assert [query.site for query in event_loop_queries] == []
 
     @pytest.mark.parametrize(
         ("max_tries", "should_retry"),
