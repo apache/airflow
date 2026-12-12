@@ -76,6 +76,7 @@ from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
     AddExternalClearTargetField,
     AddRegionToXComFilterParams,
     MakeVariableValueNonNullable,
+    RejectZeroXComSliceStep,
     ResolveCallbackTokenTeam,
     ResolveOmittedXComMapIndexByTaskDefinition,
 )
@@ -92,6 +93,7 @@ bundle = VersionBundle(
         ResolveOmittedXComMapIndexByTaskDefinition,
         ResolveCallbackTokenTeam,
         AddRegionToXComFilterParams,
+        RejectZeroXComSliceStep,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

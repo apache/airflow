@@ -39,8 +39,8 @@ from tests_common.test_utils.db import clear_db_dag_bundles, clear_db_runs, clea
 pytestmark = pytest.mark.db_test
 
 
-class TestOmittedMapIndexVersioning:
-    """An omitted ``map_index`` on Get XCom read -1 before the 2027-02-28 API version."""
+class TestXComReadVersioning:
+    """Version-dependent behavior of XCom reads."""
 
     @pytest.fixture(autouse=True)
     def dag_run(self, dag_maker, session):
@@ -65,6 +65,31 @@ class TestOmittedMapIndexVersioning:
 
         assert response.status_code == 307
         assert response.headers["location"] == f"{XCOM_RETURN_KEY}/slice"
+
+    @pytest.mark.parametrize(
+        ("api_version", "expected_status"),
+        [
+            pytest.param(None, 422, id="head"),
+            pytest.param("2027-02-28", 422, id="2027-02-28"),
+            pytest.param("2026-12-01", 200, id="2026-12-01"),
+        ],
+    )
+    def test_zero_step_versioning(self, client, api_version, expected_status):
+        if api_version is not None:
+            client.headers["Airflow-API-Version"] = api_version
+
+        response = client.get(
+            f"/execution/xcoms/dag/runid/mapped/{XCOM_RETURN_KEY}/slice",
+            params={"step": 0},
+        )
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 200:
+            assert response.json() == [0, 1]
+        else:
+            assert response.json() == {
+                "detail": {"reason": "invalid_step", "message": "step must not be zero"}
+            }
 
 
 @pytest.mark.parametrize(

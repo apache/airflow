@@ -149,3 +149,11 @@ class AddRegionToXComFilterParams(VersionChange):
         schema(GetXcomFilterParams).field("region_id").didnt_exist,
         schema(GetXcomFilterParams).field("region_index").didnt_exist,
     )
+
+
+class RejectZeroXComSliceStep(VersionChangeWithSideEffects):
+    """Reject zero as a step in mapped XCom slices from the 2027-02-28 API version on."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = ()
