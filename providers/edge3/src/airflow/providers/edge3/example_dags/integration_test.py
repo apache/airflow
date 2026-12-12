@@ -27,30 +27,10 @@ from datetime import datetime
 from time import sleep
 
 from airflow.providers.common.compat.sdk import AirflowNotFoundException, Variable
-
-try:
-    from airflow.sdk import BaseHook
-except ImportError:
-    from airflow.hooks.base import BaseHook  # type: ignore[attr-defined,no-redef]
-try:
-    from airflow.sdk import TriggerRule
-except ImportError:
-    # Compatibility for Airflow < 3.1
-    from airflow.utils.trigger_rule import TriggerRule  # type: ignore[no-redef,attr-defined]
-
-try:
-    from airflow.providers.standard.operators.bash import BashOperator
-    from airflow.providers.standard.operators.empty import EmptyOperator
-    from airflow.providers.standard.operators.python import PythonOperator
-    from airflow.sdk import DAG, Param, task, task_group
-except ImportError:
-    # Airflow 2.10 compat
-    from airflow.decorators import task, task_group  # type: ignore[attr-defined,no-redef]
-    from airflow.models.dag import DAG  # type: ignore[no-redef]
-    from airflow.models.param import Param  # type: ignore[no-redef]
-    from airflow.operators.bash import BashOperator  # type: ignore[no-redef]
-    from airflow.operators.empty import EmptyOperator  # type: ignore[no-redef]
-    from airflow.operators.python import PythonOperator  # type: ignore[no-redef]
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.python import PythonOperator
+from airflow.sdk import DAG, BaseHook, Param, TriggerRule, task, task_group
 
 with DAG(
     dag_id="integration_test",
