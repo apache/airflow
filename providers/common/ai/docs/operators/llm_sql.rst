@@ -172,6 +172,13 @@ By default, the operator validates generated SQL using an allowlist approach:
 
 - Only ``SELECT``, ``UNION``, ``INTERSECT``, and ``EXCEPT`` statements are allowed.
 - Multi-statement SQL (semicolon-separated) is rejected.
+- SQL comments, ``/*+ ... */`` optimizer hints included, and Unicode-escaped identifiers
+  or strings (``U&"..."``, ``U&'...'``) are rejected, also when ``allowed_sql_types`` is customized.
+- Locking reads (``FOR UPDATE``, ``FOR SHARE``, ``LOCK IN SHARE MODE``, T-SQL locking table
+  hints such as ``WITH (UPDLOCK)``) are rejected, and, when the dialect is known, so are functions
+  that read files or other servers, change state, take locks or sleep on that engine
+  (``pg_sleep`` and ``set_config`` on PostgreSQL, ``sleep`` and ``load_file`` on MySQL,
+  ``read_csv`` and file-path table names such as ``FROM "data.csv"`` on DuckDB, ``dbms_lock.sleep`` and ``utl_http`` on Oracle). These two checks are skipped when ``allowed_sql_types`` admits a write.
 - Disallowed statements (``INSERT``, ``UPDATE``, ``DELETE``, ``DROP``, etc.) raise
   :class:`~airflow.providers.common.ai.utils.sql_validation.SQLSafetyError`.
 

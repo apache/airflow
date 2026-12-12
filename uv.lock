@@ -4924,7 +4924,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["openai"], marker = "extra == 'openai'", specifier = ">=2.66.0" },
     { name = "pypdf", marker = "extra == 'pdf'", specifier = ">=4.0.0" },
     { name = "python-docx", marker = "extra == 'docx'", specifier = ">=1.1.2" },
-    { name = "sqlglot", marker = "extra == 'sql'", specifier = ">=30.0.0" },
+    { name = "sqlglot", marker = "extra == 'sql'", specifier = ">=30.22.0" },
     { name = "structlog", specifier = ">=24.2.0" },
     { name = "typesafe-sdk", marker = "extra == 'typesafe'", specifier = ">=0.6.0" },
     { name = "uvicorn", marker = "extra == 'openai-codex'", specifier = ">=0.31.1" },
@@ -4962,7 +4962,7 @@ dev = [
     { name = "pydantic-ai-skills", specifier = ">=1.2.0,<2" },
     { name = "pydantic-ai-slim", extras = ["mcp"], specifier = ">=2.46.0" },
     { name = "python-docx", specifier = ">=1.1.2" },
-    { name = "sqlglot", specifier = ">=30.0.0" },
+    { name = "sqlglot", specifier = ">=30.22.0" },
     { name = "uvicorn", specifier = ">=0.31.1" },
 ]
 docs = [{ name = "apache-airflow-devel-common", extras = ["docs"], editable = "devel-common" }]

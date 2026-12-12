@@ -103,7 +103,10 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        statement that parses for ``dialect`` and is one of ``allowed_sql_types``
        (``SELECT``, ``UNION``, ``INTERSECT`` and ``EXCEPT`` by default); unless
        ``allowed_sql_types`` admits a write, a write nested inside the statement fails it
-       too. A reviewer's edit under
+       too, and so do a locking read and a function listed for ``dialect`` as reading
+       files or other servers, changing state, taking locks or sleeping. A SQL comment or
+       a Unicode escape (``U&"..."``) fails it whatever
+       ``allowed_sql_types`` holds. A reviewer's edit under
        ``allow_modifications=True`` is checked the same way. ``db_conn_id`` with
        ``table_names``, ``schema_context`` or ``datasource_config`` give the model the
        schema. ``datasource_config`` reads object storage through the DataFusion engine of

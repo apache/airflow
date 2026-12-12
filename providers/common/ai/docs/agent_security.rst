@@ -116,11 +116,21 @@ No single layer is sufficient on its own. They work together.
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()``: SELECT-family and read-only metadata
        (``DESCRIBE``/``SHOW``) statements pass; INSERT, UPDATE, DELETE, DROP,
-       and writes hidden behind ``EXPLAIN`` are rejected.
+       writes hidden behind ``EXPLAIN``, SQL comments (``/*+ ... */`` hints included)
+       and Unicode-escaped identifiers or strings (``U&"..."``, ``U&'...'``) are
+       rejected. Locking reads (``FOR UPDATE``, ``FOR SHARE``, T-SQL ``WITH (UPDLOCK)``
+       and other locking table hints) are rejected too, and so are functions that read
+       files or other servers, change state, take locks or sleep on the connection's
+       engine (``pg_sleep``, ``set_config``, ``nextval`` on PostgreSQL; ``sleep``,
+       ``load_file`` on MySQL; ``read_csv``, ``read_parquet``, ``FROM 'file.csv'`` and a
+       quoted table name that looks like a file path, URL or glob pattern on DuckDB; ``dbms_lock.sleep`` and the ``utl_http``/``utl_file`` packages on Oracle). With ``allow_writes=True`` comments are rejected only when
+       ``allowed_tables`` is set; without it the SQL is sent as written.
      - Does not prevent the agent from reading sensitive data that the
-       database user has SELECT access to. Without ``allowed_tables`` the check is
-       statement-level only: a side-effecting function inside a SELECT
-       (``nextval``, ``pg_terminate_backend``, ``dblink_exec``) is not blocked.
+       database user has SELECT access to. Without ``allowed_tables`` the function
+       check is a fixed list of names per engine, applied only when the engine is
+       known and whatever schema qualifies the call (so a user function that shares a
+       listed name is refused too); a function missing from it still runs. It is a
+       second layer under a read-only database role, not a complete list.
        Setting ``allowed_tables`` adds a function check, but it rejects only functions
        sqlglot cannot type; typed syntax such as T-SQL ``NEXT VALUE FOR`` or Snowflake
        ``seq.nextval`` still passes. Use a least-privilege role and, where the database
@@ -132,7 +142,8 @@ No single layer is sufficient on its own. They work together.
    * - **DataFusionToolset: read-only by default**
      - ``allow_writes=False`` (default) validates every SQL query through
        ``validate_sql()`` and rejects CREATE TABLE, CREATE VIEW, INSERT
-       INTO, and other non-SELECT statements.
+       INTO, other non-SELECT statements, and any query with a SQL comment or a
+       Unicode-escaped identifier or string.
      - Does not prevent the agent from reading any registered data source.
    * - **SQLToolset: allowed_tables**
      - Restricts the agent to listed tables across ``list_tables``,
