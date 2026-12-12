@@ -32,7 +32,7 @@ import datetime
 import subprocess
 import sys
 import uuid
-from typing import Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 import pytest
@@ -42,10 +42,12 @@ from cadwyn_core import (
     VersionBundle,
     VersionChange,
     convert_request_to_next_version_for,
+    convert_response_to_previous_version_for,
+    enum,
     generate_versioned_models,
     schema,
 )
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, RootModel, ValidationError
 from task_sdk.execution_time.schema._mock_version_bundle import (
     MOCK_REGISTRY,
     _LangSdkRequest,
@@ -76,6 +78,7 @@ from airflow.sdk.execution_time.comms import (
     StartupDetails,
     TaskState,
     VariableResult,
+    XComResult,
 )
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
@@ -794,3 +797,225 @@ class TestRealBundleFirstTaskRescheduleStartDate:
     def test_head_version_keeps_field(self, real_migrator, startup_details):
         out = real_migrator.downgrade(startup_details, "2026-10-30")
         assert out.ti_context.first_task_reschedule_start_date == self.FIRST_RESCHEDULE
+
+
+class _RequestA(BaseModel):
+    type: Literal["RequestA"] = "RequestA"
+    key: str
+
+
+class _RequestB(BaseModel):
+    type: Literal["RequestB"] = "RequestB"
+    key: str
+
+
+class _ErrorReply(BaseModel):
+    type: Literal["ErrorReply"] = "ErrorReply"
+    error: str
+    trail: list[str] = Field(default_factory=list)
+
+
+class _ResultReply(BaseModel):
+    type: Literal["ResultReply"] = "ResultReply"
+    value: str | None = None
+    note: str | None = None
+    trail: list[str] = Field(default_factory=list)
+
+
+class _RequestAReply(RootModel[Annotated[_ResultReply | _ErrorReply, Field(discriminator="type")]]):
+    reply_to: ClassVar[type[BaseModel]] = _RequestA
+
+
+class _Change06(VersionChange):
+    """3026-06-16: a member and an envelope converter in one change."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-06")
+
+    @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+    def tag_envelope(response):
+        response.body["trail"].append("envelope-06")
+
+
+class _Change04(VersionChange):
+    """3026-04-17: replies to RequestA turn an error into a result."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = ()
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-04")
+
+    @convert_response_to_previous_version_for(_ResultReply)  # type: ignore[arg-type]
+    def tag_result(response):
+        response.body["trail"].append("result-04")
+
+    @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+    def error_reads_as_result(response):
+        if response.body["type"] == "ErrorReply":
+            response.body = {
+                "type": "ResultReply",
+                "note": "converted",
+                "trail": [*response.body["trail"], "envelope-04"],
+            }
+
+
+class _Change02(VersionChange):
+    """3026-02-01: introduce ResultReply.note."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (schema(_ResultReply).field("note").didnt_exist,)
+
+    @convert_response_to_previous_version_for(_ErrorReply)  # type: ignore[arg-type]
+    def tag_error(response):
+        response.body["trail"].append("error-02")
+
+    @convert_response_to_previous_version_for(_ResultReply)  # type: ignore[arg-type]
+    def tag_result(response):
+        response.body["trail"].append("result-02")
+
+
+_ENVELOPE_BUNDLE = VersionBundle(
+    HeadVersion(),
+    Version("3026-06-16", _Change06),
+    Version("3026-04-17", _Change04),
+    Version("3026-02-01", _Change02),
+    Version("3025-01-01"),
+)
+
+
+class TestReplyEnvelopes:
+    """Drive ``downgrade(request=...)`` for a request whose replies migrate as an envelope."""
+
+    @pytest.fixture
+    def migrator(self) -> SchemaVersionMigrator:
+        return SchemaVersionMigrator(bundle=_ENVELOPE_BUNDLE, supervisor_version="3026-06-16")
+
+    def test_runs_member_then_envelope_converters_and_follows_type_change(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+        assert out.model_dump() == {
+            "type": "ResultReply",
+            "value": None,
+            "trail": ["error-06", "envelope-06", "error-04", "envelope-04", "result-02"],
+        }
+
+    @pytest.mark.parametrize("request_type", [_RequestB, None], ids=["no-envelope", "no-request"])
+    def test_runs_only_member_converters_without_envelope(self, migrator, request_type):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=request_type)
+        assert out.model_dump() == {
+            "type": "ErrorReply",
+            "error": "missing",
+            "trail": ["error-06", "error-04", "error-02"],
+        }
+
+    def test_stops_at_target_version(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3026-04-17", request=_RequestA)
+        assert out.model_dump() == {
+            "type": "ErrorReply",
+            "error": "missing",
+            "trail": ["error-06", "envelope-06"],
+        }
+
+    def test_validates_against_the_target_version_envelope(self, migrator):
+        out = migrator.downgrade(_ErrorReply(error="missing"), "3026-02-01", request=_RequestA)
+        assert type(out) is generate_versioned_models(_ENVELOPE_BUNDLE)["3026-02-01"][_RequestAReply]
+        assert out.model_dump()["note"] == "converted"
+
+    def test_rejects_a_body_that_leaves_the_envelope(self):
+        class _LeaveEnvelope(VersionChange):
+            """3026-06-16: turn the reply into a request body."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+            def leave(response):
+                response.body = {"type": "RequestB", "key": "k"}
+
+        class _Noop(VersionChange):
+            """3026-04-17: nothing."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+        bundle = VersionBundle(
+            HeadVersion(),
+            Version("3026-06-16", _LeaveEnvelope),
+            Version("3026-04-17", _Noop),
+            Version("3025-01-01"),
+        )
+        migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-06-16")
+        with pytest.raises(ValueError, match="is not one of its members"):
+            migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+
+    def test_rejects_two_envelopes_for_one_request(self):
+        class _OtherRequestAReply(RootModel[_ErrorReply]):
+            reply_to: ClassVar[type[BaseModel]] = _RequestA
+
+        class _ConvertOne(VersionChange):
+            """3026-08-01: one envelope for RequestA."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_RequestAReply)  # type: ignore[arg-type]
+            def convert(response):
+                pass
+
+        class _ConvertOther(VersionChange):
+            """3026-04-01: a second envelope for RequestA."""
+
+            description = __doc__
+            instructions_to_migrate_to_previous_version = ()
+
+            @convert_response_to_previous_version_for(_OtherRequestAReply)  # type: ignore[arg-type]
+            def convert(response):
+                pass
+
+        bundle = VersionBundle(
+            HeadVersion(),
+            Version("3026-08-01", _ConvertOne),
+            Version("3026-04-01", _ConvertOther),
+            Version("3025-01-01"),
+        )
+        migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-08-01")
+        with pytest.raises(
+            TypeError, match="_RequestA has more than one reply envelope: _OtherRequestAReply, _RequestAReply"
+        ):
+            migrator.downgrade(_ErrorReply(error="missing"), "3025-01-01", request=_RequestA)
+
+
+class _GetXComReply(RootModel[Annotated[XComResult | ErrorResponse, Field(discriminator="type")]]):
+    reply_to: ClassVar[type[BaseModel]] = GetXCom
+
+
+class _BackendErrorReadsAsGeneric(VersionChange):
+    """3026-06-16: XCom backend errors, under an envelope for GetXCom."""
+
+    description = __doc__
+    instructions_to_migrate_to_previous_version = (enum(ErrorType).didnt_have("XCOM_BACKEND_ERROR"),)
+
+    @convert_response_to_previous_version_for(ErrorResponse)  # type: ignore[arg-type]
+    def report_as_a_generic_error(response):
+        if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
+            response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+    @convert_response_to_previous_version_for(_GetXComReply)  # type: ignore[arg-type]
+    def envelope_is_used(response):
+        pass
+
+
+def test_reply_keyed_converter_with_a_versioned_enum_runs_inside_an_envelope():
+    """The real ``ErrorType`` is a plain enum the bundle versions, as ``AddXComBackendErrorType`` does."""
+    bundle = VersionBundle(
+        HeadVersion(), Version("3026-06-16", _BackendErrorReadsAsGeneric), Version("3025-01-01")
+    )
+    migrator = SchemaVersionMigrator(bundle=bundle, supervisor_version="3026-06-16")
+    out = migrator.downgrade(ErrorResponse(error=ErrorType.XCOM_BACKEND_ERROR), "3025-01-01", request=GetXCom)
+    assert type(out) is generate_versioned_models(bundle)["3025-01-01"][_GetXComReply]
+    assert out.model_dump(mode="json")["error"] == "GENERIC_ERROR"
