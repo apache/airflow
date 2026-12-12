@@ -23,6 +23,8 @@ import sys
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TypeVar
 
+import structlog
+
 from airflow._shared.configuration.parser import CUSTOM_BACKEND_CONFIG_KEYS
 from airflow.configuration import conf
 
@@ -86,16 +88,30 @@ def is_stdout(fileio: IOBase) -> bool:
 
 def redirect_stdout_log_handlers_to_stderr() -> None:
     """
-    Redirect any root-logger ``StreamHandler`` writing to stdout so it writes to stderr.
+    Redirect log output currently going to stdout so it goes to stderr instead.
 
     Called from the CLI entrypoint for commands that emit structured output on
     stdout (``-o json|yaml|plain|table``), so log lines do not corrupt that
-    output. ``FileHandler`` is a ``StreamHandler`` subclass; the identity check
-    against ``sys.stdout`` correctly skips it.
+    output. This covers root-logger ``StreamHandler`` instances writing to stdout
+    and the structlog logger factory, which native structlog loggers write through
+    without going via stdlib handlers. ``FileHandler`` is a ``StreamHandler``
+    subclass; the identity check against ``sys.stdout`` correctly skips it.
     """
     for handler in logging.getLogger().handlers:
         if isinstance(handler, logging.StreamHandler) and handler.stream is sys.stdout:
             handler.setStream(sys.stderr)
+
+    # Captured ``warnings.warn`` calls (the ``py.warnings`` logger) are emitted this way.
+    # A factory with no explicit stream falls back to stdout. Loggers already cached by
+    # structlog keep their stream; this only affects loggers created from now on.
+    logger_factory = structlog.get_config()["logger_factory"]
+    if not hasattr(logger_factory, "io") or logger_factory.io is not None:
+        return
+    logger_cls = getattr(logger_factory, "cls", None)
+    if isinstance(logger_cls, type) and issubclass(logger_cls, structlog.BytesLogger):
+        logger_factory.io = sys.stderr.buffer
+    else:
+        logger_factory.io = sys.stderr
 
 
 def print_export_output(command_type: str, exported_items: Collection, file: TextIOWrapper):
