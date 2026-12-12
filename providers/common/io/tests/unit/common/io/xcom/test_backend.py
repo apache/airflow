@@ -570,6 +570,28 @@ class TestXComObjectStorageBackend:
 
             assert deserialized_data == expected_value
 
+    def test_get_full_path_rejects_a_path_resolving_outside_the_base_path(self):
+        with pytest.raises(ValueError, match="Invalid key"):
+            XComObjectStorageBackend._get_full_path(f"{self.path}/../outside.json")
+
+    def test_serialize_value_refuses_a_path_with_a_dot_dot_segment(self, tmp_path):
+        value = {"key": "bigvaluebigvaluebigvalue" * 100}
+
+        with pytest.raises(ValueError, match="the path has a '..' segment"):
+            XComObjectStorageBackend.serialize_value(value, dag_id="dag", run_id="..", task_id="task")
+
+        assert not list((tmp_path / "xcom").iterdir())
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_4_PLUS, reason="store_value is called from Airflow 3.4")
+    def test_store_value_refuses_a_path_with_a_dot_dot_segment(self, tmp_path):
+        value = {"key": "bigvaluebigvaluebigvalue" * 100}
+        coordinate = XComCoordinate("dag", "..", "task", uuid.uuid4())
+
+        with pytest.raises(ValueError, match="the path has a '..' segment"):
+            XComObjectStorageBackend.store_value(coordinate, "key", value)
+
+        assert not list((tmp_path / "xcom").iterdir())
+
     @pytest.mark.parametrize("path", ["", "relative/xcom", "/abs/xcom"])
     def test_serialize_value_rejects_a_path_without_a_scheme(self, path):
         with conf_vars(

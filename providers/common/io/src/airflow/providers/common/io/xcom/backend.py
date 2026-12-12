@@ -113,7 +113,9 @@ class XComObjectStorageBackend(BaseXCom):
             raise TypeError(f"Not a valid url: {data}") from None
 
         if url.scheme:
-            if not ObjectStoragePath(data).is_relative_to(p):
+            path = ObjectStoragePath(data)
+            # is_relative_to compares the paths as written, so a ".." segment could lead outside the base path.
+            if ".." in path.parts or not path.is_relative_to(p):
                 raise ValueError(f"Invalid key: {data}")
             return p / data.replace(str(p), "", 1).lstrip("/")
 
@@ -180,6 +182,12 @@ class XComObjectStorageBackend(BaseXCom):
         else:
             suffix = ""
         p = get_path(suffix)
+        # Reads refuse paths with a ".." segment, so fail here rather than store a value that cannot be read back.
+        if ".." in p.parts:
+            raise ValueError(
+                f"Cannot store XCom value at {p}: the path has a '..' segment. "
+                "Make sure the DAG, run, task and key IDs are not '..'."
+            )
         p.parent.mkdir(parents=True, exist_ok=True)
 
         with p.open(mode="wb", compression=compression) as f:
