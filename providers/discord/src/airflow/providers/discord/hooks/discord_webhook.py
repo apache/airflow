@@ -48,7 +48,7 @@ class DiscordCommonHandler:
             endpoint = webhook_endpoint
         elif conn:
             extra = conn.extra_dejson
-            endpoint = extra.get("webhook_endpoint", "")
+            endpoint = extra.get("webhook_endpoint") or ""
         else:
             raise ValueError(
                 "Cannot get webhook endpoint: No valid Discord webhook endpoint or http_conn_id supplied."
@@ -169,15 +169,15 @@ class DiscordWebhookHook(HttpHook):
     @classmethod
     def get_connection_form_widgets(cls) -> dict[str, Any]:
         """Return connection widgets to add to Discord connection form."""
-        from flask_appbuilder.fieldwidgets import BS3TextFieldWidget
+        from flask_appbuilder.fieldwidgets import BS3PasswordFieldWidget
         from flask_babel import lazy_gettext
-        from wtforms import StringField
+        from wtforms import PasswordField
         from wtforms.validators import Optional
 
         return {
-            "webhook_endpoint": StringField(
+            "webhook_endpoint": PasswordField(
                 lazy_gettext("Webhook Endpoint"),
-                widget=BS3TextFieldWidget(),
+                widget=BS3PasswordFieldWidget(),
                 validators=[Optional()],
                 default=None,
             ),

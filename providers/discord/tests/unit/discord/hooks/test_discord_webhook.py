@@ -24,6 +24,7 @@ from unittest import mock
 import pytest
 
 from airflow.models import Connection
+from airflow.providers.discord.get_provider_info import get_provider_info
 from airflow.providers.discord.hooks.discord_webhook import (
     DiscordCommonHandler,
     DiscordWebhookAsyncHook,
@@ -74,6 +75,18 @@ class TestDiscordCommonHandler:
         handler = DiscordCommonHandler()
         webhook_endpoint = handler.get_webhook_endpoint(conn, None)
         assert webhook_endpoint == expected_webhook_endpoint
+
+    @pytest.mark.parametrize("extra", ["{}", '{"webhook_endpoint": null}'], ids=["missing", "null"])
+    def test_get_webhook_endpoint_conn_id_without_endpoint(self, extra):
+        conn = Connection(
+            conn_id="default-discord-webhook",
+            conn_type="discord",
+            host="https://discordapp.com/api/",
+            extra=extra,
+        )
+        handler = DiscordCommonHandler()
+        with pytest.raises(ValueError, match="Expected Discord webhook endpoint in the form of"):
+            handler.get_webhook_endpoint(conn, None)
 
     def test_build_discord_payload(self):
         handler = DiscordCommonHandler()
@@ -283,3 +296,10 @@ class TestDiscordWebhookAsyncHook:
                 url="https://discordapp.com/api/webhooks/00000/some-discord-token_000",
             )
             await hook.execute()
+
+
+def test_webhook_endpoint_conn_field_is_password():
+    (conn_type_info,) = (
+        info for info in get_provider_info()["connection-types"] if info["connection-type"] == "discord"
+    )
+    assert conn_type_info["conn-fields"]["webhook_endpoint"]["schema"]["format"] == "password"
