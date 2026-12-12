@@ -85,7 +85,7 @@ def triggerer(args):
     SecretsMasker.enable_log_masking()
 
     cli_utils.print_banner()
-    if args.queues and not conf.getboolean("triggerer", "queues_enabled", fallback=False):
+    if args.queues and not conf.getboolean("triggerer", "queues_enabled"):
         raise AirflowConfigException(
             "--queues option may only be used when triggerer.queues_enabled is `True`."
         )
