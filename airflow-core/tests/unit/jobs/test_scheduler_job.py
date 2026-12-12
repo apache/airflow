@@ -17171,6 +17171,39 @@ def test_create_dag_runs_partitioned_timetable_proceeds_when_partition_key_set(s
     mock_get_dag.assert_called_once()
 
 
+@pytest.mark.db_test
+def test_create_dag_runs_logs_active_runs_when_max_active_runs_exceeded(dag_maker, session):
+    with dag_maker(dag_id="stuck-dag", serialized=True, session=session):
+        EmptyOperator(task_id="task")
+    dr = dag_maker.create_dagrun(run_id="run_1", state=DagRunState.RUNNING)
+    dr.task_instances[0].state = TaskInstanceState.RUNNING
+    session.flush()
+
+    dag_model = session.get(DagModel, "stuck-dag")
+    assert dag_model is not None
+    dag_model.exceeds_max_non_backfill = True
+    dag_model.max_active_runs = 1
+    dag_model.next_dagrun = None
+    dag_model.timetable_partitioned = False
+    dag_model.allowed_run_types = None
+
+    runner = SchedulerJobRunner(
+        job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+    )
+    runner._log = mock.MagicMock(spec=logging.Logger)
+
+    runner._create_dag_runs([dag_model], session)
+
+    runner._log.warning.assert_called_once_with(
+        "Dag run cannot be created; max active runs exceeded.",
+        dag_id="stuck-dag",
+        max_active_runs=1,
+        active_runs=1,
+        active_run_ids=["run_1"],
+        active_tasks=[{"run_id": "run_1", "task_id": "task", "state": "running"}],
+    )
+
+
 @pytest.mark.need_serialized_dag
 @pytest.mark.usefixtures("clear_asset_partition_rows")
 def test_partitioned_dag_run_with_customized_mapper(
