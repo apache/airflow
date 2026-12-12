@@ -97,8 +97,8 @@ from the shared stream (the natural way to write a filter).
 **Per-event ack timeout**: a background task scans outstanding events.
 Any subscriber that has not finished processing an event within
 ``ack_timeout`` seconds — still on the event, or its derived trigger
-events not yet confirmed persisted — is force-failed via the existing
-:class:`_PollFailure` path (exception type :class:`AckTimeout`). Other
+events not yet confirmed persisted — is force-failed with :class:`AckTimeout`.
+The runner task is interrupted even if the filter never reads again. Other
 subscribers are not affected; once they resolve, the producer advances
 normally.
 
@@ -534,6 +534,7 @@ class _SharedStreamGroup:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._subscribers: dict[int, asyncio.Queue] = {}
+        self._subscriber_tasks: dict[int, asyncio.Task] = {}
         # Subscribers already force-failed (queue overflow or ack timeout);
         # excluded from subsequent broadcasts until they unsubscribe.
         self._failed_subscribers: set[int] = set()
@@ -984,17 +985,18 @@ class _SharedStreamGroup:
                             trigger_id=trigger_id,
                             event_id=event_id,
                         )
-                        self._drain_and_offer_failure(
-                            queue,
-                            _PollFailure(
-                                AckTimeout(
-                                    f"shared stream {self.key!r} trigger {trigger_id} "
-                                    f"did not finish processing event {event_id} within "
-                                    f"{self._ack_timeout}s (still on the event, or its "
-                                    "trigger events not yet confirmed persisted)"
-                                )
-                            ),
+                        error = AckTimeout(
+                            f"shared stream {self.key!r} trigger {trigger_id} "
+                            f"did not finish processing event {event_id} within "
+                            f"{self._ack_timeout}s (still on the event, or its "
+                            "trigger events not yet confirmed persisted)"
                         )
+                        self._drain_and_offer_failure(queue, _PollFailure(error))
+                        # A filter stuck processing an event will never read the queued failure.
+                        # Don't interrupt an existing cancellation (e.g. on_kill during shutdown).
+                        task = self._subscriber_tasks.get(trigger_id)
+                        if task is not None and not task.cancelling():
+                            task.cancel(error)
                         self._failed_subscribers.add(trigger_id)
                     # Fail the subscriber out of every outstanding entry (not
                     # just this one); the resolution wakes the pump, which
@@ -1040,13 +1042,17 @@ class _SharedStreamGroup:
                 _reject_context.set(None)
             self._close_binding_window(event_id=event_id, trigger_id=trigger_id)
 
-    def subscribe(self, trigger_id: int) -> AsyncIterator[Any]:
+    def subscribe(
+        self, trigger_id: int, *, subscriber_task: asyncio.Task | None = None
+    ) -> AsyncIterator[Any]:
         """Register ``trigger_id`` as a subscriber and return its raw event stream."""
         if trigger_id in self._subscribers:
             raise RuntimeError(f"Trigger {trigger_id} already subscribed to shared stream {self.key!r}")
         queue: asyncio.Queue = asyncio.Queue(maxsize=self._max_subscriber_queue)
         self._subscribers[trigger_id] = queue
         if self._ack_required:
+            if subscriber_task is not None:
+                self._subscriber_tasks[trigger_id] = subscriber_task
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
 
@@ -1054,6 +1060,7 @@ class _SharedStreamGroup:
         # Active subscribers exit through their consuming task being cancelled
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
+        self._subscriber_tasks.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.
@@ -1215,13 +1222,15 @@ class SharedStreamManager:
         trigger_id: int,
         trigger: BaseEventTrigger,
         key: Hashable,
+        subscriber_task: asyncio.Task | None = None,
     ) -> AsyncIterator[Any]:
         """
         Subscribe a trigger to the shared stream identified by ``key``.
 
         On first subscriber for a given key the group is created and the
         underlying poll loop is started. Returns an async iterator of raw
-        events the trigger should feed into ``filter_shared_stream``.
+        events the trigger should feed into ``filter_shared_stream``. If supplied,
+        ``subscriber_task`` is cancelled with an ``AckTimeout`` on expiry.
         """
         if key is None:
             raise ValueError("shared stream key must not be None")
@@ -1241,7 +1250,7 @@ class SharedStreamManager:
             self._groups[key] = group
             group.start()
             self.log.debug("Shared stream group started", key=key)
-        return group.subscribe(trigger_id)
+        return group.subscribe(trigger_id, subscriber_task=subscriber_task)
 
     def bind_pending_event(self, *, trigger_id: int, key: Hashable) -> int | None:
         """
