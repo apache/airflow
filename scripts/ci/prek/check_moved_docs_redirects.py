@@ -82,7 +82,8 @@ def main() -> int:
     to_ref = os.environ.get("PRE_COMMIT_TO_REF", "HEAD")
     # Three-dot range: diff from the merge base, so a doc moved on the
     # from-ref after the branch point does not fail the hook on a stale branch.
-    # Histories with no merge base fail closed here instead of diffing.
+    # Histories with no merge base fail closed here instead of diffing, unless
+    # the clone is shallow (see below).
     diff_range = [f"{from_ref}...{to_ref}"] if from_ref else ["--cached"]
     try:
         root = subprocess.run(
@@ -104,6 +105,23 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
+            if bases.returncode == 1:
+                # No merge base. In a shallow clone the histories can share no
+                # reachable commit even when `from` is an ancestor of `to` (CI
+                # push checks fetch both ends with minimal depth), and the
+                # three-dot diff would then fail every such push, moved doc or
+                # not. Two dots give the same result when `from` is an
+                # ancestor, so fall back to them there; unrelated histories in
+                # a full clone still fail closed.
+                shallow = subprocess.run(
+                    ["git", "rev-parse", "--is-shallow-repository"],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if shallow.returncode == 0 and shallow.stdout.strip() == "true":
+                    diff_range = [f"{from_ref}..{to_ref}"]
         changes = subprocess.run(
             ["git", "diff", "--name-status", "-z", "-M", "--diff-filter=R", *diff_range],
             cwd=root,

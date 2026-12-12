@@ -404,6 +404,88 @@ def test_no_merge_base_fails_closed(repo: Path):
     assert "no merge base" in result.stderr.lower()
 
 
+def build_shallow_push_clone(tmp_path: Path, change: str) -> tuple[Path, str, str]:
+    # CI push checks fetch the base commit and the tip with minimal depth, so
+    # a push spanning several commits leaves no merge base in the clone even
+    # though the base is an ancestor of the tip.
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    run_git(origin, "init", "-q")
+    run_git(origin, "config", "user.email", "test@example.com")
+    run_git(origin, "config", "user.name", "Test")
+    run_git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+    write_file(origin, "airflow-core/docs/old.rst", "A page\n")
+    write_file(origin, "airflow-core/docs/redirects.txt", "# Redirects\n")
+    run_git(origin, "add", ".")
+    run_git(origin, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "base")
+    base = run_git(origin, "rev-parse", "HEAD").stdout.strip()
+    if change == "unrelated":
+        write_file(origin, "unrelated.txt", "one\n")
+        run_git(origin, "add", ".")
+    else:
+        run_git(origin, "mv", "airflow-core/docs/old.rst", "airflow-core/docs/new.rst")
+        if change == "move-with-redirect":
+            write_file(origin, "airflow-core/docs/redirects.txt", "# Redirects\n\nold.rst new.rst\n")
+            run_git(origin, "add", "airflow-core/docs/redirects.txt")
+    run_git(origin, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "second")
+    write_file(origin, "unrelated2.txt", "two\n")
+    run_git(origin, "add", ".")
+    run_git(origin, "-c", "core.hooksPath=/dev/null", "commit", "-qm", "tip")
+    tip = run_git(origin, "rev-parse", "HEAD").stdout.strip()
+    clone = tmp_path / "clone"
+    subprocess.run(
+        ["git", "clone", "-q", "--depth=1", f"file://{origin}", str(clone)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    run_git(clone, "fetch", "-q", "--depth=1", "origin", base)
+    return clone, base, tip
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [("unrelated", 0), ("move-without-redirect", 1), ("move-with-redirect", 0)],
+)
+def test_shallow_clone_without_merge_base_checks_moves(tmp_path: Path, change: str, expected: int):
+    clone, base, tip = build_shallow_push_clone(tmp_path, change)
+
+    result = run_hook(clone, env={"PRE_COMMIT_FROM_REF": base, "PRE_COMMIT_TO_REF": tip})
+
+    assert result.returncode == expected
+    assert "no merge base" not in result.stderr.lower()
+    if expected:
+        assert "Missing redirect for airflow-core/docs/old.rst" in result.stdout
+
+
+def test_shallow_probe_failure_fails_closed(tmp_path: Path):
+    clone, base, tip = build_shallow_push_clone(tmp_path, "unrelated")
+    real_git = shutil.which("git")
+    shim_dir = tmp_path / "bin"
+    shim_dir.mkdir()
+    shim = shim_dir / "git"
+    shim.write_text(
+        '#!/bin/sh\nif [ "$1" = "rev-parse" ] && [ "$2" = "--is-shallow-repository" ]; then\n'
+        '    echo "fatal: test shallow probe failure" >&2\n'
+        "    exit 128\nfi\n"
+        f'exec "{real_git}" "$@"\n',
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
+
+    result = run_hook(
+        clone,
+        env={
+            "PATH": f"{shim_dir}{os.pathsep}{os.environ['PATH']}",
+            "PRE_COMMIT_FROM_REF": base,
+            "PRE_COMMIT_TO_REF": tip,
+        },
+    )
+
+    assert result.returncode == 1
+    assert "no merge base" in result.stderr.lower()
+
+
 def test_invalid_ref_fails_closed(repo: Path):
     result = run_hook(repo, env={"PRE_COMMIT_FROM_REF": "missing-ref", "PRE_COMMIT_TO_REF": "HEAD"})
 
