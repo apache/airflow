@@ -17,12 +17,15 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime
+from unittest import mock
 
 import httpx2
 import pytest
-from sqlalchemy import delete
-from sqlalchemy.orm import Session
+from sqlalchemy import delete, event as sa_event, text
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.routes.asset_events import _get_asset_events_through_sql_clauses
@@ -31,10 +34,10 @@ from airflow.models.dagrun import DagRun
 from airflow.models.trigger import Trigger
 from airflow.sdk.api.client import Client as ExecutionAPIClient
 from airflow.triggers.base import AssetTriggerEvent
+from airflow.utils.sqlalchemy import apply_regex_query_timeout_async
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
-from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 
 DEFAULT_DATE = timezone.parse("2021-01-01T00:00:00")
@@ -123,17 +126,30 @@ def test_asset_event_created_dagrun(session, test_asset_events):
 @pytest.mark.parametrize("by_alias", [False, True], ids=["asset", "alias"])
 @pytest.mark.parametrize(("ascending", "limit"), [(True, 1), (True, None), (False, 2)])
 @pytest.mark.usefixtures("test_asset_alias", "test_asset_event_created_dagrun")
-def test_get_asset_events_loads_response_relationships(session, by_alias, ascending, limit):
+def test_get_asset_events_loads_response_relationships(client, async_db_engine, by_alias, ascending, limit):
+    statements: list[str] = []
 
-    with Session(session.get_bind()) as read_session, assert_queries_count(2, session=read_session):
-        response = _get_asset_events_through_sql_clauses(
-            join_clause=AssetEvent.source_aliases if by_alias else AssetEvent.asset,
-            where_clause=AssetAliasModel.id == 1 if by_alias else AssetModel.id == 1,
-            session=read_session,
-            ascending=ascending,
-            limit=limit,
-        )
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
 
+    async def read():
+        async with AsyncSession(async_db_engine) as read_session:
+            return await _get_asset_events_through_sql_clauses(
+                join_clause=AssetEvent.source_aliases if by_alias else None,
+                where_clause=AssetAliasModel.id == 1 if by_alias else AssetModel.id == 1,
+                session=read_session,
+                ascending=ascending,
+                limit=limit,
+            )
+
+    sa_event.listen(async_db_engine.sync_engine, "before_cursor_execute", record)
+    try:
+        response = client.portal.call(read)
+    finally:
+        sa_event.remove(async_db_engine.sync_engine, "before_cursor_execute", record)
+
+    # One query for the events and their asset, one for the Dag runs they created.
+    assert len(statements) == 2
     expected_ids = sorted([1, 2, 3], reverse=not ascending)[:limit]
     assert [event.id for event in response.asset_events] == expected_ids
     for event in response.asset_events:
@@ -1195,3 +1211,207 @@ class TestGetAssetEventByAssetAliasExtraFilter:
         )
         assert response.status_code == 200
         assert len(response.json()["asset_events"]) == expected_count
+
+
+_ASSET_ROUTE = "/execution/asset-events/by-asset"
+_ALIAS_ROUTE = "/execution/asset-events/by-asset-alias"
+_ASSET_PARAMS = {"name": "test_get_asset_by_name", "uri": None}
+_ALIAS_PARAMS = {"name": "test_alias"}
+_REGEX_PARAMS = {"partition_key_regexp_pattern": "^2024-"}
+
+_ASYNC_REGEX_CASES = [
+    pytest.param(_ASSET_ROUTE, {**_ASSET_PARAMS, **_REGEX_PARAMS}, id="asset-regex"),
+    pytest.param(_ALIAS_ROUTE, {**_ALIAS_PARAMS, **_REGEX_PARAMS}, id="alias-regex"),
+]
+
+_ASYNC_ROUTE_CASES = [
+    pytest.param(_ASSET_ROUTE, _ASSET_PARAMS, id="asset"),
+    _ASYNC_REGEX_CASES[0],
+    pytest.param(_ALIAS_ROUTE, _ALIAS_PARAMS, id="alias"),
+    _ASYNC_REGEX_CASES[1],
+]
+
+
+@pytest.fixture
+def created_dag_run_event(session, test_asset_alias):
+    """An event on the alias whose partition key the regex cases match, with a Dag run it created."""
+    event = AssetEvent(
+        id=4,
+        asset_id=1,
+        timestamp=datetime(2021, 1, 4, tzinfo=timezone.utc),
+        extra={"foo": "bar"},
+        source_dag_id="foo",
+        source_task_id="bar",
+        source_run_id="custom",
+        source_map_index=-1,
+        partition_key="2024-01-01",
+    )
+    dag_run = DagRun(
+        dag_id="regex_created_dag",
+        run_id="created_run",
+        logical_date=None,
+        state=DagRunState.QUEUED,
+        run_type=DagRunType.ASSET_TRIGGERED,
+        data_interval=None,
+    )
+    event.created_dagruns.append(dag_run)
+    event.source_aliases.append(test_asset_alias)
+    session.add(event)
+    session.commit()
+
+    yield event
+
+    session.delete(event)
+    session.commit()
+    session.delete(dag_run)
+    session.commit()
+
+
+@pytest.mark.usefixtures("created_dag_run_event")
+class TestAsyncSessionUsage:
+    @pytest.fixture(autouse=True)
+    def _enable_regexp_query_filters(self):
+        with conf_vars({("api", "regexp_query_timeout"): "30"}):
+            yield
+
+    @pytest.mark.parametrize(("path", "params"), _ASYNC_ROUTE_CASES)
+    def test_should_not_query_on_event_loop(self, client, event_loop_queries, path, params):
+        loaded = []
+
+        def record_load(entity, _context):
+            loaded.append(type(entity).__name__)
+
+        # The response only needs a few columns, so no ORM entity may be hydrated for it.
+        with contextlib.ExitStack() as stack:
+            for model in (AssetEvent, AssetModel, DagRun):
+                sa_event.listen(model, "load", record_load)
+                stack.callback(sa_event.remove, model, "load", record_load)
+            response = client.get(path, params=params)
+
+        assert loaded == []
+
+        assert response.status_code == 200
+        assert event_loop_queries == []
+        events = {event["id"]: event for event in response.json()["asset_events"]}
+        # The regex cases only match the seeded event, so they load its asset and Dag run too.
+        assert events.keys() == ({4} if "partition_key_regexp_pattern" in params else {1, 2, 3, 4})
+        assert events[4]["partition_key"] == "2024-01-01"
+        assert events[4]["asset"] == {
+            "name": "test_get_asset_by_name",
+            "uri": "s3://bucket/key",
+            "group": "asset",
+            "extra": {"foo": "bar"},
+        }
+        created_dag_runs = events[4]["created_dagruns"]
+        assert [(run["dag_id"], run["run_id"], run["state"]) for run in created_dag_runs] == [
+            ("regex_created_dag", "created_run", "queued")
+        ]
+        assert created_dag_runs[0]["start_date"] is None
+        assert created_dag_runs[0]["logical_date"] is None
+
+    @pytest.mark.parametrize(("path", "params"), _ASYNC_ROUTE_CASES)
+    def test_request_checks_out_one_connection(self, client, async_db_engine, path, params):
+        checked_out = []
+
+        def on_checkout(dbapi_connection, connection_record, connection_proxy):
+            checked_out.append(dbapi_connection)
+
+        sa_event.listen(async_db_engine.sync_engine, "checkout", on_checkout)
+        try:
+            response = client.get(path, params=params)
+        finally:
+            sa_event.remove(async_db_engine.sync_engine, "checkout", on_checkout)
+
+        assert response.status_code == 200
+        assert len(checked_out) == 1
+
+    @pytest.mark.parametrize(("path", "params"), _ASYNC_ROUTE_CASES)
+    def test_timeout_wraps_only_the_regex_query(self, client, path, params):
+        regex = "partition_key_regexp_pattern" in params
+        real_helper = apply_regex_query_timeout_async
+        with mock.patch(
+            "airflow.api_fastapi.execution_api.routes.asset_events.apply_regex_query_timeout_async",
+            autospec=True,
+            side_effect=real_helper,
+        ) as apply_timeout:
+            response = client.get(path, params=params)
+
+        assert response.status_code == 200
+        if regex:
+            apply_timeout.assert_called_once()
+            assert apply_timeout.call_args.args == ()
+            assert isinstance(apply_timeout.call_args.kwargs["session"], AsyncSession)
+        else:
+            apply_timeout.assert_not_called()
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize(("path", "params"), _ASYNC_REGEX_CASES)
+    def test_regex_timeout_is_set_before_the_query_and_restored_after(
+        self, client, async_db_engine, path, params
+    ):
+        statements: list[str] = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            statements.append(statement)
+
+        sa_event.listen(async_db_engine.sync_engine, "before_cursor_execute", record)
+        try:
+            response = client.get(path, params=params)
+        finally:
+            sa_event.remove(async_db_engine.sync_engine, "before_cursor_execute", record)
+
+        assert response.status_code == 200
+        query_idxs = [i for i, sql in enumerate(statements) if "FROM asset_event" in sql]
+        timeout_idxs = [
+            i
+            for i, sql in enumerate(statements)
+            if "set_config('statement_timeout'" in sql or "SET SESSION max_execution_time" in sql
+        ]
+        assert len(query_idxs) == 1, statements
+        assert len(timeout_idxs) == 2, statements
+        assert timeout_idxs[0] < query_idxs[0] < timeout_idxs[1], statements
+        # Only the regex query is bounded: the follow-up reads by id come after the restore.
+        assert all(i > timeout_idxs[1] for i, sql in enumerate(statements) if "dagrun_asset_event" in sql)
+
+    @pytest.mark.backend("mysql")
+    def test_mysql_connection_is_invalidated_when_the_restore_fails(self, client, async_db_engine):
+        path, params = _ASSET_ROUTE, {**_ASSET_PARAMS, **_REGEX_PARAMS}
+        checked_out = []
+        invalidated = []
+        injected = []
+
+        def inject_failure(conn, cursor, statement, parameters, context, executemany):
+            # The set statement carries the configured 30000 ms; the restore puts the previous value back.
+            if statement.startswith("SET SESSION max_execution_time") and not statement.endswith("30000"):
+                injected.append(statement)
+                raise OperationalError(statement, {}, Exception("injected restore failure"))
+
+        def on_checkout(dbapi_conn, *_):
+            checked_out.append(dbapi_conn)
+
+        def on_invalidate(dbapi_conn, *_):
+            invalidated.append(dbapi_conn)
+
+        engine = async_db_engine.sync_engine
+        sa_event.listen(engine, "before_cursor_execute", inject_failure)
+        sa_event.listen(engine, "checkout", on_checkout)
+        sa_event.listen(engine, "invalidate", on_invalidate)
+        try:
+            # The app may turn the error into a 500 or let it propagate, either way the restore failed.
+            with contextlib.suppress(OperationalError):
+                client.get(path, params=params)
+        finally:
+            sa_event.remove(engine, "before_cursor_execute", inject_failure)
+            sa_event.remove(engine, "checkout", on_checkout)
+            sa_event.remove(engine, "invalidate", on_invalidate)
+
+        assert len(injected) == 1, injected
+        assert len(checked_out) == 1
+        assert invalidated == checked_out
+
+        async def read_timeout():
+            async with async_db_engine.connect() as conn:
+                return (await conn.execute(text("SELECT @@SESSION.max_execution_time"))).scalar()
+
+        # The next checkout does not get a connection that still carries the 30 s timeout.
+        assert client.portal.call(read_timeout) == 0

@@ -27,6 +27,7 @@ from airflow.api_fastapi.common.parameters.asset import (
     QueryAssetEventExtraFilter as QueryAssetEventExtraFilter,
     QueryAssetEventPartitionKeyFilter as QueryAssetEventPartitionKeyFilter,
     QueryAssetEventPartitionKeyRegex as QueryAssetEventPartitionKeyRegex,
+    QueryAssetEventPartitionKeyRegexNoTimeout as QueryAssetEventPartitionKeyRegexNoTimeout,
     QueryAssetGroupPatternSearch as QueryAssetGroupPatternSearch,
     QueryAssetGroupPrefixPatternSearch as QueryAssetGroupPrefixPatternSearch,
     QueryAssetNamePatternSearch as QueryAssetNamePatternSearch,

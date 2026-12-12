@@ -27,6 +27,7 @@ from kubernetes.client import Configuration, models as k8s
 from sqlalchemy import Column, MetaData, Table, create_engine, event as sa_event, select, text, update
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 from sqlalchemy.exc import InternalError, OperationalError, StatementError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.schema import CreateTable
 
@@ -41,6 +42,7 @@ from airflow.utils.sqlalchemy import (
     CompactUUID,
     ExecutorConfigType,
     apply_regex_query_timeout,
+    apply_regex_query_timeout_async,
     compact_uuid_default,
     ensure_pod_is_valid_after_unpickling,
     get_dialect_name,
@@ -553,6 +555,169 @@ class TestApplyRegexQueryTimeout:
             with apply_regex_query_timeout(session):
                 pass
         session.execute.assert_not_called()
+
+
+class TestApplyRegexQueryTimeoutAsync:
+    @staticmethod
+    def _mock_session(dialect_name, previous=None):
+        session = mock.MagicMock(spec=AsyncSession)
+        session.sync_session = mock.MagicMock()
+        session.sync_session.get_bind.return_value.dialect.name = dialect_name
+        result = mock.MagicMock()
+        result.scalar.return_value = previous
+        session.execute = mock.AsyncMock(return_value=result)
+        session.connection = mock.AsyncMock()
+        session.connection.return_value.invalidate = mock.AsyncMock()
+        return session
+
+    @pytest.mark.asyncio
+    async def test_sets_and_restores_statement_timeout_on_postgresql(self):
+        session = self._mock_session("postgresql", previous="10s")
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            async with apply_regex_query_timeout_async(session=session):
+                assert session.execute.await_count == 2
+                set_stmt = session.execute.await_args_list[1].args[0]
+                assert set_stmt.compile().params == {"timeout": "5000"}
+        assert session.execute.await_count == 3
+        restore_stmt = session.execute.await_args_list[2].args[0]
+        assert restore_stmt.compile().params == {"timeout": "10s"}
+
+    @pytest.mark.asyncio
+    async def test_sets_and_restores_max_execution_time_on_mysql(self):
+        session = self._mock_session("mysql", previous=1000)
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            async with apply_regex_query_timeout_async(session=session):
+                assert session.execute.await_count == 2
+                assert "max_execution_time = 5000" in str(session.execute.await_args.args[0])
+        assert session.execute.await_count == 3
+        assert "max_execution_time = 1000" in str(session.execute.await_args.args[0])
+
+    @pytest.mark.asyncio
+    async def test_restores_timeout_when_the_block_raises(self):
+        session = self._mock_session("postgresql", previous="0")
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(RuntimeError):
+                async with apply_regex_query_timeout_async(session=session):
+                    raise RuntimeError("query failed")
+        assert session.execute.await_count == 3
+        assert session.execute.await_args_list[2].args[0].compile().params == {"timeout": "0"}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dialect_name", ["postgresql", "mysql"])
+    async def test_failed_restore_does_not_hide_the_query_error(self, dialect_name):
+        session = self._mock_session(dialect_name, previous="0")
+        query_error = OperationalError(
+            "SELECT ...", {}, Exception("canceling statement due to statement timeout")
+        )
+
+        async def run_failing_query():
+            async with apply_regex_query_timeout_async(session=session):
+                # The failed query aborted the transaction, so the restore fails too.
+                session.execute.side_effect = InternalError(
+                    "SELECT set_config(...)", {}, Exception("current transaction is aborted")
+                )
+                raise query_error
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                await run_failing_query()
+        assert exc.value is query_error
+        assert session.execute.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_sub_millisecond_timeout_is_not_rounded_down_to_zero(self):
+        session = self._mock_session("postgresql", previous="0")
+        with conf_vars({("api", "regexp_query_timeout"): "0.0004"}):
+            async with apply_regex_query_timeout_async(session=session):
+                assert session.execute.await_args_list[1].args[0].compile().params == {"timeout": "1"}
+
+    @pytest.mark.asyncio
+    async def test_mysql_connection_is_invalidated_when_the_restore_fails(self):
+        session = self._mock_session("mysql", previous=0)
+        query_error = OperationalError("SELECT ...", {}, Exception("max_execution_time exceeded"))
+
+        async def run_failing_query():
+            async with apply_regex_query_timeout_async(session=session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+                raise query_error
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                await run_failing_query()
+        assert exc.value is query_error
+        session.connection.return_value.invalidate.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_mysql_connection_is_invalidated_when_the_restore_fails_after_success(self):
+        session = self._mock_session("mysql", previous=0)
+
+        async def run_query():
+            async with apply_regex_query_timeout_async(session=session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(InternalError, match="connection lost"):
+                await run_query()
+        session.connection.return_value.invalidate.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_postgresql_connection_is_not_invalidated_when_the_restore_fails(self):
+        session = self._mock_session("postgresql", previous="0")
+
+        async def run_failing_query():
+            async with apply_regex_query_timeout_async(session=session):
+                session.execute.side_effect = InternalError(
+                    "SELECT set_config(...)", {}, Exception("current transaction is aborted")
+                )
+                raise OperationalError("SELECT ...", {}, Exception("statement timeout"))
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError):
+                await run_failing_query()
+        session.connection.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_failed_invalidation_does_not_hide_the_query_error(self):
+        session = self._mock_session("mysql", previous=0)
+        session.connection.side_effect = RuntimeError("no connection")
+        query_error = OperationalError("SELECT ...", {}, Exception("max_execution_time exceeded"))
+
+        async def run_failing_query():
+            async with apply_regex_query_timeout_async(session=session):
+                session.execute.side_effect = InternalError(
+                    "SET SESSION max_execution_time = 0", {}, Exception("connection lost")
+                )
+                raise query_error
+
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            with pytest.raises(OperationalError) as exc:
+                await run_failing_query()
+        assert exc.value is query_error
+
+    @pytest.mark.asyncio
+    async def test_session_is_keyword_only(self):
+        with pytest.raises(TypeError):
+            apply_regex_query_timeout_async(self._mock_session("sqlite"))  # type: ignore[misc]
+
+    @pytest.mark.asyncio
+    async def test_noop_on_sqlite(self):
+        session = self._mock_session("sqlite")
+        with conf_vars({("api", "regexp_query_timeout"): "5"}):
+            async with apply_regex_query_timeout_async(session=session):
+                pass
+        session.execute.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_noop_when_timeout_disabled(self):
+        session = self._mock_session("postgresql")
+        with conf_vars({("api", "regexp_query_timeout"): "0"}):
+            async with apply_regex_query_timeout_async(session=session):
+                pass
+        session.execute.assert_not_awaited()
 
 
 class TestCompactUUID:

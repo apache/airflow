@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -45,6 +46,7 @@ from airflow.api_fastapi.common.parameters.search import (
     _PrefixPatternParam,
     _TaskDisplayNamePrefixPatternParam,
     regex_param_factory,
+    regex_param_factory_no_timeout,
 )
 from airflow.models import DagModel, DagRun, Log
 from airflow.models.asset import AssetEvent
@@ -713,5 +715,42 @@ class TestRegexParamFactory:
             gen = self._depends()(session=session, value="[invalid(")
             with pytest.raises(HTTPException) as exc:
                 next(gen)
+        assert exc.value.status_code == 400
+        assert "Invalid regular expression" in exc.value.detail
+
+
+class TestRegexParamFactoryNoTimeout:
+    @staticmethod
+    def _depends():
+        return regex_param_factory_no_timeout(AssetEvent.partition_key, "partition_key_regexp_pattern")
+
+    def test_dependency_takes_no_session(self):
+        assert "session" not in inspect.signature(self._depends()).parameters
+
+    @pytest.mark.asyncio
+    async def test_dependency_validates_pattern(self):
+        with conf_vars({("api", "regexp_query_timeout"): "30"}):
+            param = await self._depends()(value="^us")
+        assert param.value == "^us"
+
+    @pytest.mark.asyncio
+    async def test_dependency_allows_missing_pattern(self):
+        with conf_vars({("api", "regexp_query_timeout"): "30"}):
+            param = await self._depends()(value=None)
+        assert param.value is None
+
+    @pytest.mark.asyncio
+    async def test_dependency_rejects_pattern_when_disabled(self):
+        with conf_vars({("api", "regexp_query_timeout"): "0"}):
+            with pytest.raises(HTTPException) as exc:
+                await self._depends()(value="^us")
+        assert exc.value.status_code == 400
+        assert "disabled" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_dependency_rejects_invalid_regex(self):
+        with conf_vars({("api", "regexp_query_timeout"): "30"}):
+            with pytest.raises(HTTPException) as exc:
+                await self._depends()(value="[invalid(")
         assert exc.value.status_code == 400
         assert "Invalid regular expression" in exc.value.detail

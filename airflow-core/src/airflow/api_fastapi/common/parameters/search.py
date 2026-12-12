@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -326,6 +326,19 @@ class _RegexParam(BaseParam[str]):
 _DEFAULT_REGEX_DESCRIPTION = "Filter results by matching this regular expression against the field value."
 
 
+def _build_regex_param(attribute: ColumnElement, value: str | None, skip_none: bool) -> _RegexParam:
+    if value is not None:
+        try:
+            re.compile(value)
+        except re.error as e:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid regular expression: {e}",
+            )
+    # ``__init__`` rejects the request (400) when a pattern is supplied while the feature is off.
+    return _RegexParam(attribute, value, skip_none)
+
+
 def regex_param_factory(
     attribute: ColumnElement,
     pattern_name: str,
@@ -336,16 +349,7 @@ def regex_param_factory(
         session: SessionDep,
         value: str | None = Query(alias=pattern_name, default=None, description=description),
     ) -> Generator[_RegexParam, None, None]:
-        if value is not None:
-            try:
-                re.compile(value)
-            except re.error as e:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Invalid regular expression: {e}",
-                )
-        # ``__init__`` rejects the request (400) when a pattern is supplied while the feature is off.
-        param = _RegexParam(attribute, value, skip_none)
+        param = _build_regex_param(attribute, value, skip_none)
         if value is None:
             yield param
             return
@@ -353,6 +357,28 @@ def regex_param_factory(
         # previous timeout is restored on teardown (after the response) before the session closes.
         with apply_regex_query_timeout(session):
             yield param
+
+    return depends_regex
+
+
+def regex_param_factory_no_timeout(
+    attribute: ColumnElement,
+    pattern_name: str,
+    skip_none: bool = True,
+    description: str = _DEFAULT_REGEX_DESCRIPTION,
+) -> Callable[..., Awaitable[_RegexParam]]:
+    """
+    Like :func:`regex_param_factory`, but only validates the pattern and never touches a session.
+
+    Meant for async routes. The route has to run the query that uses the filter inside
+    :func:`airflow.utils.sqlalchemy.apply_regex_query_timeout_async` itself, on the session that
+    runs the query. A dependency can't do that: it would check out a connection of its own.
+    """
+
+    async def depends_regex(
+        value: str | None = Query(alias=pattern_name, default=None, description=description),
+    ) -> _RegexParam:
+        return _build_regex_param(attribute, value, skip_none)
 
     return depends_regex
 
