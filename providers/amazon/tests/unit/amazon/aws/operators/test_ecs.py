@@ -196,9 +196,9 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
         ("options", "stop_task", "fetch_logs"),
         [
             pytest.param({}, True, True, id="default-stops-task"),
-            pytest.param({"stop_task_on_kill": True}, True, True, id="explicit-stop"),
-            pytest.param({"stop_task_on_kill": False}, False, True, id="preserve-task"),
-            pytest.param({"stop_task_on_kill": False}, False, False, id="preserve-task-without-logs"),
+            pytest.param({"cancel_on_kill": True}, True, True, id="explicit-stop"),
+            pytest.param({"cancel_on_kill": False}, False, True, id="preserve-task"),
+            pytest.param({"cancel_on_kill": False}, False, False, id="preserve-task-without-logs"),
         ],
     )
     def test_on_kill_stops_log_fetcher_and_respects_task_policy(self, options, stop_task, fetch_logs):
@@ -220,7 +220,7 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             self.ecs.task_log_fetcher.stop.assert_called_once_with()
 
     def test_on_kill_preserve_task_does_not_create_client(self):
-        self.set_up_operator(stop_task_on_kill=False)
+        self.set_up_operator(cancel_on_kill=False)
         self.ecs.arn = f"arn:aws:ecs:eu-west-3:012345678910:task/{TASK_ID}"
         self.ecs.task_log_fetcher = mock.Mock(spec=AwsTaskLogFetcher)
 
@@ -1124,7 +1124,7 @@ class TestEcsRunTaskOperator(EcsBaseTestCase):
             tags=None,
             volume_configurations=None,
             stop_task_on_failure=stop_task_on_failure,
-            stop_task_on_kill=False,
+            cancel_on_kill=False,
         )
 
         client_mock.run_task.return_value = RESPONSE_WITHOUT_FAILURES
