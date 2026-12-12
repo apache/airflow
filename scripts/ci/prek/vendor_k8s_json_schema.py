@@ -24,6 +24,7 @@
 # ///
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterator
 
@@ -35,10 +36,28 @@ K8S_DEFINITIONS = (
     "/master/v1.31.0-standalone-strict/_definitions.json"
 )
 VALUES_SCHEMA_FILE = AIRFLOW_ROOT_PATH / "chart/values.schema.json"
-
-
-with open(VALUES_SCHEMA_FILE) as f:
-    schema = json.load(f)
+_SCHEMA_MAP_KEYWORDS = frozenset(
+    {"properties", "patternProperties", "definitions", "$defs", "dependentSchemas"}
+)
+_SCHEMA_VALUE_KEYWORDS = frozenset(
+    {
+        "items",
+        "additionalItems",
+        "additionalProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "contains",
+        "propertyNames",
+        "not",
+        "if",
+        "then",
+        "else",
+        "allOf",
+        "anyOf",
+        "oneOf",
+        "prefixItems",
+    }
+)
 
 
 def find_refs(props: dict) -> Iterator[str]:
@@ -60,33 +79,65 @@ def get_remote_schema(url: str) -> dict:
     return req.json()
 
 
-# Create 'definitions' if it doesn't exist or reset the io.k8s defs
-schema["definitions"] = {k: v for k, v in schema.get("definitions", {}).items() if not k.startswith("io.k8s")}
+def find_subschemas(node: dict) -> Iterator[dict]:
+    for keyword, children in node.items():
+        if keyword in _SCHEMA_MAP_KEYWORDS and isinstance(children, dict):
+            yield from (child for child in children.values() if isinstance(child, dict))
+        elif keyword in _SCHEMA_VALUE_KEYWORDS:
+            if isinstance(children, dict):
+                yield children
+            elif isinstance(children, list):
+                yield from (child for child in children if isinstance(child, dict))
 
-# Get the k8s defs
-defs = get_remote_schema(K8S_DEFINITIONS)
 
-# first find refs in our schema
-refs = set(find_refs(schema["properties"]))
+def migrate_refs(node: dict) -> None:
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#/definitions/"):
+        node["$ref"] = "#/$defs/" + ref.removeprefix("#/definitions/")
 
-# now we look for refs in refs
-for _ in range(15):
-    starting_refs = refs
-    for ref in refs:
-        ref_id = ref.split("/")[-1]
-        remote_def = defs["definitions"].get(ref_id)
-        if remote_def:
-            schema["definitions"][ref_id] = remote_def
-    refs = set(find_refs(schema["definitions"]))
-    if refs == starting_refs:
-        break
-else:
-    raise SystemExit("Wasn't able to find all nested references in 15 cycles")
+    for child in find_subschemas(node):
+        migrate_refs(child)
 
-# and finally, sort them all!
-schema["definitions"] = dict(sorted(schema["definitions"].items()))
 
-# Then write out our schema
-with open(VALUES_SCHEMA_FILE, "w") as f:
-    json.dump(schema, f, indent=4)
-    f.write("\n")  # with a newline!
+def main() -> None:
+    with open(VALUES_SCHEMA_FILE) as f:
+        schema = json.load(f)
+
+    if "definitions" in schema:
+        if "$defs" in schema:
+            raise ValueError("Schema contains both `definitions` and `$defs`")
+
+        schema["$defs"] = schema.pop("definitions")
+
+    migrate_refs(schema)
+    schema["$defs"] = {k: v for k, v in schema.get("$defs", {}).items() if not k.startswith("io.k8s")}
+
+    defs = get_remote_schema(K8S_DEFINITIONS)
+    refs = set(find_refs(schema["properties"]))
+
+    for _ in range(15):
+        starting_refs = refs
+
+        for ref in refs:
+            ref_id = ref.split("/")[-1]
+            remote_def = defs["definitions"].get(ref_id)
+
+            if remote_def:
+                remote_def = copy.deepcopy(remote_def)
+                migrate_refs(remote_def)
+                schema["$defs"][ref_id] = remote_def
+
+        refs = set(find_refs(schema["$defs"]))
+        if refs == starting_refs:
+            break
+    else:
+        raise SystemExit("Wasn't able to find all nested references in 15 cycles")
+
+    schema["$defs"] = dict(sorted(schema["$defs"].items()))
+    with open(VALUES_SCHEMA_FILE, "w") as f:
+        json.dump(schema, f, indent=4)
+        f.write("\n")
+
+
+if __name__ == "__main__":
+    main()
