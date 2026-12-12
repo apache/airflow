@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 from uuid import UUID
@@ -35,6 +36,8 @@ from sqlalchemy import (
     Table,
     UniqueConstraint,
     delete,
+    exists,
+    or_,
     select,
 )
 from sqlalchemy.ext.associationproxy import association_proxy
@@ -43,11 +46,12 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf as airflow_conf
 from airflow.models.base import Base, StringID
+from airflow.models.dagbundle import DagBundleModel
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Collection, Iterable, Sequence
     from typing import Any, TypeAlias
 
     from sqlalchemy import Insert
@@ -85,27 +89,83 @@ def resolve_ref_to_asset(
     return session.scalar(stmt)
 
 
-def remove_references_to_deleted_dags(session: Session):
-    from airflow.models.dag import DagModel
-
-    models_to_check: list[Any] = [
+def get_dag_asset_reference_models() -> list[Any]:
+    """Return the tables whose rows make an asset count as referenced by a Dag."""
+    return [
         DagScheduleAssetReference,
         DagScheduleAssetNameReference,
         DagScheduleAssetUriReference,
         DagScheduleAssetAliasReference,
         TaskOutletAssetReference,
+        TaskInletAssetReference,
     ]
+
+
+def build_has_asset_references_filter(dag_id: SQLColumnExpression[str]) -> ColumnElement[bool]:
+    """Return a filter matching Dags that still have a row in any asset reference table."""
+    return or_(*(exists().where(model.dag_id == dag_id) for model in get_dag_asset_reference_models()))
+
+
+def remove_references_to_deleted_dags(
+    *, session: Session, dag_ids: Collection[str] | None = None
+) -> list[str]:
+    """
+    Delete the asset references of stale Dags, except those whose source currently has an import error.
+
+    The scheduler keeps every referenced asset active, so a stale Dag that kept its references
+    would block activation of any other asset with the same name or URI. A Dag that is stale only
+    because its file fails to import keeps them: asset events still queue runs for it while it is
+    broken, its assets keep their stored state, and the references are needed again as soon as the
+    file is fixed. Import errors in disabled bundles do not count.
+
+    :param dag_ids: stale Dag IDs to consider; all stale Dags when omitted.
+    :return: IDs of the Dags whose references were deleted.
+    """
+    from airflow.models.dag import DagModel
+    from airflow.models.errors import ParseImportError
 
     # The queries need to be done in separate steps, because in the case of multiple
     # dag processors on MySQL, there could be a deadlock caused by acquiring both an
     # exclusive lock for deletion and shared lock for query in reverse sequence
-    if stale_dag_ids := session.scalars(select(DagModel.dag_id).where(DagModel.is_stale)).all():
-        for model in models_to_check:
+    # Only Dags that still have references: the file-removed path calls this on every bundle refresh
+    # once any file was deleted, and most stale Dags were already cleaned on an earlier pass.
+    query = select(DagModel.dag_id, DagModel.bundle_name, DagModel.relative_fileloc).where(
+        DagModel.is_stale, build_has_asset_references_filter(DagModel.dag_id)
+    )
+    if dag_ids is not None:
+        query = query.where(DagModel.dag_id.in_(dag_ids))
+    stale_dags = session.execute(query.order_by(DagModel.dag_id)).all()
+    if not stale_dags:
+        return []
+    # A disabled bundle is no longer parsed, so a leftover import error there cannot be fixed.
+    inactive_bundles = select(DagBundleModel.name).where(DagBundleModel.active.is_(False))
+    failed_sources = set(
+        session.execute(
+            select(ParseImportError.bundle_name, ParseImportError.filename).where(
+                ParseImportError.bundle_name.in_({dag.bundle_name for dag in stale_dags}),
+                ParseImportError.bundle_name.not_in(inactive_bundles),
+            )
+        ).tuples()
+    )
+
+    def has_import_error(bundle_name: str, relative_fileloc: str | None) -> bool:
+        if relative_fileloc is None:
+            return False
+        # A container (``archive.zip``) records one error for every Dag defined inside it.
+        path = PurePosixPath(relative_fileloc)
+        return any((bundle_name, str(source)) in failed_sources for source in (path, *path.parents))
+
+    removable_dag_ids = [
+        dag.dag_id for dag in stale_dags if not has_import_error(dag.bundle_name, dag.relative_fileloc)
+    ]
+    if removable_dag_ids:
+        for model in get_dag_asset_reference_models():
             session.execute(
                 delete(model)
-                .where(model.dag_id.in_(stale_dag_ids))
+                .where(model.dag_id.in_(removable_dag_ids))
                 .execution_options(synchronize_session="fetch")
             )
+    return removable_dag_ids
 
 
 alias_association_table = Table(
