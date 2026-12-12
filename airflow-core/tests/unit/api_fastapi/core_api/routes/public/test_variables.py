@@ -1794,3 +1794,58 @@ class TestBulkVariables(TestVariableEndpoint):
         session.commit()
         updated_variables = session.scalars(select(Variable).where(Variable.key.in_(keys))).all()
         assert {variable.val for variable in updated_variables} == {"new_value"}
+
+
+class TestEmptyVariableTeamName(TestVariableEndpoint):
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_post_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.post(
+            "/variables", json={"key": "empty_team_variable", "value": "v", "team_name": ""}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert session.scalar(select(Variable).where(Variable.key == "empty_team_variable")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_bulk_create_rejects_empty_team_name_without_writing(self, test_client, session):
+        response = test_client.patch(
+            "/variables",
+            json={
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [{"key": "empty_team_variable", "value": "v", "team_name": ""}],
+                    }
+                ]
+            },
+        )
+
+        assert response.status_code == 422
+        assert session.scalar(select(Variable).where(Variable.key == "empty_team_variable")) is None
+
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_rejects_empty_team_name_without_writing(self, test_client, session):
+        self.create_variables()
+
+        response = test_client.patch(
+            f"/variables/{TEST_VARIABLE_KEY}",
+            json={"key": TEST_VARIABLE_KEY, "value": "new_value", "team_name": ""},
+        )
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == "Team '' does not exist"
+        assert Variable.get(TEST_VARIABLE_KEY) != "new_value"
+
+    @pytest.mark.parametrize("team_fields", [{}, {"team_name": None}])
+    @conf_vars({("core", "multi_team"): "True"})
+    def test_patch_accepts_omitted_or_null_team_name(self, test_client, team_fields):
+        self.create_variables()
+
+        response = test_client.patch(
+            f"/variables/{TEST_VARIABLE_KEY}",
+            json={"key": TEST_VARIABLE_KEY, "value": "new_value", **team_fields},
+        )
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["team_name"] is None
