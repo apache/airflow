@@ -1932,7 +1932,7 @@ This includes:
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
-- Updating `Dockerfile` with the new version.
+- Updating `Dockerfile.PROD` with the new version (the `generate-user-dockerfile` prek hook regenerates `Dockerfile`).
 - Updating `1-airflow_bug_report.yml` issue template in `.github/ISSUE_TEMPLATE/` with the new version.
 - Update `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py` so that latest
   compatibility check uses the latest released version of Airflow.

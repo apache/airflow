@@ -137,7 +137,10 @@ what goes into the image:
   stage.
 * ``ADDITIONAL_RUNTIME_APT_DEPS`` - ``apt`` packages the installed packages need when they run.
 
-Download the `Dockerfile <https://raw.githubusercontent.com/apache/airflow/|airflow-version|/Dockerfile>`_
+The ``Dockerfile`` is a single, standalone file - its build needs no other file - and a multi-stage
+build: the compilers and development libraries are installed only in its build stage, and the final
+image only gets the installed packages. Download the
+`Dockerfile <https://raw.githubusercontent.com/apache/airflow/|airflow-version|/Dockerfile>`_
 to an empty directory and run:
 
 .. exampleinclude:: docker-examples/customizing/selected-extras.sh

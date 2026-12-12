@@ -2606,7 +2606,7 @@ def release_prod_images(
         }
         for os_deps_image_type in OS_DEPS_IMAGE_TYPES:
             os_deps_image = get_pinned_os_deps_image(os_deps_image_type.name, python)
-            if os_deps_image_type.dockerfile == "Dockerfile" and os_deps_image:
+            if os_deps_image_type.dockerfile == "Dockerfile.PROD" and os_deps_image:
                 build_args[os_deps_image_type.build_arg] = os_deps_image
         if commit_sha:
             build_args["COMMIT_SHA"] = commit_sha
@@ -2622,6 +2622,8 @@ def release_prod_images(
             "build",
             "--builder",
             "airflow_cache",
+            "--file",
+            "Dockerfile.PROD",
             *convert_build_args_dict_to_array_of_args(build_args=python_build_args),
             *get_release_image_attestation_flags(python),
             "--platform",
@@ -5531,7 +5533,7 @@ def get_os_deps_image_build_args(
         "BASE_IMAGE": f"{HARDENED_PYTHON_IMAGE_MIRROR}:{python_tag}@{python_digest}",
         "AIRFLOW_PYTHON_VERSION": python_tag.split("-", 1)[0],
     }
-    if image_type.dockerfile == "Dockerfile":
+    if image_type.dockerfile == "Dockerfile.PROD":
         prod_params = BuildProdParams()
         build_args.update(
             {

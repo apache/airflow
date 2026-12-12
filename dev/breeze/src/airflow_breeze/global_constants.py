@@ -829,7 +829,7 @@ def get_ts_sdk_version() -> str:
 
 @clearable_cache
 def get_airflow_extras():
-    airflow_dockerfile = AIRFLOW_ROOT_PATH / "Dockerfile"
+    airflow_dockerfile = AIRFLOW_ROOT_PATH / "Dockerfile.PROD"
     with open(airflow_dockerfile) as dockerfile:
         for line_raw in dockerfile:
             if "ARG AIRFLOW_EXTRAS=" in line_raw:
@@ -1042,9 +1042,14 @@ class OsDepsImageType:
 
 OS_DEPS_IMAGE_TYPES = (
     OsDepsImageType(name="ci", dockerfile="Dockerfile.ci", target="ci-os-deps", build_arg="CI_OS_DEPS_IMAGE"),
-    OsDepsImageType(name="dev", dockerfile="Dockerfile", target="dev-os-deps", build_arg="DEV_OS_DEPS_IMAGE"),
     OsDepsImageType(
-        name="runtime", dockerfile="Dockerfile", target="runtime-os-deps", build_arg="RUNTIME_OS_DEPS_IMAGE"
+        name="dev", dockerfile="Dockerfile.PROD", target="dev-os-deps", build_arg="DEV_OS_DEPS_IMAGE"
+    ),
+    OsDepsImageType(
+        name="runtime",
+        dockerfile="Dockerfile.PROD",
+        target="runtime-os-deps",
+        build_arg="RUNTIME_OS_DEPS_IMAGE",
     ),
 )
 # Only the default Debian version: the CI image and the default PROD image are built on it, the other
