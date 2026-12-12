@@ -420,6 +420,7 @@ class TestHttpSensorAsync:
     @mock.patch(
         "airflow.providers.http.sensors.http.HttpSensor.poke",
         return_value=PokeReturnValue(is_done=True, xcom_value="payload"),
+        autospec=True,
     )
     def test_execute_returns_xcom_when_first_poke_succeeds(self, mock_poke):
         """Immediate success must keep the sync-mode contract of returning the xcom value."""

@@ -238,10 +238,10 @@ class TestHttpSensorTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_yields_serialized_response_on_success(self, mock_hook, sensor_trigger, client_response):
         """The event carries the response so the sensor can evaluate response_check on the worker."""
-        mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
+        mock_hook.return_value.run.return_value = client_response
         sensor_trigger.should_return_response = True
         response = await HttpTrigger._convert_response(client_response)
 
@@ -252,12 +252,12 @@ class TestHttpSensorTrigger:
         )
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     @mock.patch.object(HttpTrigger, "_convert_response", autospec=True)
     async def test_does_not_return_response_when_not_requested(
         self, mock_convert_response, mock_hook, sensor_trigger, client_response
     ):
-        mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
+        mock_hook.return_value.run.return_value = client_response
 
         generator = sensor_trigger.run()
         actual = await generator.asend(None)
@@ -265,10 +265,10 @@ class TestHttpSensorTrigger:
         mock_convert_response.assert_not_awaited()
 
     @pytest.mark.asyncio
-    @mock.patch(HTTP_PATH.format("asyncio.sleep"))
-    @mock.patch(HTTP_PATH.format("HttpAsyncHook"))
+    @mock.patch(HTTP_PATH.format("asyncio.sleep"), autospec=True)
+    @mock.patch(HTTP_PATH.format("HttpAsyncHook"), autospec=True)
     async def test_initial_delay_sleeps_before_first_request(self, mock_hook, mock_sleep, client_response):
-        mock_hook.return_value.run.return_value = self._mock_run_result(client_response)
+        mock_hook.return_value.run.return_value = client_response
         trigger = HttpSensorTrigger(
             http_conn_id=TEST_CONN_ID,
             endpoint=TEST_ENDPOINT,
