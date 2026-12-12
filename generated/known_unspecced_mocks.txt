@@ -625,7 +625,7 @@ providers/common/ai/tests/unit/common/ai/operators/test_llm.py::30
 providers/common/ai/tests/unit/common/ai/operators/test_llm_branch.py::66
 providers/common/ai/tests/unit/common/ai/operators/test_llm_file_analysis.py::3
 providers/common/ai/tests/unit/common/ai/operators/test_llm_schema_compare.py::53
-providers/common/ai/tests/unit/common/ai/operators/test_llm_sql.py::24
+providers/common/ai/tests/unit/common/ai/operators/test_llm_sql.py::23
 providers/common/ai/tests/unit/common/ai/operators/test_mcp.py::9
 providers/common/ai/tests/unit/common/ai/policies/test_retry.py::1
 providers/common/ai/tests/unit/common/ai/sandbox/test_boat.py::1
