@@ -32,6 +32,7 @@ from airflow.providers.common.compat.openlineage.facet import (
     SchemaDatasetFacet,
     SchemaDatasetFacetFields,
 )
+from airflow.providers.common.compat.sdk import Context
 from airflow.providers.google.cloud.transfers.bigquery_to_bigquery import BigQueryToBigQueryOperator
 
 BQ_HOOK_PATH = "airflow.providers.google.cloud.transfers.bigquery_to_bigquery.BigQueryHook"
@@ -194,7 +195,7 @@ class TestBigQueryToBigQueryOperator:
         else:
             mock_hook.return_value.cancel_job.assert_not_called()
 
-    @mock.patch(BQ_HOOK_PATH)
+    @mock.patch(BQ_HOOK_PATH, autospec=True)
     def test_on_kill_while_waiting_cancels_the_job_at_its_location(self, mock_hook):
         operator = BigQueryToBigQueryOperator(
             task_id=TASK_ID,
@@ -208,7 +209,7 @@ class TestBigQueryToBigQueryOperator:
         job.location = "asia-northeast3"
         job.result.side_effect = lambda *args, **kwargs: operator.on_kill()
 
-        operator.execute(context=mock.MagicMock())
+        operator.execute(context=mock.MagicMock(spec=Context))
 
         mock_hook.return_value.cancel_job.assert_called_once_with(
             job_id="real_job_id", project_id=TEST_GCP_PROJECT_ID, location="asia-northeast3"

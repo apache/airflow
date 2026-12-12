@@ -21,6 +21,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+from google.cloud.bigquery import ExtractJob
 from google.cloud.bigquery.retry import DEFAULT_RETRY
 from google.cloud.bigquery.table import Table
 
@@ -36,7 +37,7 @@ from airflow.providers.common.compat.openlineage.facet import (
     SchemaDatasetFacetFields,
     SymlinksDatasetFacet,
 )
-from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.common.compat.sdk import Context, TaskDeferred
 from airflow.providers.google.cloud.transfers.bigquery_to_gcs import BigQueryToGCSOperator
 from airflow.providers.google.cloud.triggers.bigquery import BigQueryInsertJobTrigger
 
@@ -209,11 +210,11 @@ class TestBigQueryToGCSOperator:
 
         assert exc.value.trigger.cancel_on_kill is False
 
-    @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_gcs.BigQueryHook")
+    @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_gcs.BigQueryHook", autospec=True)
     def test_execute_deferrable_mode_hands_the_job_location_to_trigger(self, mock_hook):
         mock_hook.return_value.split_tablename.return_value = (PROJECT_ID, TEST_DATASET, TEST_TABLE_ID)
         mock_hook.return_value.insert_job.return_value = MagicMock(
-            job_id="real_job_id", error_result=False, location="asia-northeast3"
+            spec=ExtractJob, job_id="real_job_id", error_result=False, location="asia-northeast3"
         )
 
         operator = BigQueryToGCSOperator(
@@ -224,7 +225,7 @@ class TestBigQueryToGCSOperator:
             deferrable=True,
         )
         with pytest.raises(TaskDeferred) as exc:
-            operator.execute(context=mock.MagicMock())
+            operator.execute(context=mock.MagicMock(spec=Context))
 
         assert exc.value.trigger.location == "asia-northeast3"
 
@@ -233,7 +234,7 @@ class TestBigQueryToGCSOperator:
     def test_on_kill(self, mock_hook, cancel_on_kill):
         mock_hook.return_value.split_tablename.return_value = (PROJECT_ID, TEST_DATASET, TEST_TABLE_ID)
         mock_hook.return_value.insert_job.return_value = MagicMock(
-            job_id="real_job_id", error_result=False, location="US"
+            spec=ExtractJob, job_id="real_job_id", error_result=False, location="US"
         )
 
         operator = BigQueryToGCSOperator(
@@ -255,10 +256,10 @@ class TestBigQueryToGCSOperator:
         else:
             mock_hook.return_value.cancel_job.assert_not_called()
 
-    @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_gcs.BigQueryHook")
+    @mock.patch("airflow.providers.google.cloud.transfers.bigquery_to_gcs.BigQueryHook", autospec=True)
     def test_on_kill_while_waiting_cancels_the_job_at_its_location(self, mock_hook):
         mock_hook.return_value.split_tablename.return_value = (PROJECT_ID, TEST_DATASET, TEST_TABLE_ID)
-        job = MagicMock(job_id="real_job_id", error_result=False, location="asia-northeast3")
+        job = MagicMock(spec=ExtractJob, job_id="real_job_id", error_result=False, location="asia-northeast3")
         mock_hook.return_value.insert_job.return_value = job
         operator = BigQueryToGCSOperator(
             task_id=TASK_ID,
@@ -268,7 +269,7 @@ class TestBigQueryToGCSOperator:
         )
         job.result.side_effect = lambda **kwargs: operator.on_kill()
 
-        operator.execute(context=mock.MagicMock())
+        operator.execute(context=mock.MagicMock(spec=Context))
 
         mock_hook.return_value.cancel_job.assert_called_once_with(
             job_id="real_job_id", project_id=JOB_PROJECT_ID, location="asia-northeast3"
