@@ -322,6 +322,40 @@ class TestSupervisor:
         assert "base_url" in entries[1]["event"]
         assert entries[1]["server"] == server
 
+    def test_supervise_task_does_not_load_secrets_backends(self, mocker):
+        """The supervisor must not build the secrets backend chain unless something looks a secret up."""
+        ti = TaskInstance(
+            id=uuid7(),
+            task_id="b",
+            dag_id="c",
+            run_id="d",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        )
+        coordinator = mocker.Mock(spec=BaseCoordinator)
+        coordinator.execute_task.return_value = BaseCoordinator.ExecutionResult(
+            exit_code=0, final_state="success"
+        )
+        mocker.patch(
+            "airflow.sdk.execution_time.supervisor.get_coordinator_manager", autospec=True
+        ).return_value.for_queue.return_value = coordinator
+        mock_load = mocker.patch(
+            "airflow.sdk.execution_time.supervisor.ensure_secrets_backend_loaded", autospec=True
+        )
+
+        supervise_task(
+            ti=ti,
+            dag_rel_path="c.py",
+            token="",
+            server="http://localhost:8080/execution/",
+            client=mocker.Mock(spec=sdk_client.Client),
+            bundle_info=BundleInfo(name="my-bundle", version=None),
+        )
+
+        coordinator.execute_task.assert_called_once()
+        mock_load.assert_not_called()
+
 
 def _response_error(status: int, detail: dict[str, Any]) -> ServerResponseError:
     error = ServerResponseError.from_response(

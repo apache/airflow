@@ -3104,7 +3104,17 @@ def ensure_secrets_backend_loaded() -> list[BaseSecretsBackend]:
     fallback_backends = [
         "airflow.secrets.environment_variables.EnvironmentVariablesBackend",
     ]
-    return ensure_secrets_loaded(default_backends=fallback_backends)
+    backends = ensure_secrets_loaded(default_backends=fallback_backends)
+    # The supervisor used to build this chain at start-up only to log it. It is now built on the first
+    # lookup, so log it the first time instead of on every lookup.
+    backend_classes = [type(b).__name__ for b in backends]
+    if (key := tuple(backend_classes)) not in _logged_secrets_backend_chains:
+        _logged_secrets_backend_chains.add(key)
+        log.info("Secrets backends loaded for worker", count=len(backends), backend_classes=backend_classes)
+    return backends
+
+
+_logged_secrets_backend_chains: set[tuple[str, ...]] = set()
 
 
 def _configure_logging(log_path: str, client: Client) -> tuple[FilteringBoundLogger, BinaryIO | TextIO]:
@@ -3311,13 +3321,6 @@ def supervise_task(
         if log_path:
             logger, log_file_descriptor = _configure_logging(log_path, client)
             logger = logger.bind(ti_id=str(ti.id))
-
-        backends = ensure_secrets_backend_loaded()
-        log.info(
-            "Secrets backends loaded for worker",
-            count=len(backends),
-            backend_classes=[type(b).__name__ for b in backends],
-        )
 
         reset_secrets_masker()
 
