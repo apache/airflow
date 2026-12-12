@@ -28,6 +28,7 @@ import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from functools import cache, cached_property
 from pathlib import Path
+from traceback import FrameSummary, StackSummary
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, BinaryIO, Generic, TextIO, TypeVar, cast
 
@@ -374,6 +375,77 @@ def _add_source_lines(stacks: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return stacks
 
 
+def _format_serialized_traceback(stacks: list[dict[str, Any]]) -> str:
+    """Format serialized exception details as a human-readable traceback."""
+    lines: list[str] = []
+
+    ordered_stacks = list(reversed(stacks))
+
+    for index, stack in enumerate(ordered_stacks):
+        if index:
+            if ordered_stacks[index - 1].get("is_cause"):
+                lines.append("\nThe above exception was the direct cause of the following exception:\n\n")
+            else:
+                lines.append("\nDuring handling of the above exception, another exception occurred:\n\n")
+
+        if frames := stack.get("frames"):
+            lines.append("Traceback (most recent call last):\n")
+            summary = StackSummary.from_list(
+                [
+                    FrameSummary(
+                        filename=frame["filename"],
+                        lineno=frame["lineno"],
+                        name=frame["name"],
+                        line=frame.get("line") or "",
+                        lookup_line=False,
+                    )
+                    for frame in frames
+                ]
+            )
+            lines.extend(summary.format())
+
+        exc_type = stack["exc_type"]
+        exc_value = stack["exc_value"]
+        lines.append(f"{exc_type}: {exc_value}\n" if exc_value else f"{exc_type}\n")
+
+        for note in stack.get("exc_notes", []):
+            lines.append(f"{note}\n")
+
+        for exceptions in stack.get("exceptions", []):
+            lines.append(_format_serialized_traceback(exceptions) + "\n")
+
+    return "".join(lines).rstrip("\n")
+
+
+def _render_serialized_exception(event_dict: EventDict) -> None:
+    """Convert serialized exception details into a readable traceback."""
+    if (error_detail := event_dict.get("error_detail")) and "exception" not in event_dict:
+        try:
+            exception = _format_serialized_traceback(error_detail)
+        except (KeyError, TypeError, ValueError, AttributeError):
+            # Preserve malformed exception details rather than failing to log.
+            pass
+        else:
+            event_dict.pop("error_detail")
+            event_dict["exception"] = exception
+
+
+class _ConsoleRenderer(structlog.dev.ConsoleRenderer):
+    """Console renderer with serialized traceback support."""
+
+    def __call__(self, logger: WrappedLogger, method_name: str, event_dict: EventDict) -> str:
+        _render_serialized_exception(event_dict)
+        return super().__call__(logger, method_name, event_dict)
+
+
+class _PercentFormatRenderer(PercentFormatRender):
+    """Percent-based console renderer with serialized traceback support."""
+
+    def __call__(self, logger: WrappedLogger, method_name: str, event_dict: EventDict) -> str:
+        _render_serialized_exception(event_dict)
+        return super().__call__(logger, method_name, event_dict)
+
+
 @cache
 def structlog_processors(
     json_output: bool,
@@ -511,7 +583,7 @@ def structlog_processors(
 
     console: PercentFormatRender | structlog.dev.ConsoleRenderer
     if log_format:
-        console = PercentFormatRender(
+        console = _PercentFormatRenderer(
             fmt=log_format,
             exception_formatter=exc_formatter,
             level_styles=my_styles,
@@ -530,7 +602,7 @@ def structlog_processors(
                 return event_dict
 
             shared_processors.append(log_loc)
-        console = structlog.dev.ConsoleRenderer(
+        console = _ConsoleRenderer(
             exception_formatter=exc_formatter,
             level_styles=my_styles,
             colors=colors,
