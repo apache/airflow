@@ -144,9 +144,8 @@ Replacing a document's chunks
 A ``document_id`` in a document's metadata names the source the document came from, such as a
 file's path; the pages of one file share it. Every chunk of the document is stored under it as
 LlamaIndex's ``ref_doc_id``, and by default it is left out of the embedded text. Before it adds
-the chunks,
-the operator deletes the chunks the store already holds under each ``document_id`` in the run,
-so:
+the chunks, the operator deletes the chunks the store already holds under each ``document_id``
+in the run, so:
 
 * a re-run, or a changed document, replaces the document's chunks instead of adding a second
   copy;
