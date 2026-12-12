@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX
 from airflow.providers.common.ai.durable.journal import build_task_storage
+from airflow.providers.common.ai.exceptions import DurableJournalError
 from airflow.providers.common.compat.sdk import (
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -49,6 +50,7 @@ _BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
 # The most batches any attempt planned, so cleanup reaches every batch an attempt kept.
 _BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
 _UNREADABLE = "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them"
+_UNRECORDED = "Durable: could not record how many batches this attempt keeps, so it keeps none of them"
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -304,28 +306,39 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         keys = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(len(batches))]
         fingerprints = [_fingerprint(model, batch) for batch in batches]
 
+        # Embedding again is always safe, unlike repeating an agent's tool calls, so an attempt
+        # that cannot read the kept batches goes on without them instead of failing.
+        try:
+            recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
+        except DurableJournalError:
+            # A corrupt journal file before Airflow 3.3, which every later read and write,
+            # cleanup included, would hit too.
+            self.log.warning(_UNREADABLE, exc_info=True)
+            return embed_model.get_text_embedding_batch(texts, show_progress=False), []
+        except Exception:
+            # Such as an error response from the task state store on Airflow 3.3+. Once this
+            # attempt succeeds it deletes the batches at its own positions; the count stays,
+            # since it is the only record of any higher positions an earlier attempt kept.
+            self.log.warning(_UNREADABLE, exc_info=True)
+            return embed_model.get_text_embedding_batch(texts, show_progress=False), keys
         # Record how many batches this attempt may keep before it keeps any. An earlier
         # attempt may have kept more (more chunks, a smaller durable_batch_size, or a clear
         # that kept task state), and a refused save leaves gaps, so cleanup deletes every
-        # position up to the highest count recorded instead of probing for the last key.
-        try:
-            recorded = _recorded_count(storage.load_step(_BATCH_COUNT_KEY))
-        except Exception:
-            # Such as a corrupt journal file before Airflow 3.3, which every later read and
-            # write would hit too. Embedding again is always safe, unlike repeating an agent's
-            # tool calls, so this attempt goes on without the kept batches instead of failing.
-            self.log.warning(_UNREADABLE, exc_info=True)
-            return embed_model.get_text_embedding_batch(texts, show_progress=False), []
+        # position up to the highest count recorded instead of probing for the last key. It
+        # reaches only the positions a recorded count covers, so an attempt whose count is
+        # refused keeps no batch, and cleans up only what the earlier count covers.
         planned = max(recorded, len(batches))
-        if planned > recorded:
-            storage.save_step(_BATCH_COUNT_KEY, {"count": planned})
+        keeping = planned == recorded or storage.save_step(_BATCH_COUNT_KEY, {"count": planned})
+        if not keeping:
+            self.log.warning(_UNRECORDED)
+            planned = recorded
         cleanup = [f"{_BATCH_KEY_PREFIX}{position}" for position in range(planned)] + [_BATCH_COUNT_KEY]
 
         readable = True
 
         def embed_and_keep(position: int) -> list[list[float]]:
             embedded = embed_model.get_text_embedding_batch(batches[position], show_progress=False)
-            if readable:
+            if readable and keeping:
                 storage.save_step(
                     keys[position], {"fingerprint": fingerprints[position], **_encode_batch(embedded)}
                 )

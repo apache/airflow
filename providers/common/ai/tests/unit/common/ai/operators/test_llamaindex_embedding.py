@@ -590,6 +590,52 @@ class TestEmbeddingOperatorDurable:
         ]
         assert storage.entries == {}
 
+    def test_a_failed_count_read_still_deletes_this_attempts_batches(self, storage, monkeypatch, caplog):
+        # The first attempt keeps batches 0 and 1 of 3, then fails.
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+        load_step = storage.load_step
+
+        def load_step_failing_on_the_count(key):
+            if key == "__commonai_durable__embed_batch_count":
+                raise ConnectionError("API server unavailable")
+            return load_step(key)
+
+        monkeypatch.setattr(storage, "load_step", load_step_failing_on_the_count)
+        saves_before = len(storage.saves())
+        caplog.clear()
+
+        retry_embedding = _embedding_by_text()
+        result = self._operator(retry_embedding, durable=True).execute(context=_CONTEXT)
+
+        retry_embedding.get_text_embedding_batch.assert_called_once_with(
+            ["chunk 0", "chunk 1", "chunk 2", "chunk 3", "chunk 4"], show_progress=False
+        )
+        assert storage.saves()[saves_before:] == []
+        assert [chunk["vector"] for chunk in result["chunks"]] == [[0.0], [1.0], [2.0], [3.0], [4.0]]
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them",
+        ]
+        # The batches at this attempt's positions are gone; the count stays, as the only record
+        # of any higher positions an earlier attempt kept.
+        assert storage.entries == {"__commonai_durable__embed_batch_count": {"count": 3}}
+
+    def test_an_attempt_whose_count_is_refused_keeps_no_batch(self, storage, caplog):
+        # Cleanup reaches only the positions a recorded count covers, so a batch kept without
+        # one would outlive the task.
+        storage.refuse.add("__commonai_durable__embed_batch_count")
+
+        with pytest.raises(ConnectionError):
+            self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
+
+        assert storage.saves() == ["__commonai_durable__embed_batch_count"]
+        assert storage.entries == {}
+        assert caplog.messages == [
+            "Split 1 documents into 5 chunks",
+            "Durable: could not record how many batches this attempt keeps, so it keeps none of them",
+        ]
+
     def test_a_malformed_kept_batch_is_embedded_again(self, storage):
         with pytest.raises(ConnectionError):
             self._operator(_embedding_by_text(fail_on_call=3), durable=True).execute(context=_CONTEXT)
