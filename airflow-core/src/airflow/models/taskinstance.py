@@ -1386,6 +1386,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         uselist=False,
         innerjoin=True,
         viewonly=True,
+        cascade="none",
     )
 
     trigger = relationship("Trigger", uselist=False, back_populates="task_instance")
