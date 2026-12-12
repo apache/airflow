@@ -177,8 +177,13 @@ Configure the class via ``[state_store] backend``:
 
    Clearing a task instance or Dag run (unless ``keep_task_state`` is set) invokes ``clear()`` on
    the configured ``[state_store] backend``. Ensure that every component that can trigger a task
-   clear (API server, scheduler, and CLI) shares the same ``[state_store] backend`` configuration
-   and can reach the backing store.
+   clear (API server, backfill reprocessing, and CLI) shares the same ``[state_store] backend``
+   configuration and can reach the backing store. Clearing with ``keep_task_state`` skips the
+   backend and still succeeds when the backend is unreachable.
+
+   Calls to a custom backend run outside the metadata database transaction. If ``clear()`` fails
+   for one scope, the database session rolls back so task instances keep their previous state,
+   while scopes already cleared in the custom backend remain cleared.
 
 
 Custom worker-side backends

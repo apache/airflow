@@ -5413,10 +5413,10 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
 
     @pytest.mark.db_test
     @mock.patch("airflow.models.taskinstance.get_state_backend", autospec=True)
-    def test_clear_task_state_store_custom_backend_failure_rolls_back(
+    def test_clear_task_state_store_custom_backend_failure_keeps_ti_state(
         self, mock_get_backend, test_client, session
     ):
-        """A custom backend failure during clear fails the request and rolls back the clear."""
+        """A custom backend failure fails the request and rolls back the DB session."""
         mock_backend = mock.create_autospec(BaseStoreBackend, instance=True)
         mock_backend.clear.side_effect = RuntimeError("custom backend unavailable")
         mock_get_backend.return_value = mock_backend
