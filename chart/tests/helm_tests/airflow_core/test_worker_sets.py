@@ -161,11 +161,11 @@ class TestWorkerSets:
         ("worker_set", "expected"),
         [
             ({}, ["celery-repo@sha256:celery", "Never"]),
-            ({"image": {}}, ["global-repo@sha256:global", "IfNotPresent"]),
-            ({"image": {"repository": "set-repo"}}, ["set-repo:global-tag", "IfNotPresent"]),
-            ({"image": {"tag": "set-tag"}}, ["global-repo:set-tag", "IfNotPresent"]),
-            ({"image": {"digest": "sha256:set"}}, ["global-repo@sha256:set", "IfNotPresent"]),
-            ({"image": {"pullPolicy": "Always"}}, ["global-repo@sha256:global", "Always"]),
+            ({"image": {}}, ["celery-repo@sha256:celery", "Never"]),
+            ({"image": {"repository": "set-repo"}}, ["set-repo:celery-tag", "Never"]),
+            ({"image": {"tag": "set-tag"}}, ["celery-repo:set-tag", "Never"]),
+            ({"image": {"digest": "sha256:set"}}, ["celery-repo@sha256:set", "Never"]),
+            ({"image": {"pullPolicy": "Always"}}, ["celery-repo@sha256:celery", "Always"]),
             (
                 {
                     "image": {
@@ -211,6 +211,34 @@ class TestWorkerSets:
     @pytest.mark.parametrize(
         ("set_image", "expected"),
         [
+            ({}, ["global-repo@sha256:global", "IfNotPresent"]),
+            ({"repository": "set-repo"}, ["set-repo:global-tag", "IfNotPresent"]),
+            ({"tag": "set-tag"}, ["global-repo:set-tag", "IfNotPresent"]),
+        ],
+    )
+    def test_overwrite_image_falls_back_to_global_image(self, set_image, expected):
+        docs = render_chart(
+            values={
+                "images": {
+                    "airflow": {"repository": "global-repo", "tag": "global-tag", "digest": "sha256:global"}
+                },
+                "workers": {
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
+                },
+            },
+            show_only=["templates/workers/worker-deployment.yaml"],
+        )
+
+        assert (
+            jmespath.search(
+                "spec.template.spec.containers[?name=='worker'] | [0].[image, imagePullPolicy]", docs[0]
+            )
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        ("set_image", "expected"),
+        [
             ({}, "default-repo@sha256:default"),
             ({"repository": "set-repo"}, "set-repo:default-tag"),
             ({"tag": "set-tag"}, "default-repo:set-tag"),
@@ -223,11 +251,7 @@ class TestWorkerSets:
                 "defaultAirflowTag": "default-tag",
                 "defaultAirflowDigest": "sha256:default",
                 "workers": {
-                    "celery": {
-                        "enableDefault": False,
-                        "image": {"repository": "celery-repo", "tag": "celery-tag"},
-                        "sets": [{"name": "set1", "image": set_image}],
-                    }
+                    "celery": {"enableDefault": False, "sets": [{"name": "set1", "image": set_image}]}
                 },
             },
             show_only=["templates/workers/worker-deployment.yaml"],

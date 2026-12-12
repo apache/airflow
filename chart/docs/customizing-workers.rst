@@ -81,14 +81,14 @@ set. An empty list retains the inherited value.
 A set can run its tasks on a different image, for example one with extra
 dependencies or GPU libraries, by setting ``image`` (``repository``, ``tag``,
 ``digest`` and ``pullPolicy``). Only the ``worker`` container uses it; the other
-containers in the pod keep their usual images. An unset ``repository`` or ``tag``
-falls back to ``images.airflow`` and then to ``defaultAirflowRepository`` or
-``defaultAirflowTag``, and an unset ``pullPolicy`` to ``images.airflow.pullPolicy``.
-No digest is inherited once ``repository``, ``tag`` or ``digest`` is set, since a
-digest pins one specific image. A set's ``image`` replaces the one in
-``workers.celery`` as a whole rather than being merged with it, so any field the
-set leaves out, ``pullPolicy`` included, is unset and falls back the same way
-(``image: {}`` leaves all of them unset):
+containers in the pod keep their usual images. A field the set leaves unset
+falls back to ``workers.celery.image`` and then to ``images.airflow``; the
+``repository`` and ``tag`` fall back further to ``defaultAirflowRepository`` and
+``defaultAirflowTag``. A digest pins one specific image, so it is not carried
+over to a different one: a set with its own ``repository`` or ``tag`` ignores
+the digest of ``workers.celery.image``, and the ``images.airflow`` and default
+digests apply only when neither the set nor ``workers.celery.image`` sets a
+``repository``, ``tag`` or ``digest``:
 
 .. code-block:: yaml
    :caption: values.yaml
