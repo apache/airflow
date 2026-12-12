@@ -54,8 +54,8 @@ try:
         def _get_schema() -> str:
             return (
                 "https://raw.githubusercontent.com/apache/airflow/"
-                f"providers-google/{provider_version}/airflow/providers/google/"
-                "openlineage/BigQueryJobRunFacet.json"
+                f"providers-google/{provider_version}/providers/google/src/airflow/providers/google/"
+                "cloud/openlineage/BigQueryJobRunFacet.json"
             )
 
     @define
@@ -93,8 +93,8 @@ try:
         def _get_schema() -> str:
             return (
                 "https://raw.githubusercontent.com/apache/airflow/"
-                f"providers-google/{provider_version}/airflow/providers/google/"
-                "openlineage/CloudStorageTransferJobFacet.json"
+                f"providers-google/{provider_version}/providers/google/src/airflow/providers/google/"
+                "cloud/openlineage/CloudStorageTransferJobFacet.json"
             )
 
     @define
@@ -127,8 +127,8 @@ try:
         def _get_schema() -> str:
             return (
                 "https://raw.githubusercontent.com/apache/airflow/"
-                f"providers-google/{provider_version}/airflow/providers/google/"
-                "openlineage/CloudStorageTransferRunFacet.json"
+                f"providers-google/{provider_version}/providers/google/src/airflow/providers/google/"
+                "cloud/openlineage/CloudStorageTransferRunFacet.json"
             )
 
     @define
@@ -147,8 +147,8 @@ try:
         def _get_schema() -> str:
             return (
                 "https://raw.githubusercontent.com/apache/airflow/"
-                f"providers-google/{provider_version}/airflow/providers/google/"
-                "openlineage/DataFusionRunFacet.json"
+                f"providers-google/{provider_version}/providers/google/src/airflow/providers/google/"
+                "cloud/openlineage/DataFusionRunFacet.json"
             )
 
 except ImportError:  # OpenLineage is not available
