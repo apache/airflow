@@ -1,0 +1,50 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+"""Load the example Dag files the way the Dag processor does, on every supported Airflow version."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from airflow.providers.common.ai import example_dags
+
+from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_2_PLUS
+
+if AIRFLOW_V_3_2_PLUS:
+    from airflow.dag_processing.dagbag import DagBag
+else:  # back-compat for Airflow < 3.2
+    from airflow.models.dagbag import DagBag  # type: ignore[no-redef, attr-defined]
+
+EXAMPLE_DAGS_DIR = Path(example_dags.__file__).parent
+
+
+# The core example-Dag test runs only against main, so the provider's compatibility runs
+# (Airflow 2.11 and up) are the only place a Dag file that fails on an older version shows up.
+@pytest.mark.parametrize("name", ["example_langchain_10k", "example_llamaindex_10k"])
+def test_example_dag_file_loads(name):
+    with conf_vars({("core", "load_examples"): "False"}):
+        dagbag = DagBag(dag_folder=str(EXAMPLE_DAGS_DIR / f"{name}.py"))
+
+    assert dagbag.import_errors == {}
+    assert sorted(dagbag.dag_ids) == [f"{name}_analysis", f"{name}_index"]
+    # The human steps need the HITL operators of Airflow 3.1+, and are left out before it.
+    human_steps = {"analyst_input", "review_report"}
+    expected = human_steps if AIRFLOW_V_3_1_PLUS else set()
+    assert human_steps & set(dagbag.dags[f"{name}_analysis"].task_ids) == expected

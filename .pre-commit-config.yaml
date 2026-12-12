@@ -220,7 +220,7 @@ repos:
           (?x)
           ^\.github/.*\.md$|
           ^\.claude/|
-          ^\.agents/|
+          ^\.agents/.*\.md$|
           ^(?:.*/)?AGENTS\.md$|
           ^(?:.*/)?CLAUDE\.md$|
           ^(?:.*/)?SKILL\.md$
@@ -1067,7 +1067,13 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/supported_versions.py
         language: python
-        files: ^airflow-core/docs/installation/supported-versions\.rst$|^scripts/ci/prek/supported_versions\.py$|^README\.md$
+        files: >
+          (?x)
+          ^airflow-core/docs/installation/supported-versions\.rst$|
+          ^scripts/ci/prek/supported_versions\.py$|
+          ^README\.md$|
+          ^airflow-core/src/airflow/utils/docs\.py$|
+          ^airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion\.ts$
         pass_filenames: false
       - id: generate-api-permissions-doc
         name: Generate REST API permission reference documentation
@@ -1163,6 +1169,16 @@ repos:
         language: python
         pass_filenames: false
         files: ^\.github/workflows/ci-amd\.yml$|^scripts/ci/prek/check_ci_gate_needs\.py$
+      - id: check-core-shim-targets-exist
+        name: Check that provider targets of core deprecation shims exist
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Released cores re-export these provider classes, so removing one breaks user imports
+        entry: ./scripts/ci/prek/check_core_shim_targets_exist.py
+        language: python
+        pass_filenames: false
+        # A change that only deletes a provider module matches no file pattern.
+        always_run: true
       - id: check-auth-manager-mock-targets
         name: Patch SimpleAuthManager, not BaseAuthManager, for methods it overrides
         env:
@@ -1577,7 +1593,7 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md and cases
+        name: Verify skill-eval ran on current AGENTS.md, skills and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
@@ -1585,7 +1601,9 @@ repos:
         files: >
           (?x)
           ^AGENTS\.md$|
+          ^\.agents/skills/[^/]+/SKILL\.md$|
           ^dev/skill-evals/cases/|
+          ^dev/skill-evals/skills/|
           ^dev/skill-evals/last-eval-hash\.txt$
         pass_filenames: false
       - id: update-pyproject-toml
@@ -2083,7 +2101,7 @@ repos:
         entry: uv run -p 3.12 --frozen --no-progress --project task-sdk -s scripts/ci/prek/generate_yaml_importer_schema.py
         language: python
         pass_filenames: false
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models|parser|versions/.*)\.py$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*|parser|versions/.*)\.py$
         require_serial: true
       - id: check-yaml-importer-schema-versions
         name: Check YAML DAG importer schema changes have corresponding version updates
@@ -2092,7 +2110,7 @@ repos:
         entry: ./scripts/ci/prek/check_yaml_importer_schema_versions.py
         language: python
         pass_filenames: true
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models\.py|schema\.json|versions/.*\.py)$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*\.py|schema\.json|versions/.*\.py)$
         require_serial: true
       - id: generate-tasksdk-datamodels
         name: Generate Datamodels for TaskSDK client

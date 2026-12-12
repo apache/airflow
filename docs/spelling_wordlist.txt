@@ -1352,6 +1352,7 @@ PodManager
 PodSpec
 podSpec
 podspec
+Pokémon
 Polaris
 polaris
 polars
@@ -1493,6 +1494,7 @@ rebalance
 rebase
 Rebasing
 Recency
+RecordBatchReader
 recurse
 redeclare
 redelivery

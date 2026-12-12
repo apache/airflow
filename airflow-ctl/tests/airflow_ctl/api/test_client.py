@@ -332,6 +332,17 @@ class TestRequestRetries:
 
         assert len(requests) == (3 if before_send or method in {"GET", "HEAD", "OPTIONS"} else 1)
 
+    @pytest.mark.parametrize(
+        ("method", "error_type"),
+        [("GET", httpx.ConnectError), ("POST", httpx.ConnectError), ("GET", httpx.ReadTimeout)],
+    )
+    def test_requests_marked_no_retry_are_not_replayed(self, method, error_type):
+        request = httpx.Request(
+            method, "http://localhost/operation", extensions={"airflowctl_no_retry": True}
+        )
+
+        assert not _should_retry_api_request(error_type("connection failed", request=request))
+
     @pytest.mark.parametrize("error", [httpx.ReadTimeout("timed out"), httpx.ReadError("disconnected")])
     def test_missing_request_does_not_allow_replay(self, error):
         assert not _should_retry_api_request(error)

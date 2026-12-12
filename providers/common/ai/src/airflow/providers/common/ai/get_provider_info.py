@@ -159,6 +159,7 @@ def get_provider_info():
                     "AWS Bedrock Mantle",
                     "Azure OpenAI",
                     "Cerebras",
+                    "Cloudflare Workers AI",
                     "Cohere",
                     "Crusoe",
                     "DeepSeek",

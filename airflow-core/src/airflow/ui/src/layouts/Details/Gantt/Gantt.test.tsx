@@ -30,7 +30,21 @@ import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Gantt } from "./Gantt";
 
-const { mockUseGanttServiceGetGanttData, mockUseGridRuns, mockUseGridTiSummariesStream } = vi.hoisted(() => ({
+const {
+  mockGroups,
+  mockMappedTaskInstances,
+  mockStructure,
+  mockUseGanttServiceGetGanttData,
+  mockUseGridRuns,
+  mockUseGridTiSummariesStream,
+} = vi.hoisted(() => ({
+  mockGroups: {
+    mappedPages: {},
+    mappedTaskIds: [] as Array<string>,
+    openGroupIds: [] as Array<string>,
+  },
+  mockMappedTaskInstances: vi.fn(() => [] as Array<unknown>),
+  mockStructure: { nodes: [] as Array<unknown> },
   mockUseGanttServiceGetGanttData: vi.fn(() => ({ data: undefined, isLoading: false })),
   mockUseGridRuns: vi.fn(() => ({
     data: [
@@ -59,7 +73,11 @@ vi.mock("src/queries/useGridRuns", () => ({
 }));
 
 vi.mock("src/queries/useGridStructure", () => ({
-  useGridStructure: () => ({ data: [], isLoading: false }),
+  useGridStructure: () => ({ data: mockStructure.nodes, isLoading: false }),
+}));
+
+vi.mock("src/queries/useMappedTaskInstances", () => ({
+  useMappedTaskInstances: mockMappedTaskInstances,
 }));
 
 vi.mock("src/queries/useGridTISummaries", () => ({
@@ -67,7 +85,7 @@ vi.mock("src/queries/useGridTISummaries", () => ({
 }));
 
 vi.mock("src/context/groups", () => ({
-  useGroups: () => ({ openGroupIds: [], toggleGroupId: vi.fn() }),
+  useGroups: () => ({ ...mockGroups, setMappedPage: vi.fn(), toggleGroupId: vi.fn() }),
 }));
 
 const createWrapper =
@@ -88,6 +106,11 @@ beforeEach(() => {
   mockUseGanttServiceGetGanttData.mockClear();
   mockUseGridRuns.mockClear();
   mockUseGridTiSummariesStream.mockClear();
+  mockMappedTaskInstances.mockClear();
+  mockGroups.mappedPages = {};
+  mockGroups.mappedTaskIds = [];
+  mockGroups.openGroupIds = [];
+  mockStructure.nodes = [];
 });
 
 afterEach(cleanup);
@@ -156,6 +179,50 @@ describe("Gantt time range filter params", () => {
         startDateGte: undefined,
         startDateLte: undefined,
       },
+      undefined,
+      expect.anything(),
+    );
+  });
+});
+
+const instance = (mapIndex: number) => ({ dag_run_id: "run_1", map_index: mapIndex, task_id: "load" });
+
+describe("Gantt mapped tasks", () => {
+  it("asks for every try of the map indexes the expanded task lists", () => {
+    mockStructure.nodes = [{ id: "load", is_mapped: true, label: "load" }];
+    mockGroups.mappedTaskIds = ["load"];
+    mockGroups.openGroupIds = ["load"];
+    mockGroups.mappedPages = { load: 1 };
+    mockMappedTaskInstances.mockReturnValue([
+      {
+        data: { task_instances: [instance(10), instance(11), instance(12)], total_entries: 13 },
+        page: 1,
+        runId: "run_1",
+        taskId: "load",
+      },
+    ]);
+
+    render(<Gantt limit={10} />, { wrapper: createWrapper(["/dags/test_dag/runs/run_1"]) });
+
+    expect(mockMappedTaskInstances).toHaveBeenCalledWith({
+      dagId: "test_dag",
+      requests: [{ page: 1, runId: "run_1", runState: "success", taskId: "load" }],
+    });
+    expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
+      expect.objectContaining({ mapIndexGte: 10, mapIndexLte: 12, mappedTaskIds: ["load"] }),
+      undefined,
+      expect.anything(),
+    );
+  });
+
+  it("leaves mapped instances out of the query while the task is collapsed", () => {
+    mockStructure.nodes = [{ id: "load", is_mapped: true, label: "load" }];
+    mockGroups.mappedTaskIds = ["load"];
+
+    render(<Gantt limit={10} />, { wrapper: createWrapper(["/dags/test_dag/runs/run_1"]) });
+
+    expect(mockUseGanttServiceGetGanttData).toHaveBeenCalledWith(
+      expect.not.objectContaining({ mappedTaskIds: ["load"] }),
       undefined,
       expect.anything(),
     );

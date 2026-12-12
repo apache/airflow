@@ -322,7 +322,6 @@ providers/google/tests/system/google/cloud/dataflow/example_dataflow_sensors_def
 providers/google/tests/unit/google/cloud/hooks/test_bigquery.py::1
 providers/google/tests/unit/google/cloud/operators/test_dataflow.py::1
 providers/google/tests/unit/google/cloud/utils/gcp_authenticator.py::2
-providers/http/src/airflow/providers/http/hooks/http.py::2
 providers/http/src/airflow/providers/http/operators/http.py::2
 providers/http/src/airflow/providers/http/triggers/http.py::1
 providers/http/tests/unit/http/sensors/test_http.py::2

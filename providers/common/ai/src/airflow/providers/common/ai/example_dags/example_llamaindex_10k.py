@@ -31,14 +31,14 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    fetch_filings (@task, live from SEC EDGAR)
+    fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
         -> build_index (LlamaIndexEmbeddingOperator, mapped x N companies)
 
 ``example_llamaindex_10k_analysis`` (manual trigger):
 
 .. code-block:: text
 
-    analyst_input     (HITLEntryOperator)
+    analyst_input     (HITLEntryOperator; Airflow 3.1+)
         -> get_question        (@task)
         -> get_tickers         (@task)
         -> decompose_question  (@task.llm, structured output)
@@ -48,7 +48,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
         -> collect_results      (@task)
         -> synthesize_report    (LLMOperator, UsageLimits + structured output)
         -> format_report        (@task, readable text for reviewer)
-        -> review_report        (ApprovalOperator)
+        -> review_report        (ApprovalOperator; Airflow 3.1+)
 
 **What this makes visible that a notebook hides:**
 
@@ -58,14 +58,22 @@ is supported -- configure via the ``tickers`` Dag parameter.
   is unavailable, only that instance retries.
 * The synthesis step's token budget (``UsageLimits``) and output schema
   (``AnalysisReport``) are auditable in XCom.
-* An analyst reviews the report before it reaches the investment committee.
+* On Airflow 3.1+, an analyst enters the question and reviews the report
+  before it reaches the investment committee. Before 3.1, the question and
+  tickers come from the Dag params and the report is left in XCom.
+* Each filing is checked against ``filings_10k.spec.yaml`` before it is
+  embedded. A filing without the required metadata or items is held back,
+  with the reasons in the task log and in ``fetch_filings``' ``held_back``
+  XCom, and its company keeps its last good index, instead of having the
+  filing's cover pages indexed.
 
 Before running:
 
 1. Create an LLM connection ``pydanticai_default`` for synthesis and
    decomposition, and ``llamaindex_default`` for embedding and retrieval.
-2. Update ``EDGAR_USER_AGENT`` with your name and email (SEC requires a
-   descriptive User-Agent header on all EDGAR API requests).
+2. Set the ``EDGAR_USER_AGENT`` environment variable to your name and email, or
+   replace its default below (SEC requires a descriptive User-Agent header on all
+   EDGAR API requests).
 3. Run ``example_llamaindex_10k_index`` once to fetch filings and build
    the vector indexes.
 4. Trigger ``example_llamaindex_10k_analysis`` to run the query pipeline.
@@ -73,21 +81,25 @@ Before running:
 
 from __future__ import annotations
 
-import json
-import re
-import urllib.request
-from datetime import timedelta
-from typing import Any
+import os
+from datetime import datetime, timedelta
+from pathlib import Path
 
 from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
+from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.sec_edgar import fetch_filing
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.compat.sdk import dag, task
-from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
-from airflow.sdk import Param
+from airflow.providers.common.compat.sdk import Param, dag, task
+from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
+
+# Human-in-the-loop operators need Airflow 3.1+. Before that, the question comes from the Dag
+# params and the report is left in XCom for the analyst to read.
+if AIRFLOW_V_3_1_PLUS:
+    from airflow.providers.standard.operators.hitl import ApprovalOperator, HITLEntryOperator
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -98,9 +110,13 @@ LLAMAINDEX_CONN_ID = "llamaindex_default"
 INDEX_BASE_DIR = "/opt/airflow/data/indexes/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 
-# SEC EDGAR requires a descriptive User-Agent header with a contact email
-# on every request.  Update this before running in production.
-EDGAR_USER_AGENT = "Apache Airflow Example dev@airflow.apache.org"
+# What each filing must contain and carry before it is embedded, and where filings come from:
+# the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
+SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
+
+# SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
+# EDGAR_USER_AGENT environment variable, or replace the default here.
+EDGAR_USER_AGENT = os.environ.get("EDGAR_USER_AGENT", "Apache Airflow Example dev@airflow.apache.org")
 
 # ---------------------------------------------------------------------------
 # Structured output models
@@ -134,103 +150,6 @@ class AnalysisReport(BaseModel):
 # [END 10k_structured_output]
 
 # ---------------------------------------------------------------------------
-# SEC EDGAR helpers
-# ---------------------------------------------------------------------------
-
-
-def _edgar_get_json(url: str) -> Any:
-    """GET a JSON endpoint from SEC EDGAR (public, no auth)."""
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": EDGAR_USER_AGENT, "Accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read())
-
-
-def _edgar_get_text(url: str) -> str:
-    """GET an HTML/text document from SEC EDGAR."""
-    req = urllib.request.Request(url, headers={"User-Agent": EDGAR_USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        return resp.read().decode("utf-8", errors="replace")
-
-
-def _strip_html_tags(html: str) -> str:
-    """Remove HTML tags, returning plain text."""
-    text = re.sub(r"<[^>]+>", " ", html)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def _resolve_ticker(ticker: str) -> tuple[int, str]:
-    """Look up a company's CIK number and name from its stock ticker.
-
-    Returns (cik, company_name).
-    """
-    data = _edgar_get_json("https://www.sec.gov/files/company_tickers.json")
-    for entry in data.values():
-        if entry["ticker"].upper() == ticker.upper():
-            return int(entry["cik_str"]), entry["title"]
-    raise ValueError(f"Ticker {ticker!r} not found in SEC EDGAR. Check the ticker symbol and try again.")
-
-
-def _find_latest_10k(cik: int) -> tuple[str, str]:
-    """Find the latest 10-K filing URL and date for a given CIK.
-
-    Returns (document_url, filing_date).
-    """
-    padded = str(cik).zfill(10)
-    submissions = _edgar_get_json(f"https://data.sec.gov/submissions/CIK{padded}.json")
-    recent = submissions["filings"]["recent"]
-    for i, form in enumerate(recent["form"]):
-        if form == "10-K":
-            accession = recent["accessionNumber"][i].replace("-", "")
-            primary_doc = recent["primaryDocument"][i]
-            filing_date = recent["filingDate"][i]
-            url = f"https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/{primary_doc}"
-            return url, filing_date
-    raise ValueError(f"No 10-K filing found for CIK {padded}")
-
-
-def _extract_filing_sections(full_text: str, ticker: str, company_name: str, filing_date: str) -> list[dict]:
-    """Split 10-K text into section-aware documents for embedding.
-
-    Attempts to extract Item 1A (Risk Factors) and Item 7 (MD&A).
-    Falls back to the first 40 000 characters if section markers
-    are not found.
-    """
-    metadata_base = {"ticker": ticker, "company": company_name, "filing_date": filing_date}
-    sections = []
-
-    section_patterns = [
-        ("risk_factors", r"(?i)(item\s+1a\b.{0,40}risk\s+factors.*?)(?=\bitem\s+1b\b|\bitem\s+2\b)"),
-        ("mda", r"(?i)(item\s+7\b.{0,60}management.*?)(?=\bitem\s+7a\b|\bitem\s+8\b)"),
-    ]
-
-    for section_name, pattern in section_patterns:
-        matches = list(re.finditer(pattern, full_text, re.DOTALL))
-        if matches:
-            best = max(matches, key=lambda m: len(m.group(1)))
-            section_text = best.group(1).strip()[:20_000]
-            if len(section_text) > 200:
-                sections.append(
-                    {
-                        "text": section_text,
-                        "metadata": {**metadata_base, "section": section_name},
-                    }
-                )
-
-    if not sections:
-        sections.append(
-            {
-                "text": full_text[:40_000],
-                "metadata": {**metadata_base, "section": "full_filing"},
-            }
-        )
-
-    return sections
-
-
-# ---------------------------------------------------------------------------
 # System prompts
 # ---------------------------------------------------------------------------
 
@@ -238,8 +157,8 @@ DECOMPOSE_SYSTEM_PROMPT = """\
 You are a financial research assistant. Given a comparison question and a \
 list of companies (identified by stock ticker), decompose it into specific \
 sub-questions, one per company. Each sub-question should target information \
-that would be found in the company's 10-K filing (Risk Factors or MD&A \
-sections). Use the exact ticker symbol in the ``ticker`` field."""
+that would be found in the company's 10-K filing (Business, Risk Factors, \
+MD&A, or the financial statements). Use the exact ticker symbol in the ``ticker`` field."""
 
 SYNTHESIS_SYSTEM_PROMPT = """\
 You are a senior financial analyst. Given retrieval results from multiple \
@@ -261,6 +180,7 @@ DEFAULT_QUESTION = (
 # [START example_llamaindex_10k_index]
 @dag(
     schedule="@weekly",
+    start_date=datetime(2025, 1, 1),
     catchup=False,
     params={
         "tickers": Param(
@@ -280,27 +200,32 @@ def example_llamaindex_10k_index():
 
     Task graph::
 
-        fetch_filings (@task, live from SEC EDGAR)
+        fetch_filings (@task, live from SEC EDGAR, checked against the 10-K spec)
             -> build_index (LlamaIndexEmbeddingOperator x N companies)
     """
 
     # [START 10k_index_dtm]
     @task
-    def fetch_filings(params: dict) -> list[dict]:
+    def fetch_filings(params: dict, ti) -> list[dict]:
         tickers = [t.strip().upper() for t in params["tickers"].split(",") if t.strip()]
-        result = []
+        result, held_back = [], []
         for ticker in tickers:
-            cik, company_name = _resolve_ticker(ticker)
-            doc_url, filing_date = _find_latest_10k(cik)
-            html = _edgar_get_text(doc_url)
-            plain_text = _strip_html_tags(html)
-            documents = _extract_filing_sections(plain_text, ticker, company_name, filing_date)
-            result.append(
-                {
-                    "documents": documents,
-                    "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
-                }
-            )
+            check = fetch_filing(ticker, SPEC, EDGAR_USER_AGENT)
+            # A company whose filing breaks the spec is left out, so it keeps its last good index.
+            if check.held_back:
+                held_back += [
+                    {"ticker": ticker, "file_name": file_name, "reasons": reasons}
+                    for file_name, reasons in check.held_back.items()
+                ]
+            else:
+                result.append(
+                    {
+                        "documents": check.passed,
+                        "persist_dir": f"{INDEX_BASE_DIR}/{ticker.lower()}",
+                    }
+                )
+        # Why each filing was held back, to read without opening the task log.
+        ti.xcom_push(key="held_back", value=held_back)
         return result
 
     LlamaIndexEmbeddingOperator.partial(
@@ -331,7 +256,18 @@ example_llamaindex_10k_index()
         "tickers": Param(
             DEFAULT_TICKERS,
             type="string",
-            description="Comma-separated stock tickers (must match indexed companies)",
+            description=(
+                "Comma-separated stock tickers (must match indexed companies). Used only before "
+                "Airflow 3.1; on 3.1+ the analyst enters them in Required Actions."
+            ),
+        ),
+        "question": Param(
+            DEFAULT_QUESTION,
+            type="string",
+            description=(
+                "Financial comparison question. Used only before Airflow 3.1; "
+                "on 3.1+ the analyst enters it in Required Actions."
+            ),
         ),
     },
     tags=["example", "llamaindex", "10k"],
@@ -346,9 +282,12 @@ def example_llamaindex_10k_analysis():
     Dynamic Task Mapping, and the results are synthesized into a structured
     report for human review.
 
+    On Airflow 3.1+ the analyst enters the question and approves the report in the UI.
+    Before 3.1 the question comes from the Dag params and the report is left in XCom.
+
     Task graph::
 
-        analyst_input     (HITLEntryOperator, tickers + question)
+        analyst_input     (HITLEntryOperator, tickers + question; Airflow 3.1+)
             -> get_question        (@task)
             -> get_tickers         (@task)
             -> decompose_question  (@task.llm, structured output)
@@ -358,43 +297,50 @@ def example_llamaindex_10k_analysis():
             -> collect_results      (@task)
             -> synthesize_report    (LLMOperator, UsageLimits + AnalysisReport)
             -> format_report        (@task, readable text for reviewer)
-            -> review_report        (ApprovalOperator)
+            -> review_report        (ApprovalOperator; Airflow 3.1+)
     """
 
     # ------------------------------------------------------------------
     # Step 1: Analyst submits the comparison question via HITL.
     # ------------------------------------------------------------------
     # [START 10k_hitl_entry]
-    analyst_input = HITLEntryOperator(
-        task_id="analyst_input",
-        subject="Enter a 10-K comparison question",
-        params={
-            "tickers": Param(
-                DEFAULT_TICKERS,
-                type="string",
-                description="Comma-separated stock tickers to compare (must match indexed companies)",
-            ),
-            "question": Param(
-                DEFAULT_QUESTION,
-                type="string",
-                description="Financial comparison question across the selected companies",
-            ),
-        },
-        response_timeout=timedelta(hours=1),
-    )
+    analyst_response = None
+    if AIRFLOW_V_3_1_PLUS:
+        analyst_input = HITLEntryOperator(
+            task_id="analyst_input",
+            subject="Enter a 10-K comparison question",
+            params={
+                "tickers": Param(
+                    DEFAULT_TICKERS,
+                    type="string",
+                    description="Comma-separated stock tickers to compare (must match indexed companies)",
+                ),
+                "question": Param(
+                    DEFAULT_QUESTION,
+                    type="string",
+                    description="Financial comparison question across the selected companies",
+                ),
+            },
+            response_timeout=timedelta(hours=1),
+        )
+        analyst_response = analyst_input.output
     # [END 10k_hitl_entry]
 
     @task
-    def get_question(hitl_response: dict) -> str:
-        return hitl_response["params_input"]["question"]
+    def get_question(hitl_response: dict | None, **context) -> str:
+        if hitl_response:
+            return hitl_response["params_input"]["question"]
+        return context["params"]["question"]
 
-    question = get_question(analyst_input.output)
+    question = get_question(analyst_response)
 
     @task
-    def get_tickers(hitl_response: dict) -> str:
-        return hitl_response["params_input"]["tickers"]
+    def get_tickers(hitl_response: dict | None, **context) -> str:
+        if hitl_response:
+            return hitl_response["params_input"]["tickers"]
+        return context["params"]["tickers"]
 
-    tickers = get_tickers(analyst_input.output)
+    tickers = get_tickers(analyst_response)
 
     # ------------------------------------------------------------------
     # Step 2: LLM decomposes the question into company-specific
@@ -537,12 +483,13 @@ Cite specific data points and scores.
     # investment committee.
     # ------------------------------------------------------------------
     # [START 10k_hitl_approval]
-    ApprovalOperator(
-        task_id="review_report",
-        subject="Review 10-K comparison report before sharing",
-        body=review_body,
-        response_timeout=timedelta(hours=24),
-    )
+    if AIRFLOW_V_3_1_PLUS:
+        ApprovalOperator(
+            task_id="review_report",
+            subject="Review 10-K comparison report before sharing",
+            body=review_body,
+            response_timeout=timedelta(hours=24),
+        )
     # [END 10k_hitl_approval]
 
 

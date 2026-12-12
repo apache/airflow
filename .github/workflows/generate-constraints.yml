@@ -123,6 +123,17 @@ jobs:
         with:
           ref: ${{ inputs.checkout-ref }}
           persist-credentials: false
+      # `checkout-ref` may be a release ref whose make_mnt_writeable.sh empties /mnt, which on RunsOn
+      # holds the runner's own disks, so the workflow's own version of the script prepares /mnt.
+      - name: "Checkout the workflow version for its runner scripts"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+          path: workflow-version
+          sparse-checkout: |
+            scripts/ci
+      - name: "Make /mnt writeable"
+        run: ./workflow-version/scripts/ci/make_mnt_writeable.sh
       - name: "Merge with the base branch"
         if: inputs.checkout-ref == '' && inputs.merge-with != ''
         uses: ./.github/actions/merge-with-base
@@ -134,9 +145,7 @@ jobs:
           platform: ${{ inputs.platform }}
           python: ${{ matrix.python-version }}
           use-uv: ${{ inputs.use-uv }}
-          # Runs the checkout-ref's own make_mnt_writeable.sh, which on old refs empties /mnt and
-          # would kill a RunsOn runner: every caller passing checkout-ref pins public runners.
-          make-mnt-writeable-and-cleanup: true
+          make-mnt-writeable-and-cleanup: false
       - name: "Install prek"
         uses: ./.github/actions/install-prek
         id: prek
@@ -197,28 +206,14 @@ jobs:
           breeze release-management generate-constraints --airflow-constraints-mode constraints \
             --answer yes --python "${PYTHON_VERSION}" ${PRE_RELEASE_FLAG} ${PENDING_CANDIDATES_FLAG}
         if: inputs.generate-pypi-constraints == 'true'
-      - name: "Check for provider downgrade alert"
-        id: downgrade-alert
+      - name: "Upload provider downgrade alert"
         if: always() && inputs.generate-pypi-constraints == 'true'
-        shell: bash
-        env:
-          PYTHON_VERSION: ${{ matrix.python-version }}
-          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-        run: |
-          message_file="files/constraints-${PYTHON_VERSION}/provider-downgrade-slack-message.json"
-          if [[ -f "${message_file}" && -n "${SLACK_BOT_TOKEN}" ]]; then
-            echo "notify=true" >> "${GITHUB_OUTPUT}"
-            echo "message-file=${message_file}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "notify=false" >> "${GITHUB_OUTPUT}"
-          fi
-      - name: "Post provider downgrade alert to Slack"
-        if: always() && steps.downgrade-alert.outputs.notify == 'true'
-        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          method: chat.postMessage
-          token: ${{ secrets.SLACK_BOT_TOKEN }}
-          payload-file-path: ${{ steps.downgrade-alert.outputs.message-file }}
+          name: provider-downgrade-alert-${{ matrix.python-version }}
+          path: ./files/constraints-${{ matrix.python-version }}/provider-downgrade-slack-message.json
+          retention-days: 7
+          if-no-files-found: ignore
       - name: "Upload constraint artifacts"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
@@ -234,3 +229,38 @@ jobs:
           echo "Summarizing Python $PYTHON_VERSION"
           cat "files/constraints-${PYTHON_VERSION}"/*.md >> $GITHUB_STEP_SUMMARY || true
           df -H
+
+  notify-provider-downgrade:
+    timeout-minutes: 10
+    name: Notify Slack about provider downgrades for ${{ matrix.python-version }}
+    runs-on: ["ubuntu-slim"]
+    needs: [generate-constraints-matrix]
+    # The Slack token is a secret of the slack-notify environment, which only main and the release
+    # branches can use; elsewhere the failed constraints job is the report.
+    if: >-
+      always() && needs.generate-constraints-matrix.result == 'failure' &&
+      inputs.generate-pypi-constraints == 'true' && github.event_name != 'pull_request' &&
+      (github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/heads/v') &&
+      (endsWith(github.ref, '-test') || endsWith(github.ref, '-stable'))))
+    environment: slack-notify
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJson(inputs.python-versions) }}
+    steps:
+      # A constraints job can fail for other reasons and upload no alert.
+      - name: "Download provider downgrade alert"
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: provider-downgrade-alert-${{ matrix.python-version }}
+          path: ./alert
+      - name: "Post provider downgrade alert to Slack"
+        if: hashFiles('alert/**/provider-downgrade-slack-message.json') != ''
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # yamllint disable-line rule:line-length
+          payload-file-path: ./alert/provider-downgrade-alert-${{ matrix.python-version }}/provider-downgrade-slack-message.json
