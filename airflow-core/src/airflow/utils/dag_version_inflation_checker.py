@@ -198,7 +198,11 @@ class RuntimeVaryingValueAnalyzer:
 
         # 7. List comprehension
         if isinstance(node, ast.ListComp):
-            return self.get_varying_source(node.elt)
+            if source := self.get_varying_source(node.elt):
+                return source
+            for generator in node.generators:
+                if source := self.get_varying_source(generator.iter):
+                    return source
 
         # 8. Dictionary
         if isinstance(node, ast.Dict):

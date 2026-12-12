@@ -699,6 +699,23 @@ class TestIntegrationScenarios:
         assert any("Param(default=f'manual_run_{datetime.now().isoformat()}'" in w.code for w in warnings)
         assert any("current_timestamp" in w.code for w in warnings)
 
+    def test_dag_constructor_with_runtime_varying_list_comprehension_iterator(self):
+        code = dedent(
+            """
+            from airflow import DAG
+            import random
+
+            dag = DAG(
+                dag_id="example",
+                tags=[f"item_{i}" for i in range(random.randint(1, 3))],
+            )
+            """
+        )
+        warnings = self._check_code(code)
+
+        assert len(warnings) == 1
+        assert "random.randint(1, 3)" in warnings[0].code
+
     def test_dag_decorator_pattern__currently_not_detected(self):
         """
         PATTERN: @dag decorator usage
