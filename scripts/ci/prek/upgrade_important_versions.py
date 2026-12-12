@@ -47,6 +47,7 @@ from common_prek_utils import (
     AIRFLOW_CORE_ROOT_PATH,
     AIRFLOW_ROOT_PATH,
     console,
+    read_airflow_branch,
     read_allowed_python_major_minor_versions,
     read_default_python_major_minor_version_for_images,
     retrieve_gh_token,
@@ -101,6 +102,7 @@ FILES_TO_UPDATE: list[tuple[Path, bool]] = [
     (AIRFLOW_ROOT_PATH / "dev" / "provider_db_inventory.py", False),
     (AIRFLOW_ROOT_PATH / "dev" / "pyproject.toml", False),
     (AIRFLOW_ROOT_PATH / "go-sdk" / ".pre-commit-config.yaml", False),
+    (AIRFLOW_ROOT_PATH / ".github" / "workflows" / "release_single_dockerhub_image.yml", False),
     # Files that pin Docker Hub `alpine:` / `busybox:` tags and should be
     # auto-bumped alongside the rest of the "important versions". Adding new
     # call sites? Add them here too — the regex in SIMPLE_VERSION_PATTERNS
@@ -464,26 +466,34 @@ PINNED_BASE_IMAGE_PATTERN = re.compile(
 )
 
 
-def get_mirrored_python_image_digest(tag: str) -> str:
-    """Return the digest the mirror's moving tag currently points at - the image the pin moves to."""
+def get_ghcr_image_digest(repository: str, tag: str) -> str | None:
+    """Return the digest a public ghcr.io tag points at, or None if there is no such tag."""
     token = requests.get(
         "https://ghcr.io/token",
-        params={"scope": f"repository:{HARDENED_PYTHON_IMAGE_MIRROR_REPOSITORY}:pull"},
+        params={"scope": f"repository:{repository}:pull"},
         timeout=30,
     ).json()["token"]
     response = requests.head(
-        f"https://ghcr.io/v2/{HARDENED_PYTHON_IMAGE_MIRROR_REPOSITORY}/manifests/{tag}",
+        f"https://ghcr.io/v2/{repository}/manifests/{tag}",
         headers={"Authorization": f"Bearer {token}", "Accept": MANIFEST_LIST_MEDIA_TYPES},
         timeout=30,
     )
     if response.status_code == 404:
+        return None
+    response.raise_for_status()
+    return response.headers["Docker-Content-Digest"]
+
+
+def get_mirrored_python_image_digest(tag: str) -> str:
+    """Return the digest the mirror's moving tag currently points at - the image the pin moves to."""
+    digest = get_ghcr_image_digest(HARDENED_PYTHON_IMAGE_MIRROR_REPOSITORY, tag)
+    if digest is None:
         console.print(
             f"[bright_red]ghcr.io/{HARDENED_PYTHON_IMAGE_MIRROR_REPOSITORY}:{tag} is not mirrored yet. "
             "Run the 'Mirror hardened base images' workflow and try again."
         )
         sys.exit(1)
-    response.raise_for_status()
-    return response.headers["Docker-Content-Digest"]
+    return digest
 
 
 def fetch_python_image_digests(latest_python_versions: dict[str, str]) -> dict[str, str]:
@@ -494,6 +504,74 @@ def fetch_python_image_digests(latest_python_versions: dict[str, str]) -> dict[s
         for debian in HARDENED_PYTHON_DEBIAN_RELEASES
         for tag in [f"{python_version}-debian{debian}-dev"]
     }
+
+
+HARDENED_OS_DEPS_IMAGE_REPOSITORY = "apache/airflow/base/os-deps"
+# The installation types of install_os_dependencies.sh, each built as an image of its own - only on the
+# first Debian release, the one the CI image and the default PROD image are built on.
+OS_DEPS_IMAGE_TYPES = ["ci", "dev", "runtime"]
+OS_DEPS_IMAGE_DEBIAN_RELEASE = HARDENED_PYTHON_DEBIAN_RELEASES[0]
+# The digests the CI and release builds start their OS dependencies from - breeze reads them from this
+# file. A branch without it does not build on OS-dependencies images. Only main carries pins: the images
+# are built from main's install_os_dependencies.sh and Dockerfiles, so on another branch they would never
+# match its marker and would install on top of main's dependencies - until there are images per branch,
+# the upgrade empties the file anywhere else.
+OS_DEPS_IMAGE_DIGESTS_PATH = (
+    AIRFLOW_ROOT_PATH
+    / "dev"
+    / "breeze"
+    / "src"
+    / "airflow_breeze"
+    / "files"
+    / "hardened_os_deps_image_digests.json"
+)
+
+
+def fetch_os_deps_image_digests(
+    python_image_digests: dict[str, str], current_pins: dict[str, str]
+) -> dict[str, str]:
+    """
+    Fetch the digest to pin for every OS-dependencies image of the Python patch releases being pinned.
+
+    The mirror workflow builds the OS-dependencies images daily, while the base image pins move several
+    times a day, so the latest published image of each Python patch release is pinned - whatever base
+    image digest it was built on. It carries its own Python, so it need not share the base image pin's
+    digest. When none is published for a patch release yet - a new one, typically - the current pin
+    stays if it is for the same patch release, and the image is left unpinned otherwise.
+    """
+    pins: dict[str, str] = {}
+    for python_tag in python_image_digests:
+        if not python_tag.endswith(f"-debian{OS_DEPS_IMAGE_DEBIAN_RELEASE}-dev"):
+            continue
+        for image_type in OS_DEPS_IMAGE_TYPES:
+            pin = f"{image_type}-{python_tag}"
+            digest = get_ghcr_image_digest(HARDENED_OS_DEPS_IMAGE_REPOSITORY, pin)
+            if digest:
+                pins[pin] = digest
+            elif pin in current_pins:
+                console.print(
+                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published - "
+                    "keeping the current pin."
+                )
+                pins[pin] = current_pins[pin]
+            else:
+                console.print(
+                    f"[yellow]ghcr.io/{HARDENED_OS_DEPS_IMAGE_REPOSITORY}:{pin} is not published yet - "
+                    "it stays unpinned and installs its OS dependencies from the apt repositories."
+                )
+    return pins
+
+
+def compute_os_deps_image_pins(
+    python_image_digests: dict[str, str], current_pins: dict[str, str], branch: str
+) -> dict[str, str]:
+    """Return the OS-dependencies image pins of a branch - none anywhere but on main."""
+    if branch != "main":
+        console.print(
+            f"[yellow]The OS-dependencies images are built from main only - {branch} does not pin them."
+        )
+        return {}
+    return fetch_os_deps_image_digests(python_image_digests, current_pins)
 
 
 def write_pins_file(path: Path, pins: dict[str, str]) -> bool:
@@ -716,6 +794,59 @@ def get_latest_github_release_version(repo: str) -> str:
     return version
 
 
+REGCTL_REPO = "regclient/regclient"
+REGCTL_ASSET = "regctl-linux-amd64"
+REGCTL_VERSION_PATTERN = re.compile(r'(REGCTL_VERSION: ")(v[0-9.]+)(")')
+REGCTL_SHA256_PATTERN = re.compile(r'(REGCTL_SHA256: ")([0-9a-f]{64})(")')
+
+
+def get_latest_regctl_release() -> tuple[str, str]:
+    """
+    Return the tag and the ``regctl-linux-amd64`` SHA-256 of the newest regctl release past the cooldown.
+
+    The release workflow checks the downloaded binary against the pinned SHA-256, so the version
+    must never move without its checksum: a release with no GitHub-recorded asset digest is skipped.
+    Returns empty strings when no release qualifies.
+    """
+    if not UPGRADE_REGCTL:
+        return "", ""
+    url = f"https://api.github.com/repos/{REGCTL_REPO}/releases?per_page=20"
+    headers = {"User-Agent": "Python requests"}
+    if _github_token:
+        headers["Authorization"] = f"Bearer {_github_token}"
+        headers["X-GitHub-Api-Version"] = "2022-11-28"
+    response = requests.get(url, headers=headers, timeout=30)
+    response.raise_for_status()
+    cutoff = datetime.now(UTC) - timedelta(days=COOLDOWN_DAYS)
+    for release in response.json():
+        if release.get("draft") or release.get("prerelease"):
+            continue
+        published_at = datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))
+        if published_at > cutoff:
+            continue
+        digest = next(
+            (
+                asset.get("digest") or ""
+                for asset in release.get("assets", [])
+                if asset["name"] == REGCTL_ASSET
+            ),
+            "",
+        )
+        if not digest.startswith("sha256:"):
+            console.print(f"[yellow]Skipping regctl {release['tag_name']}: no SHA-256 for {REGCTL_ASSET}")
+            continue
+        return release["tag_name"], digest.removeprefix("sha256:")
+    return "", ""
+
+
+def update_regctl_pin(content: str, regctl_version: str, regctl_sha256: str) -> str:
+    """Move the pinned regctl version and its SHA-256 together, or leave both untouched."""
+    if not (regctl_version and regctl_sha256):
+        return content
+    content = REGCTL_VERSION_PATTERN.sub(rf"\g<1>{regctl_version}\g<3>", content)
+    return REGCTL_SHA256_PATTERN.sub(rf"\g<1>{regctl_sha256}\g<3>", content)
+
+
 def get_latest_sphinx_airflow_theme_version() -> str:
     if not UPGRADE_SPHINX_AIRFLOW_THEME:
         return ""
@@ -873,6 +1004,7 @@ UPGRADE_PREK: bool = get_env_bool("UPGRADE_PREK")
 UPGRADE_PYTHON: bool = get_env_bool("UPGRADE_PYTHON")
 UPGRADE_PYYAML: bool = get_env_bool("UPGRADE_PYYAML")
 UPGRADE_RICH: bool = get_env_bool("UPGRADE_RICH")
+UPGRADE_REGCTL: bool = get_env_bool("UPGRADE_REGCTL")
 UPGRADE_RUFF: bool = get_env_bool("UPGRADE_RUFF")
 UPGRADE_UV: bool = get_env_bool("UPGRADE_UV")
 UPGRADE_MYPY: bool = get_env_bool("UPGRADE_MYPY")
@@ -1029,7 +1161,10 @@ PATTERN_REGISTRY = {
 
 def fetch_all_package_versions() -> dict[str, str]:
     """Fetch latest versions for all packages that need to be upgraded."""
+    regctl_version, regctl_sha256 = get_latest_regctl_release()
     return {
+        "regctl": regctl_version,
+        "regctl_sha256": regctl_sha256,
         "golang": get_latest_golang_version() if UPGRADE_GOLANG else "",
         "pip": get_latest_pypi_version("pip", UPGRADE_PIP),
         "uv": get_latest_pypi_version("uv", UPGRADE_UV),
@@ -1116,6 +1251,9 @@ def update_file_with_versions(
         if python_image_digests:
             new_content = update_python_image_digests(new_content, python_image_digests)
 
+    new_content = update_regctl_pin(
+        new_content, versions.get("regctl", ""), versions.get("regctl_sha256", "")
+    )
     return _apply_simple_regexp_replacements(new_content, versions)
 
 
@@ -1377,6 +1515,13 @@ def main() -> None:
     changed = process_all_files(versions, latest_python_versions, python_image_digests)
     if python_image_digests:
         changed = write_pins_file(PYTHON_IMAGE_DIGESTS_PATH, python_image_digests) or changed
+        if OS_DEPS_IMAGE_DIGESTS_PATH.exists():
+            os_deps_image_digests = compute_os_deps_image_pins(
+                python_image_digests,
+                json.loads(OS_DEPS_IMAGE_DIGESTS_PATH.read_text()),
+                read_airflow_branch(),
+            )
+            changed = write_pins_file(OS_DEPS_IMAGE_DIGESTS_PATH, os_deps_image_digests) or changed
     if legacy_python_versions:
         changed = write_pins_file(LEGACY_PYTHON_VERSIONS_PATH, legacy_python_versions) or changed
 

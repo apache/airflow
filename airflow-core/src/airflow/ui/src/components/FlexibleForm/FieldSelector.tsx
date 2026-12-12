@@ -16,11 +16,15 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useContext } from "react";
+
+import { TriggerObjectInput } from "src/context/TriggerObjectInput";
 import type { ParamSchema, ParamSpec } from "src/queries/useDagParams";
 import { paramPlaceholder, useParamStore } from "src/queries/useParamStore";
 
 import type { FlexibleFormElementProps } from ".";
 import { FieldAdvancedArray } from "./FieldAdvancedArray";
+import { FieldArray } from "./FieldArray";
 import { FieldBool } from "./FieldBool";
 import { FieldDateTime } from "./FieldDateTime";
 import { FieldDropdown } from "./FieldDropdown";
@@ -32,7 +36,7 @@ import { FieldNumber } from "./FieldNumber";
 import { FieldObject } from "./FieldObject";
 import { FieldPassword } from "./FieldPassword";
 import { FieldString } from "./FieldString";
-import { FieldStringArray } from "./FieldStringArray";
+import { TriggerObjectField } from "./TriggerObjectField";
 
 const inferType = (param: ParamSpec) => {
   if (Boolean(param.schema.type)) {
@@ -52,8 +56,14 @@ const inferType = (param: ParamSpec) => {
   return param.value === null ? "null" : typeof param.value;
 };
 
+const simpleArrayItemTypes: Array<unknown> = ["string", "number", "integer", "boolean"];
+
+const isFieldArray = (fieldType: string, fieldSchema: ParamSchema) =>
+  fieldType === "array" &&
+  (fieldSchema.items?.type === undefined || simpleArrayItemTypes.includes(fieldSchema.items.type));
+
 const isFieldAdvancedArray = (fieldType: string, fieldSchema: ParamSchema) =>
-  fieldType === "array" && fieldSchema.items?.type !== "string";
+  fieldType === "array" && !isFieldArray(fieldType, fieldSchema);
 
 const isFieldBool = (fieldType: string) => fieldType === "boolean";
 
@@ -66,7 +76,7 @@ const isFieldDateTime = (fieldType: string, fieldSchema: ParamSchema) =>
 const isFieldDuration = (fieldType: string, fieldSchema: ParamSchema) =>
   fieldType === "string" && fieldSchema.format === "duration";
 
-const enumTypes = ["null", "string", "number", "integer"];
+const enumTypes = ["null", "string", "number", "integer", "object"];
 
 const isFieldDropdown = (fieldType: string, fieldSchema: ParamSchema) =>
   enumTypes.includes(fieldType) && Array.isArray(fieldSchema.enum);
@@ -88,9 +98,6 @@ const isFieldObject = (fieldType: string) => fieldType === "object";
 const isFieldPassword = (fieldType: string, fieldSchema: ParamSchema) =>
   fieldType === "string" && fieldSchema.format === "password";
 
-const isFieldStringArray = (fieldType: string, fieldSchema: ParamSchema) =>
-  fieldType === "array" && (fieldSchema.items?.type === undefined || fieldSchema.items.type === "string");
-
 const isFieldMultiType = (fieldSchema: ParamSchema) =>
   Array.isArray(fieldSchema.type) &&
   fieldSchema.type.filter((type) => type !== "null").length > 1 &&
@@ -101,6 +108,7 @@ const isFieldTime = (fieldType: string, fieldSchema: ParamSchema) =>
   fieldType === "string" && fieldSchema.format === "time";
 
 export const FieldSelector = ({ name, namespace = "default", onUpdate }: FlexibleFormElementProps) => {
+  const triggerInput = useContext(TriggerObjectInput);
   // FUTURE: Add support for other types as described in AIP-68 via Plugins
   const { initialParamDict, paramsDict } = useParamStore(namespace);
 
@@ -134,11 +142,17 @@ export const FieldSelector = ({ name, namespace = "default", onUpdate }: Flexibl
     return <FieldDropdown name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldMultiSelect(fieldType, param.schema)) {
     return <FieldMultiSelect name={name} namespace={namespace} onUpdate={onUpdate} />;
-  } else if (isFieldStringArray(fieldType, param.schema)) {
-    return <FieldStringArray name={name} namespace={namespace} onUpdate={onUpdate} />;
+  } else if (isFieldArray(fieldType, param.schema)) {
+    return <FieldArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldAdvancedArray(fieldType, param.schema)) {
     return <FieldAdvancedArray name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldObject(fieldType)) {
+    if (triggerInput !== undefined) {
+      return (
+        <TriggerObjectField input={triggerInput} name={name} namespace={namespace} onUpdate={onUpdate} />
+      );
+    }
+
     return <FieldObject name={name} namespace={namespace} onUpdate={onUpdate} />;
   } else if (isFieldNumber(fieldType)) {
     return <FieldNumber name={name} namespace={namespace} onUpdate={onUpdate} />;

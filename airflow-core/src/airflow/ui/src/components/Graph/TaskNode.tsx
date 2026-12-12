@@ -20,13 +20,18 @@ import { Box, Button, Flex, HStack, LinkOverlay, Text, useToken } from "@chakra-
 import type { NodeProps, Node as NodeType } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { AiOutlineGroup } from "react-icons/ai";
+import { useParams } from "react-router-dom";
+
+import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
 
 import { StateBadge } from "src/components/StateBadge";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
 
 import { TaskIcon } from "src/assets/TaskIcon";
 import { useGroups } from "src/context/groups";
+import { useMappedExpansion } from "src/hooks/useMappedExpansion";
 
+import { MappedTaskList } from "./MappedTaskList";
 import { NodeWrapper } from "./NodeWrapper";
 import { SegmentedStateBar } from "./SegmentedStateBar";
 import { TaskLink } from "./TaskLink";
@@ -52,6 +57,8 @@ export const TaskNode = ({
     isSelected,
     label,
     loopMaxIterations,
+    mappedInstances,
+    mappedTotal,
     operator,
     setupTeardownType,
     taskInstance,
@@ -65,6 +72,8 @@ export const TaskNode = ({
 }: NodeProps<NodeType<CustomNodeProps, "task">>) => {
   const { t: translate } = useTranslation("components");
   const { toggleGroupId } = useGroups();
+  const { expandedTaskIds, getPage, setPage, toggle: toggleMappedTask } = useMappedExpansion();
+  const { dagId: routeDagId = "", runId } = useParams();
   // Resolve the fill through Chakra so any token (dotted like "blue.500" or bare like "bg") becomes a
   // valid CSS color for the group color-mix; raw hex/CSS names pass through unchanged.
   const [resolvedFill] = useToken("colors", [uiColor ?? "transparent"]);
@@ -95,9 +104,12 @@ export const TaskNode = ({
   const displayLabel = dagId === undefined ? label : taskId;
   const displayOperator = operator ?? dagId;
 
-  const thisChildCount = Object.entries(taskInstance?.child_states ?? {})
-    .map(([_state, count]) => count)
-    .reduce((sum, val) => sum + val, 0);
+  // Without a run (or before the task expands) there are no map indexes to list or page through.
+  const mappedCount = taskInstance?.mapped_count ?? 0;
+  const isMappedTask = Boolean(isMapped) && !isGroup && mappedCount > 0;
+  const isMappedOpen = isMappedTask && expandedTaskIds.includes(id);
+  // Paged from the list's own total, which also sizes the node, so the pager always fits.
+  const mappedPageCount = Math.ceil((mappedTotal ?? 0) / MAPPED_PAGE_SIZE);
   const hasTaskInstance = isGroup
     ? true
     : taskInstance?.dag_version_number !== null && taskInstance?.dag_version_number !== undefined;
@@ -151,7 +163,6 @@ export const TaskNode = ({
               {isGroup ? <AiOutlineGroup /> : <TaskIcon />}
               <LinkOverlay asChild>
                 <TaskLink
-                  childCount={thisChildCount}
                   hasTaskInstance={hasTaskInstance}
                   id={id}
                   isGroup={isGroup}
@@ -195,6 +206,20 @@ export const TaskNode = ({
                 </StateBadge>
               </HStack>
             )}
+            {isMappedOpen &&
+            mappedInstances !== undefined &&
+            mappedInstances.length > 0 &&
+            runId !== undefined ? (
+              <MappedTaskList
+                dagId={routeDagId}
+                instances={mappedInstances}
+                onPageChange={(page) => setPage(id, page)}
+                page={getPage(id)}
+                pageCount={mappedPageCount}
+                runId={runId}
+                taskId={id}
+              />
+            ) : undefined}
             {isGroup ? (
               <Button
                 height={8}
@@ -207,6 +232,24 @@ export const TaskNode = ({
               >
                 {isOpen ? "- " : "+ "}
                 {translate("graph.taskCount", { count: childCount ?? 0 })}
+              </Button>
+            ) : undefined}
+            {isMappedTask ? (
+              <Button
+                aria-expanded={isMappedOpen}
+                className="nodrag"
+                color={readableFgColor}
+                height={8}
+                onClick={() => toggleMappedTask(id)}
+                position="absolute"
+                px={1}
+                right={0}
+                top={0}
+                variant="plain"
+                zIndex={2}
+              >
+                {isMappedOpen ? "- " : "+ "}
+                {translate("graph.mappedCount", { count: mappedCount })}
               </Button>
             ) : undefined}
             {Boolean(isMapped) || Boolean(isGroup && !isOpen) ? (

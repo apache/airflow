@@ -35,6 +35,7 @@ import { MarkTaskInstanceAsButton } from "src/components/MarkAs";
 import { NotePreview } from "src/components/NotePreview";
 import { PluginActions } from "src/components/PluginActions";
 import ReactMarkdown from "src/components/ReactMarkdown";
+import { SmoothOperatorButton } from "src/components/SmoothOperator/SmoothOperator";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
 
@@ -47,12 +48,29 @@ import { useDurationFormat } from "src/utils";
 
 import { stateReasonDisplay } from "./stateReason";
 
-export const HistoryHeader = ({ taskInstance }: { readonly taskInstance: TaskInstanceHistoryResponse }) => {
+/**
+ * The card when the task instance itself could not be loaded.
+ *
+ * Nothing about the instance is in hand, so the identity comes from the URL.
+ */
+export const HeaderError = ({ error, taskId }: { readonly error?: unknown; readonly taskId: string }) => (
+  <HeaderCard error={error} icon={<MdOutlineTask />} stats={[]} title={taskId} type="taskInstance" />
+);
+
+export const HistoryHeader = ({
+  error,
+  taskInstance,
+}: {
+  readonly error?: unknown;
+  readonly taskInstance: TaskInstanceHistoryResponse;
+}) => {
   const { t: translate } = useTranslation();
 
   return (
     <Box display="flex" flexDirection="column" gap={3}>
       <HeaderCard
+        error={error}
+        errorClosable
         icon={<MdOutlineTask />}
         state={taskInstance.state}
         stats={[
@@ -68,7 +86,13 @@ export const HistoryHeader = ({ taskInstance }: { readonly taskInstance: TaskIns
   );
 };
 
-export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceResponse }) => {
+export const Header = ({
+  error,
+  taskInstance,
+}: {
+  readonly error?: unknown;
+  readonly taskInstance: TaskInstanceResponse;
+}) => {
   // The grid's bulk actions replace these while task instances are selected there.
   const hasGridSelection = useHasGridSelection();
   const { t: translate } = useTranslation();
@@ -191,8 +215,11 @@ export const Header = ({ taskInstance }: { readonly taskInstance: TaskInstanceRe
               buttonProps={{ bg: "bg", variant: "outline" }}
               entity={{ destination: "task_instance", taskInstance }}
             />
+            <SmoothOperatorButton operatorName={taskInstance.operator_name} taskId={taskInstance.task_id} />
           </>
         }
+        error={error}
+        errorClosable
         icon={<MdOutlineTask />}
         state={taskInstance.state}
         stats={stats}

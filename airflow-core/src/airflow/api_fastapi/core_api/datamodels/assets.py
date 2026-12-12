@@ -19,7 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, Any
 from uuid import UUID
 
 from pydantic import (
@@ -33,11 +33,12 @@ from pydantic import (
     field_validator,
 )
 
-from airflow._shared.secrets_masker import redact
+from airflow._shared.secrets_masker import redact, should_hide_value_for_key
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.api_fastapi.core_api.datamodels.dag_run import TriggerDAGRunPostBody
 from airflow.models.base import ID_LEN
+from airflow.models.trigger import TriggerStatus
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
@@ -84,8 +85,9 @@ class AssetWatcherResponse(BaseModel):
     """Asset watcher serializer for responses."""
 
     name: str
-    trigger_id: int
+    trigger_id: int = Field(description="The watcher's trigger; `GET /triggers/{trigger_id}` has its state.")
     created_date: datetime
+    status: TriggerStatus = Field(description="Status of the watcher's trigger, as in `GET /triggers`.")
 
 
 class AssetResponse(BaseModel):
@@ -137,6 +139,7 @@ class AssetResponse(BaseModel):
                 "name": watcher.name,
                 "trigger_id": watcher.trigger_id,
                 "created_date": watcher.trigger.created_date,
+                "status": watcher.trigger.status(),
             }
             for watcher in asset.watchers
         ]
@@ -199,6 +202,18 @@ class DagRunAssetReference(BaseModel):
     )
 
 
+def _redact_sensitive_keys(value: Any) -> Any:
+    """Mask the values of sensitive keys, returning every other value as it was written."""
+    if isinstance(value, dict):
+        return {
+            key: redact(item, key) if should_hide_value_for_key(key) else _redact_sensitive_keys(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_sensitive_keys(item) for item in value]
+    return value
+
+
 class AssetEventResponse(BaseModel):
     """Asset event serializer for responses."""
 
@@ -213,6 +228,14 @@ class AssetEventResponse(BaseModel):
     source_run_id: str | None = None
     source_map_index: int
     source_task_instance_id: UUID | None = None
+    # The source task instance's coordinates, needed to address it when it ran inside a task loop or
+    # a mapped expansion. None when the event has no source task instance or it no longer exists.
+    source_region_id: UUID | None = Field(
+        validation_alias=AliasPath("source_task_instance", "region_id"), default=None
+    )
+    source_region_index: int | None = Field(
+        validation_alias=AliasPath("source_task_instance", "region_index"), default=None
+    )
     created_dagruns: list[DagRunAssetReference]
     timestamp: datetime
     partition_key: str | None = None
@@ -220,7 +243,9 @@ class AssetEventResponse(BaseModel):
     @field_validator("extra", mode="after")
     @classmethod
     def redact_extra(cls, v: dict):
-        return redact(v)
+        # Masked by key name only: the extra is written by API callers and tasks, so its values are
+        # not matched against the secrets registered in this process.
+        return _redact_sensitive_keys(v)
 
 
 class AssetEventCollectionResponse(BaseModel):

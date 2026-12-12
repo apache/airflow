@@ -21,13 +21,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from pydantic import BaseModel
-
 from airflow.providers.common.ai.operators.llm import LLMOperator
 from airflow.providers.common.ai.utils.file_analysis import build_file_analysis_request
+from airflow.providers.common.ai.utils.output_type import dump_output_for_xcom
 from airflow.providers.common.ai.utils.usage import coerce_usage_limits
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
+
     from airflow.sdk import Context
 
 
@@ -42,7 +43,7 @@ class LLMFileAnalysisOperator(LLMOperator):
 
     :param prompt: The analysis prompt for the LLM.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -82,7 +83,8 @@ class LLMFileAnalysisOperator(LLMOperator):
     Human-in-the-Loop approval parameters are inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`
     (``require_approval``, ``approval_timeout``, ``on_approval_timeout``,
-    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``).
+    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``,
+    ``fail_on_reject``, ``ignore_downstream_trigger_rules``).
     The task pauses after the file analysis and only returns the result once a
     reviewer approves.
     """
@@ -130,6 +132,10 @@ class LLMFileAnalysisOperator(LLMOperator):
         self.max_text_chars = max_text_chars
         self.sample_rows = sample_rows
 
+    def build_agent(self) -> Agent[object, Any]:
+        """Build the agent this task runs, with the file analysis system prompt."""
+        return self._create_agent(output_type=self.output_type, instructions=self._build_system_prompt())
+
     def execute(self, context: Context) -> Any:
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
@@ -163,22 +169,14 @@ class LLMFileAnalysisOperator(LLMOperator):
             self.sample_rows,
         )
         self.log.debug("Resolved file analysis paths: %s", request.resolved_paths)
-        agent = self._create_agent(
-            output_type=self.output_type,
-            instructions=self._build_system_prompt(),
-        )
+        agent = self.build_agent()
         result = self._run_llm(context, agent, request.user_content, usage_limits=usage_limits)
         output = result.output
 
         if self.require_approval:
             self.defer_for_approval(context, output)  # type: ignore[misc]
 
-        if self._serialize_model_output and isinstance(output, BaseModel):
-            # Honour ``serialize_output=True`` and the older-Airflow fallback,
-            # matching ``LLMOperator.execute``. ``LLMFileAnalysisOperator``
-            # overrides ``execute`` rather than calling ``super().execute()``,
-            # so the dump step has to be repeated here.
-            output = output.model_dump()
+        output = dump_output_for_xcom(output, self.output_type, serialize_output=self._serialize_model_output)
 
         self._clear_usage_budget(context)
         return output

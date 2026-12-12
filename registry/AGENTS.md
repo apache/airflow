@@ -400,14 +400,18 @@ The registry is built in the `apache/airflow` repo and served at `airflow.apache
 
 ### How it works
 
-1. **Build**: `registry-build.yml` extracts metadata, builds the 11ty site, and syncs to S3.
-   Supports two modes:
+1. **Build**: `registry-build.yml` extracts metadata and builds the 11ty site. It holds
+   no AWS credentials: it uploads the site as an artifact with a publish manifest, and
+   `publish-artifacts-to-s3.yml`, which runs from `main` when the build succeeds, syncs
+   it to S3. Supports two modes:
    - **Full build** (no `provider` input): extracts all ~99 providers (~12 min)
    - **Incremental build** (`provider=amazon`): extracts one provider (~30s), merges
-     with existing data from S3 via `merge_registry_data.py`, then builds the full site.
-     The S3 sync step excludes the entire `api/providers/` subtree for non-target
-     providers to avoid overwriting real data with Eleventy's incomplete/empty
-     stubs (Eleventy 3.x `permalink: false` does not work with pagination).
+     with the published data (read from the public site) via `merge_registry_data.py`,
+     then builds the full site. The publish refuses to upload if the bucket's data
+     changed after the build read it. The S3 sync step excludes the entire
+     `api/providers/` subtree for non-target providers to avoid overwriting real data
+     with Eleventy's incomplete/empty stubs (Eleventy 3.x `permalink: false` does not
+     work with pagination).
 2. **S3 buckets**: `{live|staging}-docs-airflow-apache-org/registry/` (same bucket as docs, different prefix)
 3. **Serving**: Apache HTTPD at `airflow.apache.org` rewrites `/registry/*` to CloudFront, which serves from S3
 4. **Auto-trigger**: When `publish-docs-to-s3.yml` publishes provider docs, its

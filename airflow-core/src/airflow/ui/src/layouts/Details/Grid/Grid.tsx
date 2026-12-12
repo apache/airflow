@@ -23,10 +23,12 @@ import { Box, Flex } from "@chakra-ui/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import dayjs from "dayjs";
 import dayjsDuration from "dayjs/plugin/duration";
+import { useTranslation } from "react-i18next";
 import { useParams, useSearchParams } from "react-router-dom";
 
 import type { DagRunState, DagRunType, GridRunsResponse } from "openapi/requests";
 
+import { TASK_STREAM_SEARCH_PARAMS } from "src/constants/persistentSearchParams";
 import type { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import type { GridCell } from "src/context/gridSelection";
 import { useGroups } from "src/context/groups";
@@ -38,16 +40,25 @@ import { useGridTiSummariesStream } from "src/queries/useGridTISummaries.ts";
 import { Bar } from "./Bar";
 import { DurationAxis } from "./DurationAxis";
 import { DurationTick } from "./DurationTick";
-import { GridPaginationButtons } from "./GridPaginationButtons";
+import { NewerRunsButtons, OlderRunsButton } from "./GridPaginationButtons";
 import { GridSelectionActionBar } from "./GridSelectionActionBar";
 import { TaskInstancesColumn } from "./TaskInstancesColumn";
 import { TaskNames } from "./TaskNames";
-import { GANTT_ROW_OFFSET_PX, GRID_HEADER_HEIGHT_PX, GRID_HEADER_PADDING_PX, ROW_HEIGHT } from "./constants";
+import {
+  GANTT_ROW_OFFSET_PX,
+  GRID_HEADER_HEIGHT_PX,
+  GRID_HEADER_PADDING_PX,
+  PINNED_RUN_BUTTONS_WIDTH_PX,
+  ROW_HEIGHT,
+  SCROLLBAR_SPACER_WIDTH_PX,
+  TASK_NAME_COLUMN_MIN_WIDTH_PX,
+} from "./constants";
 import { useGridPagination } from "./useGridPagination";
 import { useGridRunsWithVersionFlags } from "./useGridRunsWithVersionFlags";
 import { useGridScrollRestore } from "./useGridScrollRestore";
 import { buildSelectableGroups, getCoveredCellKeys, useGridSelection } from "./useGridSelection";
-import { estimateTaskNameColumnWidthPx, flattenNodes } from "./utils";
+import { useMappedRows } from "./useMappedRows";
+import { estimateTaskNameColumnWidthPx, findUnexpandedMappedTaskIds, flattenNodes } from "./utils";
 
 dayjs.extend(dayjsDuration);
 
@@ -69,7 +80,7 @@ type Props = {
 
 const GRID_INNER_SCROLL_PADDING_START_PX = GRID_HEADER_PADDING_PX + GRID_HEADER_HEIGHT_PX;
 // Reserves right-edge space for the scrollbar, and widens to fit the newer/reset pager buttons when shown.
-const ScrollbarSpacer = ({ width = "16px" }: { readonly width?: string }) => (
+const ScrollbarSpacer = ({ width }: { readonly width: string }) => (
   <Box aria-hidden flexShrink={0} minWidth={width} width={width} />
 );
 
@@ -90,6 +101,8 @@ export const Grid = ({
 }: Props) => {
   const gridRef = useRef<HTMLDivElement>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const taskNameColumnRef = useRef<HTMLDivElement>(null);
+  const { i18n } = useTranslation();
 
   const usesSharedScroll = Boolean(sharedScrollContainerRef && showGantt);
 
@@ -97,10 +110,10 @@ export const Grid = ({
   const { dagId = "", groupId: selectedGroupId, runId: selectedRunId, taskId: selectedTaskId } = useParams();
   const [searchParams] = useSearchParams();
 
-  const filterRoot = searchParams.get("root") ?? undefined;
-  const includeUpstream = searchParams.get("upstream") === "true";
-  const includeDownstream = searchParams.get("downstream") === "true";
-  const depthParam = searchParams.get("depth");
+  const filterRoot = searchParams.get(TASK_STREAM_SEARCH_PARAMS.root) ?? undefined;
+  const includeUpstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.upstream) === "true";
+  const includeDownstream = searchParams.get(TASK_STREAM_SEARCH_PARAMS.downstream) === "true";
+  const depthParam = searchParams.get(TASK_STREAM_SEARCH_PARAMS.depth);
   const depth = depthParam !== null && depthParam !== "" ? parseInt(depthParam, 10) : undefined;
 
   // Over fetch gridRuns and then truncate to limit, in order to check pagination
@@ -119,13 +132,25 @@ export const Grid = ({
   const { handleNewerRuns, handleOlderRuns, hasNewerRuns, hasOlderRuns, latestNotVisible } =
     useGridPagination({ gridRuns: dataGridRuns, limit, offset, setOffset });
 
-  const scrollbarSpacerWidth = hasNewerRuns || latestNotVisible ? "32px" : "16px";
+  // The scrollbar and the pager buttons both cover the run columns at this edge. The spacer keeps
+  // the newest run clear of them once the Grid is scrolled to the end; the reveal below keeps every
+  // other run clear of them too, off the same width.
+  const reservedEndWidth =
+    hasNewerRuns || latestNotVisible ? PINNED_RUN_BUTTONS_WIDTH_PX : SCROLLBAR_SPACER_WIDTH_PX;
+  const scrollbarSpacerWidth = `${reservedEndWidth}px`;
+
+  const runIds = gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [];
 
   const { summariesByRunId } = useGridTiSummariesStream({
     dagId,
-    runIds: gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [],
+    runIds,
     states: gridRuns?.map((dr: GridRunsResponse) => dr.state),
   });
+
+  const unexpandedMappedTaskIds = useMemo(
+    () => findUnexpandedMappedTaskIds(summariesByRunId.values()),
+    [summariesByRunId],
+  );
 
   const { data: dagStructure } = useGridStructure({
     dagRunState,
@@ -163,7 +188,9 @@ export const Grid = ({
   const { flatNodes } = useMemo(() => flattenNodes(dagStructure, openGroupIds), [dagStructure, openGroupIds]);
   const selectableGroups = useMemo(() => buildSelectableGroups(dagStructure), [dagStructure]);
 
-  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(flatNodes) : undefined;
+  const { cells: mappedCells, rows } = useMappedRows({ dagId, flatNodes, runs: gridRuns ?? [] });
+
+  const taskNameColumnWidthPx = showGantt ? estimateTaskNameColumnWidthPx(rows) : undefined;
 
   const taskNameColumnStyles =
     showGantt && taskNameColumnWidthPx !== undefined
@@ -177,7 +204,7 @@ export const Grid = ({
       : {
           flexGrow: 1,
           flexShrink: 0,
-          minW: "200px",
+          minW: `${TASK_NAME_COLUMN_MIN_WIDTH_PX}px`,
         };
 
   const { setMode } = useNavigation({
@@ -189,7 +216,6 @@ export const Grid = ({
   const { clearSelection, deselectCells, handleSelectionClick, selection } = useGridSelection({
     flatNodes,
     runIds: gridRuns?.map((dr: GridRunsResponse) => dr.run_id) ?? [],
-    selectableGroups,
     summariesByRunId,
   });
 
@@ -215,7 +241,7 @@ export const Grid = ({
   const headerPad = usesSharedScroll ? GANTT_ROW_OFFSET_PX : GRID_INNER_SCROLL_PADDING_START_PX;
 
   const rowVirtualizer = useVirtualizer({
-    count: flatNodes.length,
+    count: rows.length,
     estimateSize: () => ROW_HEIGHT,
     // @tanstack/react-virtual: pass element resolver inline; hook tracks scroll container via its own subscriptions.
     getScrollElement: () =>
@@ -224,7 +250,20 @@ export const Grid = ({
     scrollPaddingStart: headerPad,
   });
 
-  useGridScrollRestore({ dagId, flatNodes, headerPad, rowVirtualizer, selectedGroupId, selectedTaskId });
+  useGridScrollRestore({
+    dagId,
+    flatNodes: rows,
+    headerPad,
+    isRtl: i18n.dir() === "rtl",
+    reservedEndWidth,
+    rowVirtualizer,
+    runIds,
+    selectedGroupId,
+    selectedRunId,
+    selectedTaskId,
+    sharesScroller: usesSharedScroll,
+    taskNameColumnRef,
+  });
 
   const virtualItems = rowVirtualizer.getVirtualItems();
 
@@ -245,7 +284,7 @@ export const Grid = ({
         <Box
           bg="bg"
           borderTopRadius="md"
-          left={0}
+          insetStart={0}
           position="sticky"
           pt={`${GRID_HEADER_PADDING_PX}px`}
           zIndex={1}
@@ -268,6 +307,12 @@ export const Grid = ({
             <DurationAxis top="4px" />
             {/* Isolated so version indicators stay beneath the sticky task name column when scrolled
               behind it. Pagination buttons sit outside on purpose: the older-runs button overlaps that column. */}
+            <OlderRunsButton
+              hasOlderRuns={hasOlderRuns}
+              isLoading={isLoading}
+              onOlderRuns={handleOlderRuns}
+              taskNameColumnWidthPx={taskNameColumnWidthPx ?? TASK_NAME_COLUMN_MIN_WIDTH_PX}
+            />
             <Flex flexDirection="row-reverse" style={{ isolation: "isolate" }}>
               {!showGantt && <ScrollbarSpacer width={scrollbarSpacerWidth} />}
               {runsWithVersionFlags?.map((dr) => (
@@ -280,26 +325,42 @@ export const Grid = ({
                 />
               ))}
             </Flex>
-            <GridPaginationButtons
+            <NewerRunsButtons
               hasNewerRuns={hasNewerRuns}
-              hasOlderRuns={hasOlderRuns}
               isLoading={isLoading}
               latestNotVisible={latestNotVisible}
               onJumpToLatest={onJumpToLatest}
               onNewerRuns={handleNewerRuns}
-              onOlderRuns={handleOlderRuns}
             />
           </Flex>
         </Flex>
       </Flex>
 
-      {/* Grid body */}
-      <Flex bg="bg" height={`${rowVirtualizer.getTotalSize()}px`} position="relative">
-        <Box left={0} position="sticky" zIndex={1} {...taskNameColumnStyles}>
+      {/* Grid body. minWidth matches the header: without it the body is only as wide as the
+        scrollport, so the sticky task name column runs out of containing block partway through a
+        horizontal scroll and slides out of view, leaving the rows unlabelled. */}
+      <Flex
+        bg="bg"
+        height={`${rowVirtualizer.getTotalSize()}px`}
+        minWidth={usesSharedScroll ? undefined : "max-content"}
+        position="relative"
+      >
+        {/* bg is what the run columns scroll behind: the rows themselves only paint a background
+          when selected, so without it the cells show through the pinned column. */}
+        <Box
+          bg="bg"
+          insetStart={0}
+          position="sticky"
+          ref={taskNameColumnRef}
+          zIndex={1}
+          {...taskNameColumnStyles}
+        >
           <TaskNames
-            nodes={flatNodes}
+            defaultRunId={gridRuns?.[0]?.run_id}
+            nodes={rows}
             onRowClick={handleRowClick}
             tiSummaries={selectedRunId === undefined ? undefined : summariesByRunId.get(selectedRunId)}
+            unexpandedMappedTaskIds={unexpandedMappedTaskIds}
             virtualItems={virtualItems}
           />
         </Box>
@@ -308,7 +369,8 @@ export const Grid = ({
           {gridRuns?.map((dr: GridRunsResponse) => (
             <TaskInstancesColumn
               key={dr.run_id}
-              nodes={flatNodes}
+              mappedCells={mappedCells}
+              nodes={rows}
               onCellClick={handleCellClick}
               run={dr}
               selectedCellKeys={selectedCellKeys}

@@ -146,6 +146,9 @@ jobs:
       registry-providers: ${{ steps.derive_registry_inputs.outputs.registry-providers }}
       registry-full-build: ${{ steps.derive_registry_inputs.outputs.registry-full-build }}
       docs-kind: ${{ steps.docs_kind.outputs.docs-kind }}
+      build-java-sdk-docs: ${{ steps.sdk_docs.outputs.java-sdk-docs }}
+      build-ts-sdk-docs: ${{ steps.sdk_docs.outputs.ts-sdk-docs }}
+      sdk-docs-sha: ${{ steps.sdk_docs.outputs.sha }}
     if: contains(fromJSON('[
       "ashb",
       "bugraoz93",
@@ -172,6 +175,53 @@ jobs:
           ref: ${{ inputs.ref }}
           fetch-tags: true
           fetch-depth: 0
+      # Decided here, on the checkout of the ref, so that the SDK doc jobs are skipped outright
+      # instead of taking a runner only to find there is nothing to build. The SDK jobs check out
+      # the commit decided on (`sha`), so a branch ref that moves meanwhile, or a re-run of a failed
+      # SDK job, cannot build a commit the decision did not see (e.g. a -SNAPSHOT version).
+      - name: "Decide whether to build the Java and TypeScript SDK docs"
+        id: sdk_docs
+        env:
+          REF: ${{ inputs.ref }}
+          INCLUDE_DOCS: ${{ inputs.include-docs }}
+        shell: bash
+        run: |
+          echo "sha=$(git rev-parse HEAD)" >> "${GITHUB_OUTPUT}"
+          # The Java SDK Javadoc is only built (and later published) for full doc
+          # builds (include-docs == 'all') or when 'java-sdk' is explicitly listed.
+          # When a specific list of packages is passed (e.g. a provider release
+          # wave like "amazon cncf.kubernetes ..."), the Java SDK must NOT be added
+          # automatically — a providers-only publish should not suddenly refresh the
+          # java-sdk docs as a side effect.
+          #
+          # Between Java SDK releases java-sdk/gradle.properties carries a -SNAPSHOT development
+          # version. Its Javadoc must not be published: it would become a versioned folder and the
+          # stable docs of the Java SDK, for example when an Airflow release publishes all docs.
+          if [[ "${INCLUDE_DOCS}" != "all" && " ${INCLUDE_DOCS} " != *" java-sdk "* ]]; then
+            echo "java-sdk-docs=false" >> "${GITHUB_OUTPUT}"
+            echo "include-docs='${INCLUDE_DOCS}' is a specific package list without 'java-sdk' — skipping Javadoc build."
+          elif [[ ! -f "java-sdk/gradlew" ]]; then
+            echo "java-sdk-docs=false" >> "${GITHUB_OUTPUT}"
+            echo "java-sdk/ not found at ref ${REF} — skipping Javadoc build."
+          elif grep -Eq '^[[:space:]]*projectVersion[[:space:]]*=[[:space:]]*[^[:space:]]+-SNAPSHOT[[:space:]]*$' \
+              java-sdk/gradle.properties; then
+            echo "java-sdk-docs=false" >> "${GITHUB_OUTPUT}"
+            echo "The Java SDK at ref ${REF} has a -SNAPSHOT development version — skipping Javadoc build."
+          else
+            echo "java-sdk-docs=true" >> "${GITHUB_OUTPUT}"
+          fi
+          # Mirrors the java-sdk rule: only build for full doc builds (include-docs == 'all')
+          # or when 'ts-sdk' is explicitly listed. A providers-only publish wave must not
+          # refresh the ts-sdk docs as a side effect.
+          if [[ "${INCLUDE_DOCS}" != "all" && " ${INCLUDE_DOCS} " != *" ts-sdk "* ]]; then
+            echo "ts-sdk-docs=false" >> "${GITHUB_OUTPUT}"
+            echo "include-docs='${INCLUDE_DOCS}' is a specific package list without 'ts-sdk' — skipping TypeDoc build."
+          elif [[ -f "ts-sdk/docs/typedoc.config.mjs" ]]; then
+            echo "ts-sdk-docs=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "ts-sdk-docs=false" >> "${GITHUB_OUTPUT}"
+            echo "ts-sdk/docs/ not found at ref ${REF} — skipping TypeDoc build."
+          fi
       - name: "Derive registry trigger inputs"
         id: derive_registry_inputs
         env:
@@ -406,7 +456,7 @@ jobs:
             secrets.CONSTRAINTS_GITHUB_REPOSITORY || 'apache/airflow' }}
       - name: "Restore docs inventory cache"
         # yamllint disable-line rule:line-length
-        uses: apache/infrastructure-actions/stash/restore@c968777141a2afc98d1a09c9f6979455bfebaae3  # restore/v1.0.1
+        uses: apache/infrastructure-actions/stash/restore@e84a35faf2ba9e428ce1d22761e4edd5f381ad21  # restore/v1.0.2
         with:
           path: ./generated/_inventory_cache/
           key: cache-docs-inventory-v1
@@ -506,6 +556,7 @@ jobs:
 
   build-java-sdk-docs:
     needs: [build-info, runner-info]
+    if: needs.build-info.outputs.build-java-sdk-docs == 'true'
     timeout-minutes: 30
     name: "Build Java SDK Javadoc"
     runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '4+8', '16+32') }}
@@ -517,51 +568,17 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}
       VERBOSE: "true"
-    outputs:
-      built: ${{ steps.sdk-present.outputs.exists }}
     steps:
       - name: "Checkout ${{ inputs.ref }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: "Decide whether to build the Java SDK Javadoc"
-        id: sdk-present
-        env:
-          REF: ${{ inputs.ref }}
-          INCLUDE_DOCS: ${{ inputs.include-docs }}
-        run: |
-          # The Java SDK Javadoc is only built (and later published) for full doc
-          # builds (include-docs == 'all') or when 'java-sdk' is explicitly listed.
-          # When a specific list of packages is passed (e.g. a provider release
-          # wave like "amazon cncf.kubernetes ..."), the Java SDK must NOT be added
-          # automatically — a providers-only publish should not suddenly refresh the
-          # java-sdk docs as a side effect.
-          #
-          # Between Java SDK releases java-sdk/gradle.properties carries a -SNAPSHOT development
-          # version. Its Javadoc must not be published: it would become a versioned folder and the
-          # stable docs of the Java SDK, for example when an Airflow release publishes all docs.
-          if [[ "${INCLUDE_DOCS}" != "all" && " ${INCLUDE_DOCS} " != *" java-sdk "* ]]; then
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-            echo "include-docs='${INCLUDE_DOCS}' is a specific package list without 'java-sdk' — skipping Javadoc build."
-          elif [[ ! -f "java-sdk/gradlew" ]]; then
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-            echo "java-sdk/ not found at ref ${REF} — skipping Javadoc build."
-          elif grep -Eq '^[[:space:]]*projectVersion[[:space:]]*=[[:space:]]*[^[:space:]]+-SNAPSHOT[[:space:]]*$' \
-              java-sdk/gradle.properties; then
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-            echo "The Java SDK at ref ${REF} has a -SNAPSHOT development version — skipping Javadoc build."
-          else
-            echo "exists=true" >> "${GITHUB_OUTPUT}"
-          fi
+          ref: ${{ needs.build-info.outputs.sdk-docs-sha }}
       - name: "Install Breeze"
-        if: steps.sdk-present.outputs.exists == 'true'
         uses: ./.github/actions/breeze
       - name: "Build Java SDK Javadoc"
-        if: steps.sdk-present.outputs.exists == 'true'
         run: breeze build-docs --sdk-docs-only --sdk=java
       - name: "Upload Java SDK docs"
-        if: steps.sdk-present.outputs.exists == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: java-sdk-docs
@@ -572,6 +589,7 @@ jobs:
 
   build-ts-sdk-docs:
     needs: [build-info, runner-info]
+    if: needs.build-info.outputs.build-ts-sdk-docs == 'true'
     timeout-minutes: 30
     name: "Build TypeScript SDK API reference"
     runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '4+8', '16+32') }}
@@ -583,50 +601,26 @@ jobs:
       GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       GITHUB_USERNAME: ${{ github.actor }}
       VERBOSE: "true"
-    outputs:
-      built: ${{ steps.sdk-present.outputs.exists }}
     steps:
       - name: "Checkout ${{ inputs.ref }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref }}
-      - name: "Decide whether to build the TypeScript SDK API reference"
-        id: sdk-present
-        env:
-          REF: ${{ inputs.ref }}
-          INCLUDE_DOCS: ${{ inputs.include-docs }}
-        run: |
-          # Mirrors the java-sdk rule: only build for full doc builds (include-docs == 'all')
-          # or when 'ts-sdk' is explicitly listed. A providers-only publish wave must not
-          # refresh the ts-sdk docs as a side effect.
-          if [[ "${INCLUDE_DOCS}" != "all" && " ${INCLUDE_DOCS} " != *" ts-sdk "* ]]; then
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-            echo "include-docs='${INCLUDE_DOCS}' is a specific package list without 'ts-sdk' — skipping TypeDoc build."
-          elif [[ -f "ts-sdk/docs/typedoc.config.mjs" ]]; then
-            echo "exists=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "exists=false" >> "${GITHUB_OUTPUT}"
-            echo "ts-sdk/docs/ not found at ref ${REF} — skipping TypeDoc build."
-          fi
+          ref: ${{ needs.build-info.outputs.sdk-docs-sha }}
       - name: "Install Breeze"
-        if: steps.sdk-present.outputs.exists == 'true'
         uses: ./.github/actions/breeze
       # The TypeDoc toolchain is installed with `npm ci` inside the build container, which
       # reads its download cache from HOME. Without this the ~250 pinned packages are
       # fetched from the registry on every run.
       - name: "Cache TypeDoc toolchain downloads"
-        if: steps.sdk-present.outputs.exists == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ts-sdk/docs/.npm-home/.npm
           key: ts-sdk-docs-npm-${{ hashFiles('ts-sdk/docs/package-lock.json') }}
           restore-keys: ts-sdk-docs-npm-
       - name: "Build TypeScript SDK API reference"
-        if: steps.sdk-present.outputs.exists == 'true'
         run: breeze build-docs --sdk-docs-only --sdk=typescript
       - name: "Upload TypeScript SDK docs"
-        if: steps.sdk-present.outputs.exists == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: ts-sdk-docs
@@ -635,27 +629,22 @@ jobs:
           if-no-files-found: 'error'
           overwrite: 'true'
 
-  publish-docs-to-s3:
+  # Prepares everything the bucket receives and hands it to publish-artifacts-to-s3.yml, which
+  # uploads it once this run completes. That workflow always runs main's code and is the only one
+  # that can assume the docs AWS role, so nothing run from the ref being published, which can be
+  # any tag or branch, holds credentials.
+  prepare-docs-to-publish:
     needs: [build-docs, build-java-sdk-docs, build-ts-sdk-docs, build-info, runner-info, update-registry]
-    # `update-registry` is skipped for non-provider distributions, and a job whose dependency was
-    # skipped is skipped in turn, so its result is checked rather than implied - which means the
-    # two that are not conditional have to be asserted here as well.
+    # `update-registry` is skipped for non-provider distributions, and the SDK doc jobs when
+    # build-info decides not to build them. A job whose dependency was skipped is skipped in turn,
+    # so results are checked rather than implied, and `build-docs` has to be asserted as well.
     if: >
       !cancelled() && needs.build-docs.result == 'success' &&
-      needs.build-java-sdk-docs.result == 'success' &&
-      needs.build-ts-sdk-docs.result == 'success' &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-java-sdk-docs.result) &&
+      contains(fromJSON('["success", "skipped"]'), needs.build-ts-sdk-docs.result) &&
       needs.update-registry.result != 'failure'
-    name: "Publish documentation to S3"
-    outputs:
-      docs-synced: ${{ steps.sync_docs.outcome == 'success' }}
-    # Keyed on the resolved destination rather than the `destination` input, whose `auto` stands
-    # for either bucket, and on the kind of docs, so provider and Airflow publishes do not wait
-    # for each other. The bucket-wide packages-metadata.json is left to update-packages-metadata.
-    concurrency:
-      group: publish-docs-${{ needs.build-info.outputs.destination }}-${{ needs.build-info.outputs.docs-kind }}
-      cancel-in-progress: false
+    name: "Prepare documentation to publish"
     permissions:
-      id-token: write
       contents: read
       packages: write
     runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '4+8', '16+32') }}
@@ -692,13 +681,13 @@ jobs:
       - name: "Move docs to generated folder"
         run: mv /mnt/_build generated/_build
       - name: "Download Java SDK docs artifact"
-        if: needs.build-java-sdk-docs.outputs.built == 'true'
+        if: needs.build-java-sdk-docs.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: java-sdk-docs
           path: generated/_build/docs/java-sdk
       - name: "Download TypeScript SDK docs artifact"
-        if: needs.build-ts-sdk-docs.outputs.built == 'true'
+        if: needs.build-ts-sdk-docs.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
           name: ts-sdk-docs
@@ -752,104 +741,54 @@ jobs:
           uv run add_watermark.py --pattern 'main.min*css' --folder ${SOURCE_DIR_PATH} \
           --image-directory images --url-prefix /images
         if: needs.build-info.outputs.destination == 'staging'
-      - name: Install AWS CLI v2
-        run: |
-          curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
-          unzip -q /tmp/awscliv2.zip -d /tmp
-          rm /tmp/awscliv2.zip
-          sudo /tmp/aws/install --update
-          rm -rf /tmp/aws/
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
+      - name: "Upload docs to publish"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          aws-access-key-id: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-2
-      - name: "Syncing docs to S3"
-        id: sync_docs
+          name: docs-archive
+          path: /mnt/airflow-site/docs-archive/
+          retention-days: '7'
+          if-no-files-found: 'error'
+          overwrite: 'true'
+      # Read by publish-artifacts-to-s3.yml, which checks every value before acting on it and
+      # derives the bucket from the destination itself.
+      - name: "Write publish manifest"
         env:
-          DESTINATION_LOCATION: "${{ needs.build-info.outputs.destination-location }}"
-          SOURCE_DIR_PATH: "/mnt/airflow-site/docs-archive/"
-          EXCLUDE_DOCS: "${{ inputs.exclude-docs }}"
-          SKIP_WRITE_TO_STABLE_FOLDER: "${{ needs.build-info.outputs.skip-write-to-stable-folder }}"
+          DESTINATION: ${{ needs.build-info.outputs.destination }}
+          DOCS_KIND: ${{ needs.build-info.outputs.docs-kind }}
+          EXCLUDE_DOCS: ${{ inputs.exclude-docs }}
+          SKIP_WRITE_TO_STABLE_FOLDER: ${{ inputs.skip-write-to-stable-folder }}
+          PUBLISH_EXEC: ${{ needs.build-info.outputs.publish-execution-api-schema }}
+          PUBLISH_SUP: ${{ needs.build-info.outputs.publish-supervisor-schema }}
+          PUBLISH_DAG: ${{ needs.build-info.outputs.publish-dag-schema }}
         run: |
-          breeze release-management publish-docs-to-s3 --source-dir-path ${SOURCE_DIR_PATH} \
-          --destination-location ${DESTINATION_LOCATION} --stable-versions \
-          --exclude-docs "${EXCLUDE_DOCS}" --overwrite ${SKIP_WRITE_TO_STABLE_FOLDER} \
-          --skip-packages-metadata
-      - name: "Download schema artifacts"
-        if: needs.build-info.outputs.publish-execution-api-schema == 'true' || needs.build-info.outputs.publish-supervisor-schema == 'true' || needs.build-info.outputs.publish-dag-schema == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+          mkdir -p publish-manifest
+          jq -n \
+            --arg destination "${DESTINATION}" \
+            --arg docs_kind "${DOCS_KIND}" \
+            --arg exclude_docs "${EXCLUDE_DOCS}" \
+            --argjson skip "${SKIP_WRITE_TO_STABLE_FOLDER}" \
+            --argjson exec "${PUBLISH_EXEC}" \
+            --argjson sup "${PUBLISH_SUP}" \
+            --argjson dag "${PUBLISH_DAG}" \
+            '{kind: "docs", destination: $destination, "docs-kind": $docs_kind,
+              "exclude-docs": $exclude_docs, "skip-write-to-stable-folder": $skip,
+              schemas: {"execution-api": $exec, supervisor: $sup, dag: $dag}}' \
+            > publish-manifest/manifest.json
+          cat publish-manifest/manifest.json
+      - name: "Upload publish manifest"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: airflow-schemas
-          path: schemas
-      - name: "Publish schemas to S3"
-        if: needs.build-info.outputs.publish-execution-api-schema == 'true' || needs.build-info.outputs.publish-supervisor-schema == 'true' || needs.build-info.outputs.publish-dag-schema == 'true'
-        env:
-          DESTINATION_LOCATION: "${{ needs.build-info.outputs.destination-location }}"
-          PUBLISH_EXEC: "${{ needs.build-info.outputs.publish-execution-api-schema }}"
-          PUBLISH_SUP: "${{ needs.build-info.outputs.publish-supervisor-schema }}"
-          PUBLISH_DAG: "${{ needs.build-info.outputs.publish-dag-schema }}"
-        run: |
-          # Reuse the docs bucket but publish under the schemas/ prefix.
-          SCHEMAS_DESTINATION="${DESTINATION_LOCATION%docs/}schemas/"
-          args=()
-          if [[ "${PUBLISH_EXEC}" == "true" ]]; then
-             args+=(--execution-api schemas/execution-api.json)
-          fi
-          if [[ "${PUBLISH_SUP}" == "true" ]]; then
-             args+=(--supervisor schemas/supervisor-schema.json)
-          fi
-          if [[ "${PUBLISH_DAG}" == "true" ]]; then
-             args+=(--dag schemas/dag.json)
-          fi
-          breeze release-management publish-schemas-to-s3 \
-            --destination-location "${SCHEMAS_DESTINATION}" "${args[@]}"
-
-  update-packages-metadata:
-    needs: [build-info, runner-info, publish-docs-to-s3]
-    # Keyed on the sync step rather than the job, so a schema publish failing after a complete sync
-    # still gets its docs into the metadata, while a partial sync is not advertised.
-    if: ${{ !cancelled() && needs.publish-docs-to-s3.outputs.docs-synced == 'true' }}
-    name: "Update packages metadata in S3"
-    # packages-metadata.json is rebuilt from a scan of every package in the bucket, so provider and
-    # Airflow publishes share it. One group per bucket keeps a scan from missing a version another
-    # run is still writing; a pending run cancelled by a later one loses nothing, as that later run
-    # rescans the whole bucket.
-    concurrency:
-      group: publish-docs-metadata-${{ needs.build-info.outputs.destination }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    runs-on: ${{ format(fromJSON(needs.runner-info.outputs.runner-type)[0], '2+4', '8+16') }}
-    steps:
-      - name: "Cleanup repo"
-        shell: bash
-        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
-      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: "Install Breeze"
-        uses: ./.github/actions/breeze
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd  # v6.3.0
-        with:
-          aws-access-key-id: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}
-          aws-region: us-east-2
-      - name: "Regenerate packages-metadata.json"
-        env:
-          DESTINATION_LOCATION: "${{ needs.build-info.outputs.destination-location }}"
-        run: >
-          breeze release-management publish-docs-to-s3
-          --destination-location ${DESTINATION_LOCATION} --packages-metadata-only
+          name: publish-manifest-docs
+          path: publish-manifest/
+          retention-days: '7'
+          if-no-files-found: 'error'
+          overwrite: 'true'
 
   update-registry:
     # Runs alongside the docs build rather than after it: the registry reads nothing the docs
-    # build produces, so ordering the two only added its whole duration to the wait. The publish
-    # does wait for it, so a run reports success once both halves are actually out.
-    needs: [build-info]
+    # build produces, so ordering the two only added its whole duration to the wait. The docs are
+    # prepared only once it has finished, so a run reports success once both halves are ready.
+    needs: [runner-info, build-info]
     if: needs.build-info.outputs.registry-providers != '' || needs.build-info.outputs.registry-full-build == 'true'
     name: "Update Provider Registry"
     permissions:
@@ -865,6 +804,4 @@ jobs:
       # Without this the registry would read main rather than the ref being published.
       checkout-ref: ${{ inputs.ref }}
       image-stash-ref: ${{ needs.build-info.outputs.image-stash-ref }}
-    secrets:
-      DOCS_AWS_ACCESS_KEY_ID: ${{ secrets.DOCS_AWS_ACCESS_KEY_ID }}
-      DOCS_AWS_SECRET_ACCESS_KEY: ${{ secrets.DOCS_AWS_SECRET_ACCESS_KEY }}
+      runner-type: ${{ needs.runner-info.outputs.runner-type }}

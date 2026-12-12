@@ -1,8 +1,8 @@
 // generated with @7nohe/openapi-react-query-codegen@1.6.2 
 
 import { type QueryClient } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, VariableService, VersionService, XcomService } from "../requests/services.gen";
-import { DagRunState, DagSchedulingState, ReprocessBehavior } from "../requests/types.gen";
+import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
+import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
 import * as Common from "./common";
 /**
 * Get Assets
@@ -16,23 +16,25 @@ import * as Common from "./common";
 * @param data.uriPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `uri_prefix_pattern` on large tables — see "Filtering with pattern parameters".
 * @param data.uriPrefixPattern Case-sensitive, index-friendly prefix match. See "Filtering with pattern parameters".
 * @param data.dagIds
+* @param data.triggerId Return only the assets this trigger's watchers watch.
 * @param data.onlyActive
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, name, uri, created_at, updated_at`
 * @returns AssetCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseAssetServiceGetAssets = (queryClient: QueryClient, { dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[];
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  onlyActive?: boolean;
-  orderBy?: string[];
-  uri?: string[];
-  uriPattern?: string;
-  uriPrefixPattern?: string;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetsKeyFn({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }), queryFn: () => AssetService.getAssets({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }) });
+export const prefetchUseAssetServiceGetAssets = (queryClient: QueryClient, { dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }: {
+  dagIds?: string[] | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  onlyActive?: boolean | undefined;
+  orderBy?: string[] | undefined;
+  triggerId?: number | null | undefined;
+  uri?: string[] | undefined;
+  uriPattern?: string | null | undefined;
+  uriPrefixPattern?: string | null | undefined;
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetsKeyFn({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }), queryFn: () => AssetService.getAssets({ dagIds, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, triggerId, uri, uriPattern, uriPrefixPattern }) });
 /**
 * Get Asset Aliases
 * Get asset aliases.
@@ -46,11 +48,11 @@ export const prefetchUseAssetServiceGetAssets = (queryClient: QueryClient, { dag
 * @throws ApiError
 */
 export const prefetchUseAssetServiceGetAssetAliases = (queryClient: QueryClient, { limit, namePattern, namePrefixPattern, offset, orderBy }: {
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetAliasesKeyFn({ limit, namePattern, namePrefixPattern, offset, orderBy }), queryFn: () => AssetService.getAssetAliases({ limit, namePattern, namePrefixPattern, offset, orderBy }) });
 /**
 * Get Asset Alias
@@ -71,6 +73,7 @@ export const prefetchUseAssetServiceGetAssetAlias = (queryClient: QueryClient, {
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `source_task_id, source_dag_id, source_run_id, source_map_index, timestamp`
 * @param data.assetId
+* @param data.triggerId Return only the events of the assets this trigger's watchers watch.
 * @param data.sourceDagId
 * @param data.sourceTaskId
 * @param data.sourceTaskInstanceId
@@ -88,26 +91,27 @@ export const prefetchUseAssetServiceGetAssetAlias = (queryClient: QueryClient, {
 * @returns AssetEventCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseAssetServiceGetAssetEvents = (queryClient: QueryClient, { assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte }: {
-  assetId?: number;
-  extra?: string[];
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  orderBy?: string[];
-  partitionKey?: string;
-  partitionKeyRegexpPattern?: string;
-  sourceDagId?: string;
-  sourceMapIndex?: number;
-  sourceRunId?: string;
-  sourceTaskId?: string;
-  sourceTaskInstanceId?: string;
-  timestampGt?: string;
-  timestampGte?: string;
-  timestampLt?: string;
-  timestampLte?: string;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetEventsKeyFn({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte }), queryFn: () => AssetService.getAssetEvents({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte }) });
+export const prefetchUseAssetServiceGetAssetEvents = (queryClient: QueryClient, { assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }: {
+  assetId?: number | null | undefined;
+  extra?: string[] | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  partitionKey?: string | null | undefined;
+  partitionKeyRegexpPattern?: string | null | undefined;
+  sourceDagId?: string | null | undefined;
+  sourceMapIndex?: number | null | undefined;
+  sourceRunId?: string | null | undefined;
+  sourceTaskId?: string | null | undefined;
+  sourceTaskInstanceId?: string | null | undefined;
+  timestampGt?: string | null | undefined;
+  timestampGte?: string | null | undefined;
+  timestampLt?: string | null | undefined;
+  timestampLte?: string | null | undefined;
+  triggerId?: number | null | undefined;
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetEventsKeyFn({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }), queryFn: () => AssetService.getAssetEvents({ assetId, extra, limit, namePattern, namePrefixPattern, offset, orderBy, partitionKey, partitionKeyRegexpPattern, sourceDagId, sourceMapIndex, sourceRunId, sourceTaskId, sourceTaskInstanceId, timestampGt, timestampGte, timestampLt, timestampLte, triggerId }) });
 /**
 * Get Asset Queued Events
 * Get queued asset events for an asset.
@@ -119,7 +123,7 @@ export const prefetchUseAssetServiceGetAssetEvents = (queryClient: QueryClient, 
 */
 export const prefetchUseAssetServiceGetAssetQueuedEvents = (queryClient: QueryClient, { assetId, before }: {
   assetId: number;
-  before?: string;
+  before?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetQueuedEventsKeyFn({ assetId, before }), queryFn: () => AssetService.getAssetQueuedEvents({ assetId, before }) });
 /**
 * Get Asset
@@ -142,7 +146,7 @@ export const prefetchUseAssetServiceGetAsset = (queryClient: QueryClient, { asse
 * @throws ApiError
 */
 export const prefetchUseAssetServiceGetDagAssetQueuedEvents = (queryClient: QueryClient, { before, dagId }: {
-  before?: string;
+  before?: string | null | undefined;
   dagId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetDagAssetQueuedEventsKeyFn({ before, dagId }), queryFn: () => AssetService.getDagAssetQueuedEvents({ before, dagId }) });
 /**
@@ -157,7 +161,7 @@ export const prefetchUseAssetServiceGetDagAssetQueuedEvents = (queryClient: Quer
 */
 export const prefetchUseAssetServiceGetDagAssetQueuedEvent = (queryClient: QueryClient, { assetId, before, dagId }: {
   assetId: number;
-  before?: string;
+  before?: string | null | undefined;
   dagId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetDagAssetQueuedEventKeyFn({ assetId, before, dagId }), queryFn: () => AssetService.getDagAssetQueuedEvent({ assetId, before, dagId }) });
 /**
@@ -185,23 +189,23 @@ export const prefetchUseAssetServiceGetDagAssetQueuedEvent = (queryClient: Query
 * @throws ApiError
 */
 export const prefetchUseAssetServiceGetAssetsUi = (queryClient: QueryClient, { dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }: {
-  dagIds?: string[];
-  groupPattern?: string;
-  groupPrefixPattern?: string;
-  hasEvents?: boolean;
-  lastAssetEventTimestampGt?: string;
-  lastAssetEventTimestampGte?: string;
-  lastAssetEventTimestampLt?: string;
-  lastAssetEventTimestampLte?: string;
-  limit?: number;
-  namePattern?: string;
-  namePrefixPattern?: string;
-  offset?: number;
-  onlyActive?: boolean;
-  orderBy?: string[];
-  uri?: string[];
-  uriPattern?: string;
-  uriPrefixPattern?: string;
+  dagIds?: string[] | undefined;
+  groupPattern?: string | null | undefined;
+  groupPrefixPattern?: string | null | undefined;
+  hasEvents?: boolean | null | undefined;
+  lastAssetEventTimestampGt?: string | null | undefined;
+  lastAssetEventTimestampGte?: string | null | undefined;
+  lastAssetEventTimestampLt?: string | null | undefined;
+  lastAssetEventTimestampLte?: string | null | undefined;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  namePrefixPattern?: string | null | undefined;
+  offset?: number | undefined;
+  onlyActive?: boolean | undefined;
+  orderBy?: string[] | undefined;
+  uri?: string[] | undefined;
+  uriPattern?: string | null | undefined;
+  uriPrefixPattern?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetsUiKeyFn({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }), queryFn: () => AssetService.getAssetsUi({ dagIds, groupPattern, groupPrefixPattern, hasEvents, lastAssetEventTimestampGt, lastAssetEventTimestampGte, lastAssetEventTimestampLt, lastAssetEventTimestampLte, limit, namePattern, namePrefixPattern, offset, onlyActive, orderBy, uri, uriPattern, uriPrefixPattern }) });
 /**
 * Next Run Assets
@@ -214,21 +218,97 @@ export const prefetchUseAssetServiceNextRunAssets = (queryClient: QueryClient, {
   dagId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceNextRunAssetsKeyFn({ dagId }), queryFn: () => AssetService.nextRunAssets({ dagId }) });
 /**
+* Get Asset Partitions
+* Return the partition keys of an asset with the status of each.
+* @param data The data for the request.
+* @param data.assetId
+* @param data.status
+* @param data.partitionKeyPattern
+* @param data.orderBy
+* @param data.limit
+* @param data.offset
+* @returns AssetPartitionCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseAssetServiceGetAssetPartitions = (queryClient: QueryClient, { assetId, limit, offset, orderBy, partitionKeyPattern, status }: {
+  assetId: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string | undefined;
+  partitionKeyPattern?: string | null | undefined;
+  status?: ("materialized" | "in_progress" | "failed")[] | null | undefined;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseAssetServiceGetAssetPartitionsKeyFn({ assetId, limit, offset, orderBy, partitionKeyPattern, status }), queryFn: () => AssetService.getAssetPartitions({ assetId, limit, offset, orderBy, partitionKeyPattern, status }) });
+/**
 * List Backfills
+* List backfills.
+*
+* Leave out `dag_id` to list backfills across all Dags the user can read.
 * @param data The data for the request.
 * @param data.dagId
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
+* @param data.fromDateGte
+* @param data.fromDateGt
+* @param data.fromDateLte
+* @param data.fromDateLt
+* @param data.toDateGte
+* @param data.toDateGt
+* @param data.toDateLte
+* @param data.toDateLt
+* @param data.createdAtGte
+* @param data.createdAtGt
+* @param data.createdAtLte
+* @param data.createdAtLt
+* @param data.completedAtGte
+* @param data.completedAtGt
+* @param data.completedAtLte
+* @param data.completedAtLt
+* @param data.maxActiveRunsGte
+* @param data.maxActiveRunsGt
+* @param data.maxActiveRunsLte
+* @param data.maxActiveRunsLt
+* @param data.durationGte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+* @param data.durationGt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+* @param data.durationLte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+* @param data.durationLt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+* @param data.reprocessBehavior
+* @param data.active `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
 * @returns BackfillCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseBackfillServiceListBackfills = (queryClient: QueryClient, { dagId, limit, offset, orderBy }: {
-  dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsKeyFn({ dagId, limit, offset, orderBy }), queryFn: () => BackfillService.listBackfills({ dagId, limit, offset, orderBy }) });
+export const prefetchUseBackfillServiceListBackfills = (queryClient: QueryClient, { active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
+  active?: boolean | null | undefined;
+  completedAtGt?: string | null | undefined;
+  completedAtGte?: string | null | undefined;
+  completedAtLt?: string | null | undefined;
+  completedAtLte?: string | null | undefined;
+  createdAtGt?: string | null | undefined;
+  createdAtGte?: string | null | undefined;
+  createdAtLt?: string | null | undefined;
+  createdAtLte?: string | null | undefined;
+  dagId?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  fromDateGt?: string | null | undefined;
+  fromDateGte?: string | null | undefined;
+  fromDateLt?: string | null | undefined;
+  fromDateLte?: string | null | undefined;
+  limit?: number | undefined;
+  maxActiveRunsGt?: number | null | undefined;
+  maxActiveRunsGte?: number | null | undefined;
+  maxActiveRunsLt?: number | null | undefined;
+  maxActiveRunsLte?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  reprocessBehavior?: ReprocessBehavior | null | undefined;
+  toDateGt?: string | null | undefined;
+  toDateGte?: string | null | undefined;
+  toDateLt?: string | null | undefined;
+  toDateLte?: string | null | undefined;
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }), queryFn: () => BackfillService.listBackfills({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) });
 /**
 * Get Backfill
 * @param data The data for the request.
@@ -252,9 +332,9 @@ export const prefetchUseBackfillServiceGetBackfill = (queryClient: QueryClient, 
 */
 export const prefetchUseBackfillServiceListBackfillDagRuns = (queryClient: QueryClient, { backfillId, limit, offset, orderBy }: {
   backfillId: number;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillDagRunsKeyFn({ backfillId, limit, offset, orderBy }), queryFn: () => BackfillService.listBackfillDagRuns({ backfillId, limit, offset, orderBy }) });
 /**
 * List Backfills Ui
@@ -293,37 +373,48 @@ export const prefetchUseBackfillServiceListBackfillDagRuns = (queryClient: Query
 * @throws ApiError
 */
 export const prefetchUseBackfillServiceListBackfillsUi = (queryClient: QueryClient, { active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }: {
-  active?: boolean;
-  completedAtGt?: string;
-  completedAtGte?: string;
-  completedAtLt?: string;
-  completedAtLte?: string;
-  createdAtGt?: string;
-  createdAtGte?: string;
-  createdAtLt?: string;
-  createdAtLte?: string;
-  dagId?: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  fromDateGt?: string;
-  fromDateGte?: string;
-  fromDateLt?: string;
-  fromDateLte?: string;
-  limit?: number;
-  maxActiveRunsGt?: number;
-  maxActiveRunsGte?: number;
-  maxActiveRunsLt?: number;
-  maxActiveRunsLte?: number;
-  offset?: number;
-  orderBy?: string[];
-  reprocessBehavior?: ReprocessBehavior;
-  toDateGt?: string;
-  toDateGte?: string;
-  toDateLt?: string;
-  toDateLte?: string;
+  active?: boolean | null | undefined;
+  completedAtGt?: string | null | undefined;
+  completedAtGte?: string | null | undefined;
+  completedAtLt?: string | null | undefined;
+  completedAtLte?: string | null | undefined;
+  createdAtGt?: string | null | undefined;
+  createdAtGte?: string | null | undefined;
+  createdAtLt?: string | null | undefined;
+  createdAtLte?: string | null | undefined;
+  dagId?: string | null | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  fromDateGt?: string | null | undefined;
+  fromDateGte?: string | null | undefined;
+  fromDateLt?: string | null | undefined;
+  fromDateLte?: string | null | undefined;
+  limit?: number | undefined;
+  maxActiveRunsGt?: number | null | undefined;
+  maxActiveRunsGte?: number | null | undefined;
+  maxActiveRunsLt?: number | null | undefined;
+  maxActiveRunsLte?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  reprocessBehavior?: ReprocessBehavior | null | undefined;
+  toDateGt?: string | null | undefined;
+  toDateGte?: string | null | undefined;
+  toDateLt?: string | null | undefined;
+  toDateLte?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceListBackfillsUiKeyFn({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }), queryFn: () => BackfillService.listBackfillsUi({ active, completedAtGt, completedAtGte, completedAtLt, completedAtLte, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, durationGt, durationGte, durationLt, durationLte, fromDateGt, fromDateGte, fromDateLt, fromDateLte, limit, maxActiveRunsGt, maxActiveRunsGte, maxActiveRunsLt, maxActiveRunsLte, offset, orderBy, reprocessBehavior, toDateGt, toDateGte, toDateLt, toDateLte }) });
+/**
+* Get Backfill Progress
+* Return Dag run progress counts for a backfill, excluding skipped slots.
+* @param data The data for the request.
+* @param data.backfillId
+* @returns BackfillProgressResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseBackfillServiceGetBackfillProgress = (queryClient: QueryClient, { backfillId }: {
+  backfillId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseBackfillServiceGetBackfillProgressKeyFn({ backfillId }), queryFn: () => BackfillService.getBackfillProgress({ backfillId }) });
 /**
 * Get Connection
 * Get a connection entry.
@@ -359,11 +450,11 @@ export const prefetchUseConnectionServiceGetConnectionTest = (queryClient: Query
 * @throws ApiError
 */
 export const prefetchUseConnectionServiceGetConnections = (queryClient: QueryClient, { connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }: {
-  connectionIdPattern?: string;
-  connectionIdPrefixPattern?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  connectionIdPattern?: string | null | undefined;
+  connectionIdPrefixPattern?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseConnectionServiceGetConnectionsKeyFn({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }), queryFn: () => ConnectionService.getConnections({ connectionIdPattern, connectionIdPrefixPattern, limit, offset, orderBy }) });
 /**
 * Hook Meta Data
@@ -452,54 +543,54 @@ export const prefetchUseDagRunServiceGetDagRun = (queryClient: QueryClient, { da
 * @throws ApiError
 */
 export const prefetchUseDagRunServiceGetDagRuns = (queryClient: QueryClient, { bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }: {
-  bundleVersion?: string;
-  confContains?: string;
-  consumingAssetPattern?: string;
-  cursor?: string;
+  bundleVersion?: string | null | undefined;
+  confContains?: string | undefined;
+  consumingAssetPattern?: string | null | undefined;
+  cursor?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagVersion?: number[];
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  offset?: number;
-  orderBy?: string[];
-  partitionDateGte?: string;
-  partitionDateLte?: string;
-  partitionKeyPattern?: string;
-  partitionKeyPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  triggeringUserNamePattern?: string;
-  triggeringUserNamePrefixPattern?: string;
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagVersion?: number[] | undefined;
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  partitionDateGte?: string | null | undefined;
+  partitionDateLte?: string | null | undefined;
+  partitionKeyPattern?: string | null | undefined;
+  partitionKeyPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  triggeringUserNamePattern?: string | null | undefined;
+  triggeringUserNamePrefixPattern?: string | null | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagRunServiceGetDagRunsKeyFn({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }), queryFn: () => DagRunService.getDagRuns({ bundleVersion, confContains, consumingAssetPattern, cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagVersion, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, offset, orderBy, partitionDateGte, partitionDateLte, partitionKeyPattern, partitionKeyPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, startDateGt, startDateGte, startDateLt, startDateLte, state, tags, tagsMatchMode, teams, triggeringUserNamePattern, triggeringUserNamePrefixPattern, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte }) });
 /**
 * Get Upstream Asset Events
@@ -529,7 +620,7 @@ export const prefetchUseDagRunServiceWaitDagRunUntilFinished = (queryClient: Que
   dagId: string;
   dagRunId: string;
   interval: number;
-  result?: string[];
+  result?: string[] | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagRunServiceWaitDagRunUntilFinishedKeyFn({ dagId, dagRunId, interval, result }), queryFn: () => DagRunService.waitDagRunUntilFinished({ dagId, dagRunId, interval, result }) });
 /**
 * Get Dag Run Stats
@@ -565,12 +656,12 @@ export const prefetchUseDagRunServiceGetDagRunStats = (queryClient: QueryClient,
 export const prefetchUseDagRunServiceGetExecution = (queryClient: QueryClient, { dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  limit?: number;
-  offset?: number;
-  regionId?: string;
-  regionIndex?: number;
-  taskId?: string;
-  tryNumber?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  taskId?: string | null | undefined;
+  tryNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagRunServiceGetExecutionKeyFn({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }), queryFn: () => DagRunService.getExecution({ dagId, dagRunId, limit, offset, regionId, regionIndex, taskId, tryNumber }) });
 /**
 * Experimental: Wait for a dag run to complete, and return task results if requested.
@@ -587,7 +678,7 @@ export const prefetchUseExperimentalServiceWaitDagRunUntilFinished = (queryClien
   dagId: string;
   dagRunId: string;
   interval: number;
-  result?: string[];
+  result?: string[] | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseExperimentalServiceWaitDagRunUntilFinishedKeyFn({ dagId, dagRunId, interval, result }), queryFn: () => ExperimentalService.waitDagRunUntilFinished({ dagId, dagRunId, interval, result }) });
 /**
 * Experimental: Compare what two stored versions of a Dag currently hold.
@@ -605,7 +696,7 @@ export const prefetchUseExperimentalServiceWaitDagRunUntilFinished = (queryClien
 export const prefetchUseExperimentalServiceGetDagVersionDiff = (queryClient: QueryClient, { baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
   baseVersionNumber: number;
   dagId: string;
-  maxChanges?: number;
+  maxChanges?: number | undefined;
   targetVersionNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseExperimentalServiceGetDagVersionDiffKeyFn({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }), queryFn: () => ExperimentalService.getDagVersionDiff({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }) });
 /**
@@ -619,9 +710,9 @@ export const prefetchUseExperimentalServiceGetDagVersionDiff = (queryClient: Que
 * @throws ApiError
 */
 export const prefetchUseDagSourceServiceGetDagSource = (queryClient: QueryClient, { accept, dagId, versionNumber }: {
-  accept?: "application/json" | "text/plain" | "*/*";
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
   dagId: string;
-  versionNumber?: number;
+  versionNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagSourceServiceGetDagSourceKeyFn({ accept, dagId, versionNumber }), queryFn: () => DagSourceService.getDagSource({ accept, dagId, versionNumber }) });
 /**
 * Get Dag Bundles
@@ -630,11 +721,8 @@ export const prefetchUseDagSourceServiceGetDagSource = (queryClient: QueryClient
 * Reports the version of each bundle Airflow currently holds and when a Dag processor last
 * refreshed it, so whoever deployed the code can tell whether it has been picked up yet.
 *
-* A bundle is visible to a user who can read at least one Dag recorded against it. A bundle
-* holding no registered Dag at all has nothing to authorize against, so it is listed only for a
-* user holding the admin-by-default ``AccessView.IMPORT_ERRORS_ALL`` for that bundle's team --
-* the same view, scoped the same way, that governs import errors for a file that never
-* registered a Dag.
+* Needs ``AccessView.DAG_BUNDLES``. In a multi-team deployment it is checked against each
+* bundle's team, and bundles of a team the caller cannot see are left out.
 * @param data The data for the request.
 * @param data.limit
 * @param data.offset
@@ -643,9 +731,9 @@ export const prefetchUseDagSourceServiceGetDagSource = (queryClient: QueryClient
 * @throws ApiError
 */
 export const prefetchUseDagBundleServiceGetDagBundles = (queryClient: QueryClient, { limit, offset, orderBy }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagBundleServiceGetDagBundlesKeyFn({ limit, offset, orderBy }), queryFn: () => DagBundleService.getDagBundles({ limit, offset, orderBy }) });
 /**
 * Get Dag Bundle
@@ -662,10 +750,12 @@ export const prefetchUseDagBundleServiceGetDagBundle = (queryClient: QueryClient
 * Get Dag Bundle Files
 * List the files in a Dag bundle, ordered by path.
 *
-* A file is listed when the caller can read at least one Dag it defines. A file that recorded an
-* import error without registering any Dag is listed too, on the same admin-by-default terms as
-* ``GET /importErrors`` -- a file that fails before defining a Dag has no Dag to authorize on,
-* and it is the case this page most needs to show.
+* Every file the bundle holds is listed, with counts covering the whole file: the bundle is
+* authorized as a unit, so its contents are not narrowed to the Dags the caller may read. What a
+* file's Dags contain, and the text of its import error, stay behind their own permissions.
+*
+* ``can_read_import_error`` is per caller, unlike the counts: it says whether ``GET /importErrors``
+* would return the file's error to them.
 *
 * ``dag_count`` counts live Dags only. Dag rows are never deleted: a file that fails to import
 * has every Dag in it marked stale, and so does a file dropped from the bundle. A file therefore
@@ -684,9 +774,22 @@ export const prefetchUseDagBundleServiceGetDagBundle = (queryClient: QueryClient
 */
 export const prefetchUseDagBundleServiceGetDagBundleFiles = (queryClient: QueryClient, { bundleName, limit, offset }: {
   bundleName: string;
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagBundleServiceGetDagBundleFilesKeyFn({ bundleName, limit, offset }), queryFn: () => DagBundleService.getDagBundleFiles({ bundleName, limit, offset }) });
+/**
+* Get Dag Bundle Count
+* Count the Dag bundles holding a Dag or an import error the caller may read.
+*
+* Readable by anyone who can read Dags, unlike ``GET /dagBundles``, so the UI can tell whether a
+* bundle name is worth showing next to an import error. Stale Dags count, and so do import errors
+* in files that never registered a Dag, which ``GET /importErrors`` shows to holders of
+* ``AccessView.IMPORT_ERRORS_ALL``: a bundle whose files all fail to import is where the name
+* matters most.
+* @returns DagBundleCountResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseDagBundleServiceGetDagBundleCount = (queryClient: QueryClient) => queryClient.prefetchQuery({ queryKey: Common.UseDagBundleServiceGetDagBundleCountKeyFn(), queryFn: () => DagBundleService.getDagBundleCount() });
 /**
 * Get Dag Stats
 * Get Dag statistics.
@@ -696,7 +799,7 @@ export const prefetchUseDagBundleServiceGetDagBundleFiles = (queryClient: QueryC
 * @throws ApiError
 */
 export const prefetchUseDagStatsServiceGetDagStats = (queryClient: QueryClient, { dagIds }: {
-  dagIds?: string[];
+  dagIds?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagStatsServiceGetDagStatsKeyFn({ dagIds }), queryFn: () => DagStatsService.getDagStats({ dagIds }) });
 /**
 * Get Config
@@ -707,8 +810,8 @@ export const prefetchUseDagStatsServiceGetDagStats = (queryClient: QueryClient, 
 * @throws ApiError
 */
 export const prefetchUseConfigServiceGetConfig = (queryClient: QueryClient, { accept, section }: {
-  accept?: "application/json" | "text/plain" | "*/*";
-  section?: string;
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
+  section?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, section }), queryFn: () => ConfigService.getConfig({ accept, section }) });
 /**
 * Get Config Value
@@ -720,7 +823,7 @@ export const prefetchUseConfigServiceGetConfig = (queryClient: QueryClient, { ac
 * @throws ApiError
 */
 export const prefetchUseConfigServiceGetConfigValue = (queryClient: QueryClient, { accept, option, section }: {
-  accept?: "application/json" | "text/plain" | "*/*";
+  accept?: "application/json" | "text/plain" | "*/*" | undefined;
   option: string;
   section: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseConfigServiceGetConfigValueKeyFn({ accept, option, section }), queryFn: () => ConfigService.getConfigValue({ accept, option, section }) });
@@ -734,6 +837,9 @@ export const prefetchUseConfigServiceGetConfigs = (queryClient: QueryClient) => 
 /**
 * List Dag Warnings
 * Get a list of Dag warnings.
+*
+* Some warnings are computed for a whole Dag file rather than for a single Dag.
+* Their message is replaced with a placeholder when the file also defines Dags the user cannot read.
 * @param data The data for the request.
 * @param data.dagId
 * @param data.warningType
@@ -744,11 +850,11 @@ export const prefetchUseConfigServiceGetConfigs = (queryClient: QueryClient) => 
 * @throws ApiError
 */
 export const prefetchUseDagWarningServiceListDagWarnings = (queryClient: QueryClient, { dagId, limit, offset, orderBy, warningType }: {
-  dagId?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  warningType?: string;
+  dagId?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  warningType?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagWarningServiceListDagWarningsKeyFn({ dagId, limit, offset, orderBy, warningType }), queryFn: () => DagWarningService.listDagWarnings({ dagId, limit, offset, orderBy, warningType }) });
 /**
 * Get Dags
@@ -788,36 +894,36 @@ export const prefetchUseDagWarningServiceListDagWarnings = (queryClient: QueryCl
 * @throws ApiError
 */
 export const prefetchUseDagServiceGetDags = (queryClient: QueryClient, { assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }: {
-  assetDependency?: string;
-  bundleName?: string;
-  bundleVersion?: string;
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagRunEndDateGt?: string;
-  dagRunEndDateGte?: string;
-  dagRunEndDateLt?: string;
-  dagRunEndDateLte?: string;
-  dagRunStartDateGt?: string;
-  dagRunStartDateGte?: string;
-  dagRunStartDateLt?: string;
-  dagRunStartDateLte?: string;
-  dagRunState?: string[];
-  excludeStale?: boolean;
-  hasAssetSchedule?: boolean;
-  hasImportErrors?: boolean;
-  isFavorite?: boolean;
-  isScheduled?: boolean;
-  lastDagRunState?: DagRunState;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  owners?: string[];
-  paused?: boolean;
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  timetableType?: string[];
+  assetDependency?: string | null | undefined;
+  bundleName?: string | null | undefined;
+  bundleVersion?: string | null | undefined;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagRunEndDateGt?: string | null | undefined;
+  dagRunEndDateGte?: string | null | undefined;
+  dagRunEndDateLt?: string | null | undefined;
+  dagRunEndDateLte?: string | null | undefined;
+  dagRunStartDateGt?: string | null | undefined;
+  dagRunStartDateGte?: string | null | undefined;
+  dagRunStartDateLt?: string | null | undefined;
+  dagRunStartDateLte?: string | null | undefined;
+  dagRunState?: string[] | undefined;
+  excludeStale?: boolean | undefined;
+  hasAssetSchedule?: boolean | null | undefined;
+  hasImportErrors?: boolean | null | undefined;
+  isFavorite?: boolean | null | undefined;
+  isScheduled?: boolean | null | undefined;
+  lastDagRunState?: DagRunState | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owners?: string[] | undefined;
+  paused?: boolean | null | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  timetableType?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagServiceGetDagsKeyFn({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }), queryFn: () => DagService.getDags({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagRunEndDateGt, dagRunEndDateGte, dagRunEndDateLt, dagRunEndDateLte, dagRunStartDateGt, dagRunStartDateGte, dagRunStartDateLt, dagRunStartDateLte, dagRunState, excludeStale, hasAssetSchedule, hasImportErrors, isFavorite, isScheduled, lastDagRunState, limit, offset, orderBy, owners, paused, tags, tagsMatchMode, timetableType }) });
 /**
 * Get Dag
@@ -854,11 +960,11 @@ export const prefetchUseDagServiceGetDagDetails = (queryClient: QueryClient, { d
 * @throws ApiError
 */
 export const prefetchUseDagServiceGetDagTags = (queryClient: QueryClient, { limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  tagNamePattern?: string;
-  tagNamePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  tagNamePattern?: string | null | undefined;
+  tagNamePrefixPattern?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagServiceGetDagTagsKeyFn({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }), queryFn: () => DagService.getDagTags({ limit, offset, orderBy, tagNamePattern, tagNamePrefixPattern }) });
 /**
 * Get Dags
@@ -896,34 +1002,34 @@ export const prefetchUseDagServiceGetDagTags = (queryClient: QueryClient, { limi
 * @throws ApiError
 */
 export const prefetchUseDagServiceGetDagsUi = (queryClient: QueryClient, { assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }: {
-  assetDependency?: string;
-  bundleName?: string;
-  bundleVersion?: string;
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  dagIds?: string[];
-  dagRunsLimit?: number;
-  dagRunState?: DagRunState;
-  dagRunStateWithinHours?: number;
-  excludeStale?: boolean;
-  hasAssetSchedule?: boolean;
-  hasImportErrors?: boolean;
-  hasPendingActions?: boolean;
-  isFavorite?: boolean;
-  lastDagRunState?: DagRunState;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  owners?: string[];
-  paused?: boolean;
-  relativeFilelocPrefix?: string;
-  schedulingState?: DagSchedulingState;
-  tags?: string[];
-  tagsMatchMode?: "any" | "all";
-  teams?: string[];
-  timetableType?: string[];
+  assetDependency?: string | null | undefined;
+  bundleName?: string | null | undefined;
+  bundleVersion?: string | null | undefined;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  dagIds?: string[] | null | undefined;
+  dagRunsLimit?: number | undefined;
+  dagRunState?: DagRunState | null | undefined;
+  dagRunStateWithinHours?: number | null | undefined;
+  excludeStale?: boolean | undefined;
+  hasAssetSchedule?: boolean | null | undefined;
+  hasImportErrors?: boolean | null | undefined;
+  hasPendingActions?: boolean | null | undefined;
+  isFavorite?: boolean | null | undefined;
+  lastDagRunState?: DagRunState | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owners?: string[] | undefined;
+  paused?: boolean | null | undefined;
+  relativeFilelocPrefix?: string | null | undefined;
+  schedulingState?: DagSchedulingState | null | undefined;
+  tags?: string[] | undefined;
+  tagsMatchMode?: "any" | "all" | null | undefined;
+  teams?: string[] | undefined;
+  timetableType?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagServiceGetDagsUiKeyFn({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }), queryFn: () => DagService.getDagsUi({ assetDependency, bundleName, bundleVersion, dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagIdPattern, dagIdPrefixPattern, dagIds, dagRunsLimit, dagRunState, dagRunStateWithinHours, excludeStale, hasAssetSchedule, hasImportErrors, hasPendingActions, isFavorite, lastDagRunState, limit, offset, orderBy, owners, paused, relativeFilelocPrefix, schedulingState, tags, tagsMatchMode, teams, timetableType }) });
 /**
 * Get Dag Timetable Types
@@ -936,9 +1042,9 @@ export const prefetchUseDagServiceGetDagsUi = (queryClient: QueryClient, { asset
 * @throws ApiError
 */
 export const prefetchUseDagServiceGetDagTimetableTypesUi = (queryClient: QueryClient, { limit, offset, timetableTypePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  timetableTypePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  timetableTypePrefixPattern?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDagServiceGetDagTimetableTypesUiKeyFn({ limit, offset, timetableTypePrefixPattern }), queryFn: () => DagService.getDagTimetableTypesUi({ limit, offset, timetableTypePrefixPattern }) });
 /**
 * Get Dag Folders
@@ -947,10 +1053,12 @@ export const prefetchUseDagServiceGetDagTimetableTypesUi = (queryClient: QueryCl
 * A folder is the directory part of a Dag's ``relative_fileloc`` (relative to its
 * bundle root). Because ``relative_fileloc`` is relative to each bundle, the same
 * path can exist in several bundles, so every folder is paired with its bundle
-* name to keep them apart. Dags located directly at the bundle root have no folder
-* and are not represented here. The result powers the folder navigation tree in
-* the UI, which reconstructs the hierarchy by splitting each path on ``/`` and
-* groups it under its bundle when more than one bundle is present.
+* name to keep them apart. Dags located directly at the bundle root are
+* represented by an empty ``folder`` string so root-only bundles appear
+* alongside multi-folder bundles and bundle roots stay distinguishable. The
+* result powers the folder navigation tree in the UI, which reconstructs the
+* hierarchy by splitting each path on ``/`` and groups it under its bundle
+* when more than one bundle is present.
 *
 * Stale Dags are left out to match the Dag list, which hides them by default: keeping
 * them would surface folders (or whole bundles, once they stop being parsed) that
@@ -1013,9 +1121,20 @@ export const prefetchUseEventLogServiceGetEventLog = (queryClient: QueryClient, 
 /**
 * Get Event Logs
 * Get all Event Logs.
+*
+* Supports two pagination modes:
+*
+* **Offset (default):** use `limit` and `offset` query parameters. Returns `total_entries`.
+*
+* **Cursor:** pass `cursor` (empty string for the first page, then `next_cursor` from the response).
+* When `cursor` is provided, `offset` is ignored and `total_entries` is capped at
+* `total_entries_limit` (a value equal to that limit means at least that many events match).
+* ``next_cursor`` is ``null`` when there are no more pages; ``previous_cursor`` is ``null`` on
+* the first page.
 * @param data The data for the request.
 * @param data.regionId
 * @param data.regionIndex
+* @param data.cursor Cursor for keyset-based pagination. Pass an empty string for the first page, then use ``next_cursor`` from the response. When ``cursor`` is provided, ``offset`` is ignored.
 * @param data.limit
 * @param data.offset
 * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, dttm, dag_id, task_id, run_id, event, logical_date, owner, owner_display_name, extra, when, event_log_id`
@@ -1047,38 +1166,39 @@ export const prefetchUseEventLogServiceGetEventLog = (queryClient: QueryClient, 
 * @returns EventLogCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseEventLogServiceGetEventLogs = (queryClient: QueryClient, { after, before, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }: {
-  after?: string;
-  before?: string;
-  dagId?: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
-  event?: string;
-  eventPattern?: string;
-  eventPrefixPattern?: string;
-  excludedEvents?: string[];
-  includedEvents?: string[];
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  orderBy?: string[];
-  owner?: string;
-  ownerDisplayNamePattern?: string;
-  ownerDisplayNamePrefixPattern?: string;
-  ownerPattern?: string;
-  ownerPrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  runId?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  taskId?: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  taskInstanceId?: string;
-  teams?: string[];
-  tryNumber?: number;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseEventLogServiceGetEventLogsKeyFn({ after, before, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }), queryFn: () => EventLogService.getEventLogs({ after, before, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }) });
+export const prefetchUseEventLogServiceGetEventLogs = (queryClient: QueryClient, { after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }: {
+  after?: string | null | undefined;
+  before?: string | null | undefined;
+  cursor?: string | null | undefined;
+  dagId?: string | null | undefined;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
+  event?: string | null | undefined;
+  eventPattern?: string | null | undefined;
+  eventPrefixPattern?: string | null | undefined;
+  excludedEvents?: string[] | null | undefined;
+  includedEvents?: string[] | null | undefined;
+  limit?: number | undefined;
+  mapIndex?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  owner?: string | null | undefined;
+  ownerDisplayNamePattern?: string | null | undefined;
+  ownerDisplayNamePrefixPattern?: string | null | undefined;
+  ownerPattern?: string | null | undefined;
+  ownerPrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  runId?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  taskId?: string | null | undefined;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  taskInstanceId?: string | null | undefined;
+  teams?: string[] | undefined;
+  tryNumber?: number | null | undefined;
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseEventLogServiceGetEventLogsKeyFn({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }), queryFn: () => EventLogService.getEventLogs({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }) });
 /**
 * Get Extra Links
 * Get extra links for task instance.
@@ -1096,11 +1216,11 @@ export const prefetchUseEventLogServiceGetEventLogs = (queryClient: QueryClient,
 export const prefetchUseExtraLinksServiceGetExtraLinks = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber?: number;
+  tryNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseExtraLinksServiceGetExtraLinksKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }), queryFn: () => ExtraLinksService.getExtraLinks({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) });
 /**
 * Get Extra Links
@@ -1119,11 +1239,11 @@ export const prefetchUseExtraLinksServiceGetExtraLinks = (queryClient: QueryClie
 export const prefetchUseTaskInstanceServiceGetExtraLinks = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber?: number;
+  tryNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetExtraLinksKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }), queryFn: () => TaskInstanceService.getExtraLinks({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) });
 /**
 * Get Task Instance
@@ -1140,8 +1260,8 @@ export const prefetchUseTaskInstanceServiceGetExtraLinks = (queryClient: QueryCl
 export const prefetchUseTaskInstanceServiceGetTaskInstance = (queryClient: QueryClient, { dagId, dagRunId, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceKeyFn({ dagId, dagRunId, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getTaskInstance({ dagId, dagRunId, regionId, regionIndex, taskId }) });
 /**
@@ -1202,52 +1322,52 @@ export const prefetchUseTaskInstanceServiceGetTaskInstance = (queryClient: Query
 export const prefetchUseTaskInstanceServiceGetMappedTaskInstances = (queryClient: QueryClient, { dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
   dagId: string;
   dagRunId: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executor?: string[];
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  mapIndex?: number[];
-  offset?: number;
-  operator?: string[];
-  operatorNamePattern?: string;
-  operatorNamePrefixPattern?: string;
-  orderBy?: string[];
-  pool?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
-  queue?: string[];
-  queueNamePattern?: string;
-  queueNamePrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  renderedMapIndexPattern?: string;
-  renderedMapIndexPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executor?: string[] | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  mapIndex?: number[] | undefined;
+  offset?: number | undefined;
+  operator?: string[] | undefined;
+  operatorNamePattern?: string | null | undefined;
+  operatorNamePrefixPattern?: string | null | undefined;
+  orderBy?: string[] | undefined;
+  pool?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
+  queue?: string[] | undefined;
+  queueNamePattern?: string | null | undefined;
+  queueNamePrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  renderedMapIndexPattern?: string | null | undefined;
+  renderedMapIndexPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
   taskId: string;
-  tryNumber?: number[];
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
-  versionNumber?: number[];
+  tryNumber?: number[] | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
+  versionNumber?: number[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }), queryFn: () => TaskInstanceService.getMappedTaskInstances({ dagId, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, startDateGt, startDateGte, startDateLt, startDateLte, state, taskId, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }) });
 /**
 * Get Task Instance Dependencies
@@ -1266,8 +1386,8 @@ export const prefetchUseTaskInstanceServiceGetTaskInstanceDependenciesByMapIndex
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceDependenciesByMapIndexKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getTaskInstanceDependenciesByMapIndex({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1286,9 +1406,9 @@ export const prefetchUseTaskInstanceServiceGetTaskInstanceDependenciesByMapIndex
 export const prefetchUseTaskInstanceServiceGetTaskInstanceDependencies = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceDependenciesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getTaskInstanceDependencies({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1309,9 +1429,9 @@ export const prefetchUseTaskInstanceServiceGetTaskInstanceDependencies = (queryC
 export const prefetchUseTaskInstanceServiceGetTaskInstanceTries = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceTriesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getTaskInstanceTries({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1333,8 +1453,8 @@ export const prefetchUseTaskInstanceServiceGetMappedTaskInstanceTries = (queryCl
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceTriesKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getMappedTaskInstanceTries({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1354,8 +1474,8 @@ export const prefetchUseTaskInstanceServiceGetMappedTaskInstance = (queryClient:
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getMappedTaskInstance({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1438,65 +1558,65 @@ export const prefetchUseTaskInstanceServiceGetMappedTaskInstance = (queryClient:
 * @throws ApiError
 */
 export const prefetchUseTaskInstanceServiceGetTaskInstances = (queryClient: QueryClient, { cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }: {
-  cursor?: string;
+  cursor?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
   dagRunId: string;
-  durationGt?: number;
-  durationGte?: number;
-  durationLt?: number;
-  durationLte?: number;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executor?: string[];
-  iteration?: number;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  loopId?: string;
-  mapIndex?: number[];
-  offset?: number;
-  operator?: string[];
-  operatorNamePattern?: string;
-  operatorNamePrefixPattern?: string;
-  orderBy?: string[];
-  pool?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
-  queue?: string[];
-  queueNamePattern?: string;
-  queueNamePrefixPattern?: string;
-  regionId?: string;
-  regionIndex?: number;
-  renderedMapIndexPattern?: string;
-  renderedMapIndexPrefixPattern?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  state?: string[];
-  taskDisplayNamePattern?: string;
-  taskDisplayNamePrefixPattern?: string;
-  taskGroupId?: string;
-  taskId?: string;
-  teams?: string[];
-  tryNumber?: number[];
-  updatedAtGt?: string;
-  updatedAtGte?: string;
-  updatedAtLt?: string;
-  updatedAtLte?: string;
-  versionNumber?: number[];
+  durationGt?: number | null | undefined;
+  durationGte?: number | null | undefined;
+  durationLt?: number | null | undefined;
+  durationLte?: number | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executor?: string[] | undefined;
+  iteration?: number | null | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  loopId?: string | null | undefined;
+  mapIndex?: number[] | undefined;
+  offset?: number | undefined;
+  operator?: string[] | undefined;
+  operatorNamePattern?: string | null | undefined;
+  operatorNamePrefixPattern?: string | null | undefined;
+  orderBy?: string[] | undefined;
+  pool?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
+  queue?: string[] | undefined;
+  queueNamePattern?: string | null | undefined;
+  queueNamePrefixPattern?: string | null | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  renderedMapIndexPattern?: string | null | undefined;
+  renderedMapIndexPrefixPattern?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  state?: string[] | undefined;
+  taskDisplayNamePattern?: string | null | undefined;
+  taskDisplayNamePrefixPattern?: string | null | undefined;
+  taskGroupId?: string | null | undefined;
+  taskId?: string | null | undefined;
+  teams?: string[] | undefined;
+  tryNumber?: number[] | undefined;
+  updatedAtGt?: string | null | undefined;
+  updatedAtGte?: string | null | undefined;
+  updatedAtLt?: string | null | undefined;
+  updatedAtLte?: string | null | undefined;
+  versionNumber?: number[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstancesKeyFn({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }), queryFn: () => TaskInstanceService.getTaskInstances({ cursor, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, durationGt, durationGte, durationLt, durationLte, endDateGt, endDateGte, endDateLt, endDateLte, executor, iteration, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, loopId, mapIndex, offset, operator, operatorNamePattern, operatorNamePrefixPattern, orderBy, pool, poolNamePattern, poolNamePrefixPattern, queue, queueNamePattern, queueNamePrefixPattern, regionId, regionIndex, renderedMapIndexPattern, renderedMapIndexPrefixPattern, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, startDateGt, startDateGte, startDateLt, startDateLte, state, taskDisplayNamePattern, taskDisplayNamePrefixPattern, taskGroupId, taskId, teams, tryNumber, updatedAtGt, updatedAtGte, updatedAtLt, updatedAtLte, versionNumber }) });
 /**
 * Get Task Instance Try Details
@@ -1515,9 +1635,9 @@ export const prefetchUseTaskInstanceServiceGetTaskInstances = (queryClient: Quer
 export const prefetchUseTaskInstanceServiceGetTaskInstanceTryDetails = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   taskTryNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetTaskInstanceTryDetailsKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }), queryFn: () => TaskInstanceService.getTaskInstanceTryDetails({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }) });
@@ -1538,8 +1658,8 @@ export const prefetchUseTaskInstanceServiceGetMappedTaskInstanceTryDetails = (qu
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   taskTryNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetMappedTaskInstanceTryDetailsKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }), queryFn: () => TaskInstanceService.getMappedTaskInstanceTryDetails({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, taskTryNumber }) });
@@ -1561,15 +1681,15 @@ export const prefetchUseTaskInstanceServiceGetMappedTaskInstanceTryDetails = (qu
 * @throws ApiError
 */
 export const prefetchUseTaskInstanceServiceGetLog = (queryClient: QueryClient, { accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
   dagId: string;
   dagRunId: string;
-  fullContent?: boolean;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  fullContent?: boolean | undefined;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  token?: string;
+  token?: string | null | undefined;
   tryNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetLogKeyFn({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }), queryFn: () => TaskInstanceService.getLog({ accept, dagId, dagRunId, fullContent, mapIndex, regionId, regionIndex, taskId, token, tryNumber }) });
 /**
@@ -1589,9 +1709,9 @@ export const prefetchUseTaskInstanceServiceGetLog = (queryClient: QueryClient, {
 export const prefetchUseTaskInstanceServiceGetExternalLogUrl = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }: {
   dagId: string;
   dagRunId: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
   tryNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetExternalLogUrlKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }), queryFn: () => TaskInstanceService.getExternalLogUrl({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) });
@@ -1612,8 +1732,8 @@ export const prefetchUseTaskInstanceServiceGetHitlDetail = (queryClient: QueryCl
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskInstanceService.getHitlDetail({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1634,10 +1754,10 @@ export const prefetchUseTaskInstanceServiceGetHitlDetailTryDetail = (queryClient
   dagId: string;
   dagRunId: string;
   mapIndex: number;
-  regionId?: string;
-  regionIndex?: number;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-  tryNumber: number;
+  tryNumber: number | null;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailTryDetailKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }), queryFn: () => TaskInstanceService.getHitlDetailTryDetail({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId, tryNumber }) });
 /**
 * Get Hitl Details
@@ -1671,30 +1791,30 @@ export const prefetchUseTaskInstanceServiceGetHitlDetailTryDetail = (queryClient
 * @throws ApiError
 */
 export const prefetchUseTaskInstanceServiceGetHitlDetails = (queryClient: QueryClient, { bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }: {
-  bodySearch?: string;
-  createdAtGt?: string;
-  createdAtGte?: string;
-  createdAtLt?: string;
-  createdAtLte?: string;
+  bodySearch?: string | null | undefined;
+  createdAtGt?: string | null | undefined;
+  createdAtGte?: string | null | undefined;
+  createdAtLt?: string | null | undefined;
+  createdAtLte?: string | null | undefined;
   dagId: string;
-  dagIdPattern?: string;
-  dagIdPrefixPattern?: string;
+  dagIdPattern?: string | null | undefined;
+  dagIdPrefixPattern?: string | null | undefined;
   dagRunId: string;
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  orderBy?: string[];
-  regionId?: string;
-  regionIndex?: number;
-  respondedByUserId?: string[];
-  respondedByUserName?: string[];
-  responseReceived?: boolean;
-  state?: string[];
-  subjectSearch?: string;
-  taskId?: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  teams?: string[];
+  limit?: number | undefined;
+  mapIndex?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  respondedByUserId?: string[] | undefined;
+  respondedByUserName?: string[] | undefined;
+  responseReceived?: boolean | null | undefined;
+  state?: string[] | undefined;
+  subjectSearch?: string | null | undefined;
+  taskId?: string | null | undefined;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  teams?: string[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskInstanceServiceGetHitlDetailsKeyFn({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }), queryFn: () => TaskInstanceService.getHitlDetails({ bodySearch, createdAtGt, createdAtGte, createdAtLt, createdAtLte, dagId, dagIdPattern, dagIdPrefixPattern, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, respondedByUserId, respondedByUserName, responseReceived, state, subjectSearch, taskId, taskIdPattern, taskIdPrefixPattern, teams }) });
 /**
 * Get Import Error
@@ -1722,13 +1842,13 @@ export const prefetchUseImportErrorServiceGetImportError = (queryClient: QueryCl
 * @throws ApiError
 */
 export const prefetchUseImportErrorServiceGetImportErrors = (queryClient: QueryClient, { bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }: {
-  bundleName?: string;
-  filename?: string;
-  filenamePattern?: string;
-  filenamePrefixPattern?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  bundleName?: string | null | undefined;
+  filename?: string | null | undefined;
+  filenamePattern?: string | null | undefined;
+  filenamePrefixPattern?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseImportErrorServiceGetImportErrorsKeyFn({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }), queryFn: () => ImportErrorService.getImportErrors({ bundleName, filename, filenamePattern, filenamePrefixPattern, limit, offset, orderBy }) });
 /**
 * Get Jobs
@@ -1756,24 +1876,24 @@ export const prefetchUseImportErrorServiceGetImportErrors = (queryClient: QueryC
 * @throws ApiError
 */
 export const prefetchUseJobServiceGetJobs = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }: {
-  dagId?: string;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
-  executorClass?: string;
-  hostname?: string;
-  isAlive?: boolean;
-  jobState?: string;
-  jobType?: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-  teams?: string[];
+  dagId?: string | null | undefined;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  executorClass?: string | null | undefined;
+  hostname?: string | null | undefined;
+  isAlive?: boolean | null | undefined;
+  jobState?: string | null | undefined;
+  jobType?: string | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+  teams?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseJobServiceGetJobsKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }), queryFn: () => JobService.getJobs({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, executorClass, hostname, isAlive, jobState, jobType, limit, offset, orderBy, startDateGt, startDateGte, startDateLt, startDateLte, teams }) });
 /**
 * Get Plugins
@@ -1784,8 +1904,8 @@ export const prefetchUseJobServiceGetJobs = (queryClient: QueryClient, { dagId, 
 * @throws ApiError
 */
 export const prefetchUsePluginServiceGetPlugins = (queryClient: QueryClient, { limit, offset }: {
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UsePluginServiceGetPluginsKeyFn({ limit, offset }), queryFn: () => PluginService.getPlugins({ limit, offset }) });
 /**
 * Import Errors
@@ -1817,11 +1937,11 @@ export const prefetchUsePoolServiceGetPool = (queryClient: QueryClient, { poolNa
 * @throws ApiError
 */
 export const prefetchUsePoolServiceGetPools = (queryClient: QueryClient, { limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  poolNamePattern?: string;
-  poolNamePrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  poolNamePattern?: string | null | undefined;
+  poolNamePrefixPattern?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UsePoolServiceGetPoolsKeyFn({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }), queryFn: () => PoolService.getPools({ limit, offset, orderBy, poolNamePattern, poolNamePrefixPattern }) });
 /**
 * Get Providers
@@ -1833,8 +1953,8 @@ export const prefetchUsePoolServiceGetPools = (queryClient: QueryClient, { limit
 * @throws ApiError
 */
 export const prefetchUseProviderServiceGetProviders = (queryClient: QueryClient, { limit, offset }: {
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseProviderServiceGetProvidersKeyFn({ limit, offset }), queryFn: () => ProviderService.getProviders({ limit, offset }) });
 /**
 * Get Provider
@@ -1859,8 +1979,8 @@ export const prefetchUseProviderServiceGetProvider = (queryClient: QueryClient, 
 */
 export const prefetchUseAssetStateStoreServiceListAssetStateStore = (queryClient: QueryClient, { assetId, limit, offset }: {
   assetId: number;
-  limit?: number;
-  offset?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseAssetStateStoreServiceListAssetStateStoreKeyFn({ assetId, limit, offset }), queryFn: () => AssetStateStoreService.listAssetStateStore({ assetId, limit, offset }) });
 /**
 * Get Asset State Store
@@ -1887,19 +2007,21 @@ export const prefetchUseAssetStateStoreServiceGetAssetStateStore = (queryClient:
 * @param data.regionIndex
 * @param data.limit
 * @param data.offset
+* @param data.includeReserved Include keys starting with ``__airflow_``, which Airflow writes.
 * @returns TaskStateStoreCollectionResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseTaskStateStoreServiceListTaskStateStore = (queryClient: QueryClient, { dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
+export const prefetchUseTaskStateStoreServiceListTaskStateStore = (queryClient: QueryClient, { dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }: {
   dagId: string;
   dagRunId: string;
-  limit?: number;
-  mapIndex?: number;
-  offset?: number;
-  regionId?: string;
-  regionIndex?: number;
+  includeReserved?: boolean | undefined;
+  limit?: number | undefined;
+  mapIndex?: number | undefined;
+  offset?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
-}) => queryClient.prefetchQuery({ queryKey: Common.UseTaskStateStoreServiceListTaskStateStoreKeyFn({ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }), queryFn: () => TaskStateStoreService.listTaskStateStore({ dagId, dagRunId, limit, mapIndex, offset, regionId, regionIndex, taskId }) });
+}) => queryClient.prefetchQuery({ queryKey: Common.UseTaskStateStoreServiceListTaskStateStoreKeyFn({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }), queryFn: () => TaskStateStoreService.listTaskStateStore({ dagId, dagRunId, includeReserved, limit, mapIndex, offset, regionId, regionIndex, taskId }) });
 /**
 * Get Task State Store
 * Get a single task state store entry.
@@ -1918,9 +2040,9 @@ export const prefetchUseTaskStateStoreServiceGetTaskStateStore = (queryClient: Q
   dagId: string;
   dagRunId: string;
   key: string;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
   taskId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskStateStoreServiceGetTaskStateStoreKeyFn({ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }), queryFn: () => TaskStateStoreService.getTaskStateStore({ dagId, dagRunId, key, mapIndex, regionId, regionIndex, taskId }) });
 /**
@@ -1942,11 +2064,11 @@ export const prefetchUseTaskStateStoreServiceGetTaskStateStore = (queryClient: Q
 export const prefetchUseXcomServiceGetXcomEntry = (queryClient: QueryClient, { dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }: {
   dagId: string;
   dagRunId: string;
-  deserialize?: boolean;
-  mapIndex?: number;
-  regionId?: string;
-  regionIndex?: number;
-  stringify?: boolean;
+  deserialize?: boolean | undefined;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  stringify?: boolean | undefined;
   taskId: string;
   xcomKey: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseXcomServiceGetXcomEntryKeyFn({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }), queryFn: () => XcomService.getXcomEntry({ dagId, dagRunId, deserialize, mapIndex, regionId, regionIndex, stringify, taskId, xcomKey }) });
@@ -1963,7 +2085,7 @@ export const prefetchUseXcomServiceGetXcomEntry = (queryClient: QueryClient, { d
 * @param data.mapIndex
 * @param data.regionId
 * @param data.regionIndex
-* @param data.excludeInternalKeys Leave out XComs whose keys Airflow reserves for itself, such as loop decision reasons.
+* @param data.excludeInternalKeys Leave out XComs whose keys Airflow reserves for itself, such as loop decision reasons and cross-Dag clear targets.
 * @param data.limit
 * @param data.offset
 * @param data.xcomKeyPattern Case-insensitive substring match (SQL `ILIKE`). Slower than `xcom_key_prefix_pattern` on large tables — see "Filtering with pattern parameters".
@@ -1989,35 +2111,35 @@ export const prefetchUseXcomServiceGetXcomEntry = (queryClient: QueryClient, { d
 * @throws ApiError
 */
 export const prefetchUseXcomServiceGetXcomEntries = (queryClient: QueryClient, { dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }: {
-  dagDisplayNamePattern?: string;
-  dagDisplayNamePrefixPattern?: string;
+  dagDisplayNamePattern?: string | null | undefined;
+  dagDisplayNamePrefixPattern?: string | null | undefined;
   dagId: string;
   dagRunId: string;
-  excludeInternalKeys?: boolean;
-  limit?: number;
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  mapIndex?: number;
-  mapIndexFilter?: number;
-  offset?: number;
-  orderBy?: string[];
-  regionId?: string;
-  regionIndex?: number;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
+  excludeInternalKeys?: boolean | undefined;
+  limit?: number | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  mapIndex?: number | null | undefined;
+  mapIndexFilter?: number | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
   taskId: string;
-  taskIdPattern?: string;
-  taskIdPrefixPattern?: string;
-  teams?: string[];
-  xcomKey?: string;
-  xcomKeyPattern?: string;
-  xcomKeyPrefixPattern?: string;
+  taskIdPattern?: string | null | undefined;
+  taskIdPrefixPattern?: string | null | undefined;
+  teams?: string[] | undefined;
+  xcomKey?: string | null | undefined;
+  xcomKeyPattern?: string | null | undefined;
+  xcomKeyPrefixPattern?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseXcomServiceGetXcomEntriesKeyFn({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }), queryFn: () => XcomService.getXcomEntries({ dagDisplayNamePattern, dagDisplayNamePrefixPattern, dagId, dagRunId, excludeInternalKeys, limit, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, mapIndex, mapIndexFilter, offset, orderBy, regionId, regionIndex, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, teams, xcomKey, xcomKeyPattern, xcomKeyPrefixPattern }) });
 /**
 * Get Tasks
@@ -2030,7 +2152,7 @@ export const prefetchUseXcomServiceGetXcomEntries = (queryClient: QueryClient, {
 */
 export const prefetchUseTaskServiceGetTasks = (queryClient: QueryClient, { dagId, orderBy }: {
   dagId: string;
-  orderBy?: string;
+  orderBy?: string | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskServiceGetTasksKeyFn({ dagId, orderBy }), queryFn: () => TaskService.getTasks({ dagId, orderBy }) });
 /**
 * Get Task
@@ -2049,8 +2171,81 @@ export const prefetchUseTaskServiceGetTasks = (queryClient: QueryClient, { dagId
 export const prefetchUseTaskServiceGetTask = (queryClient: QueryClient, { dagId, taskId, versionNumber }: {
   dagId: string;
   taskId: unknown;
-  versionNumber?: number;
+  versionNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseTaskServiceGetTaskKeyFn({ dagId, taskId, versionNumber }), queryFn: () => TaskService.getTask({ dagId, taskId, versionNumber }) });
+/**
+* Get Triggers
+* Get the triggers the caller can see, of every kind, and how each is doing.
+*
+* A trigger is visible to whoever can see what it is used by: the task instance or Dag run of its Dag, or
+* an asset one of its watchers watches.
+* @param data The data for the request.
+* @param data.limit
+* @param data.offset
+* @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, created_date, consecutive_failures, last_failed_at, last_event_at`
+* @param data.kind Return only triggers of these kinds.
+* @param data.status Return only triggers with one of these statuses.
+* @param data.triggererHostname Return only the triggers assigned to the triggerer on this host.
+* @param data.dagId Return only the triggers of this Dag's task instances and callbacks.
+* @param data.assetId Return only the triggers of this asset's watchers.
+* @param data.scheduledDagId Return only the triggers of watchers on assets this Dag is scheduled on, directly or by an asset name or URI reference.
+* @param data.teams Return only the triggers of these teams.
+* @returns TriggerCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseTriggerServiceGetTriggers = (queryClient: QueryClient, { assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }: {
+  assetId?: number | null | undefined;
+  dagId?: string | null | undefined;
+  kind?: TriggerKind[] | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  scheduledDagId?: string | null | undefined;
+  status?: TriggerStatus[] | undefined;
+  teams?: string[] | undefined;
+  triggererHostname?: string | null | undefined;
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseTriggerServiceGetTriggersKeyFn({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }), queryFn: () => TriggerService.getTriggers({ assetId, dagId, kind, limit, offset, orderBy, scheduledDagId, status, teams, triggererHostname }) });
+/**
+* Get Trigger
+* Get a trigger, who it runs for, and how it is doing.
+* @param data The data for the request.
+* @param data.triggerId
+* @returns TriggerDetailResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseTriggerServiceGetTrigger = (queryClient: QueryClient, { triggerId }: {
+  triggerId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseTriggerServiceGetTriggerKeyFn({ triggerId }), queryFn: () => TriggerService.getTrigger({ triggerId }) });
+/**
+* Get Trigger Logs
+* Get the most recent lines a trigger logged, whatever its kind.
+*
+* For a deferred task's trigger, the trigger part of that task try's log; for a callback's trigger, the
+* callback's log; for an asset watcher, its own log files. Lines come from the triggerer running it now,
+* from remote logging, and from the API server's own log folder, merged in time order. The trigger must be
+* visible to the caller, as in GET /triggers/{trigger_id}, and the logs of the task, callback or Dag that uses
+* it readable.
+*
+* A response has a continuation token while the trigger's triggerer is live. Passed back, it gets only the
+* lines that triggerer logged since, from it alone. An answer with no token means they can't be read that
+* way any more, as when the trigger moved to another triggerer: ask again without one.
+*
+* An API server reads a few trigger logs at once; past that it answers 429 at once: ask again shortly, with the
+* same token.
+* @param data The data for the request.
+* @param data.triggerId
+* @param data.tailLines Number of most recent log lines to return.
+* @param data.token The continuation token of an earlier response, to get only the lines logged since.
+* @param data.accept
+* @returns TaskInstancesLogResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseTriggerServiceGetTriggerLogs = (queryClient: QueryClient, { accept, tailLines, token, triggerId }: {
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
+  tailLines?: number | undefined;
+  token?: string | null | undefined;
+  triggerId: number;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseTriggerServiceGetTriggerLogsKeyFn({ accept, tailLines, token, triggerId }), queryFn: () => TriggerService.getTriggerLogs({ accept, tailLines, token, triggerId }) });
 /**
 * Get Variable
 * Get a variable entry.
@@ -2075,11 +2270,11 @@ export const prefetchUseVariableServiceGetVariable = (queryClient: QueryClient, 
 * @throws ApiError
 */
 export const prefetchUseVariableServiceGetVariables = (queryClient: QueryClient, { limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  variableKeyPattern?: string;
-  variableKeyPrefixPattern?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  variableKeyPattern?: string | null | undefined;
+  variableKeyPrefixPattern?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseVariableServiceGetVariablesKeyFn({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }), queryFn: () => VariableService.getVariables({ limit, offset, orderBy, variableKeyPattern, variableKeyPrefixPattern }) });
 /**
 * Experimental: Compare what two stored versions of a Dag currently hold.
@@ -2097,7 +2292,7 @@ export const prefetchUseVariableServiceGetVariables = (queryClient: QueryClient,
 export const prefetchUseDagVersionServiceGetDagVersionDiff = (queryClient: QueryClient, { baseVersionNumber, dagId, maxChanges, targetVersionNumber }: {
   baseVersionNumber: number;
   dagId: string;
-  maxChanges?: number;
+  maxChanges?: number | undefined;
   targetVersionNumber: number;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagVersionServiceGetDagVersionDiffKeyFn({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }), queryFn: () => DagVersionService.getDagVersionDiff({ baseVersionNumber, dagId, maxChanges, targetVersionNumber }) });
 /**
@@ -2130,13 +2325,13 @@ export const prefetchUseDagVersionServiceGetDagVersion = (queryClient: QueryClie
 * @throws ApiError
 */
 export const prefetchUseDagVersionServiceGetDagVersions = (queryClient: QueryClient, { bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }: {
-  bundleName?: string;
-  bundleVersion?: string;
+  bundleName?: string | undefined;
+  bundleVersion?: string | null | undefined;
   dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  versionNumber?: number;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  versionNumber?: number | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDagVersionServiceGetDagVersionsKeyFn({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }), queryFn: () => DagVersionService.getDagVersions({ bundleName, bundleVersion, dagId, limit, offset, orderBy, versionNumber }) });
 /**
 * Get Health
@@ -2160,7 +2355,7 @@ export const prefetchUseVersionServiceGetVersion = (queryClient: QueryClient) =>
 * @throws ApiError
 */
 export const prefetchUseLoginServiceLogin = (queryClient: QueryClient, { next }: {
-  next?: string;
+  next?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseLoginServiceLoginKeyFn({ next }), queryFn: () => LoginService.login({ next }) });
 /**
 * Get Cli Login Metadata
@@ -2201,10 +2396,10 @@ export const prefetchUseAuthLinksServiceGetCurrentUserInfo = (queryClient: Query
 * @throws ApiError
 */
 export const prefetchUsePartitionedDagRunServiceGetPartitionedDagRuns = (queryClient: QueryClient, { dagId, hasCreatedDagRunId, limit, offset }: {
-  dagId?: string;
-  hasCreatedDagRunId?: boolean;
-  limit?: number;
-  offset?: number;
+  dagId?: string | null | undefined;
+  hasCreatedDagRunId?: boolean | null | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UsePartitionedDagRunServiceGetPartitionedDagRunsKeyFn({ dagId, hasCreatedDagRunId, limit, offset }), queryFn: () => PartitionedDagRunService.getPartitionedDagRuns({ dagId, hasCreatedDagRunId, limit, offset }) });
 /**
 * Get Pending Partitioned Dag Run
@@ -2218,7 +2413,7 @@ export const prefetchUsePartitionedDagRunServiceGetPartitionedDagRuns = (queryCl
 */
 export const prefetchUsePartitionedDagRunServiceGetPendingPartitionedDagRun = (queryClient: QueryClient, { dagId, partitionedDagRunId, partitionKey }: {
   dagId: string;
-  partitionedDagRunId?: number;
+  partitionedDagRunId?: number | null | undefined;
   partitionKey: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UsePartitionedDagRunServiceGetPendingPartitionedDagRunKeyFn({ dagId, partitionedDagRunId, partitionKey }), queryFn: () => PartitionedDagRunService.getPendingPartitionedDagRun({ dagId, partitionedDagRunId, partitionKey }) });
 /**
@@ -2231,8 +2426,8 @@ export const prefetchUsePartitionedDagRunServiceGetPendingPartitionedDagRun = (q
 * @throws ApiError
 */
 export const prefetchUseDependenciesServiceGetDependencies = (queryClient: QueryClient, { dependencyType, nodeId }: {
-  dependencyType?: "scheduling" | "data";
-  nodeId?: string;
+  dependencyType?: "scheduling" | "data" | undefined;
+  nodeId?: string | null | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseDependenciesServiceGetDependenciesKeyFn({ dependencyType, nodeId }), queryFn: () => DependenciesService.getDependencies({ dependencyType, nodeId }) });
 /**
 * Historical Metrics
@@ -2244,7 +2439,7 @@ export const prefetchUseDependenciesServiceGetDependencies = (queryClient: Query
 * @throws ApiError
 */
 export const prefetchUseDashboardServiceHistoricalMetrics = (queryClient: QueryClient, { endDate, startDate }: {
-  endDate?: string;
+  endDate?: string | null | undefined;
   startDate: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDashboardServiceHistoricalMetricsKeyFn({ endDate, startDate }), queryFn: () => DashboardService.historicalMetrics({ endDate, startDate }) });
 /**
@@ -2282,19 +2477,19 @@ export const prefetchUseDashboardServiceDagStats = (queryClient: QueryClient) =>
 export const prefetchUseDeadlinesServiceGetDeadlines = (queryClient: QueryClient, { dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }: {
   dagId: string;
   dagRunId: string;
-  deadlineTimeGt?: string;
-  deadlineTimeGte?: string;
-  deadlineTimeLt?: string;
-  deadlineTimeLte?: string;
-  lastUpdatedAtGt?: string;
-  lastUpdatedAtGte?: string;
-  lastUpdatedAtLt?: string;
-  lastUpdatedAtLte?: string;
-  limit?: number;
-  missed?: boolean;
-  offset?: number;
-  orderBy?: string[];
-  teams?: string[];
+  deadlineTimeGt?: string | null | undefined;
+  deadlineTimeGte?: string | null | undefined;
+  deadlineTimeLt?: string | null | undefined;
+  deadlineTimeLte?: string | null | undefined;
+  lastUpdatedAtGt?: string | null | undefined;
+  lastUpdatedAtGte?: string | null | undefined;
+  lastUpdatedAtLt?: string | null | undefined;
+  lastUpdatedAtLte?: string | null | undefined;
+  limit?: number | undefined;
+  missed?: boolean | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  teams?: string[] | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDeadlinesServiceGetDeadlinesKeyFn({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }), queryFn: () => DeadlinesService.getDeadlines({ dagId, dagRunId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, lastUpdatedAtGt, lastUpdatedAtGte, lastUpdatedAtLt, lastUpdatedAtLte, limit, missed, offset, orderBy, teams }) });
 /**
 * Get Dag Deadline Alerts
@@ -2311,11 +2506,11 @@ export const prefetchUseDeadlinesServiceGetDeadlines = (queryClient: QueryClient
 */
 export const prefetchUseDeadlinesServiceGetDagDeadlineAlerts = (queryClient: QueryClient, { dagId, limit, namePattern, offset, orderBy, versionNumber }: {
   dagId: string;
-  limit?: number;
-  namePattern?: string;
-  offset?: number;
-  orderBy?: string[];
-  versionNumber?: number;
+  limit?: number | undefined;
+  namePattern?: string | null | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  versionNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDeadlinesServiceGetDagDeadlineAlertsKeyFn({ dagId, limit, namePattern, offset, orderBy, versionNumber }), queryFn: () => DeadlinesService.getDagDeadlineAlerts({ dagId, limit, namePattern, offset, orderBy, versionNumber }) });
 /**
 * Get Callback Logs
@@ -2329,11 +2524,32 @@ export const prefetchUseDeadlinesServiceGetDagDeadlineAlerts = (queryClient: Que
 * @throws ApiError
 */
 export const prefetchUseDeadlinesServiceGetCallbackLogs = (queryClient: QueryClient, { accept, callbackId, dagId, dagRunId }: {
-  accept?: "application/json" | "*/*" | "application/x-ndjson";
+  accept?: "application/json" | "*/*" | "application/x-ndjson" | undefined;
   callbackId: string;
   dagId: string;
   dagRunId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseDeadlinesServiceGetCallbackLogsKeyFn({ accept, callbackId, dagId, dagRunId }), queryFn: () => DeadlinesService.getCallbackLogs({ accept, callbackId, dagId, dagRunId }) });
+/**
+* Get Durable Execution
+* Get the durable execution history of a task instance; empty when the task is not durable.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.dagRunId
+* @param data.taskId
+* @param data.mapIndex
+* @param data.regionId
+* @param data.regionIndex
+* @returns DurableExecutionResponse Successful Response
+* @throws ApiError
+*/
+export const prefetchUseDurableExecutionServiceGetDurableExecution = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
+  dagId: string;
+  dagRunId: string;
+  mapIndex?: number | undefined;
+  regionId?: string | null | undefined;
+  regionIndex?: number | null | undefined;
+  taskId: string;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseDurableExecutionServiceGetDurableExecutionKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => DurableExecutionService.getDurableExecution({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
 /**
 * Structure Data
 * Get Structure Data.
@@ -2349,11 +2565,11 @@ export const prefetchUseDeadlinesServiceGetCallbackLogs = (queryClient: QueryCli
 */
 export const prefetchUseStructureServiceStructureData = (queryClient: QueryClient, { dagId, depth, includeDownstream, includeUpstream, root, versionNumber }: {
   dagId: string;
-  depth?: number;
-  includeDownstream?: boolean;
-  includeUpstream?: boolean;
-  root?: string;
-  versionNumber?: number;
+  depth?: number | null | undefined;
+  includeDownstream?: boolean | undefined;
+  includeUpstream?: boolean | undefined;
+  root?: string | null | undefined;
+  versionNumber?: number | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseStructureServiceStructureDataKeyFn({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }), queryFn: () => StructureService.structureData({ dagId, depth, includeDownstream, includeUpstream, root, versionNumber }) });
 /**
 * Get Dag Structure
@@ -2382,23 +2598,23 @@ export const prefetchUseStructureServiceStructureData = (queryClient: QueryClien
 */
 export const prefetchUseGridServiceGetDagStructure = (queryClient: QueryClient, { dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
   dagId: string;
-  depth?: number;
-  includeDownstream?: boolean;
-  includeUpstream?: boolean;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  root?: string;
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  state?: string[];
-  triggeringUser?: string;
-  triggeringUserPrefix?: string;
+  depth?: number | null | undefined;
+  includeDownstream?: boolean | undefined;
+  includeUpstream?: boolean | undefined;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  root?: string | null | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  state?: string[] | undefined;
+  triggeringUser?: string | null | undefined;
+  triggeringUserPrefix?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetDagStructureKeyFn({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }), queryFn: () => GridService.getDagStructure({ dagId, depth, includeDownstream, includeUpstream, limit, offset, orderBy, root, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }) });
 /**
 * Get Grid Runs
@@ -2423,19 +2639,19 @@ export const prefetchUseGridServiceGetDagStructure = (queryClient: QueryClient, 
 */
 export const prefetchUseGridServiceGetGridRuns = (queryClient: QueryClient, { dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }: {
   dagId: string;
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
-  runAfterGt?: string;
-  runAfterGte?: string;
-  runAfterLt?: string;
-  runAfterLte?: string;
-  runIdPattern?: string;
-  runIdPrefixPattern?: string;
-  runType?: string[];
-  state?: string[];
-  triggeringUser?: string;
-  triggeringUserPrefix?: string;
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
+  runAfterGt?: string | null | undefined;
+  runAfterGte?: string | null | undefined;
+  runAfterLt?: string | null | undefined;
+  runAfterLte?: string | null | undefined;
+  runIdPattern?: string | null | undefined;
+  runIdPrefixPattern?: string | null | undefined;
+  runType?: string[] | undefined;
+  state?: string[] | undefined;
+  triggeringUser?: string | null | undefined;
+  triggeringUserPrefix?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetGridRunsKeyFn({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }), queryFn: () => GridService.getGridRuns({ dagId, limit, offset, orderBy, runAfterGt, runAfterGte, runAfterLt, runAfterLte, runIdPattern, runIdPrefixPattern, runType, state, triggeringUser, triggeringUserPrefix }) });
 /**
 * Get Grid Ti Summaries Stream
@@ -2451,13 +2667,29 @@ export const prefetchUseGridServiceGetGridRuns = (queryClient: QueryClient, { da
 * @param data The data for the request.
 * @param data.dagId
 * @param data.runIds
+* @param data.startDateGte
+* @param data.startDateGt
+* @param data.startDateLte
+* @param data.startDateLt
+* @param data.endDateGte
+* @param data.endDateGt
+* @param data.endDateLte
+* @param data.endDateLt
 * @returns string NDJSON stream — one ``GridTISummaries`` JSON object per line, one per Dag run
 * @throws ApiError
 */
-export const prefetchUseGridServiceGetGridTiSummariesStream = (queryClient: QueryClient, { dagId, runIds }: {
+export const prefetchUseGridServiceGetGridTiSummariesStream = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
-  runIds?: string[];
-}) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetGridTiSummariesStreamKeyFn({ dagId, runIds }), queryFn: () => GridService.getGridTiSummariesStream({ dagId, runIds }) });
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  runIds?: string[] | null | undefined;
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetGridTiSummariesStreamKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GridService.getGridTiSummariesStream({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runIds, startDateGt, startDateGte, startDateLt, startDateLte }) });
 /**
 * Get Loop Summary
 * Summarize one loop invocation from the run's live task instances.
@@ -2472,7 +2704,7 @@ export const prefetchUseGridServiceGetGridTiSummariesStream = (queryClient: Quer
 export const prefetchUseGridServiceGetLoopSummary = (queryClient: QueryClient, { dagId, groupId, loopRegionId, runId }: {
   dagId: string;
   groupId: string;
-  loopRegionId?: string;
+  loopRegionId?: string | null | undefined;
   runId: string;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetLoopSummaryKeyFn({ dagId, groupId, loopRegionId, runId }), queryFn: () => GridService.getLoopSummary({ dagId, groupId, loopRegionId, runId }) });
 /**
@@ -2488,7 +2720,7 @@ export const prefetchUseGridServiceGetLoopSummary = (queryClient: QueryClient, {
 export const prefetchUseGridServiceGetLoopHistory = (queryClient: QueryClient, { dagId, groupId, limit }: {
   dagId: string;
   groupId: string;
-  limit?: number;
+  limit?: number | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseGridServiceGetLoopHistoryKeyFn({ dagId, groupId, limit }), queryFn: () => GridService.getLoopHistory({ dagId, groupId, limit }) });
 /**
 * Get Gantt Data
@@ -2496,6 +2728,9 @@ export const prefetchUseGridServiceGetLoopHistory = (queryClient: QueryClient, {
 * @param data The data for the request.
 * @param data.dagId
 * @param data.runId
+* @param data.mappedTaskIds Also return every try of these mapped tasks' instances, one row per map index.
+* @param data.mapIndexGte Lowest map index returned for `mapped_task_ids`.
+* @param data.mapIndexLte Highest map index returned for `mapped_task_ids`.
 * @param data.startDateGte
 * @param data.startDateGt
 * @param data.startDateLte
@@ -2507,18 +2742,21 @@ export const prefetchUseGridServiceGetLoopHistory = (queryClient: QueryClient, {
 * @returns GanttResponse Successful Response
 * @throws ApiError
 */
-export const prefetchUseGanttServiceGetGanttData = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
+export const prefetchUseGanttServiceGetGanttData = (queryClient: QueryClient, { dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }: {
   dagId: string;
-  endDateGt?: string;
-  endDateGte?: string;
-  endDateLt?: string;
-  endDateLte?: string;
+  endDateGt?: string | null | undefined;
+  endDateGte?: string | null | undefined;
+  endDateLt?: string | null | undefined;
+  endDateLte?: string | null | undefined;
+  mapIndexGte?: number | null | undefined;
+  mapIndexLte?: number | null | undefined;
+  mappedTaskIds?: string[] | null | undefined;
   runId: string;
-  startDateGt?: string;
-  startDateGte?: string;
-  startDateLt?: string;
-  startDateLte?: string;
-}) => queryClient.prefetchQuery({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, runId, startDateGt, startDateGte, startDateLt, startDateLte }) });
+  startDateGt?: string | null | undefined;
+  startDateGte?: string | null | undefined;
+  startDateLt?: string | null | undefined;
+  startDateLte?: string | null | undefined;
+}) => queryClient.prefetchQuery({ queryKey: Common.UseGanttServiceGetGanttDataKeyFn({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }), queryFn: () => GanttService.getGanttData({ dagId, endDateGt, endDateGte, endDateLt, endDateLte, mapIndexGte, mapIndexLte, mappedTaskIds, runId, startDateGt, startDateGte, startDateLt, startDateLte }) });
 /**
 * Get Calendar
 * Get calendar data for a Dag including historical and planned Dag runs.
@@ -2538,15 +2776,15 @@ export const prefetchUseGanttServiceGetGanttData = (queryClient: QueryClient, { 
 */
 export const prefetchUseCalendarServiceGetCalendar = (queryClient: QueryClient, { dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }: {
   dagId: string;
-  granularity?: "hourly" | "daily";
-  logicalDateGt?: string;
-  logicalDateGte?: string;
-  logicalDateLt?: string;
-  logicalDateLte?: string;
-  partitionDateGt?: string;
-  partitionDateGte?: string;
-  partitionDateLt?: string;
-  partitionDateLte?: string;
+  granularity?: "hourly" | "daily" | undefined;
+  logicalDateGt?: string | null | undefined;
+  logicalDateGte?: string | null | undefined;
+  logicalDateLt?: string | null | undefined;
+  logicalDateLte?: string | null | undefined;
+  partitionDateGt?: string | null | undefined;
+  partitionDateGte?: string | null | undefined;
+  partitionDateLt?: string | null | undefined;
+  partitionDateLte?: string | null | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseCalendarServiceGetCalendarKeyFn({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }), queryFn: () => CalendarService.getCalendar({ dagId, granularity, logicalDateGt, logicalDateGte, logicalDateLt, logicalDateLte, partitionDateGt, partitionDateGte, partitionDateLt, partitionDateLte }) });
 /**
 * Get Calendar Deadlines
@@ -2563,11 +2801,11 @@ export const prefetchUseCalendarServiceGetCalendar = (queryClient: QueryClient, 
 */
 export const prefetchUseCalendarServiceGetCalendarDeadlines = (queryClient: QueryClient, { dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }: {
   dagId: string;
-  deadlineTimeGt?: string;
-  deadlineTimeGte?: string;
-  deadlineTimeLt?: string;
-  deadlineTimeLte?: string;
-  granularity?: "hourly" | "daily";
+  deadlineTimeGt?: string | null | undefined;
+  deadlineTimeGte?: string | null | undefined;
+  deadlineTimeLt?: string | null | undefined;
+  deadlineTimeLte?: string | null | undefined;
+  granularity?: "hourly" | "daily" | undefined;
 }) => queryClient.prefetchQuery({ queryKey: Common.UseCalendarServiceGetCalendarDeadlinesKeyFn({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }), queryFn: () => CalendarService.getCalendarDeadlines({ dagId, deadlineTimeGt, deadlineTimeGte, deadlineTimeLt, deadlineTimeLte, granularity }) });
 /**
 * List Teams
@@ -2579,7 +2817,7 @@ export const prefetchUseCalendarServiceGetCalendarDeadlines = (queryClient: Quer
 * @throws ApiError
 */
 export const prefetchUseTeamsServiceListTeams = (queryClient: QueryClient, { limit, offset, orderBy }: {
-  limit?: number;
-  offset?: number;
-  orderBy?: string[];
+  limit?: number | undefined;
+  offset?: number | undefined;
+  orderBy?: string[] | undefined;
 } = {}) => queryClient.prefetchQuery({ queryKey: Common.UseTeamsServiceListTeamsKeyFn({ limit, offset, orderBy }), queryFn: () => TeamsService.listTeams({ limit, offset, orderBy }) });

@@ -47,7 +47,14 @@ _WRITE_CHUNK_CHARS = 1024 * 1024
 
 @cache
 def _get_base_path() -> ObjectStoragePath:
-    return ObjectStoragePath(conf.get_mandatory_value(SECTION, "state_store_objectstorage_path"))
+    path = conf.get_mandatory_value(SECTION, "state_store_objectstorage_path")
+    # _is_storage_ref only recognises URLs, so a schemeless ref would be parsed as JSON on read.
+    if not urlsplit(path).scheme:
+        raise ValueError(
+            f"[{SECTION}] state_store_objectstorage_path must be a URL with a scheme, such as "
+            f"s3://conn_id@bucket/task-state or file:///path/to/task-state; got {path!r}."
+        )
+    return ObjectStoragePath(path)
 
 
 @cache
@@ -119,10 +126,11 @@ def _read_from_object_storage(path: ObjectStoragePath) -> str | None:
 
 
 def _is_storage_ref(value: str) -> bool:
+    base_path = _get_base_path()
     try:
         if not urlsplit(value).scheme:
             return False
-        return ObjectStoragePath(value).is_relative_to(_get_base_path())
+        return ObjectStoragePath(value).is_relative_to(base_path)
     except Exception:
         return False
 
@@ -210,11 +218,14 @@ class StateStoreObjectStorageBackend(BaseStoreBackend):
     ) -> None:
         await asyncio.to_thread(self.clear, scope, all_map_indices=all_map_indices)
 
-    def serialize_task_state_store_to_ref(self, *, value: JsonValue, key: str, scope: TaskScope) -> str:
+    def serialize_task_state_store_to_ref(
+        self, *, value: JsonValue, key: str, scope: TaskScope
+    ) -> str | None:
         serialized = json.dumps(value)
         # json.dumps escapes non-ASCII characters, so the string's length is its size in bytes.
         if len(serialized) < _get_threshold():
-            return serialized
+            # Not `return None`: older Task SDKs wrap every return value, so use the installed default.
+            return super().serialize_task_state_store_to_ref(value=value, key=key, scope=scope)
         path = _build_task_path(scope, key)
         _write_to_object_storage(path, serialized)
         return str(path)
@@ -229,11 +240,14 @@ class StateStoreObjectStorageBackend(BaseStoreBackend):
             return None
         return json.loads(stored)
 
-    def serialize_asset_state_store_to_ref(self, *, value: JsonValue, key: str, scope: AssetScope) -> str:
+    def serialize_asset_state_store_to_ref(
+        self, *, value: JsonValue, key: str, scope: AssetScope
+    ) -> str | None:
         serialized = json.dumps(value)
         # json.dumps escapes non-ASCII characters, so the string's length is its size in bytes.
         if len(serialized) < _get_threshold():
-            return serialized
+            # Not `return None`: older Task SDKs wrap every return value, so use the installed default.
+            return super().serialize_asset_state_store_to_ref(value=value, key=key, scope=scope)
         path = _build_asset_path(scope, key)
         _write_to_object_storage(path, serialized)
         return str(path)

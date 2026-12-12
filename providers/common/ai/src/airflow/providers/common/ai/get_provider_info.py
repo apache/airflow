@@ -50,6 +50,7 @@ def get_provider_info():
             {
                 "integration-name": "MCP Server",
                 "external-doc-url": "https://modelcontextprotocol.io/",
+                "how-to-guide": ["/docs/apache-airflow-providers-common-ai/operators/mcp.rst"],
                 "tags": ["ai"],
             },
             {
@@ -92,7 +93,11 @@ def get_provider_info():
         "hooks": [
             {
                 "integration-name": "Pydantic AI",
-                "python-modules": ["airflow.providers.common.ai.hooks.pydantic_ai"],
+                "python-modules": [
+                    "airflow.providers.common.ai.hooks.pydantic_ai",
+                    "airflow.providers.common.ai.hooks.ollama",
+                    "airflow.providers.common.ai.hooks.lmstudio",
+                ],
             },
             {"integration-name": "MCP Server", "python-modules": ["airflow.providers.common.ai.hooks.mcp"]},
             {
@@ -119,7 +124,7 @@ def get_provider_info():
                 "description": "Options for the ``apache-airflow-providers-common-ai`` provider.\n",
                 "options": {
                     "durable_cache_path": {
-                        "description": "ObjectStorage URI used to persist per-step caches when running\n``AgentOperator`` / ``@task.agent`` with ``durable=True`` on Airflow\n**< 3.3**. Each task execution writes a single JSON file under this\npath containing its cached model responses and tool results, so that\non retry the agent can replay completed steps instead of re-issuing\nLLM calls and tool invocations. The file is deleted on successful task\ncompletion.\n\nRequired for ``durable=True`` only on Airflow < 3.3. On Airflow >= 3.3\nthe cache is stored in the AIP-103 task state store and this option is\nignored. Any scheme supported by ``airflow.sdk.ObjectStoragePath`` is\naccepted (``file://``, ``s3://``, ``gs://``, ``azure://``, ...).\n",
+                        "description": "ObjectStorage URI used to persist per-step caches for durable execution\non Airflow **< 3.3**. Each task execution writes a single JSON file under this\npath containing its cached model responses and tool results, so that\non retry the agent can replay completed steps instead of re-issuing\nLLM calls and tool invocations. The file is deleted on successful task\ncompletion.\n\nRequired for durable execution only on Airflow < 3.3. On Airflow >= 3.3\nthe cache is stored in the AIP-103 task state store and this option is\nignored. Any scheme supported by ``airflow.sdk.ObjectStoragePath`` is\naccepted (``file://``, ``s3://``, ``gs://``, ``azure://``, ...).\n",
                         "version_added": "0.1.0",
                         "type": "string",
                         "example": "file:///tmp/airflow_durable_cache",
@@ -154,6 +159,7 @@ def get_provider_info():
                     "AWS Bedrock Mantle",
                     "Azure OpenAI",
                     "Cerebras",
+                    "Cloudflare Workers AI",
                     "Cohere",
                     "Crusoe",
                     "DeepSeek",
@@ -173,10 +179,12 @@ def get_provider_info():
                     "OpenAI",
                     "OpenAI Decisions",
                     "OpenRouter",
+                    "Otari",
                     "OVHcloud",
                     "Pydantic AI Gateway",
                     "SambaNova",
                     "Snowflake Cortex",
+                    "Stav",
                     "System One",
                     "Together AI",
                     "TypeSafe",
@@ -190,19 +198,34 @@ def get_provider_info():
                     "relabeling": {"password": "API Key"},
                     "placeholders": {
                         "host": "https://api.openai.com/v1 (optional, for custom endpoints / Ollama)",
-                        "extra": '{"model": "openai:gpt-5"}',
+                        "extra": '{"model": "openai:gpt-6.1-sol"}',
                     },
                 },
                 "conn-fields": {
                     "model": {
                         "label": "Model",
-                        "description": "Model as provider:name (e.g. openai:gpt-5), or bare with a Default Model Provider",
+                        "description": "Model as provider:name (e.g. openai:gpt-6.1-sol), or bare with a Default Model Provider",
                         "schema": {"type": ["string", "null"]},
                     },
                     "model_provider": {
                         "label": "Default Model Provider",
-                        "description": "Provider for model names without a provider: prefix (e.g. openai-chat)",
-                        "schema": {"type": ["string", "null"]},
+                        "description": "Provider for model names without a provider: prefix (e.g. openai-chat). Any provider the installed pydantic-ai recognizes works.\n",
+                        "schema": {
+                            "type": ["string", "null"],
+                            "examples": [
+                                "openai-chat",
+                                "openai",
+                                "anthropic",
+                                "ollama",
+                                "litellm",
+                                "openrouter",
+                                "groq",
+                                "mistral",
+                                "deepseek",
+                                "together",
+                                "fireworks",
+                            ],
+                        },
                     },
                     "fallback_conn_ids": {
                         "label": "Fallback Connections",
@@ -413,13 +436,13 @@ def get_provider_info():
                     "relabeling": {"password": "API Key"},
                     "placeholders": {
                         "host": "https://api.openai.com/v1 (optional, for custom endpoints / Ollama)",
-                        "extra": '{"model": "openai:gpt-5", "embed_model": "openai:text-embedding-3-small"}',
+                        "extra": '{"model": "openai:gpt-6.1-sol", "embed_model": "openai:text-embedding-3-small"}',
                     },
                 },
                 "conn-fields": {
                     "model": {
                         "label": "Chat Model",
-                        "description": "Chat model in provider:name format dispatched via langchain.chat_models.init_chat_model (e.g. openai:gpt-5, anthropic:claude-sonnet-5).\n",
+                        "description": "Chat model in provider:name format dispatched via langchain.chat_models.init_chat_model (e.g. openai:gpt-6.1-sol, anthropic:claude-sonnet-5).\n",
                         "schema": {"type": ["string", "null"]},
                     },
                     "embed_model": {
@@ -439,7 +462,7 @@ def get_provider_info():
                     "relabeling": {"password": "API Key"},
                     "placeholders": {
                         "host": "https://api.openai.com/v1 (optional, for an OpenAI-compatible proxy)",
-                        "extra": '{"embed_model": "text-embedding-3-small", "llm_model": "gpt-5"}',
+                        "extra": '{"embed_model": "text-embedding-3-small", "llm_model": "gpt-6.1-sol"}',
                     },
                 },
                 "conn-fields": {
@@ -450,7 +473,7 @@ def get_provider_info():
                     },
                     "llm_model": {
                         "label": "LLM Model",
-                        "description": "Default LlamaIndex LLM model name (e.g. gpt-5). The OpenAI default; for other vendors pass a pre-built LLM instance to the operator.\n",
+                        "description": "Default LlamaIndex LLM model name (e.g. gpt-6.1-sol). The OpenAI default; for other vendors pass a pre-built LLM instance to the operator.\n",
                         "schema": {"type": ["string", "null"]},
                     },
                 },
@@ -471,7 +494,11 @@ def get_provider_info():
                     "airflow.providers.common.ai.operators.llamaindex_embedding",
                     "airflow.providers.common.ai.operators.llamaindex_retrieval",
                 ],
-            }
+            },
+            {
+                "integration-name": "MCP Server",
+                "python-modules": ["airflow.providers.common.ai.operators.mcp"],
+            },
         ],
         "triggers": [
             {

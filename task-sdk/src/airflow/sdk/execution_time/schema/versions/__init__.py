@@ -21,7 +21,7 @@ import functools
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from cadwyn import VersionBundle
+    from cadwyn_core import VersionBundle
 
 
 @functools.cache
@@ -29,27 +29,45 @@ def get_bundle() -> VersionBundle:
     """
     Build the supervisor schema ``VersionBundle`` lazily.
 
-    The ``cadwyn`` import is deferred to here so importing this module -- and the parent ``schema``
-    package, which the Task SDK supervisor pulls in on every worker -- does not import ``cadwyn``,
-    which drags in FastAPI/Starlette/Jinja2. The bundle (and its cadwyn machinery) is only needed on
+    The ``cadwyn_core`` import is deferred to here so importing this module -- and the parent
+    ``schema`` package, which the Task SDK supervisor pulls in on every worker -- does not import
+    ``cadwyn_core``. The bundle (and its Cadwyn machinery) is only needed on
     the foreign-language-SDK migration path; a pure-Python worker never builds it. Cached so the
     bundle is constructed once per process.
     """
-    from cadwyn import HeadVersion, Version, VersionBundle
+    from cadwyn_core import HeadVersion, Version, VersionBundle
 
     from airflow.sdk.execution_time.schema.versions.v2026_10_30 import (
         AddArgBindingsToSupervisorTIRunContext,
         AddDagDefinitionsToDagFileParsingResult,
-        AddExecutionTimeoutToSupervisorTIRunContext,
         AddExpandedTICountToSupervisorTIRunContext,
         AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
         AddLoopRuntime,
         AddRegionCoordinatesToSupervisorTaskInstance,
         AddRetryReasonToTaskState,
     )
+    from airflow.sdk.execution_time.schema.versions.v2026_12_01 import RemoveStringTriggerKwargsFromDeferTask
+    from airflow.sdk.execution_time.schema.versions.v2027_02_28 import (
+        AddCallbackContextToDagFileParseRequest,
+        AddExecutionTimeoutToSupervisorTIRunContext,
+        AddExternalClearTargetToSucceedTask,
+        AddRegionToGetXCom,
+        AddXComBackendErrorType,
+        MakeSupervisorVariableValueNonNullable,
+    )
 
     return VersionBundle(
         HeadVersion(),
+        Version(
+            "2027-02-28",
+            AddCallbackContextToDagFileParseRequest,
+            AddExecutionTimeoutToSupervisorTIRunContext,
+            AddExternalClearTargetToSucceedTask,
+            MakeSupervisorVariableValueNonNullable,
+            AddXComBackendErrorType,
+            AddRegionToGetXCom,
+        ),
+        Version("2026-12-01", RemoveStringTriggerKwargsFromDeferTask),
         Version(
             "2026-10-30",
             AddArgBindingsToSupervisorTIRunContext,
@@ -59,7 +77,6 @@ def get_bundle() -> VersionBundle:
             AddRegionCoordinatesToSupervisorTaskInstance,
             AddFirstTaskRescheduleStartDateToSupervisorTIRunContext,
             AddExpandedTICountToSupervisorTIRunContext,
-            AddExecutionTimeoutToSupervisorTIRunContext,
         ),
         Version("2026-06-16"),
     )
@@ -67,7 +84,7 @@ def get_bundle() -> VersionBundle:
 
 def __getattr__(name: str) -> Any:
     # Keep ``from ...versions import bundle`` working for existing callers without forcing the
-    # cadwyn import at module load (only resolves the bundle when ``bundle`` is actually accessed).
+    # cadwyn_core import at module load (only resolves the bundle when ``bundle`` is actually accessed).
     if name == "bundle":
         return get_bundle()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

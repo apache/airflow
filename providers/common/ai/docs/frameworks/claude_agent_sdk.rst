@@ -94,7 +94,9 @@ What each tool does
 ``AirflowTools`` accepts any toolset that implements
 :class:`~airflow.providers.common.ai.tools.ToolProvider`, and individual
 :class:`~airflow.providers.common.ai.tools.AirflowTool` objects. ``MCPToolset`` is the
-exception; give the SDK the MCP server directly instead. Each tool:
+exception; give the SDK the MCP server directly instead, with
+``build_options(mcp_servers=...)``, and list its tools (``mcp__<name>__*``) in
+``allowed_tools`` so the agent may call them. Each tool:
 
 - Keeps the toolset tool's name, description and argument schema, served as an MCP tool
   named ``mcp__<server_name>__<tool name>``.
@@ -254,8 +256,8 @@ The loop is the SDK's, so what ``AgentOperator`` builds on top of Pydantic AI do
 apply:
 
 - A task retry runs the loop again from the start. Tools that change data must be safe
-  to repeat, because there is no step-level replay as with
-  ``AgentOperator(durable=True)``.
+  to repeat, because there is no step-level replay as with durable execution in
+  ``AgentOperator``.
 - There is no human review step like ``AgentOperator(enable_hitl_review=True)``.
 - A toolset's connection ID is used as written. It is not rendered as a template, so
   pass the value rather than a Jinja expression.

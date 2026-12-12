@@ -19,9 +19,9 @@
 import type { TFunction } from "i18next";
 import { describe, it, expect, vi } from "vitest";
 
-import type { HITLDetail } from "openapi/requests/types.gen";
+import type { HITLDetail, TaskInstanceState } from "openapi/requests/types.gen";
 
-import { getHITLFormData, getHITLParamsDict, getHITLState, isHITLPending } from "./hitl";
+import { getHITLFormData, getHITLParamsDict, getHITLState, isHighlightOption, isHITLPending } from "./hitl";
 
 const mockTranslate = vi.fn((key: string) => key) as unknown as TFunction;
 
@@ -51,13 +51,12 @@ const createMockHITLDetail = (overrides?: Partial<HITLDetail>): HITLDetail =>
   }) as HITLDetail;
 
 describe("isHITLPending", () => {
-  it("treats a deferred task as pending", () => {
-    expect(isHITLPending("deferred")).toBe(true);
-  });
-
-  it("treats an awaiting_input task as pending", () => {
-    expect(isHITLPending("awaiting_input")).toBe(true);
-  });
+  it.each<TaskInstanceState>(["deferred", "awaiting_input", "running"])(
+    "treats a %s task as pending",
+    (state) => {
+      expect(isHITLPending(state)).toBe(true);
+    },
+  );
 
   it("treats a finished/cleared task as not pending", () => {
     expect(isHITLPending("success")).toBe(false);
@@ -66,23 +65,60 @@ describe("isHITLPending", () => {
   });
 });
 
-describe("getHITLState", () => {
-  it("reports a 'required' state for an awaiting_input task without a response", () => {
-    const hitlDetail = createMockHITLDetail({
-      response_received: false,
-      task_instance: {
-        dag_id: "test_dag",
-        dag_run_id: "test_run",
-        map_index: -1,
-        state: "awaiting_input",
-        task_id: "test_task",
-      },
-    } as Partial<HITLDetail>);
+describe("isHighlightOption", () => {
+  it("styles every option alike before a response, even when one is the default", () => {
+    const hitlDetail = createMockHITLDetail({ defaults: ["Reject"], options: ["Approve", "Reject"] });
 
-    // Empty params + non-approval options -> choice task; the point is that a parked
-    // awaiting_input task is "required", not "noResponseReceived".
-    expect(getHITLState(mockTranslate, hitlDetail)).toBe("state.choiceRequired");
+    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
   });
+
+  it("highlights only the options preloaded through the URL before a response", () => {
+    const hitlDetail = createMockHITLDetail({ defaults: ["Reject"], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, ["Approve"])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
+  });
+
+  it("styles every option alike for a pending request with an empty chosen_options", () => {
+    const hitlDetail = createMockHITLDetail({ chosen_options: [], options: ["Approve", "Reject"] });
+
+    expect(isHighlightOption("Approve", hitlDetail, [])).toBe(true);
+    expect(isHighlightOption("Reject", hitlDetail, [])).toBe(true);
+  });
+
+  it("highlights no option after a response, even one preloaded through the URL", () => {
+    const hitlDetail = createMockHITLDetail({
+      chosen_options: ["Reject"],
+      options: ["Approve", "Reject"],
+      response_received: true,
+    });
+
+    expect(isHighlightOption("Approve", hitlDetail, ["Approve"])).toBe(false);
+    expect(isHighlightOption("Reject", hitlDetail, ["Approve"])).toBe(false);
+  });
+});
+
+describe("getHITLState", () => {
+  it.each<TaskInstanceState>(["awaiting_input", "running"])(
+    "reports a 'required' state for a %s task without a response",
+    (state) => {
+      const hitlDetail = createMockHITLDetail({
+        response_received: false,
+        task_instance: {
+          dag_id: "test_dag",
+          dag_run_id: "test_run",
+          map_index: -1,
+          state,
+          task_id: "test_task",
+        },
+      } as Partial<HITLDetail>);
+
+      // Empty params + non-approval options -> choice task; the point is that a task still
+      // waiting for its answer is "required", not "noResponseReceived".
+      expect(getHITLState(mockTranslate, hitlDetail)).toBe("state.choiceRequired");
+    },
+  );
 
   it("reports no response received for a finished task without a response", () => {
     const hitlDetail = createMockHITLDetail({

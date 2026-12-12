@@ -56,6 +56,7 @@ from airflow_breeze.commands.common_image_options import (
     option_snapshot_file_to_load,
     option_snapshot_file_to_save,
     option_tag_as,
+    option_use_pinned_os_deps_images,
     option_verify,
     option_wait_for_image,
 )
@@ -275,6 +276,7 @@ option_ci_image_file_to_load = click.option(
 @option_skip_cleanup
 @option_upgrade_on_failure
 @option_upgrade_to_newer_dependencies
+@option_use_pinned_os_deps_images
 @option_use_uv
 @option_verbose
 @option_version_suffix
@@ -313,6 +315,7 @@ def build(
     skip_cleanup: bool,
     upgrade_on_failure: bool,
     upgrade_to_newer_dependencies: bool,
+    use_pinned_os_deps_images: bool,
     use_uv: bool,
     version_suffix: str,
 ):
@@ -359,6 +362,7 @@ def build(
         python_image=python_image,
         upgrade_on_failure=upgrade_on_failure,
         upgrade_to_newer_dependencies=upgrade_to_newer_dependencies,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_uv=use_uv,
         version_suffix=version_suffix,
     )
@@ -621,10 +625,15 @@ def load(
         )
         sys.exit(1)
 
+    artifact_prefix = f"ci-image-save-v3-{escaped_platform}-{python}"
     if from_run:
-        download_artifact_from_run_id(from_run, image_file_to_load, github_repository, github_token)
+        download_artifact_from_run_id(
+            from_run, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
     elif from_pr:
-        download_artifact_from_pr(from_pr, image_file_to_load, github_repository, github_token)
+        download_artifact_from_pr(
+            from_pr, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
 
     if not image_file_to_load.exists():
         console_print(f"[error]The image {image_file_to_load} does not exist.[/]")
@@ -985,6 +994,7 @@ def build_ci_image_if_needed(command_params: ShellParams | BuildCiParams) -> Non
         skip_image_upgrade_check=command_params.skip_image_upgrade_check,
         skip_provider_dependencies_check=command_params.skip_provider_dependencies_check,
         upgrade_to_newer_dependencies=False,
+        use_pinned_os_deps_images=command_params.use_pinned_os_deps_images,
         warn_image_upgrade_needed=command_params.warn_image_upgrade_needed,
         # upgrade on failure is disabled on CI but enabled locally, to make sure we are not
         # accidentally upgrading dependencies on CI

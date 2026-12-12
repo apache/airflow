@@ -916,6 +916,14 @@ class TestGetDags(TestDagEndpoint):
             f"({first_query_count} → {second_query_count}), suggesting n+1 queries for tags"
         )
 
+    def test_get_dags_should_not_query_on_event_loop(self, test_client, event_loop_queries):
+        """Nothing is queried while the response is serialized on the event loop."""
+        response = test_client.get("/dags")
+        assert response.status_code == 200
+        tags = {dag["dag_id"]: [tag["name"] for tag in dag["tags"]] for dag in response.json()["dags"]}
+        assert "tag_2" in tags[DAG1_ID]
+        assert event_loop_queries == []
+
     @pytest.mark.parametrize(
         ("deadline", "expected_alert_count"),
         [
@@ -1180,6 +1188,14 @@ class TestPatchDags(TestDagEndpoint):
             paused_dag_ids = {dag["dag_id"] for dag in body["dags"] if dag["is_paused"]}
             assert paused_dag_ids == set(expected_paused_ids)
             check_last_log(session, dag_id=None, event="patch_dags", logical_date=None)
+
+    def test_patch_dags_should_not_query_tags_on_event_loop(self, test_client, event_loop_queries):
+        """Nothing is queried while the response is serialized on the event loop."""
+        response = test_client.patch("/dags", json={"is_paused": True}, params={"dag_id_pattern": "~"})
+        assert response.status_code == 200
+        tags = {dag["dag_id"]: [tag["name"] for tag in dag["tags"]] for dag in response.json()["dags"]}
+        assert "tag_2" in tags[DAG1_ID]
+        assert event_loop_queries == []
 
     @pytest.mark.parametrize(
         ("tags_to_add", "query_params", "body", "expected_ids", "expected_paused_ids"),
@@ -1940,6 +1956,24 @@ class TestDagDetails(TestDagEndpoint):
         response = test_client.get(f"/dags/{deadline_dag_id}/details")
         assert response.status_code == 200
         assert response.json()["dag_id"] == deadline_dag_id
+
+    @pytest.mark.parametrize(
+        ("tz", "expected"),
+        [
+            (pendulum.timezone("America/New_York"), "America/New_York"),
+            (pendulum.fixed_timezone(5 * 3600), "+05:00"),
+        ],
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    @_ALWAYS_RESERIALIZE
+    def test_dag_details_returns_dag_timezone(self, dag_maker, test_client, tz, expected):
+        with dag_maker("test_details_timezone", schedule=None, start_date=datetime(2021, 6, 15, tzinfo=tz)):
+            EmptyOperator(task_id="task1")
+        dag_maker.sync_dagbag_to_db()
+
+        response = test_client.get("/dags/test_details_timezone/details")
+        assert response.status_code == 200
+        assert response.json()["timezone"] == expected
 
 
 class TestGetDag(TestDagEndpoint):

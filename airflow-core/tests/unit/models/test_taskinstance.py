@@ -19,10 +19,12 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import functools
 import json
 import operator
 import pathlib
 import re
+import threading
 from typing import TYPE_CHECKING, cast
 from unittest import mock
 from unittest.mock import patch
@@ -37,16 +39,20 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from sqlalchemy import delete, event, func, inspect as sa_inspect, select, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, load_only
+from sqlalchemy.orm import Session, lazyload, load_only
 from sqlalchemy.orm.attributes import set_committed_value
+from sqlalchemy.orm.state import InstanceState
 
-from airflow import settings
+from airflow import plugins_manager, settings
 from airflow._shared.observability.metrics.base_stats_logger import StatsLogger
 from airflow._shared.observability.traces import new_dagrun_trace_carrier, new_task_run_carrier
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
+from airflow.assets.manager import asset_manager
 from airflow.exceptions import (
     AirflowException,
     AirflowSkipException,
+    NotMapped,
 )
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.asset import (
@@ -57,6 +63,7 @@ from airflow.models.asset import (
     AssetPartitionDagRun,
     PartitionedAssetKeyLog,
 )
+from airflow.models.callback import Callback
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
@@ -70,11 +77,13 @@ from airflow.models.taskinstance import (
     TaskInstance,
     TaskInstance as TI,
     TaskInstanceNote,
+    _stop_remaining_tasks,
     clear_loop_task_instances,
     clear_task_instances,
     find_relevant_relatives,
 )
 from airflow.models.taskreschedule import TaskReschedule
+from airflow.models.trigger import Trigger
 from airflow.models.variable import Variable
 from airflow.models.xcom import LazyXComSelectSequence, XComModel, XComModelV2, build_xcom_read_query
 from airflow.providers.standard.operators.bash import BashOperator
@@ -87,24 +96,36 @@ from airflow.sdk import (
     AssetAlias,
     BaseOperator,
     BaseSensorOperator,
+    ExceptionRetryPolicy,
     IdentityMapper,
     Metadata,
     PartitionedAssetTimetable,
+    RetryRule,
+    Variable as SdkVariable,
     task,
     task_group,
 )
 from airflow.sdk.api.datamodels._generated import AssetEventResponse, AssetResponse
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.callback import AsyncCallback
-from airflow.sdk.definitions.deadline import DeadlineReference, VariableInterval
+from airflow.sdk.definitions.deadline import (
+    DAGRUN_CREATED_TIMING,
+    DAGRUN_QUEUED_TIMING,
+    BaseDeadlineReference,
+    DeadlineReference,
+    VariableInterval,
+)
 from airflow.sdk.definitions.param import process_params
+from airflow.sdk.definitions.retry_policy import RetryAction
 from airflow.sdk.definitions.taskgroup import TaskGroup
-from airflow.sdk.execution_time.comms import AssetEventsResult
+from airflow.sdk.exceptions import AirflowSensorTimeout
+from airflow.sdk.execution_time.comms import AssetEventsResult, SetXCom
+from airflow.sdk.execution_time.supervisor import InProcessTestSupervisor
 from airflow.sdk.serde import serialize
 from airflow.serialization.definitions.assets import SerializedAsset
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
-from airflow.serialization.encoders import ensure_serialized_asset
+from airflow.serialization.encoders import encode_deadline_reference, ensure_serialized_asset
 from airflow.serialization.serialized_objects import OperatorSerialization, create_scheduler_operator
 from airflow.ti_deps.dep_context import DepContext
 from airflow.ti_deps.dependencies_deps import REQUEUEABLE_DEPS, RUNNING_DEPS
@@ -118,7 +139,7 @@ from airflow.utils.state import DagRunState, State, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils import db
-from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
+from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects, count_queries
 from tests_common.test_utils.attempt_ownership import (
     COORDINATES,
     CURRENT_ID,
@@ -126,6 +147,7 @@ from tests_common.test_utils.attempt_ownership import (
     ownership_session as ownership_session,
 )
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import clear_db_runs
 from tests_common.test_utils.mapping import expand_mapped_task_instances
 from tests_common.test_utils.mock_operators import MockOperator
@@ -913,6 +935,204 @@ class TestTaskInstance:
         session.flush()
 
         assert successor.next_retry_datetime() == failed_at + datetime.timedelta(seconds=30)
+
+    @time_machine.travel("2026-11-16 12:00:00+00:00", tick=False)
+    @pytest.mark.parametrize(
+        ("state", "started", "ended"),
+        [
+            pytest.param(TaskInstanceState.RUNNING, True, False, id="running"),
+            pytest.param(TaskInstanceState.QUEUED, False, False, id="never-started"),
+            pytest.param(TaskInstanceState.RESTARTING, True, True, id="ended"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "change",
+        [
+            # Unchanged, only the reset itself stamps the rows.
+            pytest.param(None, id="unchanged"),
+            # Changed in memory and not flushed, as an executor may before declining to adopt.
+            pytest.param({"queue": "elsewhere", "hostname": "other-worker"}, id="columns-in-memory"),
+            pytest.param({"state": TaskInstanceState.SUCCESS}, id="success-in-memory"),
+            pytest.param({"state": None}, id="no-state-in-memory"),
+            pytest.param({"state": TaskInstanceState.UP_FOR_RETRY}, id="retry-in-memory"),
+            # Written behind the session after the task instance was loaded.
+            pytest.param("written-behind", id="success-written-behind"),
+        ],
+    )
+    @pytest.mark.parametrize("mapped", [False, True], ids=["unmapped", "mapped"])
+    def test_reset_orphaned_attempts_writes_the_rows_of_prepare_db_for_next_try(
+        self, dag_maker, session, state, started, ended, change, mapped
+    ):
+        with dag_maker("test_reset_orphaned_attempts", session=session):
+            if mapped:
+                BashOperator.partial(task_id="mapped").expand(bash_command=["echo 0", "echo 1"])
+            else:
+                EmptyOperator(task_id="in_bulk")
+                EmptyOperator(task_id="one_by_one")
+        dag_run = dag_maker.create_dagrun(session=session)
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        now = timezone.utcnow()
+        tis = dict(
+            zip(
+                ("in_bulk", "one_by_one"),
+                sorted(
+                    dag_run.get_task_instances(session=session), key=lambda ti: (ti.task_id, ti.map_index)
+                ),
+            )
+        )
+        assert [ti.map_index for ti in tis.values()] == ([0, 1] if mapped else [-1, -1])
+        for ti in tis.values():
+            ti.state = state
+            ti.start_date = now - datetime.timedelta(seconds=30) if started else None
+            ti.end_date = now - datetime.timedelta(seconds=10) if ended else None
+            ti.duration = 20.0 if ended else None
+            ti.hostname, ti.unixname, ti.pid = "worker", "airflow", 1234
+            ti.queued_dttm = ti.scheduled_dttm = ti.last_heartbeat_at = now - datetime.timedelta(minutes=1)
+            ti.queued_by_job_id = 7
+            ti.external_executor_id = "worker-id"
+            ti.trigger_id = trigger.id
+            ti.trigger_timeout = now + datetime.timedelta(hours=1)
+            ti.next_method = "resume"
+            ti.next_kwargs = {"event": 1}
+            ti.executor = "a_custom_executor"
+            ti.executor_config = {"key": "value"}
+            ti.max_tries = 3
+            ti.retry_reason = "flaky"
+            ti.retry_delay_override = 5.0
+            ti.note = "needs a look"
+            # Older than the reset, so the test sees both paths stamp the rows they write.
+            ti.updated_at = now - datetime.timedelta(hours=1)
+        session.flush()
+        table = TaskInstance.__table__
+        note_table = TaskInstanceNote.__table__
+
+        def get_row(table, column, value):
+            return session.execute(select(table).where(column == value)).mappings().one()
+
+        before = {key: get_row(table, table.c.id, ti.id) for key, ti in tis.items()}
+        notes_before = {key: get_row(note_table, note_table.c.ti_id, ti.id) for key, ti in tis.items()}
+
+        def change_before_reset(ti):
+            if change == "written-behind":
+                session.execute(
+                    update(TaskInstance)
+                    .where(TaskInstance.id == ti.id)
+                    .values(state=TaskInstanceState.SUCCESS, end_date=now - datetime.timedelta(seconds=1))
+                    .execution_options(synchronize_session=False)
+                )
+            elif change:
+                for name, value in change.items():
+                    setattr(ti, name, value)
+
+        def get_in_memory(ti):
+            names = ("state", "start_date", "end_date", "duration", "working_set", "archived_reason")
+            return {name: getattr(ti, name) for name in (*names, "trigger_id", "updated_at")}
+
+        change_before_reset(tis["one_by_one"])
+        successor = tis["one_by_one"].prepare_db_for_next_try(session)
+        successor.state = None
+        successor.clear_next_method_args()
+        session.flush()
+        change_before_reset(tis["in_bulk"])
+        # The orphan query leaves them unloaded.
+        not_loaded = {"executor_config", "next_method", "next_kwargs"}
+        session.expire(tis["in_bulk"], list(not_loaded))
+        TaskInstance._reset_orphaned_attempts([tis["in_bulk"]], session=session)
+
+        assert get_in_memory(tis["in_bulk"]) == get_in_memory(tis["one_by_one"])
+        if change != {"state": TaskInstanceState.UP_FOR_RETRY}:
+            assert not_loaded <= sa_inspect(tis["in_bulk"]).unloaded
+        session.expire_all()
+
+        def get_changes(key):
+            """Return how each attempt row and its note differ from the attempt before the reset."""
+            attempts = (
+                session.execute(
+                    select(table)
+                    .where(
+                        table.c.run_id == dag_run.run_id,
+                        table.c.task_id == before[key]["task_id"],
+                        table.c.region_index == before[key]["region_index"],
+                    )
+                    .order_by(table.c.try_number)
+                    .execution_options(include_all_attempts=True)
+                )
+                .mappings()
+                .all()
+            )
+            assert len(attempts) == 2
+            assert attempts[0]["id"] == before[key]["id"] != attempts[1]["id"]
+            changes = []
+            for attempt in attempts:
+                note = get_row(note_table, note_table.c.ti_id, attempt["id"])
+                changes.append(
+                    (
+                        {k: v for k, v in attempt.items() if k != "id" and v != before[key][k]},
+                        {k: v for k, v in note.items() if k != "ti_id" and v != notes_before[key][k]},
+                    )
+                )
+            return changes
+
+        assert get_changes("in_bulk") == get_changes("one_by_one")
+
+    @time_machine.travel("2026-11-16 12:00:00+00:00", tick=False)
+    @mock.patch("airflow.models.taskinstance._RESET_BATCH_SIZE", 2)
+    def test_reset_orphaned_attempts_in_several_batches(self, dag_maker, session):
+        with dag_maker("test_reset_orphaned_attempts_in_several_batches", session=session):
+            for i in range(4):
+                EmptyOperator(task_id=f"task_{i}")
+        dag_run = dag_maker.create_dagrun(session=session)
+        now = timezone.utcnow()
+        tis = sorted(dag_run.get_task_instances(session=session), key=lambda ti: ti.task_id)
+        for i, ti in enumerate(tis):
+            ti.state = TaskInstanceState.RUNNING
+            ti.start_date = now - datetime.timedelta(seconds=10 * (i + 1))
+            ti.note = f"note of {ti.task_id}"
+        # Already ended: it keeps its end date and duration.
+        tis[3].end_date, tis[3].duration = now - datetime.timedelta(seconds=5), 35.0
+        session.flush()
+        archived = {ti.task_id: (ti.id, ti.try_number) for ti in tis}
+
+        TaskInstance._reset_orphaned_attempts(tis, session=session)
+
+        # The objects hold the archived rows without loading them again.
+        with count_queries() as result:
+            in_memory = [(ti.working_set, ti.state, ti.end_date, ti.duration) for ti in tis]
+        assert sum(result.values()) == 0
+        assert in_memory == [
+            (None, TaskInstanceState.FAILED, now, 10.0),
+            (None, TaskInstanceState.FAILED, now, 20.0),
+            (None, TaskInstanceState.FAILED, now, 30.0),
+            (None, TaskInstanceState.FAILED, now - datetime.timedelta(seconds=5), 35.0),
+        ]
+        session.expire_all()
+        assert [(ti.working_set, ti.state, ti.end_date, ti.duration) for ti in tis] == in_memory
+        assert {
+            ti.task_id: (ti.id != archived[ti.task_id][0], ti.try_number, ti.state, ti.note)
+            for ti in dag_run.get_task_instances(session=session)
+        } == {
+            task_id: (True, try_number + 1, None, f"note of {task_id}")
+            for task_id, (_, try_number) in archived.items()
+        }
+
+    def test_reset_orphaned_attempts_refuses_archived_attempts(self, dag_maker, session):
+        with dag_maker("test_reset_orphaned_attempts_refuses_archived_attempts", session=session):
+            EmptyOperator(task_id="task")
+        ti = dag_maker.create_dagrun(session=session).get_task_instance("task", session=session)
+        ti.state = TaskInstanceState.RUNNING
+        session.flush()
+        # Archived since it was loaded, as archive() would find it.
+        session.execute(
+            update(TaskInstance)
+            .where(TaskInstance.id == ti.id)
+            .values(working_set=None)
+            .execution_options(synchronize_session=False)
+        )
+
+        with pytest.raises(ValueError, match="cannot be archived again"):
+            TaskInstance._reset_orphaned_attempts([ti], session=session)
 
     def test_next_retry_datetime(self, dag_maker):
         delay = datetime.timedelta(seconds=30)
@@ -2863,6 +3083,54 @@ class TestTaskInstance:
             "reg_Task4": State.SKIPPED,
         }
 
+    @pytest.mark.parametrize("victim_state", [None, TaskInstanceState.SCHEDULED, TaskInstanceState.RUNNING])
+    def test_stop_remaining_tasks_skips_task_removed_from_dag(self, dag_maker, session, victim_state):
+        dag_id = "test_stop_remaining_tasks_skips_task_removed_from_dag"
+        with dag_maker(dag_id=dag_id, fail_fast=True, serialized=True, session=session):
+            EmptyOperator(task_id="boom")
+            EmptyOperator(task_id="victim")
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.get_task_instances(session=session)}
+        tis["boom"].state = TaskInstanceState.FAILED
+        tis["victim"].state = victim_state
+        session.flush()
+
+        # Re-parse without "victim"; the unversioned run resolves to this latest version.
+        with dag_maker(dag_id=dag_id, fail_fast=True, serialized=True, session=session):
+            EmptyOperator(task_id="boom")
+        latest_dag = DBDagBag().get_dag_for_run(dag_run=dr, session=session)
+        assert "victim" not in latest_dag.task_dict
+
+        _stop_remaining_tasks(task_instance=tis["boom"], dag=latest_dag, session=session)
+
+        assert tis["victim"].state == victim_state
+
+    def test_stop_remaining_tasks_leaves_finished_tis_unchanged(self, dag_maker, session):
+        with dag_maker(
+            dag_id="test_stop_remaining_tasks_leaves_finished_tis_unchanged",
+            fail_fast=True,
+            serialized=True,
+            session=session,
+        ):
+            for task_id in ("boom", "upstream_failed", "removed", "no_state"):
+                EmptyOperator(task_id=task_id)
+        dr = dag_maker.create_dagrun(session=session)
+        tis = {ti.task_id: ti for ti in dr.get_task_instances(session=session)}
+        tis["boom"].state = TaskInstanceState.FAILED
+        tis["upstream_failed"].state = TaskInstanceState.UPSTREAM_FAILED
+        tis["removed"].state = TaskInstanceState.REMOVED
+        tis["no_state"].state = None
+        session.flush()
+
+        _stop_remaining_tasks(task_instance=tis["boom"], dag=dag_maker.serialized_dag, session=session)
+
+        assert {task_id: ti.state for task_id, ti in tis.items()} == {
+            "boom": TaskInstanceState.FAILED,
+            "upstream_failed": TaskInstanceState.UPSTREAM_FAILED,
+            "removed": TaskInstanceState.REMOVED,
+            "no_state": TaskInstanceState.SKIPPED,
+        }
+
     def test_retries_on_other_exceptions(self, dag_maker):
         def fail():
             raise AirflowException("maybe this will pass?")
@@ -3678,6 +3946,7 @@ def test_defer_task(create_task_instance):
     assert isinstance(trigger_row, Trigger)
     assert trigger_row.classpath == "trigger_cls"
     assert trigger_row.kwargs == {"key": "value"}
+    assert (trigger_row.dag_id, trigger_row.used_by_ref) == ("test_defer_task", {"ti_id": str(ti.id)})
 
     # Check that session.flush was called
     session.flush.assert_called_once()
@@ -3854,6 +4123,39 @@ def test_defer_task_skips_trigger_team_name_when_multi_team_disabled(
     assert trigger.team_name is None
 
 
+@pytest.mark.parametrize(
+    ("queues_enabled", "expected_queue"),
+    [
+        pytest.param(True, "policy_queue", id="queues-enabled"),
+        pytest.param(False, None, id="queues-disabled"),
+    ],
+)
+def test_defer_task_registers_trigger_under_task_instance_queue(
+    create_task_instance, session, queues_enabled, expected_queue
+):
+    from airflow.models.trigger import Trigger
+    from airflow.triggers.base import StartTriggerArgs
+
+    ti = create_task_instance(
+        dag_id="test_defer_task_trigger_queue",
+        task_id="test_defer_task_trigger_queue_op",
+        start_from_trigger=True,
+        start_trigger_args=StartTriggerArgs(
+            trigger_cls="trigger_cls",
+            next_method="next_method",
+            trigger_kwargs={},
+        ),
+        session=session,
+    )
+    # What a task_instance_mutation_hook does: the task keeps the queue from the Dag file.
+    ti.queue = "policy_queue"
+
+    with conf_vars({("triggerer", "queues_enabled"): str(queues_enabled)}):
+        ti.defer_task(session=session)
+
+    assert session.get(Trigger, ti.trigger_id).queue == expected_queue
+
+
 class TestTaskInstanceRelationships:
     @pytest.mark.parametrize(
         "attr",
@@ -3974,6 +4276,16 @@ class TestTaskInstanceRecordMappedLengthXComPush:
 
         dag_maker.run_ti("push_4", dr)
         assert _mapped_length_count(dag_maker.session) == 2
+
+
+def _run_in_order(dag_maker, dag_run, session, task_ids) -> None:
+    """Run the schedulable task instances of each of ``task_ids``, one task after the other."""
+    for task_id in task_ids:
+        dag_run.refresh_from_db(session=session)
+        for ti in dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis:
+            if ti.task_id == task_id:
+                dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        session.flush()
 
 
 class TestMappedTaskInstanceReceiveValue:
@@ -4206,6 +4518,634 @@ class TestMappedTaskInstanceReceiveValue:
             ti.refresh_from_task(show_task)
             dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
         assert outputs == [(2, 5), (2, 10), (4, 5), (4, 10), (8, 5), (8, 10)]
+
+    def test_iterate_literal_cross_product(self, dag_maker, session):
+        """Test an iterated task with literal cross product args properly."""
+        outputs = []
+
+        with dag_maker(dag_id="product_same_types", session=session, serialized=True) as dag:
+
+            @dag.task
+            def show(a, b):
+                outputs.append((a, b))
+
+            show.iterate(a=[2, 4, 8], b=[5, 10])
+
+        dag_run = dag_maker.create_dagrun()
+
+        show_task = dag.get_task("show")
+        with pytest.raises(NotMapped):
+            show_task.get_parse_time_mapped_ti_count()
+        with pytest.raises(NotMapped):
+            expand_mapped_task_instances(show_task, dag_run.run_id, session=session)
+
+        tis = session.scalars(
+            select(TaskInstance)
+            .where(
+                TaskInstance.dag_id == dag.dag_id,
+                TaskInstance.task_id == "show",
+                TaskInstance.run_id == dag_run.run_id,
+            )
+            .order_by(TaskInstance.map_index)
+        ).all()
+        for ti in tis:
+            ti.refresh_from_task(show_task)
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        # The iterations run concurrently in worker threads, so the order they append in is not fixed.
+        assert sorted(outputs) == [(2, 5), (2, 10), (4, 5), (4, 10), (8, 5), (8, 10)]
+
+    @pytest.mark.parametrize(
+        ("upstream_is_iterated", "trigger_rule", "expected_received", "expected_states"),
+        [
+            pytest.param(False, "all_success", [], {TaskInstanceState.SKIPPED}, id="expand-all_success"),
+            pytest.param(
+                False, "none_failed", [10, 30], {TaskInstanceState.SUCCESS}, id="expand-none_failed"
+            ),
+            pytest.param(
+                True, "all_success", [10, 30], {TaskInstanceState.SUCCESS}, id="iterate-all_success"
+            ),
+            pytest.param(
+                True, "none_failed", [10, 30], {TaskInstanceState.SUCCESS}, id="iterate-none_failed"
+            ),
+        ],
+    )
+    def test_skipped_item_downstream_expand_and_iterate(
+        self, dag_maker, session, upstream_is_iterated, trigger_rule, expected_received, expected_states
+    ):
+        """
+        One skipped item of a mapped upstream skips an ``all_success`` downstream task; one skipped
+        iteration stays inside the iterated task, which succeeds, so the downstream task runs.
+
+        Either way the downstream task runs over the items that produced a value, the skipped one
+        left out.
+        """
+        received = []
+
+        with dag_maker(dag_id=f"skipped_item_{trigger_rule}", session=session, serialized=True):
+
+            @task
+            def produce(x):
+                if x == 2:
+                    raise AirflowSkipException("nothing to do for this item")
+                return x * 10
+
+            @task(trigger_rule=trigger_rule)
+            def consume(value):
+                received.append(value)
+
+            produced = produce.iterate(x=[1, 2, 3]) if upstream_is_iterated else produce.expand(x=[1, 2, 3])
+            consume.expand(value=produced)
+
+        dag_run = dag_maker.create_dagrun()
+        _run_in_order(dag_maker, dag_run, session, ("produce", "consume"))
+        dag_run.refresh_from_db(session=session)
+        dag_run.task_instance_scheduling_decisions(session=session)
+        session.flush()
+
+        consume_states = {
+            ti.state
+            for ti in session.scalars(
+                select(TaskInstance).where(
+                    TaskInstance.run_id == dag_run.run_id, TaskInstance.task_id == "consume"
+                )
+            )
+        }
+        assert sorted(received) == expected_received
+        assert consume_states == expected_states
+
+    def test_partial_skip_leaves_a_join_with_a_failed_upstream_to_the_trigger_rule(self, dag_maker, session):
+        """
+        A join after an iterated task with a skipped iteration and a failed task is ``upstream_failed``.
+
+        The skipped iteration decides nothing about the join: the scheduler does, from the states of
+        both upstream tasks, so the failure of the other one makes the join ``upstream_failed``. Had
+        the iterated task skipped the join itself, the join would be ``skipped`` and the Dag run
+        could succeed despite the failure.
+        """
+        ran = []
+
+        with dag_maker(dag_id="partial_skip_join", session=session, serialized=True):
+
+            @task
+            def produce(x):
+                if x == 2:
+                    raise AirflowSkipException("nothing to do for this item")
+                return x * 10
+
+            @task
+            def fail():
+                """Set to failed by the test, the way a run of it that raised would leave it."""
+
+            @task
+            def join(values, _):
+                ran.append(list(values))
+
+            join(produce.iterate(x=[1, 2, 3]), fail())
+
+        dag_run = dag_maker.create_dagrun()
+        _run_in_order(dag_maker, dag_run, session, ("produce",))
+        dag_run.get_task_instance("fail", session=session).set_state(
+            TaskInstanceState.FAILED, session=session
+        )
+        session.commit()
+        _run_in_order(dag_maker, dag_run, session, ("join",))
+
+        states = {
+            ti.task_id: ti.state
+            for ti in session.scalars(select(TaskInstance).where(TaskInstance.run_id == dag_run.run_id))
+        }
+        assert ran == []
+        assert states == {
+            "produce": TaskInstanceState.SUCCESS,
+            "fail": TaskInstanceState.FAILED,
+            "join": TaskInstanceState.UPSTREAM_FAILED,
+        }
+
+    @pytest.mark.parametrize("upstream_is_iterated", [False, True], ids=["expand", "iterate"])
+    def test_empty_input_skips_like_expand(self, dag_maker, session, upstream_is_iterated):
+        """Over an empty input the task is skipped and an ``all_success`` downstream task with it."""
+        ran = []
+
+        with dag_maker(dag_id="empty_input", session=session, serialized=True):
+
+            @task
+            def produce(x):
+                ran.append(x)
+                return x
+
+            @task
+            def consume(values):
+                ran.append(values)
+
+            produced = produce.iterate(x=[]) if upstream_is_iterated else produce.expand(x=[])
+            consume(produced)
+
+        dag_run = dag_maker.create_dagrun()
+        _run_in_order(dag_maker, dag_run, session, ("produce", "consume"))
+        dag_run.refresh_from_db(session=session)
+        dag_run.task_instance_scheduling_decisions(session=session)
+        session.flush()
+
+        states = {
+            ti.task_id: ti.state
+            for ti in session.scalars(select(TaskInstance).where(TaskInstance.run_id == dag_run.run_id))
+        }
+        assert ran == []
+        assert states == {"produce": TaskInstanceState.SKIPPED, "consume": TaskInstanceState.SKIPPED}
+
+    def test_iterate_in_task_group_reaches_downstream(self, dag_maker, session):
+        """An iterated task in a TaskGroup pushes its results for its own task id, where downstream reads them."""
+        received = []
+
+        with dag_maker(dag_id="iterate_in_task_group", session=session, serialized=True) as dag:
+            with TaskGroup("group"):
+
+                @task
+                def produce(x):
+                    return x * 10
+
+                @task
+                def consume(value):
+                    received.append(value)
+
+                consume.expand(value=produce.iterate(x=[1, 2, 3]))
+
+        assert sorted(dag.task_dict) == ["group.consume", "group.produce"]
+        dag_run = dag_maker.create_dagrun()
+        _run_in_order(dag_maker, dag_run, session, ("group.produce", "group.consume"))
+
+        assert sorted(received) == [10, 20, 30]
+
+    def test_iterate_in_a_loop_is_read_from_outside_the_loop_and_by_the_next_pass(self, session):
+        """
+        An iterated task's result names the loop pass that pushed it: a task outside the loop reads the
+        items of every pass, and the next pass reads the previous one's through ``loop.previous``.
+        """
+        seen: dict[str, list] = {}
+
+        @task_group
+        def body():
+            @task
+            def inputs(**context):
+                return [context["loop"].index * 10 + 1, context["loop"].index * 10 + 2]
+
+            @task
+            def remember_previous(**context):
+                previous = context["loop"].previous
+                seen.setdefault("previous", []).append(None if previous is None else list(previous))
+
+            @task
+            def double(x):
+                return x * 2
+
+            remember_previous() >> double.iterate(x=inputs())
+
+        @task
+        def outside(results):
+            seen["outside"] = [list(result) for result in results]
+
+        with DAG("iterate_in_a_loop", schedule=None) as dag:
+            loop = create_loop(body, max_iterations=2)
+            outside(loop["double"].output)
+        sync_dag_to_db(dag)
+
+        assert dag.test().state == DagRunState.SUCCESS
+        assert seen == {"previous": [None, [22, 24]], "outside": [[22, 24], [42, 44]]}
+
+    @pytest.mark.parametrize("items", [[1, 2, 3], [1, 3, 2]], ids=["permission-first", "value-first"])
+    @pytest.mark.parametrize(
+        ("with_policy", "expected_state", "expected_exception"),
+        [
+            pytest.param(True, TaskInstanceState.FAILED, PermissionError, id="policy-fails-it"),
+            pytest.param(False, TaskInstanceState.UP_FOR_RETRY, ExceptionGroup, id="no-policy-retries"),
+        ],
+    )
+    def test_iterate_retry_policy_decides_on_the_indexed_tasks_exception(
+        self, dag_maker, session, with_policy, expected_state, expected_exception, items
+    ):
+        """
+        A retry policy rule on an indexed task's exception decides the iterated task's outcome, as for any
+        task, whichever indexed task fails first: the outcome is decided once every indexed task has run.
+        """
+        policy = ExceptionRetryPolicy(rules=[RetryRule(exception=PermissionError, action=RetryAction.FAIL)])
+
+        with dag_maker(dag_id=f"iterate_retry_policy_{with_policy}", session=session, serialized=True):
+            # One indexed task at a time, so the items fail in the order given.
+            @task(retries=2, retry_policy=policy if with_policy else None, iteration_concurrency=1)
+            def produce(x):
+                if x == 2:
+                    raise PermissionError("not allowed")
+                if x == 3:
+                    raise ValueError("flaky")
+                return x
+
+            produce.iterate(x=items)
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        # run_ti re-raises the task's error once its outcome is recorded.
+        with pytest.raises(expected_exception):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == expected_state
+
+    @pytest.mark.parametrize("items", [[2], [2, 3]], ids=["one-failure", "two-failures"])
+    def test_iterate_retry_policy_reschedules_whatever_the_number_of_failed_indexed_tasks(
+        self, dag_maker, session, items
+    ):
+        """A RESCHEDULE rule every failed indexed task matches reschedules the task, without using a try."""
+        policy = ExceptionRetryPolicy(
+            rules=[RetryRule(exception=ValueError, action=RetryAction.RESCHEDULE, max_reschedules=5)]
+        )
+
+        with dag_maker(dag_id=f"iterate_reschedule_{len(items)}", session=session, serialized=True):
+
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
+            def produce(x):
+                raise ValueError(f"no capacity for {x}")
+
+            produce.iterate(x=items)
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        # run_ti re-raises the task's error once its outcome is recorded.
+        with pytest.raises(ValueError, match="no capacity for"):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.UP_FOR_RESCHEDULE
+        assert ti.try_number == 1
+
+    def test_iterate_resumes_from_checkpoints_after_a_retry_policy_reschedule(self, dag_maker, session):
+        """
+        A rescheduled iterated task runs again under the same try number and resumes like a retry:
+        the indexed task that succeeded does not run again.
+        """
+        runs = []
+        policy = ExceptionRetryPolicy(
+            rules=[
+                RetryRule(
+                    exception=ValueError,
+                    action=RetryAction.RESCHEDULE,
+                    retry_delay=datetime.timedelta(0),
+                    max_reschedules=5,
+                )
+            ]
+        )
+
+        with dag_maker(dag_id="iterate_reschedule_resumes", session=session, serialized=True):
+
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if runs.count((2, 1)) == 1:
+                    raise ValueError("no capacity yet")
+                return x
+
+            produce.iterate(x=[1, 2])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        # run_ti re-raises the task's error once its outcome is recorded.
+        with pytest.raises(ValueError, match="no capacity yet"):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+        assert ti.state == TaskInstanceState.UP_FOR_RESCHEDULE
+
+        dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert ti.try_number == 1
+        assert runs == [(1, 1), (2, 1), (2, 1)]
+
+    def test_iterate_resumes_from_the_checkpoints_of_two_retry_policy_reschedules_in_a_row(
+        self, dag_maker, session
+    ):
+        """
+        Rescheduled twice under the same try number, the iterated task resumes each time from the
+        checkpoints of every attempt before it: an indexed task runs again only until it succeeds.
+        """
+        runs = []
+        # The attempt (1, 2, 3) on which each item stops failing.
+        succeeds_on = {1: 1, 2: 2, 3: 3}
+        attempt = {"number": 0}
+        policy = ExceptionRetryPolicy(
+            rules=[
+                RetryRule(
+                    exception=ValueError,
+                    action=RetryAction.RESCHEDULE,
+                    retry_delay=datetime.timedelta(0),
+                    max_reschedules=5,
+                )
+            ]
+        )
+
+        with dag_maker(dag_id="iterate_two_reschedules", session=session, serialized=True):
+            # One indexed task at a time, so the runs are recorded in the order of the items.
+            @task(retries=2, retry_policy=policy, iteration_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if attempt["number"] < succeeds_on[x]:
+                    raise ValueError("no capacity yet")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        for number in (1, 2):
+            attempt["number"] = number
+            # run_ti re-raises the task's error once its outcome is recorded.
+            with pytest.raises(ValueError, match="no capacity yet"):
+                dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+            ti.refresh_from_db(session=session)
+            assert ti.state == TaskInstanceState.UP_FOR_RESCHEDULE
+            assert ti.try_number == 1
+
+        attempt["number"] = 3
+        dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert ti.try_number == 1
+        assert runs == [(1, 1), (2, 1), (3, 1), (2, 1), (3, 1), (3, 1)]
+
+    def test_iterate_sensor_timeout_fails_without_retry(self, dag_maker, session):
+        """A poke-mode sensor timing out inside .iterate() fails the task, as it does outside."""
+        with dag_maker(dag_id="iterate_sensor_timeout", session=session, serialized=True):
+
+            @task(retries=2)
+            def produce(x):
+                if x == 2:
+                    raise AirflowSensorTimeout("poked for too long")
+                raise ValueError("flaky")
+
+            produce.iterate(x=[1, 2])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        # run_ti re-raises the task's error once its outcome is recorded.
+        with pytest.raises(AirflowSensorTimeout):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.FAILED
+
+    def test_iterate_retry_keeps_the_extra_xcoms_of_indexed_tasks_that_already_succeeded(
+        self, dag_maker, session
+    ):
+        """
+        The runner deletes every XCom of the task before a retry. An indexed task skipped on the retry
+        because it already succeeded is not run again and gets its other pushed keys back from its
+        checkpoint, with their values.
+        """
+        runs = []
+
+        with dag_maker(dag_id="iterate_extra_xcoms", session=session, serialized=True):
+            # One indexed task at a time: several sync indexed tasks pushing concurrently under dag_maker's
+            # in-process supervisor race on it, which is a separate problem.
+            @task(retries=1, retry_delay=datetime.timedelta(0), iteration_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                ti.xcom_push(key="foo", value=f"foo-of-{x}")
+                if x == 2 and ti.try_number == 1:
+                    raise ValueError("flaky on the first attempt")
+                return x
+
+            produce.iterate(x=[1, 2])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        # run_ti re-raises the task's error once its outcome is recorded.
+        with pytest.raises(ValueError, match="flaky on the first attempt"):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        session.flush()
+        dag_run.refresh_from_db(session=session)
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        session.flush()
+
+        ti = dag_run.get_task_instance("produce", session=session)
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert ti.try_number == 2
+        # The indexed task that succeeded on the first attempt is replayed from its checkpoint, not run.
+        assert runs == [(1, 1), (2, 1), (2, 2)]
+        values = {
+            row.key: XComModel.deserialize_value(row)
+            for row in session.execute(
+                select(XComModel.key, XComModel.value).where(
+                    XComModel.dag_id == "iterate_extra_xcoms",
+                    XComModel.run_id == dag_run.run_id,
+                    XComModel.task_id == "produce",
+                )
+            )
+        }
+        assert values["foo_0"] == "foo-of-1"
+        assert values["foo_1"] == "foo-of-2"
+        assert values["return_value_0"] == 1
+        assert values["return_value_1"] == 2
+
+    def _run_iterated_attempt(self, dag_maker, dag_run, session, *, fails: bool) -> TaskInstance:
+        """Run the one schedulable task instance of ``dag_run``; ``fails`` when it raises."""
+        dag_run.refresh_from_db(session=session)
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        if fails:
+            # run_ti re-raises the task's error once its outcome is recorded.
+            with pytest.raises(ValueError, match="flaky"):
+                dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        else:
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        session.flush()
+        return dag_run.get_task_instance("produce", session=session)
+
+    def test_iterate_clear_keeping_the_task_state_resumes_a_failed_attempt_and_reruns_a_complete_one(
+        self, dag_maker, session
+    ):
+        """
+        A clear with ``keep_task_state`` after a failed attempt replays the checkpoints: only the indexed
+        task that failed runs again. After an attempt whose indexed tasks all finished, the completion
+        marker makes the next clear run every indexed task again, as their results were handed on.
+        """
+        runs = []
+        failing = {2}
+
+        with dag_maker(dag_id="iterate_clear_keep_task_state", session=session, serialized=True):
+            # One indexed task at a time, so the runs are recorded in the order of the items.
+            @task(retries=0, iteration_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if x in failing:
+                    raise ValueError("flaky")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=True)
+        assert ti.state == TaskInstanceState.FAILED
+
+        failing.clear()
+        clear_task_instances([ti], session, dag_run_state=False, keep_task_state=True)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+        assert ti.state == TaskInstanceState.SUCCESS
+        # The indexed tasks that succeeded on the first attempt are replayed from their checkpoints.
+        assert runs == [(1, 1), (2, 1), (3, 1), (2, 2)]
+
+        runs.clear()
+        clear_task_instances([ti], session, dag_run_state=False, keep_task_state=True)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert runs == [(1, 3), (2, 3), (3, 3)]
+
+    def test_iterate_clear_without_keeping_the_task_state_reruns_every_indexed_task(self, dag_maker, session):
+        """A clear discards the checkpoints by default: after a failed attempt every indexed task runs again."""
+        runs = []
+        failing = {2}
+
+        with dag_maker(dag_id="iterate_clear_discards_task_state", session=session, serialized=True):
+
+            @task(retries=0, iteration_concurrency=1)
+            def produce(x, ti=None):
+                runs.append((x, ti.try_number))
+                if x in failing:
+                    raise ValueError("flaky")
+                return x
+
+            produce.iterate(x=[1, 2, 3])
+
+        dag_run = dag_maker.create_dagrun()
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=True)
+        assert ti.state == TaskInstanceState.FAILED
+
+        failing.clear()
+        clear_task_instances([ti], session, dag_run_state=False)
+        ti = self._run_iterated_attempt(dag_maker, dag_run, session, fails=False)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert runs == [(1, 1), (2, 1), (3, 1), (1, 2), (2, 2), (3, 2)]
+
+    def test_iterate_concurrent_sync_indexed_tasks_share_the_in_process_supervisor(self, dag_maker, session):
+        """
+        Under the in-process supervisor (dag.test(), dag_maker) sync indexed tasks make SDK calls from worker
+        threads; they must not race on it: every indexed task's XCom push and read goes through.
+        """
+        with dag_maker(dag_id="iterate_in_process_comms", session=session, serialized=True):
+
+            @task(iteration_concurrency=4)
+            def produce(x, ti=None):
+                for n in range(5):
+                    ti.xcom_push(key=f"k{n}", value=x)
+                    ti.xcom_pull(task_ids="produce", key=f"k{n}_0")
+                return x
+
+            produce.iterate(x=list(range(8)))
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert ti.state == TaskInstanceState.SUCCESS
+        keys = set(
+            session.scalars(
+                select(XComModel.key).where(
+                    XComModel.dag_id == "iterate_in_process_comms",
+                    XComModel.run_id == dag_run.run_id,
+                    XComModel.task_id == "produce",
+                )
+            )
+        )
+        assert {f"return_value_{i}" for i in range(8)} <= keys
+        assert {f"k{n}_{i}" for n in range(5) for i in range(8)} <= keys
+
+    def test_iterate_concurrent_sync_indexed_tasks_read_variables_while_a_sibling_is_served(
+        self, dag_maker, session
+    ):
+        """
+        Under the in-process supervisor, an indexed task's Variable lookup must not miss while a sibling's
+        request is served: hiding the comms from the whole process sent it to the fallback secrets
+        backends, which do not have a Variable stored in the metadata database.
+
+        The supervisor holds indexed task 0's XCom push until indexed task 1 has read the Variable, so
+        the lookup always happens while another request is being served.
+        """
+        Variable.set(key="iterate_db_variable", value="v", session=session)
+        session.commit()
+        serving = threading.Event()
+        looked_up = threading.Event()
+        handle_request = InProcessTestSupervisor._handle_request
+
+        def hold_the_push_of_index_0(self, msg, log, req_id):
+            if isinstance(msg, SetXCom) and msg.key == "hold_0":
+                serving.set()
+                looked_up.wait(timeout=30)
+            return handle_request(self, msg, log, req_id)
+
+        with dag_maker(dag_id="iterate_in_process_variables", session=session, serialized=True):
+
+            @task(iteration_concurrency=2)
+            def read(x, ti=None):
+                if x == 0:
+                    ti.xcom_push(key="hold", value=x)
+                    return x
+                assert serving.wait(timeout=30), "indexed task 0's request was never served"
+                value = SdkVariable.get("iterate_db_variable")
+                looked_up.set()
+                assert value == "v"
+                return x
+
+            read.iterate(x=[0, 1])
+
+        dag_run = dag_maker.create_dagrun()
+        (ti,) = dag_run.task_instance_scheduling_decisions(session=session).schedulable_tis
+        with mock.patch.object(InProcessTestSupervisor, "_handle_request", hold_the_push_of_index_0):
+            dag_maker.run_ti(ti.task_id, map_index=ti.map_index, dag_run=dag_run, session=session)
+        ti.refresh_from_db(session=session)
+
+        assert looked_up.is_set()
+        assert ti.state == TaskInstanceState.SUCCESS
 
     def test_map_in_group(self, tmp_path: pathlib.Path, dag_maker, session):
         out = tmp_path.joinpath("out")
@@ -4504,6 +5444,52 @@ def test_register_asset_changes_in_db_no_outlets_is_a_noop(dag_maker, session):
             outlet_events=[],
             session=session,
         )
+
+
+@pytest.mark.backend("postgres", "mysql")
+def test_register_asset_changes_in_db_alias_asset_created_concurrently(dag_maker, session):
+    """Another writer creates the alias-emitted asset after our lookup missed it."""
+    alias = AssetAlias("race_alias")
+    with dag_maker(dag_id="alias_race", schedule=None, session=session):
+        EmptyOperator(task_id="hi", outlets=[alias])
+    dr = dag_maker.create_dagrun(session=session)
+    [ti] = dr.get_task_instances(session=session)
+    session.commit()
+
+    real_register = asset_manager.register_asset_change
+    calls = 0
+
+    def _register_after_asset_appears(**kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            with create_session() as other:
+                other.add(AssetModel(name="race_asset", uri="s3://bucket/race_asset", group="asset"))
+            return None
+        return real_register(**kwargs)
+
+    with mock.patch.object(
+        asset_manager, "register_asset_change", side_effect=_register_after_asset_appears, autospec=True
+    ):
+        TaskInstance.register_asset_changes_in_db(
+            ti=ti,
+            task_outlets=[AssetProfile(name="race_alias", type="AssetAlias")],
+            outlet_events=[
+                {
+                    "source_alias_name": "race_alias",
+                    "dest_asset_key": {"name": "race_asset", "uri": "s3://bucket/race_asset"},
+                    "dest_asset_extra": {},
+                    "extra": {},
+                }
+            ],
+            session=session,
+        )
+    session.commit()
+
+    assert session.scalar(select(func.count()).select_from(AssetModel)) == 1
+    event = session.scalar(select(AssetEvent).where(AssetEvent.source_dag_id == "alias_race"))
+    assert event is not None
+    assert [a.name for a in event.source_aliases] == ["race_alias"]
 
 
 def test_when_dag_run_has_partition_then_asset_does(dag_maker, session):
@@ -4961,6 +5947,190 @@ def test_clear_task_instances_recalculates_dagrun_queued_deadlines(dag_maker, se
     assert recalculated_count == 2
 
 
+@pytest.mark.parametrize(
+    ("reference_kind", "is_execution_started"),
+    [
+        pytest.param("builtin", True, id="builtin"),
+        pytest.param("custom_execution_started", True, id="custom-execution-started"),
+        pytest.param("custom_same_name", False, id="custom-same-name"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("run_state", "missed", "should_remove"),
+    [
+        pytest.param(DagRunState.FAILED, False, True, id="failed-unmissed"),
+        pytest.param(DagRunState.SUCCESS, False, True, id="successful-unmissed"),
+        pytest.param(DagRunState.RUNNING, False, False, id="running-unmissed"),
+        pytest.param(DagRunState.FAILED, True, False, id="failed-missed"),
+    ],
+)
+def test_clear_task_instances_removes_stale_execution_start_deadlines(
+    dag_maker,
+    session,
+    run_state,
+    missed,
+    should_remove,
+    reference_kind,
+    is_execution_started,
+):
+    with dag_maker(
+        dag_id="test_clear_start_date_deadlines",
+        session=session,
+    ):
+        EmptyOperator(task_id="task_1")
+
+    dag_run = dag_maker.create_dagrun()
+    ti = dag_run.get_task_instance("task_1", session=session)
+    ti.set_state(TaskInstanceState.FAILED, session=session)
+
+    original_start_date = timezone.utcnow() - datetime.timedelta(minutes=10)
+    dag_run.start_date = original_start_date
+    dag_run.state = run_state
+
+    serialized_dag_id = session.scalar(
+        select(SerializedDagModel.id).where(
+            SerializedDagModel.dag_version_id == dag_run.created_dag_version_id
+        )
+    )
+    assert serialized_dag_id is not None
+
+    reference = encode_deadline_reference(DeadlineReference.DAGRUN_EXECUTION_STARTED)
+    if reference_kind == "custom_execution_started":
+        reference = {
+            "reference_type": "CustomExecutionStartedDeadline",
+            "evaluation_timing": "DAGRUN_EXECUTION_STARTED",
+            "__class_path": "custom.references.CustomExecutionStartedDeadline",
+        }
+    elif reference_kind == "custom_same_name":
+        reference = {
+            "reference_type": "DagRunExecutionStartedDeadline",
+            "evaluation_timing": "DAGRUN_CREATED",
+            "__class_path": "custom.references.DagRunExecutionStartedDeadline",
+        }
+
+    interval = datetime.timedelta(minutes=30)
+    deadline_alert = DeadlineAlertModel(
+        serialized_dag_id=serialized_dag_id,
+        reference=reference,
+        interval=serialize(interval),
+        callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
+    )
+    session.add(deadline_alert)
+    session.flush()
+
+    original_deadline_time = original_start_date + interval
+    deadline = Deadline(
+        dagrun_id=dag_run.id,
+        deadline_alert_id=deadline_alert.id,
+        deadline_time=original_deadline_time,
+        callback=AsyncCallback(empty_callback_for_deadline),
+        dag_id=dag_run.dag_id,
+    )
+    deadline.missed = missed
+    session.add(deadline)
+    session.flush()
+
+    deadline_id = deadline.id
+    callback_id = deadline.callback_id
+
+    clear_task_instances([ti], session)
+    session.flush()
+    session.refresh(dag_run)
+
+    deadlines = session.scalars(select(Deadline).where(Deadline.dagrun_id == dag_run.id)).all()
+    callback_ids = session.scalars(select(Callback.id).where(Callback.id == callback_id)).all()
+
+    if should_remove and is_execution_started:
+        assert dag_run.state == DagRunState.QUEUED
+        assert dag_run.start_date is None
+        assert deadlines == []
+        assert callback_ids == []
+    else:
+        assert [record.id for record in deadlines] == [deadline_id]
+        assert deadlines[0].deadline_time == original_deadline_time
+        assert deadlines[0].missed == missed
+        assert callback_ids == [callback_id]
+
+
+@pytest.mark.parametrize(
+    "run_state",
+    [DagRunState.FAILED, DagRunState.SUCCESS],
+)
+def test_clear_task_instances_replaces_execution_started_deadline_when_cleared_to_running(
+    dag_maker, session, run_state
+):
+    with dag_maker(
+        dag_id="test_clear_execution_started_deadline_to_running",
+        session=session,
+    ):
+        EmptyOperator(task_id="task_1")
+
+    dag_run = dag_maker.create_dagrun()
+    ti = dag_run.get_task_instance("task_1", session=session)
+    ti.set_state(TaskInstanceState.FAILED, session=session)
+
+    restarted_at = timezone.utcnow()
+    original_start_date = restarted_at - datetime.timedelta(minutes=10)
+    interval = datetime.timedelta(minutes=30)
+
+    dag_run.start_date = original_start_date
+    dag_run.state = run_state
+
+    serialized_dag_id = session.scalar(
+        select(SerializedDagModel.id).where(
+            SerializedDagModel.dag_version_id == dag_run.created_dag_version_id
+        )
+    )
+    assert serialized_dag_id is not None
+
+    deadline_alert = DeadlineAlertModel(
+        serialized_dag_id=serialized_dag_id,
+        reference=encode_deadline_reference(DeadlineReference.DAGRUN_EXECUTION_STARTED),
+        interval=serialize(interval),
+        callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
+    )
+    session.add(deadline_alert)
+    session.flush()
+
+    original_deadline = Deadline(
+        dagrun_id=dag_run.id,
+        deadline_alert_id=deadline_alert.id,
+        deadline_time=original_start_date + interval,
+        callback=AsyncCallback(empty_callback_for_deadline),
+        dag_id=dag_run.dag_id,
+    )
+    original_deadline.missed = False
+    session.add(original_deadline)
+    session.flush()
+
+    original_deadline_id = original_deadline.id
+    original_callback_id = original_deadline.callback_id
+    alert_id = deadline_alert.id
+
+    with time_machine.travel(restarted_at, tick=False):
+        clear_task_instances(
+            [ti],
+            session,
+            dag_run_state=DagRunState.RUNNING,
+        )
+        session.flush()
+
+    session.refresh(dag_run)
+
+    assert dag_run.state == DagRunState.RUNNING
+    assert dag_run.start_date == restarted_at
+
+    replacement = session.scalars(select(Deadline).where(Deadline.dagrun_id == dag_run.id)).one()
+
+    assert replacement.id != original_deadline_id
+    assert replacement.deadline_alert_id == alert_id
+    assert replacement.deadline_time == restarted_at + interval
+    assert replacement.missed is False
+    assert replacement.callback_id != original_callback_id
+
+    assert session.scalar(select(Callback.id).where(Callback.id == original_callback_id)) is None
+
+
 def test_clear_task_instances_skips_deadline_with_unresolvable_interval(dag_maker, session):
     """A variable-backed interval that cannot be resolved must not abort the clear.
 
@@ -5033,6 +6203,161 @@ def test_clear_task_instances_skips_deadline_with_unresolvable_interval(dag_make
     assert args[0] == deadline.id
 
 
+@pytest.mark.parametrize(
+    ("timing", "should_recalculate"),
+    [
+        pytest.param(DAGRUN_QUEUED_TIMING, True, id="queued"),
+        pytest.param(DAGRUN_CREATED_TIMING, False, id="created"),
+    ],
+)
+def test_clear_task_instances_recalculates_custom_queued_deadlines(
+    dag_maker, session, monkeypatch, timing, should_recalculate
+):
+    """Test that clearing tasks recalculates custom deadlines registered as queued-anchored."""
+    # An offset of its own, so the new deadline can only come from the reference's own evaluation
+    # and not from the queued_at the built-in reference would return.
+    offset = datetime.timedelta(minutes=30)
+
+    class CustomReference(BaseDeadlineReference):
+        evaluation_timing = timing
+
+        def _evaluate_with(self, *, session, dagrun):
+            return dagrun.queued_at + offset
+
+    reference = encode_deadline_reference(CustomReference())
+    # Decoding the alert to resolve its interval goes through the plugin registry, which is where
+    # a custom reference has to be registered for the scheduler to resolve it at all.
+    monkeypatch.setattr(
+        plugins_manager,
+        "get_deadline_references_plugins",
+        lambda: {reference["__class_path"]: CustomReference},
+    )
+
+    with dag_maker(
+        dag_id="test_recalculate_custom_deadlines",
+        schedule=datetime.timedelta(days=1),
+    ) as dag:
+        EmptyOperator(task_id="task_1")
+
+    dag_run = dag_maker.create_dagrun()
+    ti = dag_run.get_task_instance("task_1", session=session)
+    ti.set_state(TaskInstanceState.SUCCESS, session=session)
+
+    original_queued_at = timezone.utcnow() - datetime.timedelta(hours=2)
+    dag_run.queued_at = original_queued_at
+    session.flush()
+
+    interval = datetime.timedelta(hours=1)
+    deadline_alert = DeadlineAlertModel(
+        serialized_dag_id=session.scalar(
+            select(SerializedDagModel.id).where(SerializedDagModel.dag_id == dag.dag_id)
+        ),
+        reference=reference,
+        interval=serialize(interval),
+        callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
+    )
+    session.add(deadline_alert)
+    session.flush()
+
+    original_deadline_time = original_queued_at + offset + interval
+    session.add(
+        Deadline(
+            dagrun_id=dag_run.id,
+            deadline_alert_id=deadline_alert.id,
+            deadline_time=original_deadline_time,
+            callback=AsyncCallback(empty_callback_for_deadline),
+            dag_id=dag_run.dag_id,
+        )
+    )
+    session.flush()
+
+    tis = session.scalars(select(TI).where(TI.dag_id == dag.dag_id, TI.run_id == dag_run.run_id)).all()
+    clear_task_instances(tis, session)
+
+    dag_run = session.scalar(select(DagRun).where(DagRun.id == dag_run.id))
+    deadline = session.scalar(select(Deadline).where(Deadline.dagrun_id == dag_run.id))
+
+    if should_recalculate:
+        assert deadline.deadline_time == dag_run.queued_at + offset + interval
+    else:
+        assert deadline.deadline_time == original_deadline_time
+
+
+def test_clear_task_instances_skips_deadline_whose_reference_raises(dag_maker, session, monkeypatch):
+    """A clear must survive a custom reference that raises while it is being re-anchored.
+
+    The evaluation is the Dag author's own code and is reached straight from the clear API, so
+    anything it raises would otherwise surface there as an HTTP 500.
+    """
+
+    class RaisingReference(BaseDeadlineReference):
+        evaluation_timing = DAGRUN_QUEUED_TIMING
+
+        def _evaluate_with(self, *, session, dagrun):
+            raise RuntimeError("deliberate failure inside a custom deadline reference")
+
+    reference = encode_deadline_reference(RaisingReference())
+    monkeypatch.setattr(
+        plugins_manager,
+        "get_deadline_references_plugins",
+        lambda: {reference["__class_path"]: RaisingReference},
+    )
+
+    with dag_maker(
+        dag_id="test_recalculate_raising_reference",
+        schedule=datetime.timedelta(days=1),
+    ) as dag:
+        EmptyOperator(task_id="task_1")
+
+    dag_run = dag_maker.create_dagrun()
+    ti = dag_run.get_task_instance("task_1", session=session)
+    ti.set_state(TaskInstanceState.SUCCESS, session=session)
+
+    original_queued_at = timezone.utcnow() - datetime.timedelta(hours=2)
+    dag_run.queued_at = original_queued_at
+    session.flush()
+
+    interval = datetime.timedelta(hours=1)
+    deadline_alert = DeadlineAlertModel(
+        serialized_dag_id=session.scalar(
+            select(SerializedDagModel.id).where(SerializedDagModel.dag_id == dag.dag_id)
+        ),
+        reference=reference,
+        interval=serialize(interval),
+        callback_def=serialize(AsyncCallback(empty_callback_for_deadline)),
+    )
+    session.add(deadline_alert)
+    session.flush()
+
+    original_deadline_time = original_queued_at + interval
+    session.add(
+        Deadline(
+            dagrun_id=dag_run.id,
+            deadline_alert_id=deadline_alert.id,
+            deadline_time=original_deadline_time,
+            callback=AsyncCallback(empty_callback_for_deadline),
+            dag_id=dag_run.dag_id,
+        )
+    )
+    session.flush()
+
+    tis = session.scalars(select(TI).where(TI.dag_id == dag.dag_id, TI.run_id == dag_run.run_id)).all()
+
+    with mock.patch("airflow.models.taskinstance.log") as mock_log:
+        clear_task_instances(tis, session)
+
+    dag_run = session.scalar(select(DagRun).where(DagRun.id == dag_run.id))
+    assert dag_run.queued_at > original_queued_at
+
+    deadline = session.scalar(select(Deadline).where(Deadline.dagrun_id == dag_run.id))
+    assert deadline.deadline_time == original_deadline_time
+
+    assert mock_log.warning.call_count == 1
+    msg, *args = mock_log.warning.call_args.args
+    assert "Error while recalculating deadline" in msg
+    assert args[0] == deadline.id
+
+
 def test_get_dagrun_loaded_but_none_returns_dagrun(dag_maker, session):
     """
     Test that `get_dagrun()` fetches `DagRun` from DB when the `dag_run`
@@ -5052,6 +6377,79 @@ def test_get_dagrun_loaded_but_none_returns_dagrun(dag_maker, session):
 
     assert dr_from_ti is not None
     assert dr_from_ti == dr
+
+
+def _load_ti(dr, session, *, lazy=False):
+    query = select(TI).where(TI.dag_id == dr.dag_id, TI.run_id == dr.run_id)
+    if lazy:
+        query = query.options(lazyload(TI.dag_run))
+    return session.scalars(query).one()
+
+
+def _load_ti_and_lazy_load_dag_run(dr, session):
+    ti = _load_ti(dr, session, lazy=True)
+    assert ti.dag_run.run_id == dr.run_id
+    return ti
+
+
+def _load_ti_and_expire(dr, session):
+    ti = _load_ti(dr, session)
+    session.expire(ti)
+    return ti
+
+
+def _load_ti_and_detach(dr, session, *, lazy=False):
+    ti = _load_ti(dr, session, lazy=lazy)
+    session.expunge(ti)
+    return ti
+
+
+def _build_transient_ti(dr, session):
+    ti = _load_ti(dr, session)
+    return TI(dr.dag.get_task("test_task"), dag_version_id=ti.dag_version_id, run_id=dr.run_id)
+
+
+@pytest.mark.parametrize(
+    ("make_ti", "dag_run_selects"),
+    [
+        pytest.param(_load_ti, 0, id="joined"),
+        pytest.param(_load_ti_and_lazy_load_dag_run, 0, id="lazy-loaded"),
+        pytest.param(functools.partial(_load_ti, lazy=True), 1, id="not-loaded"),
+        pytest.param(_load_ti_and_expire, 1, id="expired"),
+        pytest.param(_load_ti_and_detach, 0, id="detached-loaded"),
+        pytest.param(functools.partial(_load_ti_and_detach, lazy=True), 1, id="detached-not-loaded"),
+        pytest.param(_build_transient_ti, 1, id="transient"),
+    ],
+)
+def test_get_dagrun_reads_the_loaded_dag_run_without_building_attribute_states(
+    dag_maker, session, make_ti, dag_run_selects
+):
+    """
+    ``get_dagrun()`` returns the loaded ``dag_run`` and queries the run only when it is not loaded.
+
+    The condition was rewritten, so every loader state is checked against the behaviour on main. It must
+    not build ``InstanceState.attrs``, a state for every attribute of the task instance.
+    """
+    with dag_maker(dag_id="test_get_dagrun_loaded_states", session=session):
+        EmptyOperator(task_id="test_task")
+    dr = dag_maker.create_dagrun(state=State.RUNNING)
+    session.commit()
+    session.expunge_all()
+    ti = make_ti(dr, session)
+
+    with (
+        capture_orm_selects("dag_run") as statements,
+        mock.patch.object(InstanceState, "attrs", new_callable=mock.PropertyMock) as mock_attrs,
+    ):
+        returned = ti.get_dagrun(session=session)
+
+    assert (returned.dag_id, returned.run_id) == (dr.dag_id, dr.run_id)
+    # Returned without a query when loaded, and kept on the task instance when queried.
+    assert returned is ti.__dict__["dag_run"]
+    # An expired task instance also reloads its own row, which joins dag_run.
+    run_selects = [sql for sql in statements if " FROM dag_run " in sql]
+    assert len(run_selects) == dag_run_selects, statements
+    mock_attrs.assert_not_called()
 
 
 class TestMakeTaskCarrier:

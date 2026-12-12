@@ -334,9 +334,10 @@ def selective_check(
         labels = tuple(ast.literal_eval(pr_labels)) if pr_labels else ()
         fork_owner = github_repository.split("/")[0]
         if fork_push and github_context_dict.get("ref_name"):
-            labels = get_fork_pull_request_labels(
+            fetched_labels = get_fork_pull_request_labels(
                 fork_owner=fork_owner, branch=github_context_dict["ref_name"], base=default_branch
             )
+            labels = tuple(sorted(set(labels) | set(fetched_labels)))
         if fork_push and commit_ref is not None:
             fork_changes = get_fork_changes(fork_owner=fork_owner, sha=commit_ref, base=default_branch)
             changed_files = fork_changes.files
@@ -374,6 +375,7 @@ def selective_check(
             fork_push=fork_push,
             fork_changes_truncated=fork_changes_truncated,
             fork_merge_base=fork_merge_base,
+            push_base_commit=push_base_commit,
         )
         print(str(sc), file=sys.stderr)
     except Exception:
@@ -404,7 +406,6 @@ class WorkflowInfo(NamedTuple):
         yield get_ga_output(name="event_name", value=str(self.event_name))
         yield get_ga_output(name="runs-on", value=self.get_runs_on())
         yield get_ga_output(name="canary-run", value=self.is_canary_run())
-        yield get_ga_output(name="run-coverage", value=self.run_coverage())
         yield get_ga_output(name="head-ref", value=self.head_ref)
 
     def print_all_ga_outputs(self):
@@ -434,15 +435,6 @@ class WorkflowInfo(NamedTuple):
         ):
             return "true"
         if "canary" in self.pull_request_labels:
-            return "true"
-        return "false"
-
-    def run_coverage(self) -> str:
-        if (
-            self.event_name == GithubEvents.PUSH.value
-            and self.head_repo == "apache/airflow"
-            and self.ref == "refs/heads/main"
-        ):
             return "true"
         return "false"
 
@@ -766,6 +758,7 @@ def mirror_base_images_before_upgrade(target_branch: str, github_token: str | No
         hint="Or skip it with --no-mirror-base-images.",
         # The mirror would otherwise start a second main upgrade next to this one.
         trigger_upgrade_check=target_branch != "main",
+        build_os_deps_images=False,
     )
 
 
@@ -1723,7 +1716,8 @@ def set_milestone(
 
 @ci_group.command(
     name="fork-ci-reconcile",
-    help="Reconcile pull requests whose CI runs in contributor forks (AIP-120). Run on a schedule.",
+    help="Reconcile pull requests whose CI runs in contributor forks (AIP-120). Run on a schedule, "
+    "and as a targeted run for the pull requests of a push.",
 )
 @click.option(
     "--config",
@@ -1759,6 +1753,16 @@ def set_milestone(
     envvar="RUN_URL",
     help="URL of the workflow run, linked from the Slack message.",
 )
+@click.option(
+    "--pull-request",
+    "pull_requests",
+    type=click.IntRange(min=1),
+    multiple=True,
+    envvar="PULL_REQUESTS",
+    help="Make a targeted run, which reconciles only this pull request and labels it when it is newly "
+    "gated; can be repeated. Green fork runs, job statuses and the other pull requests are left to the "
+    "scheduled runs.",
+)
 @option_github_repository
 @option_verbose
 @option_dry_run
@@ -1768,6 +1772,7 @@ def fork_ci_reconcile(
     reported_file: Path | None,
     draft_changes_file: Path | None,
     run_url: str,
+    pull_requests: tuple[int, ...],
     github_repository: str,
 ):
     from datetime import UTC, datetime
@@ -1787,6 +1792,7 @@ def fork_ci_reconcile(
         workflows_dir=AIRFLOW_ROOT_PATH / ".github" / "workflows",
         reported_file=reported_file,
         draft_changes_file=draft_changes_file,
+        pull_requests=pull_requests,
     )
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
@@ -1808,15 +1814,18 @@ def audit(fix: bool):
     import yaml
     from rich.table import Table
 
-    from airflow_breeze.utils.ci_audit import CheckStatus, run_audit, run_tool
+    from airflow_breeze.utils.ci_audit import CheckStatus, find_idle_fork_workflows, run_audit, run_tool
     from airflow_breeze.utils.fork_ci_gate import load_config
 
     asf_yaml = yaml.safe_load((AIRFLOW_ROOT_PATH / ".asf.yaml").read_text())
     collaborators = frozenset((asf_yaml.get("github") or {}).get("collaborators") or [])
     config = load_config(AIRFLOW_ROOT_PATH / ".github" / "fork-ci-gate.toml")
+    idle_workflows = find_idle_fork_workflows(AIRFLOW_ROOT_PATH / ".github" / "workflows")
 
     def report():
-        results = run_audit(run=run_tool, config=config, collaborators=collaborators)
+        results = run_audit(
+            run=run_tool, config=config, collaborators=collaborators, idle_workflows=idle_workflows
+        )
         table = Table(title="Fork CI setup")
         for column in ("#", "Check", "Status", "Finding", "Fix"):
             table.add_column(column)

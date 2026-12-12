@@ -220,7 +220,7 @@ repos:
           (?x)
           ^\.github/.*\.md$|
           ^\.claude/|
-          ^\.agents/|
+          ^\.agents/.*\.md$|
           ^(?:.*/)?AGENTS\.md$|
           ^(?:.*/)?CLAUDE\.md$|
           ^(?:.*/)?SKILL\.md$
@@ -331,8 +331,9 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_fork_ci_gate_config.py
         language: python
-        files: ^\.github/fork-ci-gate\.toml$|^dev/breeze/src/airflow_breeze/utils/fork_ci_gate\.py$
+        files: ^\.github/fork-ci-gate\.toml$|^dev/breeze/src/airflow_breeze/utils/fork_ci_gate\.py$|^\.asf\.yaml$
         pass_filenames: false
+        additional_dependencies: ['pyyaml']
       - id: check-java-sdk-version-in-sync
         name: Check Java SDK JDK version is consistent across build files
         env:
@@ -364,17 +365,20 @@ repos:
         additional_dependencies: ['rich>=13.6.0']
         pass_filenames: false
       - id: sync-java-sdk-supervisor-schema
-        name: Sync Java SDK supervisor schema with configured version
+        name: Sync Java SDK supervisor schema with the distribution that owns it
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        description: "Download the Supervisor Schema when Java SDK's bundled schema.json drifts"
+        description: "Copy task-sdk's supervisor schema when Java SDK's vendored schema.json drifts"
         entry: ./scripts/ci/prek/sync_java_sdk_supervisor_schema.py
         language: python
         pass_filenames: false
         files: >
           (?x)
+          ^task-sdk/src/airflow/sdk/execution_time/schema/schema\.json$|
+          ^task-sdk/src/airflow/sdk/execution_time/schema/versions/v\d{4}_\d{2}_\d{2}\.py$|
           ^java-sdk/gradle\.properties$|
-          ^java-sdk/sdk/schema/schema\.json$
+          ^java-sdk/sdk/schema/schema\.json$|
+          ^scripts/ci/prek/sync_java_sdk_supervisor_schema\.py$
       - id: regenerate-java-sdk-verification-metadata
         name: Regenerate the Java SDK dependency verification metadata
         env:
@@ -670,7 +674,7 @@ repos:
         require_serial: true
         additional_dependencies: ['packaging>=25', 'requests>=2.31.0', 'rich>=13.6.0']
   - repo: https://github.com/adamchainz/blacken-docs
-    rev: fda77690955e9b63c6687d8806bafd56a526e45f  # frozen: 1.20.0
+    rev: a4325452c78e8296e792485f8d447ead5d9f8f09  # frozen: 1.21.0
     hooks:
       - id: blacken-docs
         name: Run black on docs
@@ -829,7 +833,7 @@ repos:
           - --skip=providers/.*/src/airflow/providers/*/*.rst,providers/*/docs/changelog.rst,docs/*/commits.rst,providers/*/docs/commits.rst,providers/*/*/docs/commits.rst,docs/apache-airflow/tutorial/pipeline_example.csv,*.min.js,*.lock,INTHEWILD.md,*.svg
           - --exclude-file=.codespellignorelines
   - repo: https://github.com/woodruffw/zizmor-pre-commit
-    rev: c92afdf2c6ca336aaa8f39e2bd8d48f62dbd8e1f  # frozen: v1.31.1
+    rev: c7d31dc612dffdd4d3b2f2b88b9660d3ab057ee8  # frozen: v1.33.1
     hooks:
       - id: zizmor
         name: Run zizmor to check for github workflow syntax errors
@@ -841,7 +845,7 @@ repos:
         require_serial: true
         entry: zizmor
   - repo: https://github.com/lycheeverse/lychee
-    rev: d9d97b51e395bd72c6498e0c6c4943dcae7b410a  # frozen: nightly
+    rev: f10ac2774dac100dfdbf014647487520a8ffe08d  # frozen: nightly
     hooks:
       # Use the upstream `lychee-docker` variant rather than the script-based
       # `lychee` hook because the prebuilt lychee binaries that the script
@@ -959,7 +963,7 @@ repos:
         types_or: [python, pyi]
         args: [--fix]
         require_serial: true
-        additional_dependencies: ['ruff==0.17.3']
+        additional_dependencies: ['ruff==0.17.6']
         exclude: ^airflow-core/tests/unit/dags/test_imports\.py$|^performance/tests/test_.*\.py$
       - id: ruff-format
         name: Run 'ruff format'
@@ -1018,12 +1022,12 @@ repos:
         files: ^dev/breeze/src/airflow_breeze/utils/docker_command_utils\.py$|^scripts/ci/docker_compose/local\.yml$
         pass_filenames: false
       - id: check-extras-order
-        name: Check order of extras in Dockerfile
+        name: Check order of extras in Dockerfile and sync its defaults to the docs
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_order_dockerfile_extras.py
         language: python
-        files: ^Dockerfile$
+        files: ^Dockerfile$|^docker-stack-docs/build-arg-ref\.rst$
         pass_filenames: false
       - id: generate-airflow-diagrams
         name: Generate airflow diagrams
@@ -1036,7 +1040,8 @@ repos:
           ^airflow-core/docs/.*/diagram_[^/]*\.py$|
           ^contributing-docs/images/diagram_[^/]*\.py$|
           ^docs/images/.*\.py$|
-          ^airflow-ctl/docs/images/diagrams/.*\.py$
+          ^airflow-ctl/docs/images/diagrams/.*\.py$|
+          ^dev/breeze/doc/ci/images/diagram_[^/]*\.py$
         pass_filenames: true
       - id: prevent-deprecated-sqlalchemy-usage
         name: Prevent deprecated sqlalchemy usage
@@ -1062,7 +1067,13 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/supported_versions.py
         language: python
-        files: ^airflow-core/docs/installation/supported-versions\.rst$|^scripts/ci/prek/supported_versions\.py$|^README\.md$
+        files: >
+          (?x)
+          ^airflow-core/docs/installation/supported-versions\.rst$|
+          ^scripts/ci/prek/supported_versions\.py$|
+          ^README\.md$|
+          ^airflow-core/src/airflow/utils/docs\.py$|
+          ^airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion\.ts$
         pass_filenames: false
       - id: generate-api-permissions-doc
         name: Generate REST API permission reference documentation
@@ -1158,6 +1169,16 @@ repos:
         language: python
         pass_filenames: false
         files: ^\.github/workflows/ci-amd\.yml$|^scripts/ci/prek/check_ci_gate_needs\.py$
+      - id: check-core-shim-targets-exist
+        name: Check that provider targets of core deprecation shims exist
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Released cores re-export these provider classes, so removing one breaks user imports
+        entry: ./scripts/ci/prek/check_core_shim_targets_exist.py
+        language: python
+        pass_filenames: false
+        # A change that only deletes a provider module matches no file pattern.
+        always_run: true
       - id: check-auth-manager-mock-targets
         name: Patch SimpleAuthManager, not BaseAuthManager, for methods it overrides
         env:
@@ -1479,6 +1500,25 @@ repos:
           ^scripts/ci/prek/generate_agent_skills\.py$
         pass_filenames: false
         additional_dependencies: ['pyyaml', 'rich>=13.6.0']
+      - id: check-agent-skills
+        name: Check agent skills have a valid header and their symlinks
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        priority: 1000
+        entry: ./scripts/ci/prek/check_agent_skills.py
+        language: python
+        files: >
+          (?x)
+          ^\.agents/skills/|
+          ^\.claude/skills/|
+          ^\.github/skills/|
+          ^\.gitignore$|
+          ^scripts/ci/prek/check_agent_skills\.py$
+        # The default `types: [file]` never matches a symlink, so a commit that only adds or
+        # changes a relay symlink would skip the hook.
+        types: []
+        pass_filenames: false
+        additional_dependencies: ['pyyaml', 'rich>=13.6.0']
       - id: check-documented-commands
         name: Check documented breeze and prek commands exist
         env:
@@ -1505,7 +1545,7 @@ repos:
         entry: ./dev/skill-evals/eval.py
         language: node
         language_version: '22.22.0'
-        additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.185']
+        additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.332']
         stages: ['manual']
         files: >
           (?x)
@@ -1544,7 +1584,7 @@ repos:
         entry: env PROMPTFOO_CONFIG_DIR=.build/promptfoo promptfoo view
         language: node
         language_version: '22.22.0'
-        additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.185']
+        additional_dependencies: ['promptfoo@0.121.17', '@anthropic-ai/claude-agent-sdk@0.3.332']
         stages: ['manual']
         files: >
           (?x)
@@ -1553,7 +1593,7 @@ repos:
         pass_filenames: false
         require_serial: true
       - id: check-eval-hash
-        name: Verify skill-eval ran on current AGENTS.md and cases
+        name: Verify skill-eval ran on current AGENTS.md, skills and cases
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/check_eval_hash.py
@@ -1561,7 +1601,9 @@ repos:
         files: >
           (?x)
           ^AGENTS\.md$|
+          ^\.agents/skills/[^/]+/SKILL\.md$|
           ^dev/skill-evals/cases/|
+          ^dev/skill-evals/skills/|
           ^dev/skill-evals/last-eval-hash\.txt$
         pass_filenames: false
       - id: update-pyproject-toml
@@ -1725,6 +1767,26 @@ repos:
         language: python
         pass_filenames: true
         files: ^\.github/workflows/.*\.yml$
+      - id: check-scheduled-workflows-skip-forks
+        name: Check scheduled workflows skip their cron runs in forks
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Forks that enable Actions get every cron, so each scheduled job must skip outside apache/airflow
+        entry: ./scripts/ci/prek/check_scheduled_workflows_skip_forks.py
+        language: python
+        pass_filenames: true
+        require_serial: true
+        files: ^\.github/workflows/.*\.yml$
+      - id: check-fork-ci-tests-merge
+        name: Check fork CI jobs test the pushed commit merged with the base branch
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        description: Every job of a fork run that checks out the pushed commit merges it with the base branch
+        entry: ./scripts/ci/prek/check_fork_ci_tests_merge.py
+        language: python
+        pass_filenames: false
+        require_serial: true
+        files: ^\.github/workflows/.*\.yml$|^scripts/ci/prek/check_fork_ci_tests_merge\.py$
       - id: check-docstring-param-types
         name: Check that docstrings do not specify param types
         env:
@@ -1787,6 +1849,25 @@ repos:
         language: python
         files: changelog\.(rst|txt)$
         entry: ./scripts/ci/prek/check_changelog_format.py
+        pass_filenames: true
+      - id: check-rst-license-header
+        name: Check the shape of the license header in RST files
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        language: python
+        files: \.rst$
+        # The cli-and-env-variables-ref.rst files start with a ``:tocdepth:`` field list, which only
+        # counts as document metadata while it is the first element, so the header cannot go above it.
+        # The provider README.rst files are generated and published as the PyPI description, where
+        # the indented header renders as an empty block quote.
+        exclude:
+          (?x)
+          ^\.github/.*$|
+          newsfragments/.*\.rst$|
+          ^scripts/ci/license-templates/|
+          ^(airflow-core|airflow-ctl)/docs/cli-and-env-variables-ref\.rst$|
+          ^providers/.*/README\.rst$
+        entry: ./scripts/ci/prek/check_rst_license_header.py
         pass_filenames: true
       - id: check-newsfragments-are-valid
         name: Check newsfragments are valid
@@ -1861,6 +1942,15 @@ repos:
         language: python
         pass_filenames: true
         files: ^(airflow-core|providers)/.*\.py$|^scripts/ci/prek/known_provide_session_positional\.txt$|^scripts/ci/prek/check_provide_session_kwargs\.py$
+      - id: check-no-new-unspecced-mocks
+        name: Check that no new mocks without spec/autospec are added to tests
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_unspecced_mocks.py
+        language: python
+        pass_filenames: true
+        require_serial: true
+        files: ^(airflow-core|airflow-ctl|airflow-ctl-tests|airflow-e2e-tests|chart|dev|devel-common|docker-tests|kubernetes-tests|performance|providers|scripts|shared|task-sdk|task-sdk-integration-tests)/(.*/)?tests/.*\.py$
       - id: check-no-new-airflow-core-utils-modules
         name: Check that no new modules are added under airflow-core/src/airflow/utils
         env:
@@ -2011,7 +2101,7 @@ repos:
         entry: uv run -p 3.12 --frozen --no-progress --project task-sdk -s scripts/ci/prek/generate_yaml_importer_schema.py
         language: python
         pass_filenames: false
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models|parser|versions/.*)\.py$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*|parser|versions/.*)\.py$
         require_serial: true
       - id: check-yaml-importer-schema-versions
         name: Check YAML DAG importer schema changes have corresponding version updates
@@ -2020,7 +2110,7 @@ repos:
         entry: ./scripts/ci/prek/check_yaml_importer_schema_versions.py
         language: python
         pass_filenames: true
-        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models\.py|schema\.json|versions/.*\.py)$
+        files: ^task-sdk/src/airflow/sdk/importers/yaml_importer/(models/.*\.py|schema\.json|versions/.*\.py)$
         require_serial: true
       - id: generate-tasksdk-datamodels
         name: Generate Datamodels for TaskSDK client

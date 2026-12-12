@@ -378,16 +378,16 @@ Stable API Permissions
      - Op
    * - ``/api/v2/dagBundles``
      - GET
-     - DAGs.can_read
-     - Viewer
+     - Dag Bundles.can_read
+     - Op
    * - ``/api/v2/dagBundles/{bundle_name}``
      - GET
-     - DAGs.can_read
-     - Viewer
+     - Dag Bundles.can_read
+     - Op
    * - ``/api/v2/dagBundles/{bundle_name}/files``
      - GET
-     - DAGs.can_read
-     - Viewer
+     - Dag Bundles.can_read
+     - Op
    * - ``/api/v2/dagSources/{dag_id}``
      - GET
      - DAGs.can_read, DAG Code.can_read
@@ -507,6 +507,10 @@ Stable API Permissions
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
      - GET
      - DAGs.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
      - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}``
      - PATCH
@@ -637,12 +641,20 @@ Stable API Permissions
      - DAGs.can_read
      - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - PATCH
      - DAGs.can_edit
      - User
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
      - GET
      - DAGs.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
      - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries``
      - GET
@@ -764,6 +776,18 @@ Stable API Permissions
      - GET
      - Providers.can_read
      - Op
+   * - ``/api/v2/triggers``
+     - GET
+     - DAGs.can_read and DAG Runs.can_read and Task Instances.can_read, or DAGs.can_read and DAG Runs.can_read, or Assets.can_read
+     - Viewer
+   * - ``/api/v2/triggers/{trigger_id}``
+     - GET
+     - DAGs.can_read and DAG Runs.can_read and Task Instances.can_read, or DAGs.can_read and DAG Runs.can_read, or Assets.can_read
+     - Viewer
+   * - ``/api/v2/triggers/{trigger_id}/logs``
+     - GET
+     - DAGs.can_read and DAG Runs.can_read and Task Instances.can_read and Task Logs.can_read, or DAGs.can_read and DAG Runs.can_read and Task Logs.can_read, or Assets.can_read and DAGs.can_read and Task Logs.can_read
+     - Viewer
    * - ``/api/v2/variables``
      - GET
      - Variables.can_read

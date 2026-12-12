@@ -297,6 +297,29 @@ export const $AssetEventResponse = {
             ],
             title: 'Source Task Instance Id'
         },
+        source_region_id: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'uuid'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Region Id'
+        },
+        source_region_index: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Source Region Index'
+        },
         created_dagruns: {
             items: {
                 '$ref': '#/components/schemas/DagRunAssetReference'
@@ -773,16 +796,21 @@ export const $AssetWatcherResponse = {
         },
         trigger_id: {
             type: 'integer',
-            title: 'Trigger Id'
+            title: 'Trigger Id',
+            description: "The watcher's trigger; `GET /triggers/{trigger_id}` has its state."
         },
         created_date: {
             type: 'string',
             format: 'date-time',
             title: 'Created Date'
+        },
+        status: {
+            '$ref': '#/components/schemas/TriggerStatus',
+            description: "Status of the watcher's trigger, as in `GET /triggers`."
         }
     },
     type: 'object',
-    required: ['name', 'trigger_id', 'created_date'],
+    required: ['name', 'trigger_id', 'created_date', 'status'],
     title: 'AssetWatcherResponse',
     description: 'Asset watcher serializer for responses.'
 } as const;
@@ -1624,6 +1652,12 @@ export const $BulkDAGRunClearBody = {
             title: 'Run On Latest Version',
             description: '(Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.'
         },
+        keep_task_state: {
+            type: 'boolean',
+            title: 'Keep Task State',
+            description: 'Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.',
+            default: false
+        },
         note: {
             anyOf: [
                 {
@@ -2263,6 +2297,13 @@ export const $BulkUpdateAction_VariableBody_ = {
     title: 'BulkUpdateAction[VariableBody]'
 } as const;
 
+export const $CallbackState = {
+    type: 'string',
+    enum: ['scheduled', 'pending', 'queued', 'running', 'success', 'failed'],
+    title: 'CallbackState',
+    description: 'All possible states of callbacks.'
+} as const;
+
 export const $ClearPartitionsBody = {
     properties: {
         partition_key: {
@@ -2524,6 +2565,18 @@ export const $ClearTaskInstancesBody = {
             type: 'boolean',
             title: 'Include Downstream',
             default: false
+        },
+        include_dependent_dags: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Include Dependent Dags',
+            description: 'Also clear the tasks in other Dags that the cleared tasks recorded as external clear targets (for example through ``ExternalTaskMarker``), with their downstream tasks. If not specified, follows ``include_downstream``.'
         },
         include_future: {
             type: 'boolean',
@@ -2935,6 +2988,126 @@ export const $ConnectionResponse = {
     required: ['connection_id', 'conn_type', 'description', 'host', 'login', 'schema', 'port', 'password', 'extra', 'team_name'],
     title: 'ConnectionResponse',
     description: 'Connection serializer for responses.'
+} as const;
+
+export const $ConnectionTestBody = {
+    properties: {
+        connection_id: {
+            type: 'string',
+            maxLength: 200,
+            pattern: '^[\\w.-]+$',
+            title: 'Connection Id'
+        },
+        conn_type: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Conn Type'
+        },
+        description: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Description'
+        },
+        host: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Host'
+        },
+        login: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Login'
+        },
+        schema: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Schema'
+        },
+        port: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Port'
+        },
+        password: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Password'
+        },
+        extra: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Extra'
+        },
+        team_name: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 50
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Team Name'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['connection_id'],
+    title: 'ConnectionTestBody',
+    description: `Connection to test.
+
+Either only \`\`connection_id\`\`, to test the stored connection as it is, or a complete
+connection, tested exactly as given. A stored connection's secrets are never
+combined with a connection supplied in the request.`
 } as const;
 
 export const $ConnectionTestQueuedResponse = {
@@ -3987,6 +4160,12 @@ export const $DAGRunClearBody = {
             title: 'Run On Latest Version',
             description: '(Experimental) Run on the latest bundle version of the Dag after clearing. If not specified, falls back to the DAG-level ``rerun_with_latest_version`` parameter, then the ``[core] rerun_with_latest_version`` config option, and finally ``False``.'
         },
+        keep_task_state: {
+            type: 'boolean',
+            title: 'Keep Task State',
+            description: 'Keep the task state store entries of the cleared task instances so the next attempt resumes from them. By default they are discarded, so the task starts over.',
+            default: false
+        },
         note: {
             anyOf: [
                 {
@@ -4867,7 +5046,7 @@ export const $DagBundleDetailResponse = {
                 }
             ],
             title: 'Bundle Url',
-            description: 'A link to view the bundle at ``version``, when one is configured and the caller may read Dag versions.'
+            description: 'A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.'
         },
         team_name: {
             anyOf: [
@@ -4882,21 +5061,14 @@ export const $DagBundleDetailResponse = {
             description: 'The team owning the bundle, in a multi-team deployment.'
         },
         import_error_count: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
+            type: 'integer',
             title: 'Import Error Count',
-            description: 'Number of Dag import errors recorded against this bundle that the caller is permitted to see, counted on the same terms as ``GET /importErrors``. Null when the caller may not read import errors.'
+            description: 'Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.'
         },
         dag_count: {
             type: 'integer',
             title: 'Dag Count',
-            description: 'Number of live Dags recorded against the bundle that the caller is permitted to see, counted on the same terms as ``GET /dags``.'
+            description: 'Number of live Dags recorded against the bundle, including Dags the caller may not read.'
         }
     },
     type: 'object',
@@ -4934,7 +5106,7 @@ export const $DagBundleFileResponse = {
         dag_count: {
             type: 'integer',
             title: 'Dag Count',
-            description: 'Number of live Dags the file defines that the caller may read.'
+            description: 'Number of live Dags the file defines, including Dags the caller may not read.'
         },
         last_parsed_time: {
             anyOf: [
@@ -4962,20 +5134,18 @@ export const $DagBundleFileResponse = {
             description: 'How long the last successful parse of the file took, in seconds.'
         },
         import_error_count: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
+            type: 'integer',
             title: 'Import Error Count',
-            description: 'Number of import errors recorded against the file, which is at most one. Null when the caller may not read import errors -- deliberately not zero, which would read as a file with nothing wrong.'
+            description: 'Number of import errors recorded against the file, which is at most one. Reading the error itself is authorized separately, through ``GET /importErrors``.'
+        },
+        can_read_import_error: {
+            type: 'boolean',
+            title: 'Can Read Import Error',
+            description: "Whether the caller may read the file's import error through ``GET /importErrors``, possibly with its stack trace redacted. Always false when the file has no error."
         }
     },
     type: 'object',
-    required: ['relative_fileloc', 'dag_count', 'last_parsed_time', 'last_parse_duration', 'import_error_count'],
+    required: ['relative_fileloc', 'dag_count', 'last_parsed_time', 'last_parse_duration', 'import_error_count', 'can_read_import_error'],
     title: 'DagBundleFileResponse',
     description: 'A file in a Dag bundle, as the Dag processor last saw it.'
 } as const;
@@ -5033,7 +5203,7 @@ export const $DagBundleResponse = {
                 }
             ],
             title: 'Bundle Url',
-            description: 'A link to view the bundle at ``version``, when one is configured and the caller may read Dag versions.'
+            description: 'A link to view the bundle at ``version``. Null when the bundle has no URL template, when the template needs a version and the bundle has not been refreshed yet, or when the template cannot be rendered.'
         },
         team_name: {
             anyOf: [
@@ -5048,16 +5218,9 @@ export const $DagBundleResponse = {
             description: 'The team owning the bundle, in a multi-team deployment.'
         },
         import_error_count: {
-            anyOf: [
-                {
-                    type: 'integer'
-                },
-                {
-                    type: 'null'
-                }
-            ],
+            type: 'integer',
             title: 'Import Error Count',
-            description: 'Number of Dag import errors recorded against this bundle that the caller is permitted to see, counted on the same terms as ``GET /importErrors``. Null when the caller may not read import errors.'
+            description: 'Number of Dag import errors recorded against the bundle. Reading the errors themselves is authorized separately, through ``GET /importErrors``.'
         }
     },
     type: 'object',
@@ -5670,7 +5833,7 @@ export const $DagVersionResponse = {
 
 export const $DagWarningType = {
     type: 'string',
-    enum: ['asset conflict', 'duplicate dag id', 'non-existent pool', 'runtime varying value', 'task group cycle'],
+    enum: ['asset conflict', 'asset partition pending', 'duplicate dag id', 'non-existent pool', 'runtime varying value', 'task group cycle'],
     title: 'DagWarningType',
     description: `Enum for DAG warning types.
 
@@ -5760,13 +5923,50 @@ export const $EventLogCollectionResponse = {
         },
         total_entries: {
             type: 'integer',
-            title: 'Total Entries'
+            title: 'Total Entries',
+            description: 'Number of matching items. For offset pagination this is the exact total. For cursor pagination it is capped at ``total_entries_limit``; a value equal to that limit means at least that many items match.'
+        },
+        total_entries_limit: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Total Entries Limit',
+            description: 'Cap applied to ``total_entries`` under cursor pagination. ``null`` for offset pagination, where ``total_entries`` is exact.'
+        },
+        next_cursor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Next Cursor',
+            description: 'Token pointing to the next page. Populated for cursor pagination, ``null`` when using offset pagination or when there is no next page.'
+        },
+        previous_cursor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Previous Cursor',
+            description: 'Token pointing to the previous page. Populated for cursor pagination, ``null`` when using offset pagination or when on the first page.'
         }
     },
     type: 'object',
     required: ['event_logs', 'total_entries'],
     title: 'EventLogCollectionResponse',
-    description: 'Event Log Collection Response.'
+    description: 'Event Log collection response supporting both offset and cursor pagination.'
 } as const;
 
 export const $EventLogResponse = {
@@ -5936,6 +6136,119 @@ export const $EventLogResponse = {
     description: 'Event Log Response.'
 } as const;
 
+export const $ExecutorInfoResponse = {
+    properties: {
+        status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/HealthStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        latest_executor_heartbeat: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Latest Executor Heartbeat'
+        },
+        detailed_status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/DetailedHealthStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        instances: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/ExecutorInstanceInfoResponse'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Instances'
+        }
+    },
+    type: 'object',
+    required: ['status', 'latest_executor_heartbeat', 'detailed_status'],
+    title: 'ExecutorInfoResponse',
+    description: 'Executor info serializer for responses.'
+} as const;
+
+export const $ExecutorInstanceInfoResponse = {
+    properties: {
+        hostname: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Hostname'
+        },
+        executor: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Executor'
+        },
+        latest_executor_heartbeat: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Latest Executor Heartbeat'
+        },
+        team_names: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Team Names'
+        },
+        health_check_result: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/HealthCheckResult'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['hostname', 'executor', 'latest_executor_heartbeat', 'team_names', 'health_check_result'],
+    title: 'ExecutorInstanceInfoResponse',
+    description: 'Executor instance info serializer for responses.'
+} as const;
+
 export const $ExternalLogUrlResponse = {
     properties: {
         url: {
@@ -6020,6 +6333,18 @@ export const $ExternalViewResponse = {
                     type: 'null'
                 }
             ]
+        },
+        show_icon_with_label: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Show Icon With Label',
+            default: false
         },
         href: {
             type: 'string',
@@ -6442,6 +6767,19 @@ export const $HTTPValidationError = {
     title: 'HTTPValidationError'
 } as const;
 
+export const $HealthCheckResult = {
+    type: 'string',
+    enum: ['healthy', 'unhealthy', 'unknown'],
+    title: 'HealthCheckResult',
+    description: `Explicit outcome of a component's own last health check.
+
+Separate from whether the Job row itself is alive: a row can be alive (recent heartbeat) while
+this stays UNKNOWN because the check hasn't completed yet, raised, or was never implemented.
+Collapsing all of that into "no heartbeat means unhealthy" makes a real failure indistinguishable
+from "never checked" or "check is hanging", which is why this is a value of its own rather than
+being inferred from heartbeat recency.`
+} as const;
+
 export const $HealthInfoResponse = {
     properties: {
         metadatabase: {
@@ -6457,6 +6795,16 @@ export const $HealthInfoResponse = {
             anyOf: [
                 {
                     '$ref': '#/components/schemas/DagProcessorInfoResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        executor: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/ExecutorInfoResponse'
                 },
                 {
                     type: 'null'
@@ -8104,6 +8452,20 @@ export const $ProviderInfoResponse = {
             ],
             title: 'Dialects'
         },
+        object_storage_providers: {
+            anyOf: [
+                {
+                    items: {
+                        '$ref': '#/components/schemas/ProviderObjectStorageProviderInfo'
+                    },
+                    type: 'array'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Object Storage Providers'
+        },
         transfers: {
             anyOf: [
                 {
@@ -8431,6 +8793,36 @@ export const $ProviderIntegrationModulesInfo = {
     description: 'Python modules an integration contributes for one kind of functionality.'
 } as const;
 
+export const $ProviderObjectStorageProviderInfo = {
+    properties: {
+        storage_type: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Storage Type'
+        },
+        provider_class_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Provider Class Name'
+        }
+    },
+    type: 'object',
+    title: 'ProviderObjectStorageProviderInfo',
+    description: 'DataFusion object storage provider provided by a provider.'
+} as const;
+
 export const $ProviderPluginInfo = {
     properties: {
         name: {
@@ -8689,6 +9081,18 @@ export const $ReactAppResponse = {
                     type: 'null'
                 }
             ]
+        },
+        show_icon_with_label: {
+            anyOf: [
+                {
+                    type: 'boolean'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Show Icon With Label',
+            default: false
         },
         bundle_url: {
             type: 'string',
@@ -10496,6 +10900,104 @@ export const $TimeDelta = {
     description: 'TimeDelta can be used to interact with datetime.timedelta objects.'
 } as const;
 
+export const $TriggerAssetWatcherReferenceResponse = {
+    properties: {
+        asset_id: {
+            type: 'integer',
+            title: 'Asset Id'
+        },
+        asset_name: {
+            type: 'string',
+            title: 'Asset Name'
+        },
+        asset_uri: {
+            type: 'string',
+            title: 'Asset Uri'
+        },
+        watcher_name: {
+            type: 'string',
+            title: 'Watcher Name'
+        },
+        scheduled_dag_ids: {
+            items: {
+                type: 'string'
+            },
+            type: 'array',
+            title: 'Scheduled Dag Ids',
+            description: "The Dags scheduled on the asset (directly or by an asset name or URI reference), which the watcher's events run; only those the caller can read."
+        }
+    },
+    type: 'object',
+    required: ['asset_id', 'asset_name', 'asset_uri', 'watcher_name', 'scheduled_dag_ids'],
+    title: 'TriggerAssetWatcherReferenceResponse',
+    description: 'An asset watcher a trigger serves.'
+} as const;
+
+export const $TriggerCallbackReferenceResponse = {
+    properties: {
+        id: {
+            type: 'string',
+            title: 'Id'
+        },
+        dag_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Dag Id'
+        },
+        dag_run_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Dag Run Id'
+        },
+        state: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/CallbackState'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['id', 'dag_id', 'dag_run_id', 'state'],
+    title: 'TriggerCallbackReferenceResponse',
+    description: 'The callback a trigger runs.'
+} as const;
+
+export const $TriggerCollectionResponse = {
+    properties: {
+        triggers: {
+            items: {
+                '$ref': '#/components/schemas/TriggerDetailResponse'
+            },
+            type: 'array',
+            title: 'Triggers'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['triggers', 'total_entries'],
+    title: 'TriggerCollectionResponse',
+    description: 'Trigger collection response.'
+} as const;
+
 export const $TriggerDAGRunPostBody = {
     properties: {
         dag_run_id: {
@@ -10616,6 +11118,172 @@ export const $TriggerDAGRunPostBody = {
     description: 'Trigger Dag Run Serializer for POST body.'
 } as const;
 
+export const $TriggerDetailResponse = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        kind: {
+            '$ref': '#/components/schemas/TriggerKind',
+            description: 'What the trigger runs for: a deferred `task`, a `callback` or an `asset_watcher`.'
+        },
+        classpath: {
+            type: 'string',
+            title: 'Classpath'
+        },
+        created_date: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created Date'
+        },
+        queue: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Queue'
+        },
+        team_name: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Team Name'
+        },
+        status: {
+            '$ref': '#/components/schemas/TriggerStatus',
+            description: `\`pending\`: not picked up by a triggerer yet. \`running\`: on a live triggerer and not failed since it last recovered. \`failing\`: on a live triggerer and failed since it last recovered, that is \`consecutive_failures\` is above 0; it recovers when it fires an event or stays up for two minutes. \`orphaned\`: its triggerer stopped sending heartbeats; another triggerer will take it.`
+        },
+        triggerer_hostname: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Triggerer Hostname',
+            description: 'Host of the triggerer the trigger is assigned to; whether it is alive is the `orphaned` status.'
+        },
+        consecutive_failures: {
+            type: 'integer',
+            title: 'Consecutive Failures',
+            description: 'Failures since the trigger last recovered.'
+        },
+        first_failed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'First Failed At',
+            description: 'When the current run of failures started.'
+        },
+        last_failed_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Failed At'
+        },
+        last_error: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Error',
+            description: "Exception type and message of the last failure, with secrets masked. It is kept after a recovery; the traceback is in the trigger's logs."
+        },
+        last_event_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Event At',
+            description: 'When the trigger last fired an event.'
+        },
+        dag_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Dag Id',
+            description: 'The Dag of the task instance or callback the trigger runs for.'
+        },
+        task_instance: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TriggerTaskInstanceReferenceResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        callback: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TriggerCallbackReferenceResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        asset_watchers: {
+            items: {
+                '$ref': '#/components/schemas/TriggerAssetWatcherReferenceResponse'
+            },
+            type: 'array',
+            title: 'Asset Watchers',
+            description: 'The watchers the trigger serves, on the assets the caller can read.'
+        }
+    },
+    type: 'object',
+    required: ['id', 'kind', 'classpath', 'created_date', 'queue', 'team_name', 'status', 'triggerer_hostname', 'consecutive_failures', 'first_failed_at', 'last_failed_at', 'last_error', 'last_event_at', 'dag_id', 'task_instance', 'callback', 'asset_watchers'],
+    title: 'TriggerDetailResponse',
+    description: 'A trigger, who it runs for, and how it is doing; never its kwargs.'
+} as const;
+
+export const $TriggerKind = {
+    type: 'string',
+    enum: ['task', 'callback', 'asset_watcher'],
+    title: 'TriggerKind',
+    description: 'What a trigger runs for, worked out from what it is used by rather than stored.'
+} as const;
+
 export const $TriggerResponse = {
     properties: {
         id: {
@@ -10625,11 +11293,6 @@ export const $TriggerResponse = {
         classpath: {
             type: 'string',
             title: 'Classpath'
-        },
-        kwargs: {
-            type: 'string',
-            title: 'Kwargs',
-            deprecated: true
         },
         created_date: {
             type: 'string',
@@ -10657,12 +11320,65 @@ export const $TriggerResponse = {
                 }
             ],
             title: 'Triggerer Id'
+        },
+        kwargs: {
+            type: 'string',
+            title: 'Kwargs',
+            description: 'Return empty trigger kwargs, kept for backwards compatibility.',
+            deprecated: true,
+            readOnly: true
         }
     },
     type: 'object',
-    required: ['id', 'classpath', 'kwargs', 'created_date', 'queue', 'triggerer_id'],
+    required: ['id', 'classpath', 'created_date', 'queue', 'triggerer_id', 'kwargs'],
     title: 'TriggerResponse',
     description: 'Trigger serializer for responses.'
+} as const;
+
+export const $TriggerStatus = {
+    type: 'string',
+    enum: ['pending', 'running', 'failing', 'orphaned'],
+    title: 'TriggerStatus',
+    description: "How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat."
+} as const;
+
+export const $TriggerTaskInstanceReferenceResponse = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        dag_run_id: {
+            type: 'string',
+            title: 'Dag Run Id'
+        },
+        task_id: {
+            type: 'string',
+            title: 'Task Id'
+        },
+        map_index: {
+            type: 'integer',
+            title: 'Map Index'
+        },
+        try_number: {
+            type: 'integer',
+            title: 'Try Number'
+        },
+        state: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TaskInstanceState'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'dag_run_id', 'task_id', 'map_index', 'try_number', 'state'],
+    title: 'TriggerTaskInstanceReferenceResponse',
+    description: 'The task instance a trigger runs for.'
 } as const;
 
 export const $TriggererInfoResponse = {
@@ -11324,6 +12040,154 @@ export const $XComUpdateBody = {
     description: 'Payload serializer for updating an XCom entry.'
 } as const;
 
+export const $AssetPartitionCollectionResponse = {
+    properties: {
+        partitions: {
+            items: {
+                '$ref': '#/components/schemas/AssetPartitionResponse'
+            },
+            type: 'array',
+            title: 'Partitions'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        },
+        status_counts: {
+            '$ref': '#/components/schemas/AssetPartitionStatusCounts'
+        }
+    },
+    type: 'object',
+    required: ['partitions', 'total_entries', 'status_counts'],
+    title: 'AssetPartitionCollectionResponse',
+    description: 'Partition keys of an asset with their status.'
+} as const;
+
+export const $AssetPartitionProducerRunResponse = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        state: {
+            '$ref': '#/components/schemas/DagRunState'
+        },
+        start_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Start Date'
+        },
+        end_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'End Date'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'run_id', 'state', 'start_date', 'end_date'],
+    title: 'AssetPartitionProducerRunResponse',
+    description: 'The latest run of a producing Dag for one partition key.'
+} as const;
+
+export const $AssetPartitionResponse = {
+    properties: {
+        partition_key: {
+            type: 'string',
+            title: 'Partition Key'
+        },
+        status: {
+            type: 'string',
+            enum: ['materialized', 'in_progress', 'failed'],
+            title: 'Status'
+        },
+        last_event_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Event Id'
+        },
+        last_event_timestamp: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Last Event Timestamp'
+        },
+        last_producer_run: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/AssetPartitionProducerRunResponse'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        consumer_runs: {
+            items: {
+                '$ref': '#/components/schemas/DagRunAssetReference'
+            },
+            type: 'array',
+            title: 'Consumer Runs'
+        }
+    },
+    type: 'object',
+    required: ['partition_key', 'status', 'last_event_id', 'last_event_timestamp', 'last_producer_run', 'consumer_runs'],
+    title: 'AssetPartitionResponse',
+    description: 'Status of one partition key of an asset.'
+} as const;
+
+export const $AssetPartitionStatusCounts = {
+    properties: {
+        materialized: {
+            type: 'integer',
+            title: 'Materialized',
+            default: 0
+        },
+        in_progress: {
+            type: 'integer',
+            title: 'In Progress',
+            default: 0
+        },
+        failed: {
+            type: 'integer',
+            title: 'Failed',
+            default: 0
+        }
+    },
+    type: 'object',
+    title: 'AssetPartitionStatusCounts',
+    description: 'Number of partition keys per status.'
+} as const;
+
 export const $AuthenticatedMeResponse = {
     properties: {
         id: {
@@ -11333,6 +12197,11 @@ export const $AuthenticatedMeResponse = {
         username: {
             type: 'string',
             title: 'Username'
+        },
+        display_name: {
+            type: 'string',
+            title: 'Display Name',
+            description: 'Human-readable name of the user, as returned by the auth manager.'
         },
         teams: {
             anyOf: [
@@ -11351,9 +12220,33 @@ export const $AuthenticatedMeResponse = {
         }
     },
     type: 'object',
-    required: ['id', 'username'],
+    required: ['id', 'username', 'display_name'],
     title: 'AuthenticatedMeResponse',
     description: 'Authenticated user information serializer for responses.'
+} as const;
+
+export const $BackfillProgressResponse = {
+    properties: {
+        success: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Success'
+        },
+        failed: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Failed'
+        },
+        total: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: ['success', 'failed', 'total'],
+    title: 'BackfillProgressResponse',
+    description: 'Dag run progress counts for a backfill.'
 } as const;
 
 export const $BaseEdgeResponse = {
@@ -11408,7 +12301,7 @@ export const $BaseNodeResponse = {
         },
         type: {
             type: 'string',
-            enum: ['join', 'task', 'asset-condition', 'asset', 'asset-alias', 'asset-name-ref', 'asset-uri-ref', 'dag', 'sensor', 'trigger'],
+            enum: ['join', 'task', 'asset-condition', 'asset', 'asset-alias', 'asset-name-ref', 'asset-uri-ref', 'asset-watcher', 'dag', 'sensor', 'trigger'],
             title: 'Type'
         },
         team: {
@@ -11433,6 +12326,27 @@ export const $BaseNodeResponse = {
                 }
             ],
             title: 'Asset Condition Type'
+        },
+        trigger_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trigger Id'
+        },
+        trigger_status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TriggerStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         }
     },
     type: 'object',
@@ -11495,10 +12409,14 @@ export const $CalendarTimeRangeCollectionResponse = {
             },
             type: 'array',
             title: 'Dag Runs'
+        },
+        planned_runs_capped: {
+            type: 'boolean',
+            title: 'Planned Runs Capped'
         }
     },
     type: 'object',
-    required: ['total_entries', 'dag_runs'],
+    required: ['total_entries', 'dag_runs', 'planned_runs_capped'],
     title: 'CalendarTimeRangeCollectionResponse',
     description: 'Response model for calendar time range results.'
 } as const;
@@ -11531,13 +12449,6 @@ export const $CalendarTimeRangeResponse = {
     description: 'Represents a summary of DAG runs for a specific calendar time range.'
 } as const;
 
-export const $CallbackState = {
-    type: 'string',
-    enum: ['scheduled', 'pending', 'queued', 'running', 'success', 'failed'],
-    title: 'CallbackState',
-    description: 'All possible states of callbacks.'
-} as const;
-
 export const $ConfigResponse = {
     properties: {
         fallback_page_limit: {
@@ -11567,6 +12478,10 @@ export const $ConfigResponse = {
         default_wrap: {
             type: 'boolean',
             title: 'Default Wrap'
+        },
+        default_match_anywhere: {
+            type: 'boolean',
+            title: 'Default Match Anywhere'
         },
         test_connection: {
             type: 'string',
@@ -11621,7 +12536,7 @@ export const $ConfigResponse = {
         }
     },
     type: 'object',
-    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
+    required: ['fallback_page_limit', 'auto_refresh_interval', 'hide_paused_dags_by_default', 'instance_name', 'enable_swagger_ui', 'require_confirmation_dag_change', 'default_wrap', 'default_match_anywhere', 'test_connection', 'dashboard_alert', 'show_external_log_redirect', 'theme', 'multi_team'],
     title: 'ConfigResponse',
     description: 'configuration serializer.'
 } as const;
@@ -12271,6 +13186,19 @@ export const $DAGsRunStateCountsCollectionResponse = {
     description: 'Collection of per-Dag DagRun-state counts for the Dag list page.'
 } as const;
 
+export const $DagBundleCountResponse = {
+    properties: {
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['total_entries'],
+    title: 'DagBundleCountResponse',
+    description: 'Number of Dag bundles holding a Dag or an import error the caller may read.'
+} as const;
+
 export const $DagFolderCollectionResponse = {
     properties: {
         folders: {
@@ -12550,12 +13478,104 @@ export const $DeadlineResponse = {
                 }
             ],
             title: 'Callback Path'
+        },
+        callback_trigger_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Callback Trigger Id',
+            description: 'The trigger running a triggerer callback, while it runs; see `GET /api/v2/triggers`.'
         }
     },
     type: 'object',
     required: ['id', 'deadline_time', 'missed', 'created_at', 'dag_id', 'dag_run_id', 'callback_id', 'callback_type'],
     title: 'DeadlineResponse',
     description: 'Deadline serializer for responses.'
+} as const;
+
+export const $DurableExecutionResponse = {
+    properties: {
+        tries: {
+            items: {
+                '$ref': '#/components/schemas/DurableTryResponse'
+            },
+            type: 'array',
+            title: 'Tries'
+        }
+    },
+    type: 'object',
+    required: ['tries'],
+    title: 'DurableExecutionResponse',
+    description: 'Durable execution history of a task instance, read by the logs banner.'
+} as const;
+
+export const $DurableTryResponse = {
+    properties: {
+        try_number: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Try Number'
+        },
+        decision: {
+            type: 'string',
+            enum: ['submitted', 'resubmitted', 'reconnected', 'already_succeeded', 'resumed'],
+            title: 'Decision'
+        },
+        external_id: {
+            '$ref': '#/components/schemas/JsonValue'
+        },
+        status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TaskInstanceState'
+                },
+                {
+                    type: 'null'
+                }
+            ]
+        },
+        submitted_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Submitted At'
+        },
+        saved_seconds: {
+            anyOf: [
+                {
+                    type: 'number'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Saved Seconds'
+        },
+        previous_external_id: {
+            '$ref': '#/components/schemas/JsonValue'
+        }
+    },
+    type: 'object',
+    required: ['try_number', 'decision', 'external_id', 'status', 'saved_seconds'],
+    title: 'DurableTryResponse',
+    description: 'What one try did with the external job.'
 } as const;
 
 export const $DurationStats = {
@@ -13406,6 +14426,17 @@ export const $LightGridTaskInstanceSummary = {
                 }
             ],
             title: 'Retry At'
+        },
+        mapped_count: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Mapped Count'
         }
     },
     type: 'object',
@@ -13884,7 +14915,7 @@ export const $NodeResponse = {
         },
         type: {
             type: 'string',
-            enum: ['join', 'task', 'asset-condition', 'asset', 'asset-alias', 'asset-name-ref', 'asset-uri-ref', 'dag', 'sensor', 'trigger'],
+            enum: ['join', 'task', 'asset-condition', 'asset', 'asset-alias', 'asset-name-ref', 'asset-uri-ref', 'asset-watcher', 'dag', 'sensor', 'trigger'],
             title: 'Type'
         },
         team: {
@@ -13909,6 +14940,27 @@ export const $NodeResponse = {
                 }
             ],
             title: 'Asset Condition Type'
+        },
+        trigger_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Trigger Id'
+        },
+        trigger_status: {
+            anyOf: [
+                {
+                    '$ref': '#/components/schemas/TriggerStatus'
+                },
+                {
+                    type: 'null'
+                }
+            ]
         },
         children: {
             anyOf: [

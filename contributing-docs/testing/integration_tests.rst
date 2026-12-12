@@ -87,6 +87,8 @@ The following integrations are available.
 +---------------+-------------------------------------------------------+
 | pinot         | Integration required for Apache Pinot hooks.          |
 +---------------+-------------------------------------------------------+
+| polaris       | Integration required for Apache Polaris tests.        |
++---------------+-------------------------------------------------------+
 | qdrant        | Integration required for Qdrant tests.                |
 +---------------+-------------------------------------------------------+
 | redis         | * Integration required for Redis tests.               |
@@ -211,6 +213,14 @@ Runs mongo providers integration tests:
 
        breeze testing providers-integration-tests  --db-reset --integration mongo
 
+The ``elasticsearch`` and ``opensearch`` integrations start the latest server version by default. Pick another
+supported version with ``--elasticsearch-version`` or ``--opensearch-version`` (``--help`` lists them).
+CI runs their tests once per supported version.
+
+  .. code-block:: bash
+
+       breeze testing providers-integration-tests  --db-reset --integration elasticsearch --elasticsearch-version <VERSION>
+
 
 Runs kerberos core integration tests:
 
@@ -247,7 +257,7 @@ under ``# Initialise base variables`` section in ``dev/breeze/src/airflow_breeze
 6. In some cases you might need to change the entrypoint of the service's container, for example, by setting
 ``stdin_open: true``.
 
-7. In the Airflow service definition, ensure that it depends on the integration's service (``depands_on``) and set
+7. In the Airflow service definition, ensure that it depends on the integration's service (``depends_on``) and set
 the env. var. ``INTEGRATION-<INTEGRATION>`` to true.
 
 8. If you need to mount a file (for example, a configuration file), you could put it at ``scripts/ci/docker-compose``
@@ -319,6 +329,17 @@ Kerberos is active for ``trino`` integration tests, the following code has been 
             compose_file_list.append(DOCKER_COMPOSE_DIR / "integration-kerberos.yml")
 
 
+
+Performance Harness
+-------------------
+
+``airflow-core/tests/integration/performance`` holds a load harness for the scheduler and the executor
+path. It starts the Airflow components as subprocesses against the ``otel`` and ``redis``
+integrations on Postgres, runs a backlog of fan-out Dag runs to completion and shows the numbers on the
+"Scheduler performance" Grafana dashboard. It never runs in the CI: the folder is collected only when
+its path is named on the pytest command line. See its
+`README <../../airflow-core/tests/integration/performance/README.md>`__ for how to run it and how to
+compare a change with the original code.
 
 -----
 

@@ -16,7 +16,9 @@
 # under the License.
 from __future__ import annotations
 
+import os
 import subprocess
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -40,8 +42,27 @@ from airflow_breeze.commands.release_management_commands import (
     publish_docs_to_s3,
 )
 from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
+from airflow_breeze.params.shell_params import ShellParams
 from airflow_breeze.utils import shared_options
+from airflow_breeze.utils.path_utils import (
+    SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH,
+    SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH,
+)
 from airflow_breeze.utils.publish_docs_to_s3 import S3DocsPublish
+
+
+@mock.patch("airflow_breeze.commands.release_management_commands.execute_command_in_shell", autospec=True)
+def test_generate_constraints_uses_container_lockfile(mock_execute):
+    shell_params = ShellParams(airflow_constraints_mode="constraints-no-providers")
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) in shell_params.compose_file.split(os.pathsep)
+    mock_execute.return_value.returncode = 0
+
+    release_management_commands.run_generate_constraints(shell_params, output=None)
+
+    container_params = mock_execute.call_args.args[0]
+    compose_files = container_params.compose_file.split(os.pathsep)
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_MOUNT_UV_LOCK_PATH) not in compose_files
+    assert str(SCRIPTS_CI_DOCKER_COMPOSE_LOCAL_YAML_PATH) in compose_files
 
 
 @pytest.mark.parametrize(
@@ -323,7 +344,7 @@ def test_get_package_version_possibly_from_stable_txt_for_ts_sdk(
     monkeypatch.setattr(global_constants, "AIRFLOW_ROOT_PATH", tmp_path)
     package_json = tmp_path / "ts-sdk" / "package.json"
     package_json.parent.mkdir(parents=True)
-    package_json.write_text('{"name": "apache-airflow-ts-sdk", "version": "0.2.0-alpha.1"}\n')
+    package_json.write_text('{"name": "@apache-airflow/ts-sdk", "version": "0.2.0-alpha.1"}\n')
     if stable_txt_content is not None:
         stable_txt = tmp_path / "generated" / "_build" / "docs" / "ts-sdk" / "stable.txt"
         stable_txt.parent.mkdir(parents=True)
@@ -394,7 +415,25 @@ def test_prepare_provider_distributions_skip_git_fetch(
     assert len(fetches) == expected_fetches
 
 
-def test_tag_providers_detects_push_remote_in_dry_run(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("push_urls", "expected_remote"),
+    [
+        pytest.param({"upstream": "https://github.com/apache/airflow.git"}, "upstream", id="upstream"),
+        pytest.param({"upstream": "https://github.com/apache/airflow"}, "upstream", id="no-git-suffix"),
+        pytest.param(
+            {
+                "upstream": "https://github.com/someone/airflow.git",
+                "origin": "git@github.com:apache/airflow.git",
+            },
+            "origin",
+            id="falls-through-to-origin",
+        ),
+        pytest.param(
+            {"upstream": "https://github.com/myapache/airflow.git"}, None, id="no-apache-airflow-remote"
+        ),
+    ],
+)
+def test_tag_providers_detects_push_remote_in_dry_run(monkeypatch, tmp_path, push_urls, expected_remote):
     commands: list[list[str]] = []
 
     def fake_run_command(cmd, **kwargs):
@@ -402,8 +441,8 @@ def test_tag_providers_detects_push_remote_in_dry_run(monkeypatch, tmp_path):
         if cmd[:4] == ["git", "remote", "get-url", "--push"]:
             if shared_options.get_dry_run(kwargs.get("dry_run_override")):
                 return SimpleNamespace(returncode=0, stdout="")
-            if cmd[-1] == "upstream":
-                return SimpleNamespace(returncode=0, stdout="https://github.com/apache/airflow.git\n")
+            if cmd[-1] in push_urls:
+                return SimpleNamespace(returncode=0, stdout=f"{push_urls[cmd[-1]]}\n")
             raise subprocess.CalledProcessError(2, cmd)
         return SimpleNamespace(returncode=0, stdout="")
 
@@ -411,13 +450,21 @@ def test_tag_providers_detects_push_remote_in_dry_run(monkeypatch, tmp_path):
     monkeypatch.setattr(release_management_commands, "AIRFLOW_DIST_PATH", tmp_path)
     (tmp_path / "apache_airflow_providers_amazon-9.29.0-py3-none-any.whl").touch()
 
+    expectation = (
+        pytest.raises(ValueError, match="Could not find the remote")
+        if expected_remote is None
+        else nullcontext()
+    )
     shared_options.set_dry_run(True)
     try:
-        release_management_commands.tag_providers.callback(clean_tags=False, release_date="2026-08-06")
+        with expectation:
+            release_management_commands.tag_providers.callback(clean_tags=False, release_date="2026-08-06")
     finally:
         shared_options.set_dry_run(False)
 
-    assert ["git", "push", "upstream", "providers-amazon/9.29.0"] in commands
+    pushes = [cmd for cmd in commands if cmd[:2] == ["git", "push"]]
+    expected_pushes = [["git", "push", expected_remote, "providers-amazon/9.29.0"]] if expected_remote else []
+    assert pushes == expected_pushes
 
 
 DOCS_DESTINATION = "s3://staging-docs-airflow-apache-org/docs/"
@@ -484,3 +531,138 @@ def test_publish_docs_to_s3_rejects_invalid_options(
     mock_generate_packages_metadata.assert_not_called()
     mock_publish_all.assert_not_called()
     mock_publish_stable.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("slim_flag", "expected_constraints_mode"),
+    [
+        pytest.param([], None, id="regular-uses-dockerfile-default"),
+        pytest.param(["--slim-images"], "constraints-no-providers", id="slim-without-providers"),
+    ],
+)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+@mock.patch.object(release_management_commands, "check_remote_ghcr_io_commands", autospec=True)
+@mock.patch.object(release_management_commands, "check_airflow_cache_builder_configured", autospec=True)
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_release_prod_images_constraints_mode(
+    mock_run_command,
+    mock_builder,
+    mock_ghcr,
+    mock_environment,
+    mock_buildx,
+    slim_flag,
+    expected_constraints_mode,
+    tmp_path,
+):
+    result = CliRunner().invoke(
+        release_management_commands.release_prod_images,
+        [
+            "--airflow-version",
+            "3.2.0",
+            "--python",
+            "3.12",
+            "--platform",
+            "linux/amd64",
+            "--metadata-folder",
+            str(tmp_path),
+            "--skip-latest",
+            *slim_flag,
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    command = mock_run_command.call_args.args[0]
+    build_args = dict(command[i + 1].split("=", 1) for i, arg in enumerate(command) if arg == "--build-arg")
+    assert build_args.get("AIRFLOW_CONSTRAINTS_MODE") == expected_constraints_mode
+    assert "AIRFLOW_CONSTRAINTS" not in build_args
+
+
+STABLE_GLOBAL_CONSTANTS = """
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION = ALLOWED_PYTHON_MAJOR_MINOR_VERSIONS[0]
+DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES = (
+    "3.13"  # "highest complete" python version (where all providers are included)
+)
+"""
+
+
+@pytest.fixture
+def clear_default_python_for_images_cache():
+    release_management_commands.get_default_python_for_images.cache_clear()
+    yield
+    release_management_commands.get_default_python_for_images.cache_clear()
+
+
+def test_default_python_for_images_pattern_reads_this_branch_constant():
+    # The stable branches are read with this pattern, so it must keep matching the constant's layout.
+    text = Path(global_constants.__file__).read_text()
+    match = release_management_commands.DEFAULT_PYTHON_FOR_IMAGES_PATTERN.search(text)
+    assert match
+    assert match[1] == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_this_branch_line_is_its_own(mock_airflow_version, mock_get):
+    assert (
+        release_management_commands.get_default_python_for_images("3.5.1rc1")
+        == global_constants.DEFAULT_PYTHON_MAJOR_MINOR_VERSION_FOR_IMAGES
+    )
+    mock_get.assert_not_called()
+
+
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_of_another_line_comes_from_its_stable_branch(
+    mock_airflow_version, mock_get, mock_console_print
+):
+    mock_get.return_value = SimpleNamespace(status_code=200, text=STABLE_GLOBAL_CONSTANTS)
+
+    assert release_management_commands.get_default_python_for_images("3.4.2") == "3.13"
+    mock_get.assert_called_once_with(
+        "https://raw.githubusercontent.com/apache/airflow/v3-4-stable"
+        "/dev/breeze/src/airflow_breeze/global_constants.py",
+        timeout=60,
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(SimpleNamespace(status_code=404, text="404: Not Found"), id="no-stable-branch"),
+        pytest.param(SimpleNamespace(status_code=200, text="X = 1\n"), id="constant-missing"),
+    ],
+)
+@pytest.mark.usefixtures("clear_default_python_for_images_cache")
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch("requests.get", autospec=True)
+@mock.patch.object(release_management_commands, "get_airflow_version", autospec=True, return_value="3.5.0")
+def test_default_python_for_images_fails_when_the_stable_branch_cannot_be_read(
+    mock_airflow_version, mock_get, mock_console_print, response
+):
+    mock_get.return_value = response
+
+    with pytest.raises(SystemExit):
+        release_management_commands.get_default_python_for_images("3.4.2")
+
+
+@mock.patch.object(release_management_commands, "time", autospec=True)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(
+    release_management_commands, "get_default_python_for_images", autospec=True, return_value="3.13"
+)
+def test_alias_images_point_plain_and_latest_tags_to_the_line_default_python(
+    mock_default_python, mock_alias_image, mock_console_print, mock_time
+):
+    release_management_commands.alias_images("3.4.1", "apache/airflow", ["3.13", "3.14"], image_prefix="")
+
+    aliases = [call.args for call in mock_alias_image.call_args_list]
+    assert ("apache/airflow:3.4.1-python3.13", "apache/airflow:3.4.1") in aliases
+    assert ("apache/airflow:3.4.1", "apache/airflow:latest") in aliases
+    assert ("apache/airflow:3.4.1-python3.14", "apache/airflow:3.4.1") not in aliases
+    mock_default_python.assert_called_once_with("3.4.1")

@@ -42,22 +42,26 @@ import copy
 import logging
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, collect_tools
-from airflow.providers.common.ai.tools._from_toolset import tool_call_scope
+from airflow.providers.common.ai.tools import AirflowTool, ToolCallError, _collect_tools
+from airflow.providers.common.ai.tools._from_toolset import bound_detail, close_stream, tool_call_scope
 from airflow.providers.common.ai.utils.tool_definition import serialize_for_llm
 from airflow.providers.common.ai.utils.tool_metrics import calling_framework
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterable, Awaitable, Callable
 
-    from airflow.providers.common.ai.tools import ToolProvider
+    from airflow.providers.common.ai.tools import ToolSource
 
 log = logging.getLogger(__name__)
 
 __all__ = ["AirflowTools"]
 
+_MCP_HINT = (
+    "Pass the server to build_options(mcp_servers=...) and its tools (mcp__<name>__*) to "
+    "allowed_tools, or set both on ClaudeAgentOptions, instead."
+)
 
-_MAX_ERROR_DETAIL_CHARS = 500
+
 _MAX_ERROR_ENTRIES = 5
 # The bundled CLI clamps ``maxResultSizeChars`` to 500_000 (observed on CLI 2.1.286; other
 # versions may differ), so a larger value is a no-op. With ``tools=[]`` the model has no Read
@@ -94,11 +98,6 @@ def _truncate_result_text(text: str) -> str:
     return units.decode("utf-16-le", errors="surrogatepass") + notice
 
 
-def _bound_detail(text: str) -> str:
-    omitted = len(text) - _MAX_ERROR_DETAIL_CHARS
-    return text if omitted <= 0 else f"{text[:_MAX_ERROR_DETAIL_CHARS]}...(+{omitted} chars)"
-
-
 def _describe_error_result(result: ResultMessage) -> str:
     errors = result.errors or []
     omitted_errors = len(errors) - _MAX_ERROR_ENTRIES
@@ -114,18 +113,11 @@ def _describe_error_result(result: ResultMessage) -> str:
     for name, value in fields.items():
         if not value:
             continue
-        text = _bound_detail(repr(value)) if name in ("result", "errors") else repr(value)
+        text = bound_detail(repr(value)) if name in ("result", "errors") else repr(value)
         if name == "errors" and omitted_errors > 0:
             text = f"{text} (+{omitted_errors} more)"
         details.append(f"{name}={text}")
     return f"The Claude Agent SDK run ended with an error result ({', '.join(details)})."
-
-
-async def _close_stream(messages: AsyncIterable[Message]) -> None:
-    # ``AsyncIterable`` does not guarantee ``aclose``; ``query()`` and ``receive_response()`` do.
-    aclose = getattr(messages, "aclose", None)
-    if aclose is not None:
-        await aclose()
 
 
 class _Run:
@@ -147,7 +139,9 @@ class AirflowTools:
 
     Pass toolsets that implement
     :class:`~airflow.providers.common.ai.tools.ToolProvider`, such as ``SQLToolset``
-    and ``HookToolset``, or individual
+    and ``HookToolset``, optionally wrapped with ``.filtered()``,
+    ``.prefixed()`` or ``.renamed()`` (a ``.filtered()`` function runs once, when this
+    is built, with ``ctx.deps`` set to ``None``), or individual
     :class:`~airflow.providers.common.ai.tools.AirflowTool` objects. They are served
     through an in-process MCP server; add it and :attr:`allowed_tools` to
     ``ClaudeAgentOptions``, or build them with :meth:`build_options`, and drive the SDK's
@@ -164,7 +158,7 @@ class AirflowTools:
         options = tools.build_options(model="claude-sonnet-5", max_turns=10)
         result = await tools.run(query(prompt="...", options=options))
 
-    Each tool keeps the source tool's name, description and argument schema, and every
+    Each tool keeps its source's name, description and argument schema, and every
     result passes through Airflow's secret masker first. A failure the model can
     correct, such as a query naming a missing column, reaches it as an ``is_error``
     tool result. A failure the model cannot fix, such as a hook raising, makes
@@ -184,9 +178,9 @@ class AirflowTools:
         (``mcp__<server_name>__<tool name>``).
     """
 
-    def __init__(self, *sources: ToolProvider | AirflowTool, server_name: str = "airflow") -> None:
+    def __init__(self, *sources: ToolSource, server_name: str = "airflow") -> None:
         self.server_name = server_name
-        airflow_tools = collect_tools(sources)
+        airflow_tools = _collect_tools(sources, mcp_hint=_MCP_HINT)
         self.allowed_tools: list[str] = [f"mcp__{server_name}__{t.name}" for t in airflow_tools]
         # ``_run`` is the run in progress (guards re-entry); ``_last_run`` is the one that most
         # recently ended (refuses late calls). It is only read while ``_run`` is None.
@@ -308,7 +302,7 @@ class AirflowTools:
             return result
         finally:
             try:
-                await _close_stream(messages)
+                await close_stream(messages)
             except Exception as e:
                 if not raised:
                     raise

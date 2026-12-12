@@ -17,9 +17,11 @@
 from __future__ import annotations
 
 import json
+import shlex
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from airflow_breeze.global_constants import DEFAULT_PYTHON_MAJOR_MINOR_VERSION
 from airflow_breeze.utils.selective_checks import SelectiveChecks
 
 
@@ -34,8 +36,12 @@ class VerificationItem:
 # Mirrors .github/workflows/ci-amd.yml and basic-tests.yml; "breeze" means the command needs
 # Docker and the CI image, "host" means only host tooling.
 FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
-    "run_task_sdk_tests": (("unit", "breeze testing task-sdk-tests", "breeze"),),
-    "run_airflow_ctl_tests": (("unit", "breeze testing airflow-ctl-tests", "breeze"),),
+    "run_task_sdk_tests": (
+        ("unit", f"breeze testing task-sdk-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
+    ),
+    "run_airflow_ctl_tests": (
+        ("unit", f"breeze testing airflow-ctl-tests --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}", "breeze"),
+    ),
     "run_scripts_tests": (("unit", "uv run --project scripts pytest scripts/tests/", "host"),),
     "run_ui_tests": (
         ("ui", "cd airflow-core/src/airflow/ui && pnpm install --frozen-lockfile && pnpm test", "host"),
@@ -45,7 +51,19 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
             "host",
         ),
     ),
-    "run_api_codegen": (("schema", "breeze testing python-api-client-tests", "breeze"),),
+    "run_api_codegen": (
+        (
+            "schema",
+            f"uv run --isolated --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --project dev/breeze --locked "
+            "breeze release-management prepare-python-client --distribution-format both",
+            "breeze",
+        ),
+        (
+            "schema",
+            f"breeze testing python-api-client-tests --backend sqlite --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION}",
+            "breeze",
+        ),
+    ),
     "run_go_sdk_tests": (
         ("unit", "cd go-sdk && go test ./...", "host"),
         ("unit", "cd go-sdk && go test -race ./...", "host"),
@@ -59,17 +77,17 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
     "run_agent_framework_tests": (
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh strands-agents"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh strands-agents"',
             "breeze",
         ),
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh google-adk"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh google-adk"',
             "breeze",
         ),
         (
             "unit",
-            'breeze shell --backend none --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh openai-agents"',
+            f'breeze shell --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --skip-db-tests "bash /opt/airflow/scripts/in_container/run_agent_framework_tests.sh openai-agents"',
             "breeze",
         ),
     ),
@@ -77,9 +95,18 @@ FLAG_COMMANDS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("unit", "cd dev/breeze && uv run --locked pytest", "host"),
         ("unit", "cd dev/breeze && uv run --locked pytest -m integration_tests", "host"),
     ),
+    "run_shared_distributions_tests": (
+        (
+            "unit",
+            'for dist in shared/*/; do (cd "$dist" && uv run --exact --group dev pytest -n auto) || exit 1; done',
+            "host",
+        ),
+    ),
+    "run_translation_check": (("ui", "breeze ui check-translation-completeness", "host"),),
 }
 
-# Gated CI jobs that need a cluster, a prod image or an e2e stack; classified only, never printed.
+# Gated CI jobs that need a cluster, a prod image, an e2e stack or released Airflow versions; classified
+# only, never printed.
 NOT_RUNNABLE_LOCALLY: frozenset[str] = frozenset(
     {
         "run_kubernetes_tests",
@@ -99,14 +126,18 @@ NOT_RUNNABLE_LOCALLY: frozenset[str] = frozenset(
         "run_openlineage_e2e_compat_tests",
         "run_ts_sdk_e2e_tests",
         "run_yaml_dag_e2e_tests",
+        "run_lang_sdk_xcom_e2e_tests",
         "run_generic_prod_image_tests",
         "run_generic_basic_tests",
+        "run_image_build_time_check",
+        "run_docs_publish",
+        "run_providers_compatibility_tests",
     }
 )
 
 # Gated CI jobs that run a prek hook a default `prek install` never triggers (the hooks are
-# manual or pre-push stage), mapped to that hook. They are not plan items; the hooks are
-# reported separately so the user can run them with `--stage manual`.
+# manual or pre-push stage), mapped to that hook. They are not plan items; breeze verify lists
+# the hooks separately with `--stage manual`, and `--run` runs them after the plan items.
 PREK_JOBS: dict[str, str] = {
     "run_mypy_providers": "mypy-providers",
     "has_migrations": "migration-round-trip",
@@ -121,12 +152,12 @@ def build_unit_test_items(group: str, test_types_json: str | None) -> list[Verif
     return [
         VerificationItem(
             "unit",
-            f'{prefix} --run-in-parallel --run-db-tests-only --parallel-test-types "{test_types}"',
+            f"{prefix} --run-in-parallel --run-db-tests-only --backend sqlite --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(test_types)}",
             "breeze",
         ),
         VerificationItem(
             "unit",
-            f'{prefix} --use-xdist --skip-db-tests --no-db-cleanup --backend none --parallel-test-types "{test_types}"',
+            f"{prefix} --use-xdist --skip-db-tests --no-db-cleanup --backend none --python {DEFAULT_PYTHON_MAJOR_MINOR_VERSION} --parallel-test-types {shlex.quote(test_types)}",
             "breeze",
         ),
     ]
@@ -157,21 +188,15 @@ def build_local_verification_plan(
             items += [VerificationItem(*command) for command in commands]
     if sc.docs_build:
         items.append(
-            VerificationItem("docs", f"breeze build-docs {sc.docs_list_as_string}".rstrip(), "breeze")
+            VerificationItem(
+                "docs", shlex.join(["breeze", "build-docs", *sc.docs_list_as_string.split()]), "breeze"
+            )
         )
     if full:
-        # Jobs CI runs on every PR regardless of the change.
+        # Breeze's unit tests run on every PR regardless of the change.
         breeze_tests = VerificationItem("unit", "cd dev/breeze && uv run --locked pytest", "host")
         if breeze_tests not in items:
             items.append(breeze_tests)
-        if dists := " ".join(sorted(json.loads(sc.shared_distributions_as_json))):
-            items.append(
-                VerificationItem(
-                    "unit",
-                    f"for d in {dists}; do (cd shared/$d && uv run --group dev pytest) || exit 1; done",
-                    "host",
-                )
-            )
     return {
         "base_ref": base_ref,
         "default_python_version": sc.default_python_version,

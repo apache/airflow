@@ -54,6 +54,7 @@ from airflow_breeze.commands.common_image_options import (
     option_runtime_apt_command,
     option_runtime_apt_deps,
     option_skip_image_file_deletion,
+    option_use_pinned_os_deps_images,
     option_verify,
     option_wait_for_image,
 )
@@ -281,6 +282,7 @@ def prod_image_group():
     envvar="SKIP_ASSET_COMPILED_CHECK",
 )
 @option_skip_cleanup
+@option_use_pinned_os_deps_images
 @option_use_uv_default_depends_on_installation_method
 @option_verbose
 @option_version_suffix
@@ -335,6 +337,7 @@ def build(
     skip_asset_compiled_check: bool,
     skip_cleanup: bool,
     use_constraints_for_context_distributions: bool,
+    use_pinned_os_deps_images: bool,
     use_uv: bool | None,
     version_suffix: str,
 ):
@@ -437,6 +440,7 @@ def build(
         runtime_apt_command=runtime_apt_command,
         runtime_apt_deps=runtime_apt_deps,
         use_constraints_for_context_distributions=use_constraints_for_context_distributions,
+        use_pinned_os_deps_images=use_pinned_os_deps_images,
         use_uv=use_uv,
         version_suffix=version_suffix,
     )
@@ -776,10 +780,16 @@ def load(
         image_file_to_load = image_file
     else:
         image_file_to_load = image_file_dir / image_file
+    # The stash key in prod-image-build.yml has -v3-, unlike the image file name.
+    artifact_prefix = f"prod-image-save-v3-{escaped_platform}-{python}"
     if from_run:
-        download_artifact_from_run_id(from_run, image_file_to_load, github_repository, github_token)
+        download_artifact_from_run_id(
+            from_run, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
     elif from_pr:
-        download_artifact_from_pr(from_pr, image_file_to_load, github_repository, github_token)
+        download_artifact_from_pr(
+            from_pr, artifact_prefix, image_file_to_load, github_repository, github_token
+        )
 
     if not image_file_to_load.exists():
         console_print(f"[error]The image {image_file_to_load} does not exist.[/]")

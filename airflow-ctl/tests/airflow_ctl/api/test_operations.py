@@ -22,10 +22,11 @@ import json
 import uuid
 from math import ceil
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import httpx
 import pytest
+import structlog
 from pydantic import BaseModel, RootModel, ValidationError
 
 import airflowctl.api.datamodels.generated as generated_datamodels
@@ -58,6 +59,7 @@ from airflowctl.api.datamodels.generated import (
     ConnectionBody,
     ConnectionCollectionResponse,
     ConnectionResponse,
+    ConnectionTestBody,
     ConnectionTestResponse,
     CreateAssetEventsBody,
     DAGCollectionResponse,
@@ -80,6 +82,8 @@ from airflowctl.api.datamodels.generated import (
     DAGWarningCollectionResponse,
     DAGWarningResponse,
     DagWarningType,
+    DryRunBackfillCollectionResponse,
+    DryRunBackfillResponse,
     ImportErrorCollectionResponse,
     ImportErrorResponse,
     JobCollectionResponse,
@@ -99,15 +103,19 @@ from airflowctl.api.datamodels.generated import (
     QueuedEventCollectionResponse,
     QueuedEventResponse,
     ReprocessBehavior,
+    TaskCollectionResponse,
     TaskDependencyCollectionResponse,
     TaskDependencyResponse,
     TaskInletAssetReference,
     TaskInstanceCollectionResponse,
     TaskInstanceResponse,
+    TaskInstancesLogResponse,
     TaskInstanceState,
     TaskOutletAssetReference,
+    TaskResponse,
     TaskStateStoreCollectionResponse,
     TaskStateStoreResponse,
+    TeamName,
     TriggerDAGRunPostBody,
     VariableBody,
     VariableCollectionResponse,
@@ -117,8 +125,13 @@ from airflowctl.api.datamodels.generated import (
     XComResponse,
     XComResponseNative,
 )
-from airflowctl.api.operations import BaseOperations, _build_query_params, _tolerant_model
-from airflowctl.exceptions import AirflowCtlConnectionException
+from airflowctl.api.operations import (
+    BaseOperations,
+    ServerResponseError,
+    _build_query_params,
+    _tolerant_model,
+)
+from airflowctl.exceptions import AirflowCtlConnectionException, AirflowCtlException
 
 if TYPE_CHECKING:
     from pydantic import NonNegativeInt
@@ -301,6 +314,48 @@ class TestBaseOperations:
         # Verify limit is sent on both the first and second request
         for call in mock_client.get.call_args_list:
             assert call.kwargs["params"]["limit"] == 2
+
+    def test_execute_list_advances_by_entries_received_when_server_caps_limit(self):
+        """A server with a lower ``api.maximum_page_limit`` returns fewer entries than requested;
+        paging must continue from what was received or the entries in between are skipped."""
+        mock_client = Mock(spec=Client)
+        mock_client.get.side_effect = [
+            Mock(content=json.dumps({"hellos": [{"name": "a"}, {"name": "b"}], "total_entries": 5})),
+            Mock(content=json.dumps({"hellos": [{"name": "c"}, {"name": "d"}], "total_entries": 5})),
+            Mock(content=json.dumps({"hellos": [{"name": "e"}], "total_entries": 5})),
+        ]
+        base_operation = BaseOperations(client=mock_client)
+
+        response = base_operation.execute_list(path="hello", data_model=HelloCollectionResponse, limit=50)
+
+        assert [hello.name for hello in response.hellos] == ["a", "b", "c", "d", "e"]
+        assert [call.kwargs["params"]["offset"] for call in mock_client.get.call_args_list] == [0, 2, 4]
+
+    def test_execute_list_stops_when_server_returns_an_empty_page(self):
+        mock_client = Mock()
+        mock_client.get.side_effect = [
+            Mock(content=json.dumps({"hellos": [{"name": "a"}], "total_entries": 3})),
+            Mock(content=json.dumps({"hellos": [], "total_entries": 3})),
+        ]
+        base_operation = BaseOperations(client=mock_client)
+
+        response = base_operation.execute_list(path="hello", data_model=HelloCollectionResponse, limit=50)
+
+        assert [hello.name for hello in response.hellos] == ["a"]
+        assert mock_client.get.call_count == 2
+
+    def test_execute_list_returns_first_page_when_response_has_no_entries_list(self):
+        class _CountOnlyResponse(BaseModel):
+            total_entries: int
+
+        mock_client = Mock()
+        mock_client.get.return_value = Mock(content=json.dumps({"total_entries": 5}))
+        base_operation = BaseOperations(client=mock_client)
+
+        response = base_operation.execute_list(path="hello", data_model=_CountOnlyResponse, limit=2)
+
+        assert response == _CountOnlyResponse(total_entries=5)
+        assert mock_client.get.call_count == 1
 
     def test_execute_list_sends_offset_to_server(self):
         """``offset`` must reach the server on the first request, not only on subsequent pages."""
@@ -727,15 +782,29 @@ class TestBackfillOperations:
         backfills=[backfill_response],
         total_entries=1,
     )
+    dry_run_response = DryRunBackfillCollectionResponse(
+        backfills=[
+            DryRunBackfillResponse(
+                logical_date=datetime.datetime(2025, 1, 1, 0, 0, 0),
+                partition_key=None,
+                partition_date=None,
+            )
+        ],
+        total_entries=1,
+    )
 
     @pytest.mark.parametrize(
-        ("operation", "path"), [("create", "backfills"), ("create_dry_run", "backfills/dry_run")]
+        ("operation", "path", "server_response"),
+        [
+            ("create", "backfills", backfill_response),
+            ("create_dry_run", "backfills/dry_run", dry_run_response),
+        ],
     )
     @pytest.mark.parametrize(
         ("request_fields", "expected_fields"),
         [({}, {}), ({"drain_dag": False}, {}), ({"drain_dag": True}, {"drain_dag": True})],
     )
-    def test_create(self, operation, path, request_fields, expected_fields):
+    def test_create(self, operation, path, server_response, request_fields, expected_fields):
         expected_body = {
             "dag_id": "dag_id",
             "from_date": "2024-12-31T23:59:59",
@@ -750,13 +819,13 @@ class TestBackfillOperations:
             assert request.url.path == f"/api/v2/{path}"
             assert request.headers.get("content-type", "").startswith("application/json")
             assert json.loads(request.content.decode()) == expected_body
-            return httpx.Response(200, json=json.loads(self.backfill_response.model_dump_json()))
+            return httpx.Response(200, json=json.loads(server_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = getattr(client.backfills, operation)(
             backfill=self.backfill_body.model_copy(update=request_fields)
         )
-        assert response == self.backfill_response
+        assert response == server_response
 
     def test_get(self):
         def handle_request(request: httpx.Request) -> httpx.Response:
@@ -1136,19 +1205,41 @@ class TestConnectionsOperations:
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
-        response = client.connections.test(connection=self.connection)
+        response = client.connections.test(connection=ConnectionTestBody(connection_id=self.connection_id))
         assert response == connection_test_response
 
-    def test_test_uses_schema_alias_in_request_body(self):
-        # The exact body matters beyond the alias: the server fills unset fields from the stored
-        # connection, keyed off ``model_fields_set``. Sending them as null makes a stored host/port
-        # read as "changed" and the request is rejected with 400; a connection without a host gets
-        # tested with its credentials wiped.
-        connection = ConnectionBody(
-            connection_id=self.connection_id,
-            conn_type=self.conn_type,
-            schema=self.schema_,
-        )
+    @pytest.mark.parametrize(
+        ("connection", "expected_body"),
+        [
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id"), {"connection_id": "conn_id"}, id="stored"
+            ),
+            pytest.param(
+                ConnectionTestBody(connection_id="conn_id", team_name=TeamName("team_a")),
+                {"connection_id": "conn_id", "team_name": "team_a"},
+                id="stored-in-a-team",
+            ),
+            pytest.param(
+                ConnectionTestBody.model_validate(
+                    {"connection_id": "conn_id", "conn_type": "http", "schema": "https"}
+                ),
+                {
+                    "connection_id": "conn_id",
+                    "conn_type": "http",
+                    "description": None,
+                    "host": None,
+                    "login": None,
+                    "schema": "https",
+                    "port": None,
+                    "password": None,
+                    "extra": None,
+                    "team_name": None,
+                },
+                id="complete-with-unset-fields-as-null",
+            ),
+        ],
+    )
+    def test_test_request_body(self, connection, expected_body):
         connection_test_response = ConnectionTestResponse(
             status=True,
             message="message",
@@ -1156,18 +1247,27 @@ class TestConnectionsOperations:
 
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == "/api/v2/connections/test"
-            request_body = json.loads(request.content.decode())
-            assert request_body == {
-                "connection_id": self.connection_id,
-                "conn_type": self.conn_type,
-                "schema": self.schema_,
-            }
-            assert "schema_" not in request_body
+            assert json.loads(request.content.decode()) == expected_body
             return httpx.Response(200, json=json.loads(connection_test_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = client.connections.test(connection=connection)
         assert response == connection_test_response
+
+    @pytest.mark.parametrize("team_name", [None, TeamName("team_a")], ids=["no-team", "team"])
+    def test_test_rejects_conn_type_without_the_rest_of_the_connection(self, team_name):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            raise AssertionError("No request should be sent")
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        with pytest.raises(
+            AirflowCtlException, match="Send only connection_id to test the stored connection"
+        ):
+            client.connections.test(
+                connection=ConnectionTestBody(
+                    connection_id=self.connection_id, conn_type=self.conn_type, team_name=team_name
+                )
+            )
 
 
 class TestDagOperations:
@@ -1666,13 +1766,17 @@ class TestDagRunOperations:
     def test_list(self):
         def handle_request(request: httpx.Request) -> httpx.Response:
             assert request.url.path == f"/api/v2/dags/{self.dag_id}/dagRuns"
+            assert {key: value for key, value in request.url.params.items() if "date" in key} == {
+                "start_date_gte": "2025-01-01T00:00:00",
+                "end_date_lte": "2025-01-02T00:00:00",
+            }
             return httpx.Response(200, json=json.loads(self.dag_run_collection_response.model_dump_json()))
 
         client = make_api_client(transport=httpx.MockTransport(handle_request))
         response = client.dag_runs.list(
             dag_id=self.dag_id,
             start_date=datetime.datetime(2025, 1, 1, 0, 0, 0),
-            end_date=datetime.datetime(2025, 1, 1, 0, 0, 0),
+            end_date=datetime.datetime(2025, 1, 2, 0, 0, 0),
             state=DagRunState.RUNNING,
             limit=1,
         )
@@ -2448,6 +2552,27 @@ class TestTaskInstancesOperations:
         )
         assert response == self.task_dependency_collection_response
 
+    @pytest.mark.parametrize(
+        ("map_index", "expected_params"),
+        [
+            pytest.param(None, {"full_content": "true"}, id="unmapped"),
+            pytest.param(2, {"full_content": "true", "map_index": "2"}, id="mapped"),
+        ],
+    )
+    def test_logs_requests_full_content(self, map_index, expected_params):
+        log_response = TaskInstancesLogResponse(content=["line"], continuation_token=None)
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v2/dags/dag_id/dagRuns/dag_run_id/taskInstances/task_id/logs/1"
+            assert dict(request.url.params) == expected_params
+            return httpx.Response(200, json=json.loads(log_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.task_instances.logs(
+            dag_id="dag_id", dag_run_id="dag_run_id", task_id="task_id", try_number=1, map_index=map_index
+        )
+        assert response == log_response
+
     def test_get_dependencies_with_map_index(self):
         client = self._make_client_asserting_path(
             "/api/v2/dags/dag_id/dagRuns/dag_run_id/taskInstances/task_id/3/dependencies",
@@ -2648,6 +2773,82 @@ class TestTasksOperations:
         task_instances=[task_instance_response],
         total_entries=1,
     )
+    task_response = TaskResponse(
+        task_id="task_1",
+        task_display_name="task_1",
+        owner="airflow",
+        start_date=None,
+        end_date=None,
+        trigger_rule="all_success",
+        depends_on_past=False,
+        wait_for_downstream=False,
+        retries=0,
+        queue=None,
+        pool=None,
+        pool_slots=None,
+        execution_timeout=None,
+        retry_delay=None,
+        retry_exponential_backoff=1.0,
+        priority_weight=None,
+        weight_rule=None,
+        ui_color=None,
+        ui_fgcolor=None,
+        template_fields=None,
+        downstream_task_ids=None,
+        doc_md=None,
+        operator_name="BashOperator",
+        params=None,
+        class_ref=None,
+        is_mapped=False,
+        extra_links=[],
+    )
+    task_collection_response = TaskCollectionResponse(
+        tasks=[task_response],
+        total_entries=1,
+    )
+
+    @pytest.mark.parametrize("version_number", [None, 2])
+    def test_get(self, version_number):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/api/v2/dags/{self.dag_id}/tasks/task_1"
+            if version_number is None:
+                assert "version_number" not in request.url.params
+            else:
+                assert request.url.params["version_number"] == str(version_number)
+            return httpx.Response(200, json=json.loads(self.task_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.tasks.get(self.dag_id, "task_1", version_number=version_number)
+        assert response == self.task_response
+
+    @pytest.mark.parametrize("order_by", [None, "-task_id"])
+    def test_list(self, order_by):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/api/v2/dags/{self.dag_id}/tasks"
+            if order_by is None:
+                assert "order_by" not in request.url.params
+            else:
+                assert request.url.params["order_by"] == order_by
+            return httpx.Response(200, json=json.loads(self.task_collection_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.tasks.list(self.dag_id, order_by=order_by)
+        assert response == self.task_collection_response
+
+    @pytest.mark.parametrize(
+        ("method", "args", "expected_path", "response"),
+        [
+            ("get", ("a#b", ".."), "/api/v2/dags/a%23b/tasks/%2E%2E", "task_response"),
+            ("list", ("a#b",), "/api/v2/dags/a%23b/tasks", "task_collection_response"),
+        ],
+    )
+    def test_encodes_path_params(self, method, args, expected_path, response):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.raw_path.decode().split("?")[0] == expected_path
+            return httpx.Response(200, json=json.loads(getattr(self, response).model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        assert getattr(client.tasks, method)(*args) == getattr(self, response)
 
     def test_clear(self):
         expected_body = self.clear_task_instances.model_dump(mode="json", exclude_defaults=True)
@@ -2816,6 +3017,192 @@ class TestAuthOperations:
             )
         )
         assert response.access_token == "NO_TOKEN"
+
+    def test_get_cli_login_metadata(self):
+        metadata = {
+            "grant_types_supported": ["password", "authorization_code"],
+            "code_challenge_methods_supported": ["S256"],
+            "authorization_endpoint": "/auth/login/cli",
+            "device_authorization_endpoint": None,
+            "token_endpoint": "/auth/token/cli",
+        }
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/prefix/api/v2/auth/cli/metadata"
+            return httpx.Response(200, json=metadata)
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.get_cli_login_metadata("http://server/prefix/")
+
+        assert response.model_dump() == metadata
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            pytest.param(httpx.Response(404, json={"detail": "Not Found"}), id="json"),
+            pytest.param(httpx.Response(404, text="Not Found"), id="text"),
+        ],
+    )
+    def test_get_cli_login_metadata_without_discovery(self, response):
+        client = make_api_client(
+            transport=httpx.MockTransport(lambda request: response), kind=ClientKind.AUTH
+        )
+
+        metadata = client.login.get_cli_login_metadata("http://server")
+
+        assert metadata.grant_types_supported == []
+        assert metadata.token_endpoint is None
+
+    def test_get_cli_login_metadata_server_error(self):
+        client = make_api_client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(403, json={"detail": "Forbidden"})),
+            kind=ClientKind.AUTH,
+        )
+
+        with pytest.raises(ServerResponseError):
+            client.login.get_cli_login_metadata("http://server")
+
+    def test_login_with_authorization_code(self):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == "http://server/auth/token/cli"
+            assert json.loads(request.content) == {
+                "grant_type": "authorization_code",
+                "code": "code",
+                "code_verifier": "verifier",
+                "redirect_uri": "http://127.0.0.1:1234/callback",
+            }
+            return httpx.Response(201, json={"access_token": "TOKEN"})
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.login_with_authorization_code(
+            "http://server/auth/token/cli",
+            code="code",
+            code_verifier="verifier",
+            redirect_uri="http://127.0.0.1:1234/callback",
+        )
+
+        assert response.access_token == "TOKEN"
+
+    @patch("airflowctl.api.client.Client.request.retry.sleep", autospec=True)
+    def test_login_with_authorization_code_retries_connect_error(self, mock_sleep):
+        outcomes: list[httpx.Response | httpx.ConnectError] = [
+            httpx.ConnectError("Connection refused"),
+            httpx.Response(201, json={"access_token": "TOKEN"}),
+        ]
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            outcome = outcomes.pop(0)
+            if isinstance(outcome, httpx.ConnectError):
+                raise outcome
+            return outcome
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.login_with_authorization_code(
+            "http://server/auth/token/cli",
+            code="code",
+            code_verifier="verifier",
+            redirect_uri="http://127.0.0.1:1234/callback",
+        )
+
+        assert response.access_token == "TOKEN"
+        assert outcomes == []
+
+    def test_start_device_authorization(self):
+        authorization = {
+            "device_code": "device-code",
+            "user_code": "WDJB-MJHT",
+            "verification_uri": "https://idp.example.com/device",
+            "verification_uri_complete": None,
+            "expires_in": 600,
+            "interval": 5,
+        }
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            assert str(request.url) == "http://server/auth/token/cli/device"
+            return httpx.Response(200, json=authorization)
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.start_device_authorization("http://server/auth/token/cli/device")
+
+        assert response.model_dump() == authorization
+
+    @pytest.mark.parametrize(
+        ("timeout", "expected_timeouts"),
+        [
+            pytest.param(12, {"connect": 5.0, "read": 12, "write": 12, "pool": 12}, id="read-capped"),
+            pytest.param(2, {"connect": 2, "read": 2, "write": 2, "pool": 2}, id="all-capped"),
+            pytest.param(300, {"connect": 5.0, "read": 30, "write": 30, "pool": 30}, id="client-defaults"),
+        ],
+    )
+    def test_login_with_device_code(self, timeout, expected_timeouts):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == "http://server/auth/token/cli"
+            assert json.loads(request.content) == {
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                "device_code": "device-code",
+            }
+            assert request.extensions["timeout"] == expected_timeouts
+            return httpx.Response(201, json={"access_token": "TOKEN"})
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        response = client.login.login_with_device_code(
+            "http://server/auth/token/cli", "device-code", timeout=timeout
+        )
+
+        assert response.access_token == "TOKEN"
+
+    def test_login_with_device_code_is_not_retried(self):
+        requests = []
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            raise httpx.ConnectError("connection refused", request=request)
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        with pytest.raises(httpx.ConnectError):
+            client.login.login_with_device_code("http://server/auth/token/cli", "device-code", timeout=12)
+
+        assert len(requests) == 1
+
+    @patch("airflowctl.api.client.log", spec=structlog.stdlib.BoundLogger)
+    def test_login_with_device_code_pending_is_not_logged(self, mock_log):
+        client = make_api_client(
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(400, json={"detail": "authorization_pending"})
+            ),
+            kind=ClientKind.AUTH,
+        )
+
+        with pytest.raises(ServerResponseError):
+            client.login.login_with_device_code("http://server/auth/token/cli", "device-code", timeout=12)
+
+        mock_log.warning.assert_not_called()
+
+    def test_login_with_authorization_code_is_not_retried(self):
+        requests = []
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(503, json={"detail": "Unavailable"})
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request), kind=ClientKind.AUTH)
+
+        with pytest.raises(ServerResponseError):
+            client.login.login_with_authorization_code(
+                "http://server/auth/token/cli",
+                code="code",
+                code_verifier="verifier",
+                redirect_uri="http://127.0.0.1:1234/callback",
+            )
+
+        assert len(requests) == 1
 
 
 class TestXComOperations:
