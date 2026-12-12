@@ -320,6 +320,19 @@ class TestAgentOperatorValidation:
         with pytest.raises(ValueError, match="needs a hitl_timeout"):
             AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", on_hitl_timeout=on_hitl_timeout)
 
+    @pytest.mark.parametrize(
+        ("kwargs", "match"),
+        [
+            ({"max_hitl_iterations": 0}, "max_hitl_iterations must be at least 1"),
+            ({"hitl_timeout": timedelta(0)}, "hitl_timeout must be positive"),
+            ({"hitl_timeout": timedelta(seconds=-1)}, "hitl_timeout must be positive"),
+            ({"hitl_poll_interval": -1}, "hitl_poll_interval must not be negative"),
+        ],
+    )
+    def test_hitl_review_limits_are_validated(self, kwargs, match):
+        with pytest.raises(ValueError, match=match):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs)
+
 
 class TestAgentOperatorCoercionOrder:
     @patch.object(AgentOperator, "_build_agent", autospec=True)

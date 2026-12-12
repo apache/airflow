@@ -148,10 +148,10 @@ Enable the review loop with ``enable_hitl_review=True``:
   iteration ``>= max_hitl_iterations``, the task fails with
   ``HITLMaxIterationsError`` without running the LLM. For example, ``5`` allows
   changes at iterations 1 to 4; the fifth output must be either approved or
-  rejected. Default ``5``.
+  rejected. Set this to at least ``1``. Default ``5``.
 - ``hitl_timeout``: Maximum wall-clock time for all review rounds combined,
-  including the time spent regenerating. ``None`` = no wall-clock timeout. Once it
-  passes the task fails with ``HITLTimeoutError`` (on Airflow 3.3+ the scheduler
+  including the time spent regenerating. Use a positive duration or ``None`` for no timeout.
+  By default, the task fails with ``HITLTimeoutError`` on timeout (on Airflow 3.3+ the scheduler
   resumes the parked task to raise it), and ``retries`` apply as for any failure.
   When polling, the task also fails, re-raising the XCom error, if pulling the human
   action XCom fails 10 times in a row.
@@ -162,7 +162,7 @@ Enable the review loop with ``enable_hitl_review=True``:
   be one no reviewer saw, when regenerating it used up the rest of ``hitl_timeout``.
 - ``hitl_poll_interval``: Seconds between XCom polls while waiting for a
   human response on Airflow 3.1 and 3.2. Not used on Airflow 3.3+, where the
-  task parks instead. Default ``10``.
+  task parks instead. Use a non-negative value. Default ``10``.
 - ``hitl_assigned_users``: Users allowed to answer the review, as
   ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's user id.
   The chat UI and the Required Actions page refuse (403) an answer from any other

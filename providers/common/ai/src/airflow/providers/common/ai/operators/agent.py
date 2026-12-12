@@ -955,6 +955,12 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         if enable_hitl_review:
             self._reject_sandbox_without_review_continuity()
 
+        if max_hitl_iterations < 1:
+            raise ValueError(f"max_hitl_iterations must be at least 1, got {max_hitl_iterations!r}.")
+        if hitl_timeout is not None and hitl_timeout <= timedelta(0):
+            raise ValueError(f"hitl_timeout must be positive, got {hitl_timeout!r}.")
+        if hitl_poll_interval < 0:
+            raise ValueError(f"hitl_poll_interval must not be negative, got {hitl_poll_interval!r}.")
         self.enable_hitl_review = enable_hitl_review
         self.max_hitl_iterations = max_hitl_iterations
         if on_hitl_timeout not in ("fail", *HITLReviewMixin.TIMEOUT_DEFAULTS):
