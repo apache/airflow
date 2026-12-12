@@ -102,17 +102,23 @@ nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``,
 task log says so and the task embeds every batch, as it does with ``durable=False``.
 So ``default_args={"durable": True}``, which also reaches resumable operators such as
 ``KubernetesPodOperator``, never fails an embedding task. Nor do kept batches that
-cannot be read, such as a corrupt journal file: the task logs a warning and embeds the
-rest without keeping them, since embedding again is always safe.
+cannot be read, since embedding again is always safe: the task logs a warning and
+embeds the rest without keeping them. That covers a corrupt journal file, which is
+left as it is, and S3 without ``s3:ListBucket`` before Airflow 3.3, where every read
+fails, so every attempt embeds all its batches and keeps none. On Airflow 3.3+ an error
+response from the task state store is handled the same way, and the task then deletes
+only the batches at its own positions when it succeeds.
 
 Kept batches are large. A batch of 100 ``text-embedding-3-small`` vectors (1,536
 values each) takes about 1.6 MB, about 25 times the task state store's default
 ``[state_store] max_value_storage_bytes`` of 64 KB. A larger value is still written to
 the metadata database, with a warning in the task log, unless
 ``[workers] state_store_backend`` offloads it to external storage, so set that before
-turning on ``durable`` for a large corpus. The kept batches have no expiry: a task that
-fails on its last retry keeps them until its Dag run is deleted, or until someone
-deletes them through the REST API (:ref:`durable-journal-storage`).
+turning on ``durable`` for a large corpus. The kept batches have no expiry. On Airflow
+3.3+, a task that fails on its last retry keeps them until its Dag run is deleted, or
+until someone deletes them through the REST API (:ref:`durable-journal-storage`).
+Before 3.3 they stay in the task's journal file under ``durable_cache_path``, which
+neither of those reaches, so remove old files there yourself.
 
 Before Airflow 3.3, every kept batch rewrites the whole journal file, so the bytes
 written grow with the square of the number of batches: 100 batches of about 1.6 MB

@@ -404,12 +404,22 @@ when the journal does not exist. This is treated as a storage read failure, so e
 the first task attempt fails. Read failures stop the attempt to avoid repeating
 completed LLM calls or tool operations when an existing journal cannot be read.
 They raise the original storage error, so Airflow retries them according to the
-task's configured retry policy.
+task's configured retry policy. Durable embedding is the exception, since embedding
+again is always safe: ``LlamaIndexEmbeddingOperator`` logs a warning and embeds
+without keeping any batch, so without ``s3:ListBucket`` every attempt runs as if
+``durable=False``.
 
 A corrupt journal also fails the task attempt and is left unchanged, but Airflow does
 not retry it. The ``path`` field on the ``Durable: journal is corrupt`` task-log warning
 names the file to inspect and restore before running the task again. Deleting it allows
-completed LLM calls and tool operations to run again.
+completed LLM calls and tool operations to run again. Durable embedding does not fail
+here either: after that warning, the task logs that it could not read the kept
+batches, embeds every batch without keeping any, and leaves the file as it is.
+
+The journal file of a task that fails on its last retry stays until that task instance
+later succeeds, for example after a clear: deleting its Dag run and the REST API reach
+only the task state store of Airflow 3.3 and later. Remove old files under
+``durable_cache_path`` yourself.
 
 .. _durable-replay:
 
