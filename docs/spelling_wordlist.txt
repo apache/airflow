@@ -1274,6 +1274,7 @@ opensearch
 OpenShell
 openshell
 OpenTelemetry
+OpenVEX
 oper
 OperatorLineage
 Opsgenie
