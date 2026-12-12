@@ -61,6 +61,9 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
     :param use_dns_endpoint: Use the DNS address as the endpoint. This needs to set to True for the Sovereign
         Cloud from Google.
     :param get_logs: get the stdout of the container as logs of the tasks.
+    :param init_container_logs: list of init containers whose logs should be streamed once
+        the pod leaves the ``Pending`` phase. Set to ``True`` to fetch logs for all init
+        containers. If ``None`` or empty, init container logs are not fetched.
     :param startup_timeout: timeout in seconds to start up the pod.
     :param base_container_name: The name of the base container in the pod. This container's logs
         will appear as part of this task's logs if get_logs is True. Defaults to None. If None,
@@ -135,6 +138,9 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
         self._ssl_ca_cert = ssl_ca_cert
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
+        # Older cncf-kubernetes releases have no init_container_logs, so only serialize it when set.
+        init_container_logs = getattr(self, "init_container_logs", None)
+        optional_kwargs = {"init_container_logs": init_container_logs} if init_container_logs else {}
         return (
             "airflow.providers.google.cloud.triggers.kubernetes_engine.GKEStartPodTrigger",
             {
@@ -158,6 +164,7 @@ class GKEStartPodTrigger(KubernetesPodTrigger):
                 "logging_interval": self.logging_interval,
                 "last_log_time": self.last_log_time,
                 "trigger_kwargs": self.trigger_kwargs,
+                **optional_kwargs,
             },
         )
 
