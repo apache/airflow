@@ -63,7 +63,7 @@ from flask_jwt_extended import JWTManager
 from flask_login import LoginManager
 from itsdangerous import want_bytes
 from limits import RateLimitItem, parse_many
-from markupsafe import Markup, escape
+from markupsafe import Markup
 from packaging.version import Version
 from sqlalchemy import delete, exists, func, inspect, or_, select
 from sqlalchemy.exc import IntegrityError, MultipleResultsFound
@@ -155,13 +155,12 @@ else:
 
 log = logging.getLogger(__name__)
 
-# This is the limit of DB user sessions that we consider as "healthy". If you have more sessions that this
-# number then we will refuse to delete sessions that have expired and old user sessions when resetting
-# user's password, and raise a warning in the UI instead. Usually when you have that many sessions, it means
-# that there is something wrong with your deployment - for example you have an automated API call that
-# continuously creates new sessions. Such setup should be fixed by reusing sessions or by periodically
-# purging the old sessions by using `airflow db clean` command.
-MAX_NUM_DATABASE_USER_SESSIONS = 50000
+# Number of rows of the database session table read at a time when resetting a user's sessions,
+# so that the memory used does not grow with the size of the table.
+DATABASE_SESSION_SCAN_BATCH_SIZE = 1000
+# Largest number of session ids deleted in one statement. SQLite before 3.32 accepts at most 999
+# bound parameters in a statement, so the delete batches stay below that.
+DATABASE_SESSION_DELETE_BATCH_SIZE = 500
 
 
 class FabException(Exception):
@@ -651,35 +650,77 @@ class FabAirflowSecurityManagerOverride(AirflowSecurityManagerV2):
         return self.update_user(user)
 
     def reset_user_sessions(self, user: User) -> None:
+        """
+        Delete the database sessions of ``user``.
+
+        The session table is first read in batches without writing anything, so no write lock is
+        held while it is read. The matching rows are then deleted and committed in one short step,
+        together with any change of ``user`` still pending in the same database session (for
+        example the new password set by ``reset_password``), so either both are saved or neither is.
+        """
         if isinstance(current_app.session_interface, AirflowDatabaseSessionInterface):
             interface = current_app.session_interface
             session = interface.client.session
             user_session_model = interface.sql_session_model
-            num_sessions = session.scalars(select(func.count()).select_from(user_session_model)).one()
-            if num_sessions > MAX_NUM_DATABASE_USER_SESSIONS:
-                safe_username = escape(user.username)
-                self._cli_safe_flash(
-                    f"The old sessions for user {safe_username} have <b>NOT</b> been deleted!<br>"
-                    f"You have a lot ({num_sessions}) of user sessions in the 'SESSIONS' table in "
-                    f"your database.<br> "
-                    "This indicates that this deployment might have an automated API calls that create "
-                    "and not reuse sessions.<br>You should consider reusing sessions or cleaning them "
-                    "periodically using db clean.<br>"
-                    "Make sure to reset password for the user again after cleaning the session table "
-                    "to remove old sessions of the user.",
-                    "warning",
+            # Keep pending changes (such as the new password) unflushed while reading, so the reads
+            # do not start a write transaction that would be held until the end of the scan.
+            with session.no_autoflush:
+                user_session_ids, scanned_max_id = self._find_user_session_ids(
+                    session, interface, user_session_model, user
                 )
-            else:
-                for s in session.scalars(select(user_session_model)).all():
-                    session_details = interface.serializer.decode(want_bytes(s.data))
-                    session_user_id = session_details.get("_user_id")
-                    # Flask-Login stores whatever ``User.get_id()`` returns, which is a
-                    # string, while ``user.id`` is the integer column. Compare both sides
-                    # as strings so the two representations match; older sessions written
-                    # before ``get_id()`` returned a string are still handled.
-                    if session_user_id is not None and str(session_user_id) == str(user.id):
-                        session.delete(s)
-                session.commit()
+                # Sessions created while the table was read (for example a login with the old
+                # password, which is not saved yet) are above the scanned range: read them too.
+                if scanned_max_id is not None:
+                    late_ids, _ = self._find_user_session_ids(
+                        session, interface, user_session_model, user, after_id=scanned_max_id
+                    )
+                    user_session_ids.extend(late_ids)
+            delete_batch_size = min(DATABASE_SESSION_SCAN_BATCH_SIZE, DATABASE_SESSION_DELETE_BATCH_SIZE)
+            for start in range(0, len(user_session_ids), delete_batch_size):
+                batch = user_session_ids[start : start + delete_batch_size]
+                session.execute(delete(user_session_model).where(user_session_model.id.in_(batch)))
+            session.commit()
+
+    @staticmethod
+    def _find_user_session_ids(
+        session, interface, user_session_model, user: User, after_id: int | None = None
+    ) -> tuple[list[int], int | None]:
+        """
+        Return the ids of the session rows of ``user`` and the highest id read.
+
+        The table is read in batches, from the row after ``after_id`` (or the first row) up to the
+        highest id present when the call starts.
+        """
+        user_session_ids: list[int] = []
+        # Read only the rows that exist now, so sessions created meanwhile cannot keep it going.
+        max_id = session.execute(select(func.max(user_session_model.id))).scalar()
+        last_id = after_id
+        while max_id is not None:
+            query = (
+                select(user_session_model.id, user_session_model.data)
+                .where(user_session_model.id <= max_id)
+                .order_by(user_session_model.id)
+            )
+            if last_id is not None:
+                query = query.where(user_session_model.id > last_id)
+            rows = session.execute(query.limit(DATABASE_SESSION_SCAN_BATCH_SIZE)).all()
+            if not rows:
+                break
+            for session_row_id, data in rows:
+                try:
+                    session_details = interface.serializer.decode(want_bytes(data))
+                except Exception:
+                    log.warning("Skipping session row %s that could not be decoded", session_row_id)
+                    continue
+                session_user_id = session_details.get("_user_id")
+                # Flask-Login stores whatever ``User.get_id()`` returns, which is a
+                # string, while ``user.id`` is the integer column. Compare both sides
+                # as strings so the two representations match; older sessions written
+                # before ``get_id()`` returned a string are still handled.
+                if session_user_id is not None and str(session_user_id) == str(user.id):
+                    user_session_ids.append(session_row_id)
+            last_id = rows[-1][0]
+        return user_session_ids, max_id
 
     def load_user_jwt(self, _jwt_header, jwt_data) -> User | None:
         identity = jwt_data["sub"]
