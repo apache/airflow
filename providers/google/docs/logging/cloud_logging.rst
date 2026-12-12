@@ -80,6 +80,32 @@ By using the ``logging_config_class`` option you can get
 this handler. Details are available in the handler's documentation -
 :class:`~airflow.providers.google.cloud.log.cloud_logging_task_handler.CloudLoggingTaskHandler`.
 
+.. _cloud-logging-asset-watcher-logs:
+
+Asset watcher logs
+''''''''''''''''''
+
+An asset watcher has no task instance, so Airflow writes its lines to a file of its own on each triggerer that
+runs it, and the handler sends each line to Cloud Logging as it is written, with the file's path in the
+``log_path`` label. A watcher's line is sent whole, as a JSON payload with the same fields as the line in the
+file, rather than as its message only, so its message is in ``jsonPayload.event`` and not in ``textPayload``.
+Log-based metrics, sinks and alerts that match a watcher's lines on ``textPayload`` need to match
+``jsonPayload.event`` instead. Cloud Logging stores the payload's numbers as doubles, so an integer larger
+than ``2**53`` would lose its last digits and a float with no fractional part would come back as an integer.
+A line holding such a number also carries its exact text in ``jsonPayload.airflow_exact_line``, and an integer
+larger than ``2**53`` is kept in the payload as a string.
+
+The trigger's logs (``GET /api/v2/triggers/{trigger_id}/logs``) read a watcher's newest lines back by that label,
+so its history is still shown after it has left its triggerer. Such a read makes one ``entries.list`` request for
+each triggerer that ran while the trigger existed, newest first, until it has enough lines (at most 50
+triggerers), and one more for each further 1,000 lines it asks of a triggerer. These requests count against the
+project's Cloud Logging read quota.
+
+Airflow installations sharing a Cloud Logging project, monitored resource, and log name all number their
+triggers and triggerer jobs from 1, so they share the same watcher ``log_path`` values. Give each
+installation its own log name in ``remote_base_log_folder`` (or monitored resource) to keep their asset
+watcher logs separate.
+
 
 .. _log-link-stackdriver:
 
