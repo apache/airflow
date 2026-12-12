@@ -31,7 +31,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
-from airflow.sdk import DAG, Asset, AssetDeadline, SyncCallback
+from airflow.sdk import DAG, Asset, AssetDeadline, AsyncCallback
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.serialization.decoders import _decode_deadline_callback
 from airflow.serialization.encoders import encode_asset_deadline
@@ -42,11 +42,11 @@ from airflow.utils.state import CallbackState
 pytestmark = pytest.mark.db_test
 
 
-def _sample_callback(**context):
+async def _sample_callback(**context):
     pass
 
 
-def _resolve_callback(**context):
+async def _resolve_callback(**context):
     pass
 
 
@@ -62,7 +62,7 @@ class TestAssetDeadlineLifecycle:
         session.flush()
 
         sdk_dl = AssetDeadline(
-            interval=timedelta(hours=6), callback=SyncCallback(_sample_callback), name="sla_6h"
+            interval=timedelta(hours=6), callback=AsyncCallback(_sample_callback), name="sla_6h"
         )
         encoded = encode_asset_deadline(sdk_dl)
 
@@ -105,8 +105,8 @@ class TestAssetDeadlineLifecycle:
 
         sdk_dl = AssetDeadline(
             interval=timedelta(hours=2),
-            callback=SyncCallback(_sample_callback),
-            on_resolve=SyncCallback(_resolve_callback),
+            callback=AsyncCallback(_sample_callback),
+            on_resolve=AsyncCallback(_resolve_callback),
             name="recoverable_sla",
         )
         encoded = encode_asset_deadline(sdk_dl)
@@ -151,25 +151,19 @@ class TestAssetDeadlineLifecycle:
         callbacks = session.scalars(select(Callback)).all()
         resolve_cbs = [c for c in callbacks if "_resolve_callback" in c.data.get("path", "")]
         assert len(resolve_cbs) == 1
+        assert resolve_cbs[0].state == CallbackState.QUEUED
         assert resolve_cbs[0].data["kwargs"]["context"]["resolved"] is True
+        assert resolve_cbs[0].trigger is not None
+        trigger_kwargs = resolve_cbs[0].trigger.kwargs["callback_kwargs"]
+        assert trigger_kwargs["context"]["resolved"] is True
+        assert trigger_kwargs["context"]["asset"]["name"] == "late_asset"
 
     def test_partitioned_discovery_pruning_and_handle_miss_context(self, session):
         asset_model = AssetModel(name="events_part", uri="s3://bucket/events_part", active=AssetActive())
         session.add(asset_model)
         session.flush()
 
-        AssetManager.register_asset_change(
-            asset=Asset(name="events_part", uri="s3://bucket/events_part"),
-            partition_key="2026-11-13",
-            session=session,
-        )
-        AssetManager.register_asset_change(
-            asset=Asset(name="events_part", uri="s3://bucket/events_part"),
-            partition_key="2026-11-14",
-            session=session,
-        )
-
-        sdk_dl = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback))
+        sdk_dl = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback))
         encoded = encode_asset_deadline(sdk_dl)
         alert = DeadlineAlert(
             asset_id=asset_model.id,
@@ -212,7 +206,8 @@ class TestAssetDeadlineLifecycle:
         d2.handle_miss(session=session)
         session.flush()
         assert d2.missed is True
-        assert d2.callback.state == CallbackState.PENDING
+        assert d2.callback.state == CallbackState.QUEUED
+        assert d2.callback.trigger is not None
         ctx = d2.callback.data["kwargs"]["context"]
         assert ctx["partition_key"] == "2026-11-14"
         assert ctx["missing_partition_keys"] == ["2026-11-14"]
@@ -231,7 +226,7 @@ class TestAssetDeadlineLifecycle:
         session.flush()
 
         shared_dl = AssetDeadline(
-            cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="shared_sla"
+            cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="shared_sla"
         )
         shared_asset = Asset(name="shared_asset", uri="s3://bucket/shared_asset", deadline=shared_dl)
 
@@ -267,7 +262,7 @@ class TestAssetDeadlineLifecycle:
         session.add(asset_model)
         session.flush()
 
-        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="part_sla")
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="part_sla")
         part_asset = Asset(name="daily_part", uri="s3://bucket/daily_part", deadline=dl_def)
 
         with DAG(
@@ -326,7 +321,7 @@ class TestAssetDeadlineLifecycle:
         )
         session.flush()
 
-        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="hist_sla")
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="hist_sla")
         part_asset = Asset(name="hist_part", uri="s3://bucket/hist_part", deadline=dl_def)
 
         with DAG(
@@ -398,7 +393,7 @@ class TestAssetDeadlineLifecycle:
 
         raw_asset = Asset(name="raw_daily", uri="s3://bucket/raw_daily")
         monthly_dl = AssetDeadline(
-            cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="month_sla"
+            cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="month_sla"
         )
         monthly_asset = Asset(name="monthly_agg", uri="s3://bucket/monthly_agg", deadline=monthly_dl)
 
@@ -472,7 +467,7 @@ class TestAssetDeadlineLifecycle:
         )
         session.flush()
 
-        dl_def = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="unpart_sla")
+        dl_def = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="unpart_sla")
         unpart_asset = Asset(name="unpart_asset", uri="s3://bucket/unpart_asset", deadline=dl_def)
 
         with DAG(
@@ -515,7 +510,7 @@ class TestAssetDeadlineLifecycle:
         session.flush()
 
         dl_def = AssetDeadline(
-            cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="coincident_sla"
+            cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="coincident_sla"
         )
         part_asset = Asset(name="coincident_part", uri="s3://bucket/coincident_part", deadline=dl_def)
 
@@ -563,14 +558,14 @@ class TestAssetDeadlineLifecycle:
         broken_encoded = encode_asset_deadline(
             AssetDeadline(
                 interval=VariableInterval("nonexistent_deadline_var"),
-                callback=SyncCallback(_sample_callback),
+                callback=AsyncCallback(_sample_callback),
                 name="broken_sla",
             )
         )
         valid_encoded = encode_asset_deadline(
             AssetDeadline(
                 interval=timedelta(hours=1),
-                callback=SyncCallback(_sample_callback),
+                callback=AsyncCallback(_sample_callback),
                 name="valid_sla",
             )
         )
@@ -627,7 +622,7 @@ class TestAssetDeadlineLifecycle:
         encoded = encode_asset_deadline(
             AssetDeadline(
                 interval=VariableInterval("any_var"),
-                callback=SyncCallback(_sample_callback),
+                callback=AsyncCallback(_sample_callback),
                 name="cg_sla",
             )
         )
@@ -655,7 +650,7 @@ class TestAssetDeadlineLifecycle:
 
         encoded = encode_asset_deadline(
             AssetDeadline(
-                interval=timedelta(hours=1), callback=SyncCallback(_sample_callback), name="lock_sla"
+                interval=timedelta(hours=1), callback=AsyncCallback(_sample_callback), name="lock_sla"
             )
         )
         alert = DeadlineAlert(
@@ -691,7 +686,7 @@ class TestAssetDeadlineLifecycle:
         session.add(asset_model)
         session.flush()
 
-        dl_def = AssetDeadline(cron="* * * * *", callback=SyncCallback(_sample_callback), name="freq_sla")
+        dl_def = AssetDeadline(cron="* * * * *", callback=AsyncCallback(_sample_callback), name="freq_sla")
         part_asset = Asset(name="freq_part", uri="s3://bucket/freq_part", deadline=dl_def)
 
         with DAG(
@@ -752,7 +747,7 @@ class TestAssetDeadlinesEndpoint:
         session.add(asset_model)
         session.flush()
 
-        sdk_dl = AssetDeadline(cron="0 9 * * *", callback=SyncCallback(_sample_callback), name="api_sla")
+        sdk_dl = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="api_sla")
         encoded = encode_asset_deadline(sdk_dl)
         alert = DeadlineAlert(
             asset_id=asset_model.id,
@@ -804,7 +799,7 @@ class TestPartitionedAssetTimetableRunDeadline:
         sdk_orders = Asset(name="orders_daily", uri="s3://bucket/orders_daily")
         sdk_customers = Asset(name="customers_daily", uri="s3://bucket/customers_daily")
         run_dl = AssetDeadline(
-            interval=timedelta(hours=8), callback=SyncCallback(_sample_callback), name="run_sla"
+            interval=timedelta(hours=8), callback=AsyncCallback(_sample_callback), name="run_sla"
         )
 
         with DAG(
@@ -823,3 +818,401 @@ class TestPartitionedAssetTimetableRunDeadline:
         assert alerts[0].asset_id is None
         assert alerts[0].serialized_dag_id is not None
         assert alerts[0].is_producer is False
+
+    def test_run_deadline_handle_miss_without_dagrun(self, session):
+        """handle_miss on a run_deadline (asset_id=None, dagrun_id=None) queues callback without crashing."""
+        from airflow.sdk import DAG, Asset, PartitionedAssetTimetable
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="run_deadline_miss_dag", bundle_name="dags-folder"))
+        orders = AssetModel(name="rd_orders", uri="s3://bucket/rd_orders", active=AssetActive())
+        session.add(orders)
+        session.flush()
+
+        sdk_orders = Asset(name="rd_orders", uri="s3://bucket/rd_orders")
+        run_dl = AssetDeadline(
+            interval=timedelta(hours=4), callback=AsyncCallback(_sample_callback), name="run_miss_sla"
+        )
+
+        with DAG(
+            dag_id="run_deadline_miss_dag",
+            schedule=PartitionedAssetTimetable(assets=sdk_orders, run_deadline=run_dl),
+            start_date=datetime(2026, 1, 1),
+        ) as dag:
+            _DummyOperator(task_id="consume")
+
+        ser_dag = LazyDeserializedDAG(data=DagSerialization.to_dict(dag))
+        SerializedDagModel.write_dag(ser_dag, bundle_name="dags-folder", session=session)
+        session.flush()
+
+        dl = session.scalar(select(Deadline).where(Deadline.asset_id.is_(None), Deadline.dagrun_id.is_(None)))
+        assert dl is not None
+
+        dl.handle_miss(session=session)
+        session.flush()
+
+        assert dl.missed is True
+        assert dl.callback.state == CallbackState.QUEUED
+        assert dl.callback.trigger is not None
+        assert dl.callback.trigger.dag_id == "run_deadline_miss_dag"
+        ctx = dl.callback.data["kwargs"]["context"]
+        assert ctx["dag_id"] == "run_deadline_miss_dag"
+        assert ctx["deadline"]["id"] == str(dl.id)
+        trigger_kwargs = dl.callback.trigger.kwargs["callback_kwargs"]
+        assert trigger_kwargs["context"]["dag_id"] == "run_deadline_miss_dag"
+
+    def test_partition_mapper_config_with_asset_deadline_serializes_roundtrip(self, session):
+        """Asset with deadline as partition_mapper_config key survives serialization and deserialization."""
+        from airflow.sdk import PartitionedAssetTimetable, StartOfMonthMapper
+
+        dl = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="keyed_sla")
+        keyed_asset = Asset(name="keyed_asset", uri="s3://bucket/keyed_asset", deadline=dl)
+
+        with DAG(
+            dag_id="keyed_mapper_dag",
+            schedule=PartitionedAssetTimetable(
+                assets=keyed_asset,
+                partition_mapper_config={keyed_asset: StartOfMonthMapper(input_format="%Y-%m-%d")},
+            ),
+            start_date=datetime(2026, 1, 1),
+        ) as dag:
+            _DummyOperator(task_id="run")
+
+        serialized = DagSerialization.to_dict(dag)
+        deserialized = DagSerialization.from_dict(serialized)
+        assert deserialized.timetable.partition_mapper_config
+
+
+class TestAssetDeadlineSyncAndMissChecks:
+    def test_decode_asset_deadline_rejects_sync_callback(self):
+        from airflow.sdk import SyncCallback
+        from airflow.sdk.serde import serialize
+        from airflow.serialization.decoders import decode_asset_deadline
+
+        payload = {
+            "name": "bad",
+            "cron": "0 9 * * *",
+            "interval": None,
+            "callback": serialize(SyncCallback("unit.models.test_asset_deadline._sample_callback")),
+        }
+        with pytest.raises(ValueError, match="AssetDeadline callback must be `AsyncCallback`"):
+            decode_asset_deadline(payload)
+
+    def test_inplace_write_dag_syncs_and_removes_stale_alerts(self, session):
+        """In-place SerializedDagModel.write_dag syncs new/changed/removed AssetDeadlines."""
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="inplace_sync_dag", bundle_name="dags-folder"))
+        asset_model = AssetModel(name="inplace_asset", uri="s3://bucket/inplace_asset", active=AssetActive())
+        session.add(asset_model)
+        session.flush()
+
+        # 1. Initial write with cron 09:00.
+        dl_v1 = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="sla_v1")
+        asset_v1 = Asset(name="inplace_asset", uri="s3://bucket/inplace_asset", deadline=dl_v1)
+        with DAG(dag_id="inplace_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v1:
+            _DummyOperator(task_id="produce", outlets=[asset_v1])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+        alerts = session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all()
+        assert len(alerts) == 1
+        assert alerts[0].cron == "0 9 * * *"
+        assert session.scalar(select(Deadline).where(Deadline.asset_id == asset_model.id)) is not None
+
+        # 2. In-place update (no TaskInstances) changes cron to 10:00.
+        dl_v2 = AssetDeadline(cron="0 10 * * *", callback=AsyncCallback(_sample_callback), name="sla_v2")
+        asset_v2 = Asset(name="inplace_asset", uri="s3://bucket/inplace_asset", deadline=dl_v2)
+        with DAG(dag_id="inplace_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v2:
+            _DummyOperator(task_id="produce", outlets=[asset_v2])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v2)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+        alerts = session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all()
+        assert len(alerts) == 1
+        assert alerts[0].cron == "0 10 * * *"
+        pending_deadlines = session.scalars(
+            select(Deadline).where(Deadline.asset_id == asset_model.id, ~Deadline.missed)
+        ).all()
+        assert len(pending_deadlines) == 1
+        assert pending_deadlines[0].deadline_alert_id == alerts[0].id
+
+        # Also add a historical missed deadline to verify it is NOT deleted when the alert is removed.
+        missed_dl = Deadline(
+            deadline_time=timezone.utcnow() - timedelta(hours=1),
+            callback=AsyncCallback(_sample_callback),
+            asset_id=asset_model.id,
+            deadline_alert_id=alerts[0].id,
+        )
+        missed_dl.missed = True
+        session.add(missed_dl)
+        session.flush()
+
+        # 3. In-place update removes the AssetDeadline completely.
+        asset_v3 = Asset(name="inplace_asset", uri="s3://bucket/inplace_asset")
+        with DAG(dag_id="inplace_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v3:
+            _DummyOperator(task_id="produce", outlets=[asset_v3])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v3)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+        assert (
+            session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all() == []
+        )
+        assert (
+            session.scalars(
+                select(Deadline).where(Deadline.asset_id == asset_model.id, ~Deadline.missed)
+            ).all()
+            == []
+        )
+        assert session.get(Deadline, missed_dl.id) is not None
+
+    def test_new_version_write_and_latest_version_scheduling(self, session):
+        """New Dag versions clean up removed alerts and scheduling ignores non-latest SerializedDagModel alerts."""
+        from airflow.utils.state import DagRunState
+        from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+        session.merge(DagBundleModel(name="dags-folder"))
+        session.flush()
+        session.add(DagModel(dag_id="versioned_sync_dag", bundle_name="dags-folder"))
+        asset_model = AssetModel(
+            name="versioned_asset", uri="s3://bucket/versioned_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        dl_v1 = AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="v1_sla")
+        asset_v1 = Asset(name="versioned_asset", uri="s3://bucket/versioned_asset", deadline=dl_v1)
+        with DAG(dag_id="versioned_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v1:
+            _DummyOperator(task_id="produce", outlets=[asset_v1])
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v1)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        v1_sdag = session.scalar(
+            select(SerializedDagModel).where(SerializedDagModel.dag_id == "versioned_sync_dag")
+        )
+        assert v1_sdag is not None
+        assert (
+            len(session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all())
+            == 1
+        )
+
+        # Create a run on v1 so writing dag_v2 inserts a new version rather than updating v1 in-place.
+        logical_date = timezone.datetime(2026, 1, 2)
+        v1_sdag.dag.create_dagrun(
+            run_id="run_v1",
+            logical_date=logical_date,
+            run_after=logical_date,
+            state=DagRunState.RUNNING,
+            run_type=DagRunType.MANUAL,
+            triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
+        )
+        session.flush()
+
+        # Create a new Dag version without the AssetDeadline.
+        asset_v2 = Asset(name="versioned_asset", uri="s3://bucket/versioned_asset")
+        with DAG(dag_id="versioned_sync_dag", schedule="@daily", start_date=datetime(2026, 1, 1)) as dag_v2:
+            _DummyOperator(task_id="produce", outlets=[asset_v2])
+            _DummyOperator(task_id="extra")
+
+        SerializedDagModel.write_dag(
+            LazyDeserializedDAG(data=DagSerialization.to_dict(dag_v2)),
+            bundle_name="dags-folder",
+            session=session,
+        )
+        session.flush()
+
+        # Old v1 alert and its pending deadline are cleaned up.
+        assert (
+            session.scalars(select(DeadlineAlert).where(DeadlineAlert.asset_id == asset_model.id)).all() == []
+        )
+        assert session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all() == []
+
+        # Even if a stale DeadlineAlert row remains attached to non-latest v1_sdag, schedule_asset_deadlines skips it.
+        encoded_stale = encode_asset_deadline(dl_v1)
+        stale_alert = DeadlineAlert(
+            serialized_dag_id=v1_sdag.id,
+            asset_id=asset_model.id,
+            is_producer=True,
+            name="stale_v1_sla",
+            reference=encoded_stale["reference"],
+            cron="0 9 * * *",
+            interval=None,
+            callback_def=encoded_stale["callback"],
+        )
+        session.add(stale_alert)
+        session.flush()
+
+        assert Deadline.schedule_asset_deadlines(session=session, asset_id=asset_model.id) == 0
+        assert session.scalars(select(Deadline).where(Deadline.asset_id == asset_model.id)).all() == []
+
+    @pytest.mark.parametrize(
+        ("partition_key", "event_offset", "expect_satisfied"),
+        [
+            pytest.param(None, timedelta(minutes=-30), True, id="unpartitioned_in_cron_window"),
+            pytest.param(None, timedelta(hours=-25), False, id="unpartitioned_before_prev_cron"),
+            pytest.param(None, timedelta(minutes=5), False, id="unpartitioned_after_deadline"),
+            pytest.param("2026-11-15", timedelta(minutes=-10), True, id="partitioned_matching_key"),
+            pytest.param("2026-11-15", timedelta(minutes=5), False, id="partitioned_after_deadline"),
+        ],
+    )
+    def test_handle_miss_checks_satisfying_cron_asset_event(
+        self, session, partition_key, event_offset, expect_satisfied
+    ):
+        """handle_miss deletes pending cron asset deadline when matching AssetEvent already landed."""
+        from airflow.models.asset import AssetEvent
+
+        asset_model = AssetModel(
+            name=f"cron_check_{partition_key}_{event_offset.total_seconds()}",
+            uri=f"s3://bucket/cron_check_{partition_key}_{event_offset.total_seconds()}",
+            active=AssetActive(),
+        )
+        session.add(asset_model)
+        session.flush()
+
+        encoded = encode_asset_deadline(
+            AssetDeadline(cron="0 9 * * *", callback=AsyncCallback(_sample_callback), name="cron_check")
+        )
+        alert = DeadlineAlert(
+            asset_id=asset_model.id,
+            is_producer=True,
+            name="cron_check",
+            reference=encoded["reference"],
+            cron="0 9 * * *",
+            interval=None,
+            callback_def=encoded["callback"],
+        )
+        session.add(alert)
+        session.flush()
+
+        due_time = timezone.datetime(2026, 11, 15, 9, 0, 0)
+        dl = Deadline(
+            deadline_time=due_time,
+            callback=_decode_deadline_callback(alert.callback_def),
+            asset_id=asset_model.id,
+            partition_key=partition_key,
+            deadline_alert_id=alert.id,
+        )
+        session.add(dl)
+        session.flush()
+
+        session.add(
+            AssetEvent(
+                asset_id=asset_model.id,
+                partition_key=partition_key,
+                timestamp=due_time + event_offset,
+            )
+        )
+        session.flush()
+
+        dl_id = dl.id
+        dl.handle_miss(session=session)
+        session.flush()
+
+        persisted = session.get(Deadline, dl_id)
+        if expect_satisfied:
+            assert persisted is None
+            assert session.scalars(select(Callback)).all() == []
+        else:
+            assert persisted is not None
+            assert persisted.missed is True
+            assert persisted.callback.state == CallbackState.QUEUED
+
+    def test_handle_miss_interval_ignores_anchor_event_and_accepts_new_event(self, session):
+        """handle_miss ignores the anchor AssetEvent at (deadline_time - interval) and deletes on a new event."""
+        from airflow.models.asset import AssetEvent
+
+        asset_model = AssetModel(
+            name="interval_check", uri="s3://bucket/interval_check", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        t_anchor = timezone.datetime(2026, 11, 15, 6, 0, 0)
+        due_time = t_anchor + timedelta(hours=2)
+        encoded = encode_asset_deadline(
+            AssetDeadline(interval=timedelta(hours=2), callback=AsyncCallback(_sample_callback))
+        )
+        alert = DeadlineAlert(
+            asset_id=asset_model.id,
+            is_producer=True,
+            reference=encoded["reference"],
+            cron=None,
+            interval=encoded["interval"],
+            callback_def=encoded["callback"],
+        )
+        session.add(alert)
+        session.flush()
+
+        # Only the anchor event exists: must NOT satisfy the deadline.
+        session.add(AssetEvent(asset_id=asset_model.id, timestamp=t_anchor))
+        dl_missed = Deadline(
+            deadline_time=due_time,
+            callback=_decode_deadline_callback(alert.callback_def),
+            asset_id=asset_model.id,
+            deadline_alert_id=alert.id,
+        )
+        session.add(dl_missed)
+        session.flush()
+
+        dl_missed.handle_miss(session=session)
+        session.flush()
+        assert dl_missed.missed is True
+
+        # A new event inside (t_anchor, due_time] satisfies a second deadline.
+        session.add(AssetEvent(asset_id=asset_model.id, timestamp=t_anchor + timedelta(hours=1)))
+        dl_satisfied = Deadline(
+            deadline_time=due_time,
+            callback=_decode_deadline_callback(alert.callback_def),
+            asset_id=asset_model.id,
+            deadline_alert_id=alert.id,
+        )
+        session.add(dl_satisfied)
+        session.flush()
+
+        satisfied_id = dl_satisfied.id
+        dl_satisfied.handle_miss(session=session)
+        session.flush()
+        assert session.get(Deadline, satisfied_id) is None
+
+    @mock.patch("airflow.models.deadline.with_row_locks", autospec=True, side_effect=with_row_locks)
+    def test_prune_asset_deadlines_locks_late_deadlines(self, mock_with_row_locks, session):
+        """prune_asset_deadlines must lock late_deadlines with skip_locked=True, key_share=False."""
+        from airflow.models.asset import AssetEvent
+
+        asset_model = AssetModel(
+            name="late_lock_asset", uri="s3://bucket/late_lock_asset", active=AssetActive()
+        )
+        session.add(asset_model)
+        session.flush()
+
+        event = AssetEvent(asset_id=asset_model.id, timestamp=timezone.utcnow())
+        session.add(event)
+        session.flush()
+
+        Deadline.prune_asset_deadlines(session=session, asset_event=event)
+        mock_with_row_locks.assert_any_call(
+            mock.ANY,
+            of=Deadline,
+            session=session,
+            skip_locked=True,
+            key_share=False,
+        )

@@ -352,11 +352,18 @@ class Deadline(Base):
 
         ref_model = TaskOutletAssetReference if is_producer else DagScheduleAssetReference
         dag_ids = set(session.scalars(select(ref_model.dag_id).where(ref_model.asset_id == asset_id)).all())
+        latest_sdag_ids = SerializedDagModel._latest_by_version_select().with_only_columns(
+            SerializedDagModel.id
+        )
         dag_ids.update(
             session.scalars(
                 select(SerializedDagModel.dag_id)
                 .join(DeadlineAlert, DeadlineAlert.serialized_dag_id == SerializedDagModel.id)
-                .where(DeadlineAlert.asset_id == asset_id, DeadlineAlert.is_producer.is_(is_producer))
+                .where(
+                    DeadlineAlert.asset_id == asset_id,
+                    DeadlineAlert.is_producer.is_(is_producer),
+                    SerializedDagModel.id.in_(latest_sdag_ids),
+                )
             ).all()
         )
         return sorted(dag_ids)
@@ -494,9 +501,9 @@ class Deadline(Base):
             "resolved_at": resolved_at.isoformat(),
             "deadline": {"id": str(deadline.id), "deadline_time": deadline.deadline_time.isoformat()},
         }
-        cb.queue(session=session)
         if isinstance(cb, (TriggererCallback, ExecutorCallback)):
-            cb.data["kwargs"] = {**cb.data.get("kwargs", {}), "context": context}
+            cb.data = {**cb.data, "kwargs": {**(cb.data.get("kwargs") or {}), "context": context}}
+        cb.queue(session=session)
         session.add(cb)
 
     @classmethod
@@ -546,8 +553,17 @@ class Deadline(Base):
             )
             deleted_count += 1
 
+        late_deadlines_query = select(cls).where(
+            *base_filter, cls.missed.is_(True), cls.resolved_at.is_(None)
+        )
         late_deadlines = session.scalars(
-            select(cls).where(*base_filter, cls.missed.is_(True), cls.resolved_at.is_(None))
+            with_row_locks(
+                late_deadlines_query,
+                of=cls,
+                session=session,
+                skip_locked=True,
+                key_share=False,
+            )
         ).all()
         for late_dl in late_deadlines:
             late_dl.resolved_at = asset_event.timestamp
@@ -579,10 +595,15 @@ class Deadline(Base):
         from airflow.serialization.definitions.deadline import SerializedVariableInterval
 
         current_time = now or timezone.utcnow()
+        latest_sdag_ids = SerializedDagModel._latest_by_version_select().with_only_columns(
+            SerializedDagModel.id
+        )
         alert_query = select(DeadlineAlert).where(
             (DeadlineAlert.asset_id.isnot(None))
             | (DeadlineAlert.cron.isnot(None))
-            | (DeadlineAlert.reference.isnot(None))
+            | (DeadlineAlert.reference.isnot(None)),
+            (DeadlineAlert.serialized_dag_id.is_(None))
+            | (DeadlineAlert.serialized_dag_id.in_(latest_sdag_ids)),
         )
         if asset_id is not None:
             alert_query = alert_query.where(DeadlineAlert.asset_id == asset_id)
@@ -736,9 +757,81 @@ class Deadline(Base):
             session.flush()
         return created_count
 
+    def _is_satisfied_by_asset_event(self, *, session: Session) -> bool:
+        """Check whether a matching AssetEvent already satisfied this pending asset deadline."""
+        from croniter import croniter
+
+        from airflow.models.asset import AssetEvent
+        from airflow.models.deadline_alert import DeadlineAlert
+        from airflow.serialization.decoders import _decode_deadline_interval
+        from airflow.serialization.definitions.deadline import SerializedVariableInterval
+
+        alert = self.deadline_alert or (
+            session.get(DeadlineAlert, self.deadline_alert_id) if self.deadline_alert_id is not None else None
+        )
+        satisfied_query = select(AssetEvent.id).where(
+            AssetEvent.asset_id == self.asset_id,
+            AssetEvent.timestamp <= self.deadline_time,
+        )
+        if alert is not None and alert.cron:
+            if self.partition_key is None:
+                prev_dt = timezone.coerce_datetime(
+                    croniter(alert.cron, self.deadline_time).get_prev(datetime)
+                )
+                satisfied_query = satisfied_query.where(AssetEvent.timestamp > prev_dt)
+        else:
+            window_start: datetime | None = None
+            if alert is not None and alert.interval is not None:
+                try:
+                    resolved_interval = _decode_deadline_interval(alert.interval)
+                    if isinstance(resolved_interval, SerializedVariableInterval):
+                        resolved_interval = resolved_interval.resolve(session=session)
+                    window_start = self.deadline_time - resolved_interval
+                except Exception as exc:
+                    if isinstance(exc, RuntimeError) and PROHIBIT_COMMIT_ERROR_MESSAGE in str(exc):
+                        raise
+                    logger.warning(
+                        "Could not resolve interval for deadline alert %s during miss check",
+                        alert.id,
+                        exc_info=True,
+                    )
+            if window_start is not None:
+                satisfied_query = satisfied_query.where(AssetEvent.timestamp > window_start)
+            else:
+                satisfied_query = satisfied_query.where(AssetEvent.timestamp >= self.created_at)
+
+        if self.partition_key is not None:
+            satisfied_query = satisfied_query.where(AssetEvent.partition_key == self.partition_key)
+
+        return session.scalar(satisfied_query.limit(1)) is not None
+
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
+
+        if self.asset_id is not None and self._is_satisfied_by_asset_event(session=session):
+            session.delete(self)
+            session.flush()
+            stats.incr(
+                "deadline_alerts.deadline_not_missed",
+                tags=prune_dict({"asset_id": str(self.asset_id), "partition_key": self.partition_key}),
+            )
+            return
+
+        run_dag_id: str | None = None
+        if self.asset_id is None and self.dagrun_id is None:
+            from airflow.models.deadline_alert import DeadlineAlert
+            from airflow.models.serialized_dag import SerializedDagModel
+
+            alert = self.deadline_alert or (
+                session.get(DeadlineAlert, self.deadline_alert_id)
+                if self.deadline_alert_id is not None
+                else None
+            )
+            if alert is not None and alert.serialized_dag_id is not None:
+                sdag = session.get(SerializedDagModel, alert.serialized_dag_id)
+                if sdag is not None:
+                    run_dag_id = sdag.dag_id
 
         def get_simple_context():
             if self.asset_id is not None:
@@ -756,6 +849,14 @@ class Deadline(Base):
                     "missing_partition_keys": [self.partition_key] if self.partition_key is not None else [],
                     "deadline": {"id": str(self.id), "deadline_time": self.deadline_time},
                 }
+
+            if self.dagrun_id is None:
+                ctx: dict[str, Any] = {
+                    "deadline": {"id": str(self.id), "deadline_time": self.deadline_time},
+                }
+                if run_dag_id is not None:
+                    ctx["dag_id"] = run_dag_id
+                return ctx
 
             from airflow.api_fastapi.core_api.datamodels.dag_run import DAGRunResponse
             from airflow.models import DagRun
@@ -794,8 +895,8 @@ class Deadline(Base):
                     "Not queueing the callback of deadline %s for Dag %s, run %s: its context holds "
                     "reserved serialization keys %s",
                     self.id,
-                    self.dagrun.dag_id,
-                    self.dagrun.run_id,
+                    self.dagrun.dag_id if self.dagrun is not None else run_dag_id,
+                    self.dagrun.run_id if self.dagrun is not None else None,
                     ", ".join(keys),
                 )
                 self.callback.state = CallbackState.FAILED
@@ -804,6 +905,8 @@ class Deadline(Base):
                 )
                 callback_failed = True
             else:
+                if run_dag_id is not None and not data.get("dag_id"):
+                    data["dag_id"] = run_dag_id
                 self.callback.data = data
                 self.callback.queue(session=session)
             session.add(self.callback)
@@ -817,6 +920,8 @@ class Deadline(Base):
                 data["dag_id"] = self.dagrun.dag_id
             elif self.asset_id is not None:
                 data["asset_id"] = str(self.asset_id)
+            elif run_dag_id is not None:
+                data["dag_id"] = run_dag_id
             self.callback.data = data
 
             self.callback.state = CallbackState.PENDING
@@ -840,9 +945,16 @@ class Deadline(Base):
                 "dagrun_id": self.dagrun.run_id,
                 "team_name": team_name,
             }
-        else:
+        elif self.asset_id is not None:
             team_name = None
             metric_tags = {"asset_id": str(self.asset_id), "partition_key": self.partition_key}
+        else:
+            team_name = (
+                DagModel.get_team_name(run_dag_id, session=session)
+                if run_dag_id is not None and conf.getboolean("core", "multi_team")
+                else None
+            )
+            metric_tags = {"dag_id": run_dag_id, "team_name": team_name}
 
         stats.incr(
             "deadline_alerts.deadline_missed",

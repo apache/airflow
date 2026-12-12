@@ -261,10 +261,10 @@ class AssetDeadline:
     def __init__(
         self,
         *,
-        callback: AsyncCallback | SyncCallback,
+        callback: AsyncCallback,
         cron: str | None = None,
         interval: timedelta | VariableInterval | None = None,
-        on_resolve: AsyncCallback | SyncCallback | None = None,
+        on_resolve: AsyncCallback | None = None,
         name: str | None = None,
     ):
         if (cron is None) == (interval is None):
@@ -286,14 +286,14 @@ class AssetDeadline:
                     f"Interval must be a `timedelta` or a `VariableInterval`, received {type(interval).__name__}."
                 )
 
-        if type(callback) not in DEADLINE_CALLBACK_TYPES:
+        if type(callback) is not AsyncCallback:
             raise ValueError(
-                f"Callbacks must be `AsyncCallback` or `SyncCallback`, received {type(callback).__name__}."
+                f"AssetDeadline callback must be `AsyncCallback`, received {type(callback).__name__}."
             )
 
-        if on_resolve is not None and type(on_resolve) not in DEADLINE_CALLBACK_TYPES:
+        if on_resolve is not None and type(on_resolve) is not AsyncCallback:
             raise ValueError(
-                f"Resolution callbacks must be `AsyncCallback` or `SyncCallback`, received {type(on_resolve).__name__}."
+                f"AssetDeadline resolution callback must be `AsyncCallback`, received {type(on_resolve).__name__}."
             )
 
         self.cron = cron

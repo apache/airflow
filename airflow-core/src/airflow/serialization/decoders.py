@@ -385,12 +385,23 @@ def decode_asset_deadline(encoded_data: dict[str, Any]) -> SerializedAssetDeadli
     raw_interval = data.get(AssetDeadlineFields.INTERVAL)
     interval = _decode_deadline_interval(raw_interval) if raw_interval is not None else None
 
+    callback = _decode_deadline_callback(data[AssetDeadlineFields.CALLBACK])
+    if type(callback).__name__ != "AsyncCallback":
+        raise ValueError(
+            f"AssetDeadline callback must be `AsyncCallback`, received {type(callback).__name__}."
+        )
+
     raw_on_resolve = data.get("on_resolve")
     on_resolve = _decode_deadline_callback(raw_on_resolve) if raw_on_resolve is not None else None
+    if on_resolve is not None and type(on_resolve).__name__ != "AsyncCallback":
+        raise ValueError(
+            f"AssetDeadline resolution callback must be `AsyncCallback`, received {type(on_resolve).__name__}."
+        )
+
     return SerializedAssetDeadline(
         cron=data.get(AssetDeadlineFields.CRON),
         interval=interval,
-        callback=_decode_deadline_callback(data[AssetDeadlineFields.CALLBACK]),
+        callback=callback,
         on_resolve=on_resolve,
         name=data.get(AssetDeadlineFields.NAME),
     )

@@ -292,6 +292,7 @@ class Asset(os.PathLike, BaseAsset):
     deadline: AssetDeadline | None = attrs.field(
         default=None,
         kw_only=True,
+        eq=False,
     )
 
     asset_type: ClassVar[str] = "asset"
@@ -399,14 +400,14 @@ class Asset(os.PathLike, BaseAsset):
     def __eq__(self, other: Any) -> bool:
         # The Asset class can be subclassed, and we don't want fields added by a
         # subclass to break equality. This explicitly filters out only fields
-        # defined by the Asset class for comparison.
+        # defined by the Asset class for comparison (and excludes eq=False fields like deadline).
         if not isinstance(other, Asset):
             return NotImplemented
-        f = attrs.filters.include(*attrs.fields_dict(Asset))
+        f = attrs.filters.include(*(name for name, field in attrs.fields_dict(Asset).items() if field.eq))
         return attrs.asdict(self, filter=f) == attrs.asdict(other, filter=f)
 
     def __hash__(self):
-        f = attrs.filters.include(*attrs.fields_dict(Asset))
+        f = attrs.filters.include(*(name for name, field in attrs.fields_dict(Asset).items() if field.eq))
         return hash(json.dumps(attrs.asdict(self, filter=f), sort_keys=True))
 
     @property

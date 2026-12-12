@@ -329,14 +329,20 @@ class TestVariableInterval:
                 interval.resolve()
 
 
+async def _async_noop():
+    pass
+
+
 class TestAssetDeadline:
     def test_valid_cron_and_interval(self):
-        from airflow.sdk import Asset, AssetDeadline, PartitionedAssetTimetable, SyncCallback
+        from airflow.sdk import Asset, AssetDeadline, AsyncCallback, PartitionedAssetTimetable
 
-        cb = SyncCallback(lambda: None)
-        cron_dl = AssetDeadline(cron="0 9 * * *", callback=cb, name="morning_sla")
+        cb = AsyncCallback(_async_noop)
+        resolve_cb = AsyncCallback(_async_noop)
+        cron_dl = AssetDeadline(cron="0 9 * * *", callback=cb, on_resolve=resolve_cb, name="morning_sla")
         assert cron_dl.cron == "0 9 * * *"
         assert cron_dl.interval is None
+        assert cron_dl.on_resolve == resolve_cb
         assert cron_dl.name == "morning_sla"
 
         interval_dl = AssetDeadline(interval=timedelta(hours=6), callback=cb)
@@ -365,23 +371,35 @@ class TestAssetDeadline:
         ],
     )
     def test_validation_errors(self, kwargs, match):
-        from airflow.sdk import AssetDeadline, SyncCallback
+        from airflow.sdk import AssetDeadline, AsyncCallback
 
-        cb = SyncCallback(lambda: None)
+        cb = AsyncCallback(_async_noop)
         with pytest.raises(ValueError, match=match):
             AssetDeadline(callback=cb, **kwargs)
 
-    def test_invalid_callback_rejected(self):
-        from airflow.sdk import AssetDeadline
+    @pytest.mark.parametrize(
+        "bad_callback",
+        [
+            pytest.param(lambda: None, id="callable"),
+            pytest.param("sync_cb", id="sync_callback"),
+        ],
+    )
+    def test_invalid_callback_rejected(self, bad_callback):
+        from airflow.sdk import AssetDeadline, AsyncCallback, SyncCallback
 
-        with pytest.raises(ValueError, match="Callbacks must be"):
-            AssetDeadline(cron="0 9 * * *", callback=lambda: None)  # type: ignore[arg-type]
+        cb = SyncCallback(lambda: None) if bad_callback == "sync_cb" else bad_callback
+        with pytest.raises(ValueError, match="AssetDeadline callback must be `AsyncCallback`"):
+            AssetDeadline(cron="0 9 * * *", callback=cb)  # type: ignore[arg-type]
+
+        valid_cb = AsyncCallback(_async_noop)
+        with pytest.raises(ValueError, match="AssetDeadline resolution callback must be `AsyncCallback`"):
+            AssetDeadline(cron="0 9 * * *", callback=valid_cb, on_resolve=cb)  # type: ignore[arg-type]
 
     def test_deduplication_equality_and_hash(self):
-        from airflow.sdk import AssetDeadline, SyncCallback
+        from airflow.sdk import AssetDeadline, AsyncCallback
 
-        cb1 = SyncCallback(lambda: None)
-        cb2 = SyncCallback(lambda: None)
+        cb1 = AsyncCallback(_async_noop)
+        cb2 = AsyncCallback(_async_noop)
         d1 = AssetDeadline(cron="0 9 * * *", callback=cb1, name="producer_name")
         d2 = AssetDeadline(cron="0 9 * * *", callback=cb1, name="consumer_alias")
         d3 = AssetDeadline(cron="0 10 * * *", callback=cb2)
