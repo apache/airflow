@@ -506,10 +506,17 @@ class SerializedDagModel(Base):
             return None
 
         def _matches_stored(new: Any, stored: Any) -> bool:
-            """Whether ``new`` agrees with ``stored`` on every field the stored value already has."""
+            """Whether ``new`` agrees with ``stored`` on every field the stored value already has.
+
+            The callback ``kwargs`` are user values rather than serialization fields, so they are
+            compared whole: adding a kwarg is a real Dag change and must not reuse the stored
+            alert (or rewrite its ``callback_def`` in place under the existing Dag version).
+            """
             if isinstance(stored, dict):
                 return isinstance(new, dict) and all(
-                    field in new and _matches_stored(new[field], value) for field, value in stored.items()
+                    field in new
+                    and (new[field] == value if field == "kwargs" else _matches_stored(new[field], value))
+                    for field, value in stored.items()
                 )
             if isinstance(stored, list):
                 return (

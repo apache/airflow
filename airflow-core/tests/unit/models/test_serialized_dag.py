@@ -1501,6 +1501,42 @@ class TestSerializedDagModel:
         assert getattr(alerts[0], column) == original
         assert _count_versions() == versions_before
 
+    def test_write_dag_added_deadline_callback_kwarg_is_a_dag_change(self, testing_dag_bundle, session):
+        """Adding a callback kwarg must not reuse the stored alert under the same Dag version.
+
+        The stored-fields comparison exists for serialization fields added by an upgrade; the
+        callback ``kwargs`` are user values, so ``{"tag": "x"}`` -> ``{"tag": "x", "extra": ...}``
+        is a real change that writes a new Dag version instead of rewriting ``callback_def``
+        in place.
+        """
+        dag_id = "test_deadline_callback_kwarg_added"
+
+        def _dag_with_kwargs(kwargs):
+            dag = DAG(
+                dag_id=dag_id,
+                deadline=DeadlineAlert(
+                    reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                    interval=timedelta(minutes=5),
+                    callback=AsyncCallback(empty_callback_for_deadline, kwargs=kwargs),
+                ),
+            )
+            EmptyOperator(task_id="task1", dag=dag)
+            return dag
+
+        def _count_versions() -> int:
+            return session.scalar(
+                select(func.count()).select_from(DagVersion).where(DagVersion.dag_id == dag_id)
+            )
+
+        sync_dag_to_db(_dag_with_kwargs({"tag": "x"}), session=session)
+        session.commit()
+        versions_before = _count_versions()
+
+        sync_dag_to_db(_dag_with_kwargs({"tag": "x", "extra": "added"}), session=session)
+        session.commit()
+
+        assert _count_versions() == versions_before + 1
+
     def test_write_dag_does_not_mutate_caller_deadline_data(self, testing_dag_bundle, session):
         """write_dag must not rewrite the caller's LazyDeserializedDAG deadline in place.
 
