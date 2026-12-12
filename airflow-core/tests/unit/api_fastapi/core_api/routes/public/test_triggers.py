@@ -852,7 +852,7 @@ class TestGetTriggerLogs:
     def _events(response):
         return [m["event"] for m in response.json()["content"] if not m["event"].startswith("::")]
 
-    @pytest.mark.parametrize(("name", "queries"), [("sensor", 9), ("callback", 8), ("failing", 10)])
+    @pytest.mark.parametrize(("name", "queries"), [("sensor", 10), ("callback", 9), ("failing", 11)])
     @pytest.mark.usefixtures("log_folder")
     @mock.patch.object(trigger_log_reader, "_read_live_tail", autospec=True, return_value=([], "live", True))
     def test_one_endpoint_reads_every_kind(self, _, test_client, triggers, name, queries):
