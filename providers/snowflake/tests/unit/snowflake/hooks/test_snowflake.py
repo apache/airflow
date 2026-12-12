@@ -420,6 +420,37 @@ class TestPytestSnowflakeHook:
                     "ocsp_fail_open": False,
                 },
             ),
+            (
+                {
+                    **BASE_CONNECTION_KWARGS,
+                    "extra": {
+                        **BASE_CONNECTION_KWARGS["extra"],
+                        "login_timeout": 30,
+                        "network_timeout": "60",
+                        "socket_timeout": "20",
+                    },
+                },
+                (
+                    "snowflake://user:pw@airflow.af_region/db/public?"
+                    "application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh"
+                ),
+                {
+                    "account": "airflow",
+                    "application": "AIRFLOW",
+                    "authenticator": "snowflake",
+                    "database": "db",
+                    "password": "pw",
+                    "region": "af_region",
+                    "role": "af_role",
+                    "schema": "public",
+                    "session_parameters": None,
+                    "user": "user",
+                    "warehouse": "af_wh",
+                    "login_timeout": 30,
+                    "network_timeout": 60,
+                    "socket_timeout": 20,
+                },
+            ),
         ],
     )
     def test_hook_should_support_prepare_basic_conn_params_and_uri(
@@ -656,6 +687,17 @@ class TestPytestSnowflakeHook:
             pytest.raises(ValueError, match="The private_key_file path points to an empty or invalid file."),
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
+
+    @pytest.mark.parametrize("bad_value", ["abc", "1.5", 1.5, True])
+    @pytest.mark.parametrize("timeout_field", ["login_timeout", "network_timeout", "socket_timeout"])
+    def test_get_conn_params_should_fail_on_invalid_timeout(self, timeout_field, bad_value):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"][timeout_field] = bad_value
+        with (
+            mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
+            pytest.raises(ValueError, match=f"`{timeout_field}` must be a whole number of seconds"),
+        ):
+            SnowflakeHook(snowflake_conn_id="test_conn")._get_conn_params()
 
     @mock.patch("requests.post")
     @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._get_conn_params")
@@ -1107,6 +1149,26 @@ class TestPytestSnowflakeHook:
                 "snowflake://user:pw@airflow.af_region/db/public"
                 "?application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh",
                 connect_args={"ocsp_fail_open": False},
+            )
+            assert mock_create_engine.return_value == conn
+
+    @pytest.mark.usefixtures("connector_before_5")
+    def test_get_sqlalchemy_engine_should_support_timeouts(self):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"]["login_timeout"] = "30"
+        connection_kwargs["extra"]["network_timeout"] = "60"
+        connection_kwargs["extra"]["socket_timeout"] = "20"
+
+        with (
+            mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
+            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+        ):
+            hook = SnowflakeHook(snowflake_conn_id="test_conn")
+            conn = hook.get_sqlalchemy_engine()
+            mock_create_engine.assert_called_once_with(
+                "snowflake://user:pw@airflow.af_region/db/public"
+                "?application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh",
+                connect_args={"login_timeout": 30, "network_timeout": 60, "socket_timeout": 20},
             )
             assert mock_create_engine.return_value == conn
 
