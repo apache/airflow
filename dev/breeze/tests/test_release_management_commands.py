@@ -30,6 +30,7 @@ from airflow_breeze import global_constants
 from airflow_breeze.commands import release_management_commands
 from airflow_breeze.commands.release_management_commands import (
     ISSUE_MATCH_IN_BODY,
+    _build_local_build_image,
     _ensure_default_python_for_reproducible_client,
     _is_initial_provider_release,
     _should_include_provider_in_issue,
@@ -231,6 +232,15 @@ def test_get_prs_from_git_log_for_new_provider_returns_empty_on_git_failure(monk
     )
 
     assert get_prs_from_git_log_for_new_provider("clickhousedb") == []
+
+
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_DOCKERIGNORE_PATH", autospec=True)
+@mock.patch.object(release_management_commands, "AIRFLOW_BUILD_DOCKERFILE_PATH", autospec=True)
+@mock.patch("airflow_breeze.commands.release_management_commands.run_command", autospec=True)
+def test_local_build_image_is_labelled_as_an_airflow_image(mock_run_command, _dockerfile, _dockerignore):
+    _build_local_build_image()
+
+    assert mock_run_command.call_args.args[0][-2:] == ["--label", "org.apache.airflow.image=airflow-build"]
 
 
 def _fake_version_info(version: str) -> SimpleNamespace:
