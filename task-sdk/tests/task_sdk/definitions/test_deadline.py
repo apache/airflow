@@ -327,3 +327,50 @@ class TestVariableInterval:
         with pytest.warns(DeprecationWarning, match="VariableInterval.resolve"):
             with pytest.raises(ValueError, match=match):
                 interval.resolve()
+
+
+class TestAverageRuntimeMultiplier:
+    def test_multiplier_is_serialized_and_round_trips(self):
+        reference = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, min_runs=3, multiplier=1.5)
+
+        serialized = reference.serialize_reference()
+
+        assert serialized["multiplier"] == 1.5
+        assert type(reference).deserialize_reference(serialized) == reference
+
+    def test_default_multiplier_keeps_serialized_form_unchanged(self):
+        """A multiplier of 1.0 must not change the stored form of existing Dags."""
+        reference = DeadlineReference.AVERAGE_RUNTIME(max_runs=5, multiplier=1.0)
+
+        assert (
+            reference.serialize_reference()
+            == DeadlineReference.AVERAGE_RUNTIME(max_runs=5).serialize_reference()
+        )
+        assert "multiplier" not in reference.serialize_reference()
+
+    def test_int_multiplier_is_stored_as_float(self):
+        reference = DeadlineReference.AVERAGE_RUNTIME(multiplier=2)
+
+        assert reference.multiplier == 2.0
+        assert isinstance(reference.multiplier, float)
+
+    @pytest.mark.parametrize(
+        "multiplier",
+        [
+            pytest.param(0, id="zero"),
+            pytest.param(-1.5, id="negative"),
+            pytest.param(float("nan"), id="nan"),
+            pytest.param(float("inf"), id="inf"),
+        ],
+    )
+    def test_invalid_multiplier_value(self, multiplier):
+        with pytest.raises(ValueError, match="multiplier must be a finite number greater than 0"):
+            DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier)
+
+    @pytest.mark.parametrize(
+        "multiplier",
+        [pytest.param("1.5", id="str"), pytest.param(True, id="bool"), pytest.param(None, id="none")],
+    )
+    def test_invalid_multiplier_type(self, multiplier):
+        with pytest.raises(TypeError, match="multiplier must be a number"):
+            DeadlineReference.AVERAGE_RUNTIME(multiplier=multiplier)
