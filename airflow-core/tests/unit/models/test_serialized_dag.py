@@ -1486,7 +1486,8 @@ class TestSerializedDagModel:
         alert_id = alert.id
         versions_before = _count_versions()
         original = copy.deepcopy(getattr(alert, column))
-        assert isinstance(original, dict) and len(original) > 1
+        assert isinstance(original, dict)
+        assert len(original) > 1
 
         # Mimic a row written by a version that did not serialize one of the fields yet.
         dropped = sorted(original)[-1]
@@ -1528,7 +1529,15 @@ class TestSerializedDagModel:
                 select(func.count()).select_from(DagVersion).where(DagVersion.dag_id == dag_id)
             )
 
-        sync_dag_to_db(_dag_with_kwargs({"tag": "x"}), session=session)
+        scheduler_dag = sync_dag_to_db(_dag_with_kwargs({"tag": "x"}), session=session)
+        # A run keeps the Dag version from being overwritten in place when the Dag changes.
+        scheduler_dag.create_dagrun(
+            run_id="test1",
+            run_after=DEFAULT_DATE,
+            state=DagRunState.QUEUED,
+            triggered_by=DagRunTriggeredByType.TEST,
+            run_type=DagRunType.MANUAL,
+        )
         session.commit()
         versions_before = _count_versions()
 
