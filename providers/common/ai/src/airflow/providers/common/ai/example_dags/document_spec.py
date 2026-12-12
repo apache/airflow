@@ -44,12 +44,14 @@ _LINE_START = r"^[ \t]*(?:\|[ \t]*)*"
 # it. A heading starts a line, which tells it from a reference inside a sentence, even one that
 # ends the sentence ("...appearing under Item 9A. Our responsibility..."); the punctuation after
 # the number, or the cell break of a heading laid out as a table row, tells it from a reference
-# such as "Item 7 of this report" at the start of a line. A cross-reference row such as
-# "| Item 7 | see page 40 |" also ends the item before it: cutting an item short there shows up as
-# a short item or a held-back filing, where missing a heading would embed the next item's text
-# under this one without a sign.
+# such as "Item 7 of this report" at the start of a line. It must be on the number's line: MSFT
+# repeats "Item 8" alone at the top of every page of the item, and a page that opens with a table
+# row would otherwise end the item there. A cross-reference row such as "| Item 7 | see page 40 |"
+# also ends the item before it: cutting an item short there shows up as a short item or a
+# held-back filing, where missing a heading would embed the next item's text under this one
+# without a sign.
 _NEXT_ITEM = re.compile(
-    rf"{_LINE_START}item\s+\d{{1,2}}[a-c]?\s*[.:|\u2013\u2014-]", re.IGNORECASE | re.MULTILINE
+    rf"{_LINE_START}item\s+\d{{1,2}}[a-c]?[ \t]*[.:|\u2013\u2014-]", re.IGNORECASE | re.MULTILINE
 )
 
 
