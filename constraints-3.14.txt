@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-09T13:21:35.850837
+# This constraints file was automatically generated on 2026-12-12T06:35:07.226837
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -82,7 +82,7 @@ alembic==1.20.1
 alibabacloud-adb20211201==4.6.2
 alibabacloud-credentials-api==1.0.1
 alibabacloud-credentials==1.0.12
-alibabacloud-gateway-pop==0.1.7
+alibabacloud-gateway-pop==0.1.8
 alibabacloud-gateway-spi==0.0.4
 alibabacloud-oss-v2==1.4.2
 alibabacloud-tea-openapi==0.4.8
@@ -92,7 +92,7 @@ amqp==5.4.2
 annotated-doc==0.0.7
 annotated-types==0.8.0
 ansicolors==1.1.8
-anthropic==2.17.0
+anthropic==2.18.0
 anyio==4.16.0
 apache-airflow-providers-airbyte==6.2.0
 apache-airflow-providers-akeyless==0.3.2
@@ -207,7 +207,7 @@ apache-airflow-providers-zendesk==4.12.1
 apache-beam==2.78.0
 apache-polaris==1.9.1
 apispec==6.10.1
-apprise==2.3.0
+apprise==2.4.0
 argcomplete==3.8.0
 arrow==1.4.0
 asana==5.5.1
@@ -219,7 +219,7 @@ asyncmy==0.2.18
 asyncpg==0.32.0
 asyncssh==2.24.2
 atlasclient==1.0.0
-atlassian-python-api==5.0.6
+atlassian-python-api==5.0.7
 attrs==26.1.0
 azure-ai-projects==2.11.0
 azure-batch==16.0.0
@@ -255,7 +255,7 @@ beartype==0.22.9
 beautifulsoup4==4.15.0
 billiard==4.3.2
 bitarray==3.12.5
-black==26.10.1
+black==26.12.0
 bleach==6.4.0
 blinker==1.9.0
 boto3==1.43.117
@@ -309,8 +309,8 @@ docopt==0.6.2
 docstring_parser==0.18.0
 duckdb==2.0.1
 durationpy==0.12
-elastic-transport==9.4.3
-elasticsearch==9.5.1
+elastic-transport==9.6.0
+elasticsearch==9.6.0
 email-validator==2.4.0
 entrypoints==0.4.2
 et_xmlfile==2.0.0
@@ -341,7 +341,7 @@ gevent==26.9.0
 gitdb==4.0.12
 google-ads==35.1.0
 google-analytics-admin==0.30.2
-google-api-core==2.45.0
+google-api-core==2.46.0
 google-api-python-client==2.203.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
@@ -350,7 +350,7 @@ google-cloud-aiplatform==2.11.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
 google-cloud-audit-log==0.6.3
-google-cloud-batch==0.22.6
+google-cloud-batch==0.22.7
 google-cloud-bigquery-datatransfer==3.24.0
 google-cloud-bigquery-storage==2.44.0
 google-cloud-bigquery==3.47.1
@@ -358,12 +358,12 @@ google-cloud-bigtable==2.51.1
 google-cloud-build==3.43.0
 google-cloud-compute==1.59.0
 google-cloud-container==2.67.0
-google-cloud-core==2.8.0
+google-cloud-core==2.9.0
 google-cloud-dataflow-client==0.14.1
-google-cloud-dataform==0.11.6
+google-cloud-dataform==0.11.7
 google-cloud-dataplex==2.22.0
 google-cloud-dataproc-metastore==1.24.0
-google-cloud-dataproc==5.33.0
+google-cloud-dataproc==5.34.0
 google-cloud-dlp==3.40.0
 google-cloud-kms==3.19.0
 google-cloud-language==2.22.0
@@ -377,7 +377,7 @@ google-cloud-pubsub==2.44.0
 google-cloud-redis==2.23.0
 google-cloud-resource-manager==1.19.0
 google-cloud-run==0.16.3
-google-cloud-secret-manager==2.33.0
+google-cloud-secret-manager==2.34.0
 google-cloud-spanner==3.72.2
 google-cloud-speech==2.41.0
 google-cloud-storage-control==1.17.0
@@ -412,12 +412,12 @@ hdfs==2.7.3
 hf-xet==1.8.0
 hmsclient==0.1.1
 hpack==4.2.0
-httpcore2==2.18.0
+httpcore2==2.18.1
 httpcore==1.0.9
 httplib2==0.32.1
 httpr==0.7.8
 httptools==0.9.0
-httpx2==2.18.0
+httpx2==2.18.1
 httpx==0.28.1
 huggingface_hub==2.6.0
 humanize==4.17.0
@@ -432,7 +432,7 @@ ijson==3.6.0
 immutabledict==4.3.1
 importlib_metadata==10.2.0
 impyla==0.24.0
-inflection==0.6.0
+inflection==0.6.1
 influxdb-client==1.50.0
 influxdb3-python==0.21.0
 invoke==3.0.3
@@ -472,7 +472,7 @@ libcst==1.9.0
 limits==5.8.0
 linkify-it-py==2.2.0
 lockfile==0.12.2
-logfire-api==6.1.0
+logfire-api==6.2.0
 looker_sdk==26.24.0
 lxml==6.2.1
 lz4==4.4.5
@@ -518,7 +518,7 @@ nest-asyncio2==1.7.4
 numpy==2.5.5
 oauthlib==4.0.1
 objsize==0.7.1
-openai==3.65.0
+openai==3.66.0
 opencensus-context==0.1.3
 opencensus==0.11.4
 openlineage-integration-common==1.55.0
@@ -621,7 +621,7 @@ python-jenkins==1.8.3
 python-keycloak==7.1.1
 python-ldap==3.4.8
 python-multipart==0.0.34
-python-slugify==9.2.0
+python-slugify==9.2.1
 python-telegram-bot==22.8
 pytokens==0.4.1
 pytz==2026.6
@@ -666,7 +666,7 @@ smart_open==10.0.3
 smbprotocol==1.17.0
 smmap==5.0.3
 sniffio==1.3.1
-snowflake-connector-python==5.2.0
+snowflake-connector-python==5.3.0
 snowflake-sqlalchemy==2.1.0
 sortedcontainers==2.4.0
 soupsieve==4.1.4
@@ -689,7 +689,7 @@ tabulate==0.10.0
 tenacity==9.1.4
 teradatasql==20.0.0.76
 teradatasqlalchemy==20.0.0.9
-termcolor==3.3.0
+termcolor==3.4.0
 text-unidecode==1.3
 textual==8.2.8
 threadpoolctl==3.8.0
@@ -716,9 +716,9 @@ universal_pathlib==0.3.11
 uritemplate==4.2.0
 urllib3==2.8.0
 uuid6==2025.0.1
-uv==0.13.13
+uv==0.13.14
 uvicorn-worker==0.4.0
-uvicorn==0.55.0
+uvicorn==0.56.0
 uvloop==0.23.0
 validators==0.36.0
 vertica-python==1.4.0
@@ -734,10 +734,10 @@ websockets==17.4
 wheel==0.48.0
 wirerope==1.0.0
 wrapt==2.5.2
-xmltodict==1.0.6
+xmltodict==1.1.0
 xxhash==4.1.0
 yandex-query-client==0.1.4
-yandexcloud==0.418.0
+yandexcloud==0.419.0
 yarl==1.25.1
 ydb-dbapi==0.1.24
 ydb==3.38.1
