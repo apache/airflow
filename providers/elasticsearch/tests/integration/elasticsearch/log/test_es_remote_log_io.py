@@ -253,6 +253,33 @@ class TestElasticsearchRemoteLogIOIntegration:
         assert self._read_watcher_events("triggers/trigger_id=6/") == []
         assert self.elasticsearch_io.client.count(index=self.target_index)["count"] == 7
 
+    def test_asset_watcher_logs_of_any_asset_names_are_stored(self, tmp_path):
+        """
+        Asset names don't become fields of the index, which task logs share.
+
+        As a map, ``orders`` would be text for one watcher and an object for a watcher of ``orders.daily``, so the
+        second one's lines would be refused, and many names would use up the index's limit of 1,000 fields.
+        """
+        watchers = {
+            5: {"orders": "s3://bucket/orders"},
+            6: {"orders.daily": "s3://bucket/orders/daily"},
+            7: {f"asset_{n}": f"s3://bucket/{n}" for n in range(600)},
+        }
+        for trigger_id, assets in watchers.items():
+            path = f"triggers/trigger_id={trigger_id}/triggerer_job_id=2/trigger.log"
+            line = {"timestamp": "2026-11-16T10:00:00Z", "event": "polling", "trigger_id": trigger_id}
+            (tmp_path / path).parent.mkdir(parents=True)
+            (tmp_path / path).write_text(json.dumps({**line, "watched_assets": assets}) + "\n")
+            self.elasticsearch_io.upload(path, None)
+        self.elasticsearch_io.client.indices.refresh(index=self.target_index)
+
+        for trigger_id, assets in watchers.items():
+            _, [log] = self.elasticsearch_io.read(f"triggers/trigger_id={trigger_id}/", None)
+            assert json.loads(log)["watched_assets"] == assets
+        mapping = self.elasticsearch_io.client.indices.get_mapping(index=self.target_index)
+        [properties] = [index["mappings"]["properties"] for index in mapping.values()]
+        assert set(properties["watched_assets"]["properties"]) == {"name", "uri"}
+
     def test_asset_watcher_log_read_before_any_upload(self):
         """Nothing stored yet, not even the index: no lines, not an error."""
         assert self.elasticsearch_io.read("triggers/trigger_id=5/triggerer_job_id=2/", None) == ([], [])

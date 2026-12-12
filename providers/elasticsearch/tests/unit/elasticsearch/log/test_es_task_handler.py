@@ -1002,6 +1002,20 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
             1_794_823_201_500_000_000,
         ]
 
+    def test_upload_stores_watched_assets_as_name_and_uri_pairs(self):
+        # As a map, each asset name would be a field of the index: ``orders`` would be text for one watcher and an
+        # object for a watcher of ``orders.daily``, and many names would use up the index's field limit.
+        line = json.loads(_watcher_line("polling", "2026-11-16T10:00:00Z"))
+        line["watched_assets"] = {"orders": "s3://bucket/orders", "orders.daily": "s3://bucket/orders/daily"}
+        self._write(f"{self.LOG_DIR}/trigger.log", json.dumps(line))
+
+        [action] = self._upload(f"{self.LOG_DIR}/trigger.log")
+
+        assert action["_source"]["watched_assets"] == [
+            {"name": "orders", "uri": "s3://bucket/orders"},
+            {"name": "orders.daily", "uri": "s3://bucket/orders/daily"},
+        ]
+
     def test_upload_of_triggerer_without_job_stores_its_supervisor_id(self):
         self._write(
             f"{self.SUPERVISOR_LOG_DIR}/trigger.log", _watcher_line("polling", "2026-11-16T10:00:00Z")
@@ -1154,6 +1168,7 @@ class TestElasticsearchRemoteLogIOTriggerLogs:
             "filename": "watcher.py",
             "lineno": 12,
             "trigger_id": 5,
+            "watched_assets": {"orders": "s3://bucket/orders", "orders.daily": "s3://bucket/orders/daily"},
             "n": 1,
         }
         upload_dir = self.LOG_DIR if log_dir == "triggers/trigger_id=5" else log_dir

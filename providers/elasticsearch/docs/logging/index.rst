@@ -359,6 +359,10 @@ its lines are stored by trigger instead, in the same ``target_index``, with thes
     Instead of ``triggerer_job_id``, for a triggerer that runs without a job: the id (a UUID) of its
     supervisor. A separate field, so that ``triggerer_job_id`` only ever holds numbers.
 
+``watched_assets``
+    The assets the watcher watches. Airflow writes it as a map of asset name to URI; it is stored as a list of
+    ``name`` and ``uri`` pairs, so that asset names don't become fields of the index, and read back as the map.
+
 ``log_id`` is ``triggers/trigger_id=<trigger id>/triggerer_job_id=<triggerer id>``, and ``offset`` is the
 line's time in nanoseconds since the epoch, so lines from several files sort together. Each line is stored
 under an id made from its content, so a file sent again replaces its earlier copy instead of being stored

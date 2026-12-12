@@ -279,6 +279,8 @@ _TRIGGER_LOG_DIR_RE = re.compile(r"triggers/trigger_id=(\d+)/(?:triggerer_job_id
 # without a job. Stored in separate fields, so that an index never gets both numbers and text in one field.
 _TRIGGERER_JOB_ID_FIELD = "triggerer_job_id"
 _TRIGGERER_SUPERVISOR_ID_FIELD = "triggerer_supervisor_id"
+# The assets a watcher watches, which core adds to each of its lines as a map of name to uri.
+_WATCHED_ASSETS_FIELD = "watched_assets"
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
@@ -914,6 +916,10 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         for line in log_lines:
             offset = max(_timestamp_ns(line.get("timestamp")) or 0, offset + 1)
             line[self.offset_field] = offset
+            # As a map, each asset name would become a field of the index: names where one extends another with a
+            # dot (``orders`` and ``orders.daily``) can't both be mapped, and many names use up its field limit.
+            if isinstance(assets := line.get(_WATCHED_ASSETS_FIELD), dict):
+                line[_WATCHED_ASSETS_FIELD] = [{"name": name, "uri": uri} for name, uri in assets.items()]
 
         if self.write_stdout:
             for line in log_lines:
@@ -1109,6 +1115,13 @@ class ElasticsearchRemoteLogIO(LoggingMixin):  # noqa: D101
         else:
             added = {"log_id", self.offset_field, _TRIGGERER_JOB_ID_FIELD, _TRIGGERER_SUPERVISOR_ID_FIELD}
             line = {key: value for key, value in source.items() if key not in added}
+            # Stored as name and uri pairs, written as a map of name to uri.
+            if isinstance(pairs := line.get(_WATCHED_ASSETS_FIELD), list):
+                line[_WATCHED_ASSETS_FIELD] = {
+                    pair["name"]: pair.get("uri")
+                    for pair in pairs
+                    if isinstance(pair, dict) and "name" in pair
+                }
         # Core keeps the lines that carry the watcher's trigger_id.
         line["trigger_id"] = trigger_id
         return line
