@@ -333,6 +333,22 @@ steps that may follow (PMC-level blocking, ASF-Infrastructure-level blocking, re
 account to GitHub) and how a contributor can appeal any such decision by emailing the PMC at
 ``private@airflow.apache.org``.
 
+Runtime verification of scheduler changes
+-----------------------------------------
+
+Changes to how the scheduler schedules, locks or limits work (the scheduler loop, executors,
+dependency checks, and locking or queries on the tables the scheduler uses) need more than unit
+tests. Their bugs appear under concurrency, with several schedulers, in the row locking of Postgres
+and MySQL, and next to the regular load of a deployment. Such a PR includes a runtime verification
+that reviewers can run again: a reproduction of the problem on ``main`` and its absence with the
+change, the regular workload running alongside, the scenarios the change can affect, and the recipe
+with its results.
+
+Build it on the performance harness in ``airflow-core/tests/integration/performance`` and add your
+scenario there, so that each such PR extends one shared framework instead of adding separate
+scripts. The full expectations are in
+`Runtime verification of scheduler changes <../.agents/skills/airflow-publish-changes/references/scheduler-runtime-verification.md>`__.
+
 Requirement to resolve all conversations
 ----------------------------------------
 
