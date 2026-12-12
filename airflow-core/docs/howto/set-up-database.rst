@@ -331,6 +331,87 @@ For more information regarding setup of the PostgreSQL connection, see `PostgreS
 
       sql_alchemy_connect_args = airflow_local_settings.keepalive_kwargs
 
+.. _set-up-database:rds-iam-authentication:
+
+IAM database authentication for Amazon RDS and Aurora PostgreSQL
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Amazon RDS and Aurora PostgreSQL can authenticate a database user with an
+`IAM authentication token <https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.html>`_
+in place of a password. A token is valid for 15 minutes, so it can't be written in ``sql_alchemy_conn``.
+Instead, generate a new token whenever Airflow opens a new database connection, by overriding the
+:ref:`metadata engine hooks <administration-and-deployment:metadata-engine-hooks>` in ``airflow_local_settings.py``.
+A token is checked only when a connection is opened, so connections that are already open stay usable after it
+expires.
+
+1. Enable IAM database authentication on the DB instance or cluster, and grant the ``rds_iam`` role to the
+   Airflow database user:
+
+   .. code-block:: sql
+
+      CREATE USER airflow_user;
+      GRANT rds_iam TO airflow_user;
+
+2. Allow the IAM role or user that each Airflow component runs as to call ``rds-db:connect`` for that
+   database user.
+
+3. Set ``sql_alchemy_conn`` without a password, and require SSL, which IAM authentication needs:
+
+   .. code-block:: text
+
+      postgresql://airflow_user@mydb.xxxxxxxxxxxx.us-east-1.rds.amazonaws.com:5432/airflow_db?sslmode=require
+
+   When ``sql_alchemy_conn_async`` is not set, Airflow derives the async URL from this one, including
+   ``sslmode``.
+
+4. Install ``boto3`` (for example with the ``amazon`` extra) and add the hooks to ``airflow_local_settings.py``:
+
+   .. code-block:: python
+
+      # airflow_local_settings.py
+      from functools import cache
+
+      import boto3
+      from sqlalchemy import create_engine, event
+      from sqlalchemy.engine import Engine
+      from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
+
+      AWS_REGION = "us-east-1"  # the region of the DB instance
+
+
+      @cache
+      def _rds_client():
+          return boto3.client("rds", region_name=AWS_REGION)
+
+
+      def _set_iam_token(dialect, conn_rec, cargs, cparams):
+          """Use a new IAM token as the password for every new physical connection."""
+          cparams["password"] = _rds_client().generate_db_auth_token(
+              DBHostname=cparams["host"],
+              Port=int(cparams.get("port") or 5432),
+              DBUsername=cparams["user"],
+          )
+
+
+      def create_metadata_engine(sql_alchemy_conn, *, engine_args, connect_args) -> Engine:
+          engine = create_engine(sql_alchemy_conn, connect_args=connect_args, **engine_args, future=True)
+          event.listen(engine, "do_connect", _set_iam_token)
+          return engine
+
+
+      def create_async_metadata_engine(sql_alchemy_conn_async, *, connect_args, engine_args) -> AsyncEngine:
+          engine = create_async_engine(
+              sql_alchemy_conn_async, connect_args=connect_args, **engine_args, future=True
+          )
+          event.listen(engine.sync_engine, "do_connect", _set_iam_token)
+          return engine
+
+   ``boto3`` signs the token locally with the AWS credentials it finds, such as an instance profile, an EKS
+   service account or environment variables, so generating a token makes no call to AWS.
+
+If Airflow connects through PgBouncer, it authenticates to PgBouncer rather than to RDS, so this example
+doesn't apply to that connection.
+
 
 See :ref:`Configuring local settings <set-config:configuring-local-settings>` for details on how to
 configure local settings.
@@ -340,6 +421,7 @@ configure local settings.
 .. spelling:word-list::
 
      hba
+     Aurora
 
 Setting up a MySQL Database
 ---------------------------
