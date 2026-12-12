@@ -5,15 +5,32 @@
     "affectedNone": "選択した条件に一致する実行はありません",
     "allRuns": "すべての実行",
     "backwards": "逆実行",
+    "completed": "完了",
     "dateRange": "日付範囲",
     "errorStartDateBeforeEndDate": "開始日が終了日より前にする必要があります",
+    "exceptionReason": {
+      "alreadyExists": "すでに存在します",
+      "inFlight": "実行中です",
+      "unknown": "不明"
+    },
     "maxRuns": "最大アクティブ実行数",
     "missingAndErroredRuns": "欠落およびエラー発生した実行",
     "missingRuns": "欠落実行",
+    "notCreatedReason": "未作成の理由",
+    "overrideExistingParams": "既存の実行のパラメーターを上書き",
+    "partitionRange": "パーティション範囲",
+    "partitionsAffected_one": "1 件のパーティションが過去分再実行されます:",
+    "partitionsAffected_other": "{{count, number}} 件のパーティションが過去分再実行されます:",
+    "partitionsNone": "選択した範囲に一致するパーティションはありません。",
+    "permissionDenied": "ドライランに失敗しました: 過去分再実行を作成する権限がありません。",
     "reprocessBehavior": "再処理動作",
     "run": "過去分再実行の実行",
+    "running": "実行中",
+    "scheduleNotBackfillable": "この Dag のスケジュールは過去分再実行をサポートしていません",
+    "schedulerPriorityHint": "過去分再実行の Dag 実行は、各スケジューラサイクルで過去分再実行以外の Dag 実行の後に並べられます。他の過去分再実行以外の実行がある場合、過去分再実行の実行はより長く待機中になることがあります。",
     "selectDescription": "この Dag を指定した日付範囲で実行します",
     "selectLabel": "過去分再実行",
+    "status": "状態",
     "title": "過去分再実行",
     "toaster": {
       "success": {
@@ -24,7 +41,8 @@
     "validation": {
       "datesRequired": "データ範囲の開始日と終了日は必須です",
       "startBeforeEnd": "データ範囲の開始日は終了日以前である必要があります"
-    }
+    },
+    "viewSlots": "過去分再実行 #{{id}} のスロットを表示"
   },
   "banner": {
     "backfillInProgress": "過去分再実行中",
@@ -43,13 +61,16 @@
   "dagWarnings": {
     "error_one": "1 件のエラー",
     "errorAndWarning": "1 件のエラーと {{warningText}}",
+    "failingWatcher": "{{assetName}} の Watcher {{watcherName}} が失敗しています",
     "types": {
       "asset conflict": "アセットの競合",
+      "asset partition pending": "パーティション済み Dag 実行の保留",
       "duplicate dag id": "Dag ID の重複",
       "non-existent pool": "存在しないプール",
       "runtime varying value": "実行時に変化する値",
       "task group cycle": "タスクグループの循環"
     },
+    "viewTrigger": "トリガーを表示",
     "warning_one": "1 件の警告",
     "warning_other": "{{count, number}} 件の警告"
   },
@@ -66,6 +87,7 @@
     "lastDagRun_other": "直近の {{count, number}} 回の Dag 実行",
     "lastTaskInstance_one": "最新のタスクインスタンス",
     "lastTaskInstance_other": "直近の {{count, number}} 個のタスクインスタンス",
+    "medianTotalDuration": "合計: {{duration}}",
     "queuedDuration": "キューイングされた時間",
     "runAfter": "最も早い実行可能時間",
     "runDuration": "実行期間"
@@ -74,13 +96,16 @@
     "files_other": "{{count, number}} 個のファイル"
   },
   "flexibleForm": {
+    "durationPlaceholder": "ISO 8601 形式で期間を入力",
     "placeholder": "値を選択してください",
     "placeholderArray": "各文字列を新しい行に入力してください",
     "placeholderExamples": "入力を開始するとオプションが表示されます",
     "placeholderMulti": "１ つまたは複数の値を選択してください",
+    "validationErrorArrayElement": "無効な {{type}} の値: {{values}}",
     "validationErrorArrayNotArray": "値は配列でなければなりません",
     "validationErrorArrayNotNumbers": "配列内のすべての要素が数値でなければなりません",
     "validationErrorArrayNotObject": "配列内のすべての要素がオブジェクトでなければなりません",
+    "validationErrorDuration": "無効な ISO 8601 の期間形式です",
     "validationErrorRequired": "この項目は必須です"
   },
   "graph": {
@@ -94,7 +119,12 @@
     "otherDagRuns": "+その他の Dag 実行",
     "taskCount_one": "{{count, number}} 個のタスク",
     "taskCount_other": "{{count, number}} 個のタスク",
-    "taskGroup": "タスクグループ"
+    "taskGroup": "タスクグループ",
+    "zoomToTask": "選択したタスクにズーム"
+  },
+  "jsonPreview": {
+    "items_one": "1 件のアイテム",
+    "items_other": "{{count, number}} 件のアイテム"
   },
   "limitedList": "その他 +{{count, number}} 件",
   "limitedList.allItems": "全 {{count, number}} 件:",
@@ -109,17 +139,62 @@
     "file": "ファイル",
     "location": "{{name}} の {{line}} 行目"
   },
+  "passwordToggle": {
+    "hide": "値を隠す",
+    "show": "値を表示"
+  },
+  "pausedDag": {
+    "drain": "ドレイン",
+    "drainDescription": "未完了の実行は継続しますが、スケジュール済みの実行は新たに作成されません。一時停止中の過去分再実行は一時停止のままです。未完了の実行がすべて終わると、Dag は再び一時停止します。",
+    "keepPaused": "一時停止のままにする",
+    "keepPausedDescription": "新規および未完了の実行は、Dag の一時停止が解除されるまで待機します。",
+    "title": "Dag は一時停止中です",
+    "unfinishedRunsWillRun_one": "未完了の Dag 実行 1 件が開始または再開します。",
+    "unfinishedRunsWillRun_other": "未完了の Dag 実行 {{count, number}} 件が開始または再開します。",
+    "unpause": "一時停止を解除",
+    "unpauseDescription": "Dag がアクティブになります: 未完了の実行が継続し、スケジュールが再開します。一時停止中の過去分再実行は一時停止のままです。"
+  },
   "reparseDag": "Dag の再パース",
+  "slowestTaskInstances": {
+    "empty": "この範囲に完了したタスクインスタンスはありません",
+    "title": "最も遅いタスクインスタンス"
+  },
+  "sort": "並べ替え",
+  "sortMultiColumnHint": "Shift キーを押しながらクリックすると複数の列で並べ替えできます",
   "sortedAscending": "昇順ソート",
   "sortedDescending": "降順でソート",
   "sortedUnsorted": "未ソート",
   "taskTries": "タスクの試行",
+  "taskTryPlaceholder": "タスクの試行",
+  "team": {
+    "selector": {
+      "helperText": "任意。特定のチームに使用を制限します。",
+      "label": "チーム",
+      "placeHolder": "チームを選択"
+    }
+  },
   "toggleCardView": "カードビューを表示",
   "toggleTableView": "テーブルビューを表示",
   "triggerDag": {
     "button": "トリガー",
+    "dagStartEndDate": {
+      "both": "Dag の開始日: {{startDate}}、終了日: {{endDate}}",
+      "end": "Dag の終了日: {{endDate}}",
+      "noTaskWillRun": "実行されるタスクはありません。",
+      "start": "Dag の開始日: {{startDate}}"
+    },
+    "dataInterval": "データ区間",
+    "dataIntervalAuto": "論理日とタイムテーブルから推論",
+    "dataIntervalManual": "手動で指定",
+    "editConfigAndTrigger": "設定を編集してトリガー",
+    "intervalEnd": "終了",
+    "intervalStart": "開始",
     "loading": "Dag 情報を読込中...",
     "loadingFailed": "情報読込に失敗しました。もう一度試してください",
+    "manualRunDenied": "この Dag では手動実行は許可されていません",
+    "partitionKeyHelp": "任意 - パーティション済みの Dag にのみ適用されます",
+    "recentConfig": "最近の設定",
+    "recentConfigPlaceholder": "最近の設定を選択",
     "runIdHelp": "オプション- 指定しない場合自動的に生成されます",
     "selectDescription": "この Dag の単体での実行をトリガーします",
     "selectLabel": "単体での実行",
@@ -132,7 +207,9 @@
         "description": "Dag の実行が正常にトリガーされました。",
         "title": "Dag の実行がトリガーされました"
       }
-    }
+    },
+    "triggerAgainWithConfig": "この設定でもう一度トリガー",
+    "triggerOptions": "トリガーのオプション"
   },
   "trimText": {
     "details": "詳細",
@@ -147,7 +224,9 @@
     "versionId": "バージョン ID"
   },
   "versionSelect": {
+    "allVersions": "すべてのバージョン",
     "dagVersion": "Dag バージョン",
+    "placeholder": "バージョンを選択",
     "versionCode": "v{{versionCode}}"
   }
 }
