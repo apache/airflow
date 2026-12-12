@@ -39,6 +39,7 @@ from airflow.api_fastapi.common.parameters import (
     QueryOffset,
     QueryParseImportErrorBundleNameFilter,
     QueryParseImportErrorFilenameFilter,
+    QueryParseImportErrorFilenameFolderFilter,
     QueryParseImportErrorFilenamePatternSearch,
     QueryParseImportErrorFilenamePrefixPatternSearch,
     SortParam,
@@ -160,6 +161,7 @@ def get_import_errors(
     filename_prefix_pattern: QueryParseImportErrorFilenamePrefixPatternSearch,
     filename: QueryParseImportErrorFilenameFilter,
     bundle_name: QueryParseImportErrorBundleNameFilter,
+    filename_folder: QueryParseImportErrorFilenameFolderFilter,
     session: SessionDep,
     user: GetUserDep,
 ) -> ImportErrorCollectionResponse:
@@ -257,7 +259,7 @@ def get_import_errors(
 
     filtered_import_errors_stmt = apply_filters_to_select(
         statement=import_errors_stmt,
-        filters=[filename_pattern, filename_prefix_pattern, filename, bundle_name],
+        filters=[filename_pattern, filename_prefix_pattern, filename, bundle_name, filename_folder],
     )
     import_error_ids_stmt = (
         filtered_import_errors_stmt.with_only_columns(
