@@ -16,8 +16,10 @@
 # under the License.
 from __future__ import annotations
 
+import json
 from unittest.mock import patch
 
+import asyncssh
 import pytest
 
 pytest.importorskip("sshfs")
@@ -121,7 +123,7 @@ class TestSftpFilesystem:
 
             mock_sshfs.assert_called_once()
             call_kwargs = mock_sshfs.call_args.kwargs
-            assert call_kwargs["client_keys"] == ["PRIVATE_KEY_CONTENT"]
+            assert call_kwargs["client_keys"] == [b"PRIVATE_KEY_CONTENT"]
             assert call_kwargs["passphrase"] == "secret"
 
     @patch("sshfs.SSHFileSystem", autospec=True)
@@ -138,8 +140,35 @@ class TestSftpFilesystem:
 
             mock_sshfs.assert_called_once()
             call_kwargs = mock_sshfs.call_args.kwargs
-            assert call_kwargs["client_keys"] == ["PRIVATE_KEY_CONTENT"]
+            assert call_kwargs["client_keys"] == [b"PRIVATE_KEY_CONTENT"]
             assert "passphrase" not in call_kwargs
+
+    @patch("asyncssh.connection._connect", autospec=True)
+    def test_get_fs_private_key_content_is_not_a_path(self, mock_connect, monkeypatch):
+        from airflow.providers.sftp.fs.sftp import get_fs
+
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        private_key = key.export_private_key("openssh").decode("utf-8")
+        monkeypatch.setenv(
+            "AIRFLOW_CONN_SFTP_PRIVATE_KEY_CONTENT",
+            json.dumps(
+                {
+                    "conn_type": "sftp",
+                    "host": "testhost",
+                    "login": "testuser",
+                    "extra": {"private_key": private_key},
+                }
+            ),
+        )
+
+        mock_connect.side_effect = RuntimeError("Connection stopped after loading the key")
+        with pytest.raises(RuntimeError, match="Connection stopped after loading the key"):
+            get_fs(conn_id="sftp_private_key_content", storage_options={"config": None})
+
+        mock_connect.assert_awaited_once()
+        loaded_keys = mock_connect.call_args.args[0].client_keys
+        assert len(loaded_keys) == 1
+        assert loaded_keys[0].public_data == key.public_data
 
     @patch("sshfs.SSHFileSystem", autospec=True)
     def test_get_fs_with_no_host_key_check(self, mock_sshfs):

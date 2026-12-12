@@ -712,7 +712,11 @@ repos:
         name: Detect if private key is added to the repository
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
-        exclude: ^providers/ssh/docs/connections/ssh\.rst$
+        exclude: >
+          (?x)
+          ^providers/ssh/docs/connections/ssh\.rst$|
+          ^providers/sftp/docs/connections/sftp\.rst$
+
       - id: end-of-file-fixer
         name: Make sure that there is an empty line at the end
         env:
