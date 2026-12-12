@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from typing import Self
 
     from airflow.models.asset import AssetModel
+    from airflow.serialization.definitions.deadline import SerializedAssetDeadline
 
     AttrsInstance = attrs.AttrsInstance
 else:
@@ -125,6 +126,7 @@ class SerializedAsset(SerializedAssetBase):
     extra: dict[str, Any]
     watchers: MutableSequence[SerializedAssetWatcher]
     access_control: dict[str, Any] = attrs.field(factory=dict)
+    deadline: SerializedAssetDeadline | None = attrs.field(default=None, eq=False)
 
     def as_expression(self) -> Any:
         """
@@ -168,7 +170,9 @@ class SerializedAsset(SerializedAssetBase):
         return AssetProfile(name=self.name or None, uri=self.uri or None, type="Asset")
 
     def __hash__(self):
-        f = attrs.filters.include(*attrs.fields_dict(SerializedAsset))
+        f = attrs.filters.include(
+            *(name for name, field in attrs.fields_dict(SerializedAsset).items() if field.eq)
+        )
         return hash(json.dumps(attrs.asdict(self, filter=f), sort_keys=True))
 
 
