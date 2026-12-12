@@ -6777,6 +6777,21 @@ class TestUsedByOfTriggersCreatedWithoutIt:
 
         assert (trigger.dag_id, trigger.used_by_ref) == ("d", {"ti_id": "x"})
 
+    def test_record_missing_used_by_uses_core_update_when_session_provided(self, mocker):
+        ti = mocker.Mock(dag_id="my_dag", id=uuid.uuid4())
+        trigger = mocker.Mock(spec=Trigger, id=42, used_by_ref=None, dag_id=None, task_instance=ti)
+        session = mocker.Mock()
+
+        TriggerRunnerSupervisor._record_missing_used_by(trigger, session=session)
+
+        session.execute.assert_called_once()
+        stmt = session.execute.call_args.args[0]
+        assert stmt.table.name == Trigger.__tablename__
+        assert stmt.get_execution_options().get("synchronize_session") is False
+        # ORM attributes must remain untouched so flush does not emit an ORM UPDATE that can raise StaleDataError.
+        assert trigger.dag_id is None
+        assert trigger.used_by_ref is None
+
 
 class TestCheckForUnhandledTriggers:
     """Tests for recovery of triggers the runner has no coroutine for."""
