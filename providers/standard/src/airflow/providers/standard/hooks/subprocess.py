@@ -21,7 +21,7 @@ import os
 import signal
 from collections import namedtuple
 from collections.abc import Iterator
-from subprocess import PIPE, STDOUT, Popen
+from subprocess import DEVNULL, PIPE, STDOUT, Popen
 from tempfile import TemporaryDirectory, gettempdir
 
 from airflow.providers.common.compat.sdk import BaseHook
@@ -81,6 +81,7 @@ class SubprocessHook(BaseHook):
 
             self.sub_process = Popen(
                 command,
+                stdin=DEVNULL,
                 stdout=PIPE,
                 stderr=STDOUT,
                 cwd=cwd,
