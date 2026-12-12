@@ -41,6 +41,7 @@ import {
   Label,
   type DagSpec,
   type LoopRef,
+  type TaskGroupOptions,
   type TaskGroupRef,
   type TaskRef,
   type TaskSpec,
@@ -53,10 +54,16 @@ interface TaskCase {
   readonly spec?: Readonly<Record<string, unknown>>;
 }
 
+// A group is its qualified id, or that id with the options of the group by their serialized names.
+interface GroupCase {
+  readonly id: string;
+  readonly spec?: Readonly<Record<string, unknown>>;
+}
+
 interface DagCase {
   readonly dag_id: string;
   readonly spec?: Readonly<Record<string, unknown>>;
-  readonly groups?: readonly string[];
+  readonly groups?: readonly (string | GroupCase)[];
   readonly tasks: readonly TaskCase[];
   readonly order_edges?: readonly (readonly [string, string, string?])[];
   readonly loops?: readonly LoopCase[];
@@ -89,6 +96,15 @@ function authoringNames(table: Readonly<Record<string, SchemaField>>): Map<strin
 
 const DAG_NAMES = authoringNames(DAG_SCHEMA_FIELDS);
 const TASK_NAMES = authoringNames(TASK_SCHEMA_FIELDS);
+// A group has no generated table: its options are the keys Python's TaskGroup takes.
+const GROUP_NAMES = new Map([
+  ["prefix_group_id", "prefixGroupId"],
+  ["group_display_name", "groupDisplayName"],
+  ["tooltip", "tooltip"],
+  ["doc_md", "docMd"],
+  ["ui_color", "uiColor"],
+  ["ui_fgcolor", "uiFgColor"],
+]);
 
 function toAuthoringSpec(
   spec: Readonly<Record<string, unknown>>,
@@ -135,10 +151,12 @@ function buildDag(dagCase: DagCase): Dag {
   const loopGroupIds = new Set((dagCase.loops ?? []).map((loop) => loop.group));
   // A group id is fully qualified, so its parent is whatever comes before the last dot.
   const groups = new Map<string, TaskGroupRef>();
-  for (const groupId of dagCase.groups ?? []) {
+  for (const entry of dagCase.groups ?? []) {
+    const { id: groupId, spec } = typeof entry === "string" ? { id: entry } : entry;
     const cut = groupId.lastIndexOf(".");
     const scope = cut === -1 ? dag : groups.get(groupId.slice(0, cut))!;
-    groups.set(groupId, scope.taskGroup(groupId.slice(cut + 1)));
+    const options = toAuthoringSpec(spec ?? {}, GROUP_NAMES, `${dagCase.dag_id}.${groupId}`);
+    groups.set(groupId, scope.taskGroup(groupId.slice(cut + 1), options as TaskGroupOptions));
   }
 
   const factories = new Map<string, (inputs: Record<string, TaskRef>) => TaskRef>();
