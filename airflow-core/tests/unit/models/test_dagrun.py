@@ -40,6 +40,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from sqlalchemy import (
+    bindparam,
     event,
     func,
     inspect as sa_inspect,
@@ -6159,6 +6160,88 @@ class TestDagRunTracing:
             assert trace_id == _EXTERNAL_TRACE_ID
         else:
             assert trace_id != _EXTERNAL_TRACE_ID
+
+
+def test_conf_preserves_exponent_float_type(dag_maker):
+    """DagRun.conf preserves float/int/string types when persisted."""
+    with dag_maker("test_dagrun_conf_float"):
+        EmptyOperator(task_id="t1")
+
+    submitted_conf = {
+        "large_finite_float": 1.7e308,
+        "standard_float": 3.14,
+        "marker_like_string": "__airflow_dagrun_conf_float__:3.14",
+        "whole_float": 1.0,
+        "standard_int": 123,
+        "string_with_exponent_lookalike": "1.7e308",
+        "boolean_val": True,
+        "nested": {
+            "inner_float": 1.7e308,
+            "mixed_list": [1.7e308, 42, "hello", {"deep_float": 1.7e308}],
+        },
+    }
+
+    dr = dag_maker.create_dagrun(conf=submitted_conf)
+
+    dag_maker.session.expire(dr)
+    dag_maker.session.refresh(dr)
+
+    assert type(dr.conf["large_finite_float"]) is float
+    assert dr.conf["large_finite_float"] == 1.7e308
+
+    assert type(dr.conf["standard_float"]) is float
+    assert dr.conf["standard_float"] == 3.14
+    assert type(dr.conf["marker_like_string"]) is str
+    assert dr.conf["marker_like_string"] == "__airflow_dagrun_conf_float__:3.14"
+
+    assert type(dr.conf["whole_float"]) is float
+    assert dr.conf["whole_float"] == 1.0
+
+    assert type(dr.conf["standard_int"]) is int
+    assert dr.conf["standard_int"] == 123
+
+    assert type(dr.conf["string_with_exponent_lookalike"]) is str
+    assert dr.conf["string_with_exponent_lookalike"] == "1.7e308"
+
+    assert type(dr.conf["boolean_val"]) is bool
+    assert dr.conf["boolean_val"] is True
+
+    assert type(dr.conf["nested"]["inner_float"]) is float
+    assert dr.conf["nested"]["inner_float"] == 1.7e308
+
+    assert type(dr.conf["nested"]["mixed_list"][0]) is float
+    assert type(dr.conf["nested"]["mixed_list"][1]) is int
+    assert type(dr.conf["nested"]["mixed_list"][2]) is str
+    assert type(dr.conf["nested"]["mixed_list"][3]["deep_float"]) is float
+
+
+def test_conf_preserves_legacy_marker_string(dag_maker):
+    """Legacy marker-like strings must not be decoded as floats."""
+    with dag_maker("test_legacy_dagrun_conf_marker"):
+        EmptyOperator(task_id="t1")
+
+    dr = dag_maker.create_dagrun(conf={"initial": "value"})
+
+    legacy_conf = {
+        "legacy_marker": "__airflow_dagrun_conf_float__:3.14",
+        "nested": {
+            "marker": "__airflow_dagrun_conf_float__:1.7e308",
+        },
+    }
+
+    # Bypass DagRunConfJSON's bind processor to simulate an old database row.
+    conf_type = DagRun.__table__.c.conf.type.load_dialect_impl(dag_maker.session.get_bind().dialect)
+
+    dag_maker.session.execute(
+        update(DagRun).where(DagRun.id == dr.id).values(conf=bindparam("legacy_conf", type_=conf_type)),
+        {"legacy_conf": legacy_conf},
+    )
+
+    dag_maker.session.expire(dr, ["conf"])
+
+    assert dr.conf == legacy_conf
+    assert isinstance(dr.conf["legacy_marker"], str)
+    assert isinstance(dr.conf["nested"]["marker"], str)
 
 
 def test_stats_tags_without_team_name(dag_maker):
