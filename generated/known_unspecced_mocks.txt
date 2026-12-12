@@ -74,7 +74,7 @@ airflow-core/tests/unit/cli/commands/test_kerberos_command.py::10
 airflow-core/tests/unit/cli/commands/test_legacy_commands.py::1
 airflow-core/tests/unit/cli/commands/test_partition_command.py::1
 airflow-core/tests/unit/cli/commands/test_scheduler_command.py::31
-airflow-core/tests/unit/cli/commands/test_standalone_command.py::38
+airflow-core/tests/unit/cli/commands/test_standalone_command.py::34
 airflow-core/tests/unit/cli/commands/test_task_command.py::10
 airflow-core/tests/unit/cli/commands/test_team_command.py::3
 airflow-core/tests/unit/cli/commands/test_triggerer_command.py::15
