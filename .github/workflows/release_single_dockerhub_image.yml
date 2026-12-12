@@ -16,7 +16,7 @@
 # under the License.
 #
 ---
-name: "Release single PROD image"
+name: "Stage single PROD image"
 on:  # yamllint disable-line rule:truthy
   workflow_call:
     inputs:
@@ -44,6 +44,10 @@ on:  # yamllint disable-line rule:truthy
         description: "Arm64 runner labels as a JSON list"
         type: string
         required: true
+      stagingRepo:
+        description: "Repository the images are staged in until they are published to Docker Hub"
+        type: string
+        required: true
 permissions:
   contents: read
 env:
@@ -55,9 +59,11 @@ jobs:
     # yamllint disable rule:line-length
     name: "Build: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}, ${{ matrix.platform }}"
     runs-on: ${{ (matrix.platform == 'linux/amd64') && fromJSON(inputs.amdRunners) || fromJSON(inputs.armRunners) }}
-    # The Docker Hub credentials are secrets of this environment, which only main and the release
-    # branches can use.
-    environment: dockerhub-release
+    # The images are pushed to the staging repository only. Publishing them to Docker Hub is a job of
+    # the calling workflow, the only one that can use the Docker Hub credentials.
+    permissions:
+      contents: read
+      packages: write
     strategy:
       fail-fast: false
       max-parallel: 20
@@ -69,7 +75,7 @@ jobs:
       PLATFORM: ${{ matrix.platform }}
       SKIP_LATEST: ${{ inputs.skipLatest == 'true' && '--skip-latest' || '' }}
       COMMIT_SHA: ${{ github.sha }}
-      REPOSITORY: ${{ github.repository }}
+      STAGING_REPO: ${{ inputs.stagingRepo }}
     steps:
       - name: "Cleanup repo"
         shell: bash
@@ -87,10 +93,6 @@ jobs:
         if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
-      - name: "Login to hub.docker.com"
-        run: >
-          echo ${{ secrets.DOCKERHUB_TOKEN }} |
-          docker login --password-stdin --username ${{ secrets.DOCKERHUB_USER }}
       - name: "Get env vars for metadata"
         shell: bash
         run: |
@@ -123,7 +125,7 @@ jobs:
       - name: >
           Build regular images: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}, ${{ matrix.platform }}
         run: >
-          breeze release-management release-prod-images --dockerhub-repo "${REPOSITORY}"
+          breeze release-management release-prod-images --dockerhub-repo "${STAGING_REPO}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION}
           --metadata-folder dist
@@ -134,7 +136,7 @@ jobs:
       - name: >
           Release slim images: ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}, ${{ matrix.platform }}
         run: >
-          breeze release-management release-prod-images --dockerhub-repo "${REPOSITORY}"
+          breeze release-management release-prod-images --dockerhub-repo "${STAGING_REPO}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
           --python ${PYTHON_MAJOR_MINOR_VERSION} --slim-images
           --metadata-folder dist
@@ -153,7 +155,7 @@ jobs:
           retention-days: 7
           if-no-files-found: error
       - name: "Docker logout"
-        run: docker logout
+        run: docker logout ghcr.io
         if: always()
 
   merge-images:
@@ -162,18 +164,15 @@ jobs:
     # regctl below is the linux-amd64 build.
     runs-on: ${{ fromJSON(inputs.amdRunners) }}
     needs: [build-images]
-    environment: dockerhub-release
-    # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+      packages: write
     env:
       AIRFLOW_VERSION: ${{ inputs.airflowVersion }}
       PYTHON_MAJOR_MINOR_VERSION: ${{ inputs.pythonVersion }}
       SKIP_LATEST: ${{ inputs.skipLatest == 'true' && '--skip-latest' || '' }}
       COMMIT_SHA: ${{ github.sha }}
-      REPOSITORY: ${{ github.repository }}
+      STAGING_REPO: ${{ inputs.stagingRepo }}
     steps:
       - name: "Cleanup repo"
         shell: bash
@@ -191,10 +190,6 @@ jobs:
         if: runner.environment == 'github-hosted'
       - name: "Cleanup dist and context file"
         run: rm -fv ./dist/* ./docker-context-files/*
-      - name: "Login to hub.docker.com"
-        run: >
-          echo ${{ secrets.DOCKERHUB_TOKEN }} |
-          docker login --password-stdin --username ${{ secrets.DOCKERHUB_USER }}
       - name: Login to ghcr.io
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -238,31 +233,25 @@ jobs:
           chmod 755 ${HOME}/bin/regctl
           echo "${HOME}/bin" >>${GITHUB_PATH}
       - name: "Merge regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-        id: merge-regular
         run: >
-          breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
+          breeze release-management merge-prod-images --dockerhub-repo "${STAGING_REPO}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
-          --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist
+          --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --staged-digests-folder staged
       - name: "Merge slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-        id: merge-slim
         run: >
-          breeze release-management merge-prod-images --dockerhub-repo "${REPOSITORY}"
+          breeze release-management merge-prod-images --dockerhub-repo "${STAGING_REPO}"
           --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
-          --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --slim-images
-      # After both merges, so a failure to sign does not keep an image from being published. Each one
-      # only after its own merge succeeded: otherwise the tag would still name the previous image.
-      - name: "Attest regular images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-        if: ${{ !cancelled() && steps.merge-regular.outcome == 'success' }}
-        uses: ./.github/actions/attest-prod-image
+          --python ${PYTHON_MAJOR_MINOR_VERSION} --metadata-folder dist --staged-digests-folder staged
+          --slim-images
+      # The publish job copies the images by these digests, so it publishes the images of this run even
+      # if another run moves their tags in the staging repository meanwhile.
+      - name: "Upload staged digests"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          image: "${{ github.repository }}:${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
-          subject-name: "docker.io/${{ github.repository }}"
-      - name: "Attest slim images ${{ inputs.airflowVersion }}, ${{ inputs.pythonVersion }}"
-        if: ${{ !cancelled() && steps.merge-slim.outcome == 'success' }}
-        uses: ./.github/actions/attest-prod-image
-        with:
-          image: "${{ github.repository }}:slim-${{ inputs.airflowVersion }}-python${{ inputs.pythonVersion }}"
-          subject-name: "docker.io/${{ github.repository }}"
+          name: staged-digests-${{ inputs.pythonVersion }}
+          path: ./staged/staged-*.json
+          retention-days: 7
+          if-no-files-found: error
       - name: "Docker logout"
-        run: docker logout
+        run: docker logout ghcr.io
         if: always()

@@ -666,3 +666,128 @@ def test_alias_images_point_plain_and_latest_tags_to_the_line_default_python(
     assert ("apache/airflow:3.4.1", "apache/airflow:latest") in aliases
     assert ("apache/airflow:3.4.1-python3.14", "apache/airflow:3.4.1") not in aliases
     mock_default_python.assert_called_once_with("3.4.1")
+
+
+STAGED_DIGEST = "sha256:" + "a" * 64
+STAGING_REPO = "ghcr.io/apache/airflow/release-staging"
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "get_index_annotations_from_labels", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+@mock.patch.object(release_management_commands, "check_remote_ghcr_io_commands", autospec=True)
+@mock.patch.object(release_management_commands, "run_command", autospec=True)
+def test_merge_prod_images_staged_records_digests_and_skips_aliases(
+    mock_run_command,
+    mock_ghcr,
+    mock_environment,
+    mock_buildx,
+    mock_regctl,
+    mock_annotations,
+    mock_alias_images,
+    tmp_path,
+):
+    mock_annotations.return_value = []
+    mock_run_command.return_value = subprocess.CompletedProcess([], 0, stdout=f"{STAGED_DIGEST}\n")
+    metadata_folder = tmp_path / "dist"
+    metadata_folder.mkdir()
+    (metadata_folder / "metadata-3.4.1-slim-linux_amd64-3.13.json").write_text(
+        '{"containerimage.digest": "sha256:1"}'
+    )
+    staged_folder = tmp_path / "staged"
+
+    result = CliRunner().invoke(
+        release_management_commands.merge_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--dockerhub-repo",
+            STAGING_REPO,
+            "--metadata-folder",
+            str(metadata_folder),
+            "--staged-digests-folder",
+            str(staged_folder),
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    mock_run_command.assert_called_with(
+        ["regctl", "image", "digest", f"{STAGING_REPO}:slim-3.4.1-python3.13"], capture_output=True, text=True
+    )
+    assert (
+        release_management_commands.read_staged_digest(staged_folder, "slim-3.4.1-python3.13")
+        == STAGED_DIGEST
+    )
+    mock_alias_images.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("files", "expected_error"),
+    [
+        pytest.param({}, "found 0", id="missing"),
+        pytest.param(
+            {
+                "a/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+                "b/staged-3.4.1-python3.13.json": STAGED_DIGEST,
+            },
+            "found 2",
+            id="ambiguous",
+        ),
+        pytest.param({"a/staged-3.4.1-python3.13.json": "3.4.1"}, "is not valid", id="not-a-digest"),
+    ],
+)
+@mock.patch.object(release_management_commands, "console_print", autospec=True)
+def test_read_staged_digest_fails_without_exactly_one_valid_digest(
+    mock_console_print, files, expected_error, tmp_path
+):
+    for name, digest in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(f'{{"tag": "3.4.1-python3.13", "digest": "{digest}"}}')
+
+    with pytest.raises(SystemExit):
+        release_management_commands.read_staged_digest(tmp_path, "3.4.1-python3.13")
+    assert expected_error in mock_console_print.call_args.args[0]
+
+
+@mock.patch.object(release_management_commands, "alias_images", autospec=True)
+@mock.patch.object(release_management_commands, "alias_image", autospec=True)
+@mock.patch.object(release_management_commands, "check_docker_buildx_plugin", autospec=True)
+@mock.patch.object(release_management_commands, "check_regctl_installed", autospec=True)
+@mock.patch.object(release_management_commands, "perform_environment_checks", autospec=True)
+def test_publish_prod_images_copies_the_staged_digests_to_dockerhub(
+    mock_environment, mock_regctl, mock_buildx, mock_alias_image, mock_alias_images, tmp_path
+):
+    (tmp_path / "staged-digests-3.13").mkdir()
+    (tmp_path / "staged-digests-3.13" / "staged-slim-3.4.1-python3.13.json").write_text(
+        f'{{"tag": "slim-3.4.1-python3.13", "digest": "{STAGED_DIGEST}"}}'
+    )
+
+    result = CliRunner().invoke(
+        release_management_commands.publish_prod_images,
+        [
+            "--airflow-version",
+            "3.4.1",
+            "--python",
+            "3.13",
+            "--slim-images",
+            "--staging-repo",
+            STAGING_REPO,
+            "--staged-digests-folder",
+            str(tmp_path),
+        ],
+        catch_exceptions=False,
+    )
+
+    assert result.exit_code == 0
+    mock_alias_image.assert_called_once_with(
+        f"{STAGING_REPO}@{STAGED_DIGEST}", "apache/airflow:slim-3.4.1-python3.13"
+    )
+    mock_alias_images.assert_called_once_with(
+        "3.4.1", "apache/airflow", ["3.13"], image_prefix="slim-", skip_latest=False
+    )
