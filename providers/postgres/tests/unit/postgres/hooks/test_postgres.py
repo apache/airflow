@@ -1388,3 +1388,100 @@ class TestPostgresHookPPG3(_BasePostgresHookRuntimeTests):
             "fast_executemany=True has no effect when using psycopg3. "
             "psycopg3's executemany already uses pipelining for optimal performance."
         )
+
+
+class TestPostgresHookBulkTableName:
+    @pytest.mark.parametrize(
+        ("table", "expected"),
+        [
+            ("my_table", "my_table"),
+            ("MyTable", "MyTable"),
+            ("public.my_table", "public.my_table"),
+            ('"MyTable"', '"MyTable"'),
+            ('"my.schema"."My Table"', '"my.schema"."My Table"'),
+            ('"a""b"', '"a""b"'),
+            ("my-table", '"my-table"'),
+            ("public.my table", 'public."my table"'),
+            (" my_table ", "my_table"),
+            ("public . my_table", "public.my_table"),
+            ("t TO PROGRAM 'cat'", "\"t TO PROGRAM 'cat'\""),
+            ("t; DROP TABLE x", '"t; DROP TABLE x"'),
+        ],
+    )
+    @pytest.mark.parametrize(("method", "suffix"), [("bulk_load", "FROM STDIN"), ("bulk_dump", "TO STDOUT")])
+    def test_table_name_in_copy_statement(self, table, expected, method, suffix):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            getattr(hook, method)(table, "/tmp/file")
+        copy_expert.assert_called_once_with(f"COPY {expected} {suffix}", "/tmp/file")
+
+    @pytest.mark.parametrize(
+        ("table", "expected"),
+        [
+            ("my_table (a, b)", "my_table (a, b)"),
+            ("public.my_table(a,b)", "public.my_table (a, b)"),
+            ('"My Table" ("Col A", b)', '"My Table" ("Col A", b)'),
+            ("t (my col, b)", 't ("my col", b)'),
+            ("t (a) TO PROGRAM 'cat'", "\"t (a) TO PROGRAM 'cat'\""),
+        ],
+    )
+    @pytest.mark.parametrize(("method", "suffix"), [("bulk_load", "FROM STDIN"), ("bulk_dump", "TO STDOUT")])
+    def test_table_with_column_list_in_copy_statement(self, table, expected, method, suffix):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            getattr(hook, method)(table, "/tmp/file")
+        copy_expert.assert_called_once_with(f"COPY {expected} {suffix}", "/tmp/file")
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "(SELECT * FROM t)",
+            "(SELECT a FROM t WHERE b = 'x)y' AND c IN (1, 2))",
+            '(SELECT "a)b" FROM t)',
+        ],
+    )
+    def test_bulk_dump_accepts_query(self, query):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            hook.bulk_dump(query, "/tmp/file")
+        copy_expert.assert_called_once_with(f"COPY {query} TO STDOUT", "/tmp/file")
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "(SELECT 1) TO PROGRAM 'cat' WITH (FORMAT text)",
+            "(SELECT 1) TO PROGRAM 'cat' --)",
+            "(SELECT 1); DROP TABLE t; (SELECT 1)",
+            "(SELECT $$)$$)",
+            "(SELECT E'\\')')",
+            "(SELECT 1",
+        ],
+    )
+    def test_bulk_dump_does_not_pass_other_values_as_query(self, value):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            try:
+                hook.bulk_dump(value, "/tmp/file")
+            except ValueError:
+                return
+        statement = copy_expert.call_args.args[0]
+        assert statement.startswith('COPY "')
+        assert statement.endswith('" TO STDOUT')
+
+    def test_bulk_load_does_not_accept_query(self):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            hook.bulk_load("(SELECT * FROM t)", "/tmp/file")
+        copy_expert.assert_called_once_with('COPY "(SELECT * FROM t)" FROM STDIN', "/tmp/file")
+
+    @pytest.mark.parametrize(
+        "table",
+        ["t\" TO PROGRAM 'cat' --", "\"t\" TO PROGRAM 'cat'", "", "public.", '""', 'a"b'],
+    )
+    @pytest.mark.parametrize("method", ["bulk_load", "bulk_dump"])
+    def test_invalid_table_name_rejected(self, table, method):
+        hook = PostgresHook()
+        with mock.patch.object(hook, "copy_expert") as copy_expert:
+            with pytest.raises(ValueError, match="Invalid table name"):
+                getattr(hook, method)(table, "/tmp/file")
+        copy_expert.assert_not_called()
