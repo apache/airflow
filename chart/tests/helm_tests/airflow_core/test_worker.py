@@ -142,6 +142,7 @@ class TestWorker:
     @pytest.mark.parametrize(
         ("worker_image", "expected"),
         [
+            (None, ["global-repo@sha256:global", "IfNotPresent"]),
             ({"repository": "worker-repo"}, ["worker-repo:global-tag", "IfNotPresent"]),
             ({"tag": "worker-tag"}, ["global-repo:worker-tag", "IfNotPresent"]),
             ({"digest": "sha256:worker"}, ["global-repo@sha256:worker", "IfNotPresent"]),
