@@ -3271,8 +3271,8 @@ triggerer:
         new lines stay in the local file. Only used with a remote log handler that stores files, such as
         S3, GCS or Azure Blob Storage, where each rotation is stored as its own object: each watcher that
         keeps logging then stores one more object per interval, never merged, so about 290 a day at 300
-        seconds. Handlers that send each line as it is written, such as CloudWatch, don't need it. Set to
-        0 to disable.
+        seconds. CloudWatch doesn't use it, as its handler sends a watcher's lines in batches, about once a
+        minute. Set to 0 to disable.
       version_added: 3.5.0
       type: integer
       example: ~
