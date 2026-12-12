@@ -31,12 +31,12 @@ import importlib.util
 import inspect
 from pathlib import Path
 from unittest import mock
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 from flask_appbuilder.security.manager import BaseSecurityManager
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import InstanceState, Session
 
-from airflow.providers.fab.auth_manager.models import Role
+from airflow.providers.fab.auth_manager.models import User
 from airflow.providers.fab.auth_manager.security_manager.override import FabAirflowSecurityManagerOverride
 
 # The FAB version that override.py was last aligned with.
@@ -318,27 +318,23 @@ class EmptySecurityManager(FabAirflowSecurityManagerOverride):
 class TestUpdateUserChangedOn:
     """Test the changed_on fix transplanted from FAB 5.1.0."""
 
+    @staticmethod
+    def _mock_state(*, roles_changed: bool, groups_changed: bool) -> Mock:
+        state = Mock(spec=InstanceState)
+        state.attrs.roles.history.has_changes.return_value = roles_changed
+        state.attrs.groups.history.has_changes.return_value = groups_changed
+        return state
+
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
     @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_sets_changed_on_when_roles_change(self, mock_log):
+    def test_update_user_sets_changed_on_when_roles_change(self, mock_log, mock_inspect):
         sm = EmptySecurityManager()
 
-        old_role = Mock(spec=Role, id=1)
-        new_role = Mock(spec=Role, id=2)
-        mock_group = Mock(id=10)
+        user = Mock(spec=User, id=42, changed_on=None)
+        mock_inspect.return_value = self._mock_state(roles_changed=True, groups_changed=False)
 
-        existing_user = Mock()
-        existing_user.roles = [old_role]
-        existing_user.groups = [mock_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [new_role]
-        user.groups = [mock_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
+        mock_session = MagicMock(spec=Session)
+        mock_session.merge.return_value = user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.update_user(user)
@@ -350,26 +346,16 @@ class TestUpdateUserChangedOn:
         mock_session.merge.assert_called_once_with(user)
         mock_session.commit.assert_called_once()
 
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
     @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_does_not_set_changed_on_when_roles_unchanged(self, mock_log):
+    def test_update_user_does_not_set_changed_on_when_roles_unchanged(self, mock_log, mock_inspect):
         sm = EmptySecurityManager()
 
-        role = Mock(spec=Role, id=1)
-        mock_group = Mock(id=10)
+        user = Mock(spec=User, id=42, changed_on=None)
+        mock_inspect.return_value = self._mock_state(roles_changed=False, groups_changed=False)
 
-        existing_user = Mock()
-        existing_user.roles = [role]
-        existing_user.groups = [mock_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [role]
-        user.groups = [mock_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
+        mock_session = MagicMock(spec=Session)
+        mock_session.merge.return_value = user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.update_user(user)
@@ -379,27 +365,16 @@ class TestUpdateUserChangedOn:
         mock_session.merge.assert_called_once_with(user)
         mock_session.commit.assert_called_once()
 
+    @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.inspect")
     @mock.patch("airflow.providers.fab.auth_manager.security_manager.override.log")
-    def test_update_user_sets_changed_on_when_groups_change(self, mock_log):
+    def test_update_user_sets_changed_on_when_groups_change(self, mock_log, mock_inspect):
         sm = EmptySecurityManager()
 
-        role = Mock(spec=Role, id=1)
-        old_group = Mock(id=10)
-        new_group = Mock(id=20)
+        user = Mock(spec=User, id=42, changed_on=None)
+        mock_inspect.return_value = self._mock_state(roles_changed=False, groups_changed=True)
 
-        existing_user = Mock()
-        existing_user.roles = [role]
-        existing_user.groups = [old_group]
-
-        user = Mock()
-        user.id = 42
-        user.roles = [role]
-        user.groups = [new_group]
-        user.changed_on = None
-
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
-        sm.user_model = Mock
+        mock_session = MagicMock(spec=Session)
+        mock_session.merge.return_value = user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
             result = sm.update_user(user)

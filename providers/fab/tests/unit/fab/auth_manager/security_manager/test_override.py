@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest import mock
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
 import requests
@@ -514,10 +514,8 @@ class TestFabAirflowSecurityManagerOverride:
             groups=[Mock(spec=Group, id=3)],
             _perms={("can_read", "DAG")},
         )
-        existing_user = Mock(spec=User, roles=[Mock(spec=Role, id=4)], groups=[Mock(spec=Group, id=5)])
-        mock_merged_user = Mock(spec=User, _perms={("can_edit", "DAG")})
-        mock_session = Mock(spec=Session)
-        mock_session.get.return_value = existing_user
+        mock_merged_user = Mock(spec=User, id=1, _perms={("can_edit", "DAG")})
+        mock_session = MagicMock(spec=Session)
         mock_session.merge.return_value = mock_merged_user
 
         with mock.patch.object(EmptySecurityManager, "session", mock_session):
@@ -529,7 +527,7 @@ class TestFabAirflowSecurityManagerOverride:
 
     @mock.patch("airflow.providers.fab.www.utils.get_auth_manager", autospec=True)
     @mock.patch.object(FabAuthManager, "cache", new_callable=lambda: TTLCache(maxsize=1, ttl=60))
-    @mock.patch.object(EmptySecurityManager, "session", new_callable=lambda: Mock(spec=Session))
+    @mock.patch.object(EmptySecurityManager, "session", new_callable=lambda: MagicMock(spec=Session))
     def test_update_user_drops_cached_user_without_needing_fab_auth_manager(
         self, mock_session, cache, mock_get_auth_manager
     ):
@@ -538,8 +536,8 @@ class TestFabAirflowSecurityManagerOverride:
         manager is not a ``FabAuthManager``, instead of failing after the change is committed.
         """
         mock_get_auth_manager.return_value = Mock(spec=BaseAuthManager)
-        mock_session.get.return_value = None
         user = Mock(spec=User, id=1, roles=[], groups=[])
+        mock_session.merge.return_value = user
         cache[user.id] = Mock(spec=User)
 
         assert EmptySecurityManager().update_user(user)
