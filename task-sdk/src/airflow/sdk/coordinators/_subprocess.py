@@ -60,15 +60,17 @@ from airflow.sdk.bases.xcom import (
 )
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
-from airflow.sdk.coordinators._sidecar import PythonSidecar, send_unless_exited
-from airflow.sdk.coordinators._sidecar_comms import ReplyT, SidecarCall, SidecarCallFailed
-from airflow.sdk.coordinators._xcom_backend import (
+from airflow.sdk.coordinators._sidecar.client import SidecarClient
+from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
     LoadXCom,
     PurgeXCom,
     StoreXCom,
     runs_in_sidecar,
 )
+from airflow.sdk.coordinators._sidecar.process import send_unless_exited
+from airflow.sdk.coordinators._sidecar.task import build_task_sidecar_app, run_task_sidecar
 from airflow.sdk.exceptions import AirflowConfigException, ErrorType
 from airflow.sdk.execution_time.bundles import initialize_pinned_bundle
 from airflow.sdk.execution_time.comms import (
@@ -127,7 +129,8 @@ if TYPE_CHECKING:
 
 log: FilteringBoundLogger = structlog.get_logger(logger_name="coordinators.subprocess")
 
-# How long the supervisor waits for a Python sidecar call it cannot service from its request loop.
+# The most that the supervisor waits for a Python sidecar call it cannot service from its request loop,
+# on top of the call's own ``timeout``.
 _SIDECAR_CALL_TIMEOUT = 60.0
 # The default ``xcom_key`` of ``BaseOperatorLink`` starts with this prefix.
 _EXTRA_LINK_XCOM_KEY_PREFIX = "_link_"
@@ -481,6 +484,17 @@ class _ResourceTracker:
         return objects
 
 
+def _create_sidecar_client(proc: _PopenActivitySubprocess) -> SidecarClient:
+    return SidecarClient(
+        id=proc.id,
+        api_client=proc.client,
+        logger=proc.process_log,
+        selector=proc.selector,
+        app=build_task_sidecar_app(),
+        target=run_task_sidecar,
+    )
+
+
 @attrs.define(kw_only=True)
 class _PopenActivitySubprocess(ActivitySubprocess):
     """
@@ -612,7 +626,11 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # If the runtime sends it, the clock restarts from that message.
         self._arm_execution_timeout()
 
-    _sidecar: PythonSidecar | None = attrs.field(default=None, init=False)
+    _sidecar_client: SidecarClient = attrs.field(
+        default=attrs.Factory(_create_sidecar_client, takes_self=True), init=False, repr=False
+    )
+    _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
+    _task_over: bool = attrs.field(default=False, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -689,6 +707,14 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._close_unused_sockets(self._comm_server, self._logs_server)
         return code
 
+    def _upload_logs(self):
+        # Calls made while reporting the task's state have run by now, and the sidecar's last logs belong in
+        # the uploaded log.
+        try:
+            self._sidecar_client.close()
+        finally:
+            super()._upload_logs()
+
     def _handle_set_task_state_store(
         self, msg: SetTaskStateStore, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -706,29 +732,33 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _monitor_subprocess(self):
         try:
             super()._monitor_subprocess()
+        except BaseException:
+            # ``wait()`` then skips the report and the upload, and closes the selector.
+            self._sidecar_client.close()
+            raise
         finally:
-            self._stop_sidecar()
+            self._task_over = True
 
-    def _start_sidecar_call(
-        self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]
-    ) -> None:
-        """Send ``call`` to the Python sidecar, which starts on the first call it handles."""
-        if self._sidecar is not None and not self._sidecar.can_run_a_call:
-            self._stop_sidecar()
-        if self._sidecar is None:
-            self._sidecar = PythonSidecar.start(
-                id=self.id,
-                client=self.client,
-                logger=self.process_log,
-                selector=self.selector,
-            )
-        self._sidecar.send_call(call, finish)
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ):
+        self._task_stopping = True
+        super().kill(signal_to_send, escalation_delay, force)
 
-    def _stop_sidecar(self) -> None:
-        """Stop the Python sidecar, so that the next call starts one that can answer it."""
-        if (sidecar := self._sidecar) is not None:
-            self._sidecar = None
-            sidecar.stop()
+    def _service_subprocess(
+        self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
+    ):
+        exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
+        # Once the task exits or is being stopped, a restart would run its queued calls after the task is over.
+        if exit_code is None and not self._task_stopping:
+            try:
+                self._sidecar_client.check_deadlines()
+            except Exception:
+                self.process_log.exception("Failed to check the Python sidecar's deadlines")
+        return exit_code
 
     def _call_sidecar(
         self,
@@ -759,34 +789,51 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                     request_id=req_id,
                     call=type(call).__name__,
                 )
-                answer(None, _build_request_error(e))
+                answer(None, _build_request_error(e, call.error_code))
             else:
                 answer(resp, None, **dump_opts)
 
-        self._start_sidecar_call(call, finish)
+        self._sidecar_client.call(call, finish)
         return ResponseSent.ALREADY_SENT
 
     def _run_sidecar_call(self, call: SidecarCall[ReplyT]) -> ReplyT:
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
-        :raises _TaskStoppedError: when the task is stopped before the call returns or as it returns.
+        Before the task starts, this also services the task. Once the task is over, as ``wait()`` reports it,
+        this services the sidecar alone.
+
+        The wait ends after the call's ``timeout`` plus ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout``
+        fails sooner if it gets stuck, when the sidecar client gives up on its process, which counts from when
+        the call is sent.
+
+        :raises _TaskStoppedError: when the task is stopped before it starts, before the call returns or as it
+            returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
+        task_over = self._task_over
         answer: list[ReplyT | SidecarCallFailed] = []
-        self._start_sidecar_call(call, answer.append)
-        deadline = time.monotonic() + _SIDECAR_CALL_TIMEOUT
-        # The task has not started, so it has no requests to read.
-        while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
-            self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
+        self._sidecar_client.call(call, answer.append)
+        deadline = time.monotonic() + (call.get_timeout() or 0.0) + _SIDECAR_CALL_TIMEOUT
+        while not answer and (task_over or not self._is_stopped()) and (now := time.monotonic()) < deadline:
+            max_wait_time = min(deadline - now, MIN_HEARTBEAT_INTERVAL)
+            if task_over:
+                self._sidecar_client.service(max_wait_time)
+            else:
+                # The task has not started, so it has no requests to read. This also checks the call's deadline.
+                self._service_subprocess(max_wait_time=max_wait_time)
             self._send_heartbeat_if_needed()
-        outcome = (
-            answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer in time")
-        )
+        task_stopped = not task_over and self._is_stopped()
         if not answer:
-            # The process is still running the call.
-            self._stop_sidecar()
-        if self._is_stopped():
+            # This fails the call, or answers it with its fallback.
+            reason = (
+                "The task was stopped before the Python sidecar answered"
+                if task_stopped
+                else "The Python sidecar did not answer in time"
+            )
+            self._sidecar_client.cancel(call, reason)
+        outcome = answer[0] if answer else SidecarCallFailed(error="The Python sidecar did not answer")
+        if task_stopped:
             # The task must not start, even after a call that succeeded.
             raise _TaskStoppedError(outcome.error if isinstance(outcome, SidecarCallFailed) else None)
         if isinstance(outcome, SidecarCallFailed):
@@ -811,7 +858,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         # A loop iteration has map index -1. A mapped task in a loop is not caught here, since the
         # supervisor does not parse the Dag.
         if coordinate.region_id is not None and msg.resolved_map_index == -1 and is_legacy_xcom_backend(xcom):
-            error = _build_request_error(build_loop_error(xcom, f"Task {msg.task_id!r}"))
+            error = _build_request_error(
+                build_loop_error(xcom, f"Task {msg.task_id!r}"), ErrorType.XCOM_BACKEND_ERROR
+            )
             self.send_msg(None, request_id=req_id, error=error)
             return ResponseSent.ALREADY_SENT
         return self._call_sidecar(
@@ -916,12 +965,12 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     }
 
 
-def _build_request_error(exc: Exception) -> ErrorResponse:
-    """Report ``exc`` to the runtime as an XCom backend failure, unless the API server rejected the request."""
+def _build_request_error(exc: Exception, error_code: ErrorType) -> ErrorResponse:
+    """Report ``exc`` to the runtime as ``error_code``, unless the API server rejected the request."""
     if isinstance(exc, ServerResponseError):
         return ErrorResponse.from_server_error(exc)
     return ErrorResponse(
-        error=ErrorType.XCOM_BACKEND_ERROR,
+        error=error_code,
         detail={"status_code": None, "message": str(exc), "exception_type": type(exc).__name__},
     )
 

@@ -1879,7 +1879,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
             id="Skip the YAML Dag e2e tests for a go-sdk change outside the Dag's handler",
         ),
         pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_xcom_backend.py",),
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/jobs/xcom.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",
                 "run-java-sdk-e2e-tests": "false",
@@ -1887,10 +1887,10 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-ts-sdk-e2e-tests": "false",
                 "prod-image-build": "true",
             },
-            id="Run only the Lang-SDK XCom e2e tests when the coordinator XCom backend changes",
+            id="Run only the Lang-SDK XCom e2e tests when the XCom backend job of the Python sidecar changes",
         ),
         pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_sidecar.py",),
+            ("task-sdk/src/airflow/sdk/coordinators/_sidecar/process.py",),
             {
                 "run-lang-sdk-xcom-e2e-tests": "true",
                 "run-java-sdk-e2e-tests": "false",
@@ -1898,18 +1898,7 @@ def assert_outputs_are_printed(expected_outputs: dict[str, str], stderr: str):
                 "run-ts-sdk-e2e-tests": "false",
                 "prod-image-build": "true",
             },
-            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar changes",
-        ),
-        pytest.param(
-            ("task-sdk/src/airflow/sdk/coordinators/_sidecar_comms.py",),
-            {
-                "run-lang-sdk-xcom-e2e-tests": "true",
-                "run-java-sdk-e2e-tests": "false",
-                "run-go-sdk-e2e-tests": "false",
-                "run-ts-sdk-e2e-tests": "false",
-                "prod-image-build": "true",
-            },
-            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar messages change",
+            id="Run only the Lang-SDK XCom e2e tests when the Python sidecar process changes",
         ),
         pytest.param(
             ("task-sdk/src/airflow/sdk/coordinators/_subprocess.py",),
