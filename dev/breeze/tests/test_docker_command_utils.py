@@ -39,10 +39,12 @@ from airflow_breeze.utils.docker_command_utils import (
     check_docker_compose_version,
     check_docker_is_running,
     check_docker_permission_denied,
+    check_docker_resources,
     check_docker_version,
     enter_shell,
     fix_ownership_using_docker,
     get_images_to_pull,
+    is_docker_restricted,
     prepare_docker_build_command,
     pull_images_with_retries,
 )
@@ -171,6 +173,28 @@ def test_check_docker_permission_denied_uses_bounded_info_probe(mock_run_command
         text=True,
         check=False,
         timeout=30,
+    )
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+def test_check_docker_resources_removes_its_container(mock_run_command):
+    check_docker_resources("airflow-image")
+
+    mock_run_command.assert_called_once_with(
+        cmd=[
+            "docker",
+            "run",
+            "--rm",
+            "-t",
+            "--entrypoint",
+            "/bin/bash",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=true",
+            "airflow-image",
+            "-c",
+            "python /opt/airflow/scripts/in_container/run_resource_check.py",
+        ],
+        text=True,
     )
 
 
@@ -1247,3 +1271,96 @@ def test_fix_ownership_using_docker_passes_lowercase_rootless_flag(
     fix_ownership_using_docker()
     docker_command = mock_run_command.call_args[0][0]
     assert expected in docker_command
+
+
+@pytest.mark.parametrize(
+    ("engine_is_docker", "podman_enabled", "expect_exit", "expect_docker_version_check"),
+    [
+        pytest.param(True, False, False, True, id="docker"),
+        pytest.param(True, True, False, True, id="docker-with-podman-setting"),
+        pytest.param(False, True, False, False, id="podman-enabled"),
+        pytest.param(False, False, True, False, id="podman-not-enabled"),
+    ],
+)
+def test_environment_checks_container_engine(
+    engine_is_docker, podman_enabled, expect_exit, expect_docker_version_check
+):
+    with ExitStack() as stack:
+        checks = {
+            name: stack.enter_context(mock.patch.object(docker_command_utils, name, autospec=True))
+            for name in (
+                "check_docker_is_running",
+                "check_docker_version",
+                "check_docker_compose_version",
+                "check_windows_filesystem_mount",
+                "check_executable_entrypoint_permissions",
+                "check_uv_version",
+            )
+        }
+        stack.enter_context(
+            mock.patch.object(
+                docker_command_utils,
+                "check_container_engine_is_docker",
+                autospec=True,
+                return_value=engine_is_docker,
+            )
+        )
+        stack.enter_context(
+            mock.patch.object(
+                docker_command_utils, "is_podman_enabled", autospec=True, return_value=podman_enabled
+            )
+        )
+        if expect_exit:
+            with pytest.raises(SystemExit):
+                docker_command_utils.perform_environment_checks.__wrapped__(cleanup_stale_worktrees=False)
+        else:
+            docker_command_utils.perform_environment_checks.__wrapped__(cleanup_stale_worktrees=False)
+    assert checks["check_docker_version"].called is expect_docker_version_check
+    assert checks["check_docker_compose_version"].called is not expect_exit
+
+
+@pytest.mark.parametrize(
+    ("override", "docker_host", "expected"),
+    [
+        (None, "unix:///home/user/airflow/.apache-magpie-local/run/docker.sock", True),
+        (None, "unix:///var/run/docker.sock", False),
+        (None, None, False),
+        ("false", "unix:///home/user/airflow/.apache-magpie-local/run/docker.sock", False),
+        ("true", None, True),
+    ],
+)
+def test_is_docker_restricted(monkeypatch, override, docker_host, expected):
+    for name, value in (("BREEZE_RESTRICTED_DOCKER", override), ("DOCKER_HOST", docker_host)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    assert is_docker_restricted() is expected
+
+
+@mock.patch("airflow_breeze.utils.docker_command_utils.run_command", autospec=True)
+@mock.patch(
+    "airflow_breeze.utils.docker_command_utils.get_main_git_dir_for_worktree",
+    return_value=Path("/main/.git"),
+    autospec=True,
+)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_group_id", return_value=1000, autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_user_id", return_value=1000, autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.get_host_os", return_value="linux", autospec=True)
+@mock.patch("airflow_breeze.utils.docker_command_utils.is_docker_rootless", return_value=False, autospec=True)
+@pytest.mark.parametrize(("restricted", "expected_mounted"), [("true", False), ("false", True)])
+def test_fix_ownership_using_docker_mounts_main_git_dir_only_when_unrestricted(
+    _mock_is_docker_rootless,
+    _mock_get_host_os,
+    _mock_get_host_user_id,
+    _mock_get_host_group_id,
+    _mock_get_main_git_dir,
+    mock_run_command,
+    monkeypatch,
+    restricted,
+    expected_mounted,
+):
+    monkeypatch.setenv("BREEZE_RESTRICTED_DOCKER", restricted)
+    fix_ownership_using_docker()
+    docker_command = mock_run_command.call_args[0][0]
+    assert ("/main/.git:/main/.git:ro" in docker_command) is expected_mounted

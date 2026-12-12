@@ -62,8 +62,23 @@ Install the ``pdf`` extra to parse PDF files via
 
     pip install "apache-airflow-providers-common-ai[pdf]"
 
-Each page with extractable text becomes a separate document. Empty pages are
-skipped. ``page_number`` is included in the document metadata.
+Each page with extractable text becomes a separate document, with ``page_number``
+and ``has_text: True`` in its metadata. ``on_empty_page`` decides what happens to a
+page with no text layer, such as a scanned page:
+
+- ``"skip"`` (default) leaves it out and lists it in a warning.
+- ``"keep"`` returns it with empty ``text`` and ``has_text: False``, so a later task
+  can OCR it, and lists it in a warning.
+- ``"fail"`` fails the task without retrying, since a retry reads the same pages.
+
+A page kept with ``"keep"`` has no text to embed. Before the output goes into
+``LlamaIndexEmbeddingOperator``, OCR those pages or filter them out. Otherwise each
+one becomes a chunk whose only content is its metadata, and it takes a ``top_k``
+slot at retrieval. To filter them out:
+
+.. code-block:: python
+
+    [d for d in docs if d["metadata"].get("has_text", True)]
 
 DOCX parsing
 ------------
@@ -135,6 +150,39 @@ Directory-mode behavior when ``file_extensions`` is omitted:
   with a warning rather than crashing the operator. A glob pattern that
   matches an unknown extension is treated as intentional and parsed via
   the explicit ``parser`` argument.
+
+Files are read one at a time, each into memory whole, and then parsed. The text
+of every file stays in memory until the task returns its documents, so the
+task needs memory for the largest file plus all the text loaded.
+
+Files that cannot be parsed
+---------------------------
+
+What happens to a file whose content cannot be parsed, such as malformed JSON or text
+that does not decode, depends on ``on_file_error``:
+
+- ``"raise"`` (default) raises the parser's error as it is, so the task's retries apply. A
+  file read while its producer is still writing it can parse on a later try.
+- ``"fail"`` fails the task without retrying. Use it when files are complete before the task
+  runs, since the same file then fails the same way on every retry. The error names the
+  file, and the parser's error is its cause.
+- ``"skip"`` leaves the file out and loads the rest. The task log names the first five
+  skipped files, and the ``skipped_files`` XCom lists every one with its error; it is
+  pushed on every run, as an empty list when nothing was skipped. When ``source_path`` is a
+  directory or a glob and none of its files can be parsed, the task fails without retrying,
+  since that points to a setting or an export to fix. A single file named in
+  ``source_path``, or ``source_bytes``, gives an empty list instead: asking to skip the one
+  file named means no documents rather than a failure, as in a task mapped over files one at
+  a time.
+
+None of these applies to a file that cannot be read, such as one on object storage when the
+connection drops: it raises its own error, so a retry reads it again. A ``parser`` or
+``file_type`` with no parser, or an ``encoding`` or ``encoding_errors`` value Python does not
+know, fails the task without retrying under every choice: it is a setting to fix rather than
+a bad file, and a retry would render the same setting. So does a PDF whose encryption needs
+the ``cryptography`` package when it is not installed, as a missing extra does. The parser is chosen
+before a file is read, so a file with no parser fails before it is downloaded from object
+storage.
 
 Loading from bytes
 ------------------
@@ -281,8 +329,9 @@ Metadata precedence
 -------------------
 
 Auto-extracted metadata keys -- ``file_name``, ``file_path``, ``row_index``,
-``item_index``, ``page_number`` -- take precedence over keys with the same
-name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
+``item_index``, ``page_number``, ``has_text``, and ``content_sha256`` and
+``file_size`` when ``content_hash=True`` -- take precedence over keys with the
+same name in ``metadata_fields``. ``metadata_fields`` fills gaps; it never
 overwrites the auto-extracted shape.
 
 Do not put ``truncated`` in ``metadata_fields``. A DOCX document only gets it
@@ -336,3 +385,23 @@ Parameters
        every other key on the same item lands in ``metadata``. When unset,
        dicts are flattened to ``"k: v, k: v"`` so the embedding sees content
        tokens rather than JSON syntax.
+   * - ``on_empty_page``
+     - What to do with a PDF page that has no text layer: ``"skip"``
+       (default), ``"keep"`` (empty ``text``, ``has_text: False``) or
+       ``"fail"`` (fails the task without retrying). See `PDF parsing`_.
+   * - ``on_file_error``
+     - What to do when a file's content cannot be parsed: ``"raise"`` (default)
+       raises the parser's error, so retries apply; ``"fail"`` fails the task
+       without retrying; ``"skip"`` leaves the file out and reports it in a warning
+       and in the ``skipped_files`` XCom. See `Files that cannot be parsed`_.
+   * - ``content_hash``
+     - When ``True``, adds the source file's ``content_sha256`` and
+       ``file_size`` (bytes) to every document's metadata, for skipping
+       unchanged files and spotting duplicates. Computed from the bytes the
+       loader already read to parse the file, so it costs no extra read. A
+       file that parses to no documents, such as an empty or header-only CSV,
+       has no document to carry them, so its hash is not recorded.
+       Defaults to ``False``. ``LlamaIndexEmbeddingOperator`` embeds every
+       metadata key with each chunk, so the hash and the size become part of
+       the embedded text and leave less room in each chunk; remove them from
+       the documents' metadata before embedding if you only need them upstream.

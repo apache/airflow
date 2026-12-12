@@ -65,6 +65,7 @@ LABELS = {
     "bedrock": "AWS Bedrock",
     "bedrock_mantle": "AWS Bedrock Mantle",
     "cerebras": "Cerebras",
+    "cloudflare": "Cloudflare Workers AI",
     "cohere": "Cohere",
     "crusoe": "Crusoe",
     "deepseek": "DeepSeek",
@@ -85,9 +86,11 @@ LABELS = {
     "openai": "OpenAI",
     "openai_decisions": "OpenAI Decisions",
     "openrouter": "OpenRouter",
+    "otari": "Otari",
     "ovhcloud": "OVHcloud",
     "sambanova": "SambaNova",
     "snowflake": "Snowflake Cortex",
+    "stav": "Stav",
     "system_one": "System One",
     "together": "Together AI",
     "typesafe": "TypeSafe",
@@ -127,30 +130,33 @@ DEPRECATED_UPSTREAM_MODULES = {"github"}
 # `PydanticAIHook._get_provider_kwargs()` -- the generic connection type's only credential path
 # (`hooks/pydantic_ai.py`) -- always sends `api_key` (from `conn.password`) and/or `base_url`
 # (from `conn.host`). `pydantic_ai.providers.openai_codex.OpenAICodexProvider.__init__` accepts
-# only `credentials`, `credential_source`, `openai_client`, and `http_client` -- no parameter
-# exists to receive what the hook sends; confirmed empirically (as of pydantic-ai-slim 2.44.0):
-# `OpenAICodexProvider(api_key=..., base_url=...)` raises
+# only `credentials`, `credential_source`, `base_url`, `openai_client`, and `http_client` -- no
+# parameter exists to receive the `api_key` the hook sends; confirmed empirically (as of
+# pydantic-ai-slim 2.44.0): `OpenAICodexProvider(api_key=...)` raises
 # ``TypeError: unexpected keyword argument 'api_key'``. `PydanticAIHook.get_conn()`
-# re-raises that `TypeError` as a `ValueError` when the connection has a password or host. Only
-# a connection with neither falls through to `infer_model(model_name)`, i.e.
+# re-raises that `TypeError` as a `ValueError` when the connection has a password. `base_url`
+# (accepted by both members in pydantic-ai-slim 2.77.0, not in 2.66.0) only moves the endpoint the
+# OAuth tokens below are sent to; it is not a credential, so a host-only connection is still
+# driven by the ambient Codex CLI login, never by the connection. A connection with neither
+# falls through to `infer_model(model_name)`, i.e.
 # `OpenAICodexProvider()` with no arguments, which falls through to its
 # `_read_codex_cli_credentials()` helper: a read-only load of the Codex CLI's on-disk
 # `~/.codex/auth.json`, populated by the OAuth authorization-code + PKCE login flow the Codex CLI
 # itself performs (see `pydantic_ai.providers.openai_codex`'s module docstring and
 # `OpenAICodexOAuthFlow`) -- not by anything `hooks/pydantic_ai.py` can express. So credentials
 # configured on a `pydanticai` connection (password/host) can never drive this provider; only
-# the ambient Codex CLI login can, with no password/host set. The services page lists only vendors a
+# the ambient Codex CLI login can, with no password set. The services page lists only vendors a
 # connection's credentials can drive, so these modules stay off it.
 # `test_hook_incompatible_auth_modules_stay_incompatible` below guards the reversal: if
-# pydantic-ai gives one of these providers an `api_key`/`base_url` constructor parameter, this
+# pydantic-ai gives one of these providers an `api_key` constructor parameter, this
 # must fail so a human re-evaluates whether the module belongs back in `LABELS` and
 # `provider.yaml`, instead of it staying excluded forever on a stale rationale.
 HOOK_INCOMPATIBLE_AUTH_MODULES = {"openai_codex", "openai_chatgpt"}
 
 # `openai_chatgpt` (pydantic-ai-slim 2.59.0, "Sign in with ChatGPT" plan usage) is excluded for
-# the same reason as `openai_codex`: `OpenAIChatGPTProvider.__init__` accepts only `credentials`,
-# `credential_source`, `openai_client` and `http_client`, so the `api_key`/`base_url` the hook
-# sends cannot reach it; only an OAuth sign-in flow the hook cannot express can.
+# the same reason as `openai_codex`: `OpenAIChatGPTProvider.__init__` accepts no `api_key`, so the
+# connection password the hook sends cannot reach it; only an OAuth sign-in flow the hook cannot
+# express can.
 
 # `pydantic_ai.providers.openai_codex` (the sole `HOOK_INCOMPATIBLE_AUTH_MODULES` member) was
 # added in pydantic-ai-slim 2.41.0 -- absent on 2.40.0 and below (bisected empirically; the
@@ -176,14 +182,15 @@ requires_openai_codex_module = pytest.mark.skipif(
 # supports `pydantic-ai-slim>=2.33.0` (`pyproject.toml`) and CI's "Low dep tests" job installs
 # exactly that floor. Vendors upstream added after the floor are legitimately absent there --
 # bisected empirically: `vllm` landed in 2.38.0, `github_copilot` in 2.42.0, `typesafe` in
-# 2.45.0, `system_one` in 2.53.0 and `openai_decisions` in 2.55.0 and `meta` in 2.59.0 (`openai_codex` also landed
-# after the floor, in 2.41.0, but is excluded from this reasoning -- see
-# `OPENAI_CODEX_AVAILABLE_FROM` above) -- so only the "installed but not declared" direction
-# holds on every supported version. The opposite direction ("declared but not installed") is a
-# real drift signal solely from the release that carries every vendor currently declared, i.e.
-# the latest of them, `meta`'s 2.59.0: raise this when a newly declared vendor lands
-# in a later release.
-ALL_DECLARED_VENDORS_AVAILABLE_FROM = Version("2.59.0")
+# 2.45.0, `system_one` in 2.53.0 and `openai_decisions` in 2.55.0 and `meta` in 2.59.0,
+# `otari` and `stav` are absent in 2.66.0 but present in 2.77.0, and `cloudflare` landed in
+# 2.78.0 (`openai_codex` also landed after the floor, in 2.41.0, but is excluded from this
+# reasoning -- see `OPENAI_CODEX_AVAILABLE_FROM` above) -- so only the "installed but not
+# declared" direction holds on every supported version. The opposite direction ("declared but
+# not installed") is a real drift signal solely from the release that carries every vendor
+# currently declared, i.e. the latest of them, 2.78.0 for `cloudflare`: raise this when a newly
+# declared vendor lands in a later release.
+ALL_DECLARED_VENDORS_AVAILABLE_FROM = Version("2.78.0")
 
 requires_all_declared_vendors = pytest.mark.skipif(
     Version(Version(version("pydantic-ai-slim")).base_version) < ALL_DECLARED_VENDORS_AVAILABLE_FROM,
@@ -196,9 +203,13 @@ requires_all_declared_vendors = pytest.mark.skipif(
 # `known_model_names()` prefixes that don't match a `pydantic_ai.providers` module basename
 # directly (hyphen normalized to underscore) but still resolve through `infer_model`.
 PREFIX_ALIASES = {
+    "cloudflare-decisions": "cloudflare",
     "openai-chat": "openai",
     "openai-responses": "openai",
     "azure-responses": "azure",
+    # No provider modules of their own: `infer_model` builds both on `GoogleProvider`.
+    "google-decisions": "google",
+    "google-interactions": "google",
 }
 
 # The vendors `supported_services.rst`'s Notes section names, in hand-written prose, as the
@@ -409,8 +420,8 @@ class TestPydanticAIExternalServicesDrift:
     def test_hook_incompatible_auth_modules_stay_incompatible(self):
         """
         Guard the other direction, for every member of ``HOOK_INCOMPATIBLE_AUTH_MODULES``: if
-        pydantic-ai gives one of these providers an ``api_key``/``base_url`` constructor path (the
-        shape ``PydanticAIHook._get_provider_kwargs`` sends), this must fail so a human
+        pydantic-ai gives one of these providers an ``api_key`` constructor path (the credential
+        ``PydanticAIHook._get_provider_kwargs`` sends), this must fail so a human
         re-evaluates whether the module belongs back in ``LABELS`` and ``provider.yaml``, instead
         of it staying excluded forever on a stale rationale.
         """
@@ -424,10 +435,6 @@ class TestPydanticAIExternalServicesDrift:
                 params = inspect.signature(cls.__init__).parameters
                 assert "api_key" not in params, (
                     f"{cls.__name__} now accepts api_key -- re-evaluate whether '{module}' "
-                    f"should be re-added to LABELS and provider.yaml"
-                )
-                assert "base_url" not in params, (
-                    f"{cls.__name__} now accepts base_url -- re-evaluate whether '{module}' "
                     f"should be re-added to LABELS and provider.yaml"
                 )
 

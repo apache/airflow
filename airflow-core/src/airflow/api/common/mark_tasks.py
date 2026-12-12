@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import lazyload
 
-from airflow.models.dagrun import DagRun
+from airflow.models.dagrun import DagRun, lock_dag_runs
 from airflow.models.taskinstance import TaskInstance
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.state import DagRunState, State, TaskInstanceState
@@ -208,10 +208,22 @@ def _set_dag_run_state(dag_id: str, run_id: str, state: DagRunState, session: SA
     :param state: target state
     :param session: database session
     """
+    if state == DagRunState.QUEUED:
+        lock_dag_runs(
+            session,
+            [(dag_id, run_id)],
+            refresh=True,
+        )
+
     dag_run = session.execute(
         select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
     ).scalar_one()
-    dag_run.state = state
+
+    if state == DagRunState.QUEUED:
+        dag_run.requeue(session=session)
+    else:
+        dag_run.state = state
+
     session.merge(dag_run)
 
 
