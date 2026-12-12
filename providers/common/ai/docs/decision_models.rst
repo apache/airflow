@@ -49,10 +49,11 @@ model, so a model id is the whole integration.
      - Any server that answers the same ``POST /v1/systemone`` API as Jev, hosted or your
        own. `Ollama <https://docs.ollama.com/capabilities/decision>`__ 0.35 and later serves
        it for the decision models it runs, ``strands-decider serve`` serves AWS's
-       `Strands Decider <https://github.com/strands-labs/strands-decider>`__, and
+       `Strands Decider <https://github.com/strands-labs/strands-decider>`__,
        `Kev <https://github.com/jaredpalmer/kev>`__ is an open-weight model built to serve
-       it. `pydantic-ai's System One page <https://pydantic.dev/docs/ai/models/system-one/>`__
-       lists more.
+       it, and `Drex <https://console.nace.ai/docs/integrations/airflow>`__ is a hosted
+       service that answers it. `pydantic-ai's System One page
+       <https://pydantic.dev/docs/ai/models/system-one/>`__ lists more.
 
 ``system-one:`` needs ``pydantic-ai-slim`` 2.53.0 or later, newer than the provider's minimum,
 so check the release you have installed.
