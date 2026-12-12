@@ -25,6 +25,16 @@
 Changelog
 ---------
 
+.. warning::
+  ``DocumentLoaderOperator`` **settings it cannot use now fail the task without retrying**
+
+  A ``parser`` or file type with no parser ("No parser found for backend", "No parser
+  registered for extension") now raises ``AirflowFailException`` instead of ``ValueError``, and
+  an ``encoding`` or ``encoding_errors`` value Python does not know raises it instead of
+  ``LookupError``, since a retry renders the same setting. A file whose content cannot be
+  parsed raises the parser's error as before; the new ``on_file_error`` option can fail
+  without retrying (``"fail"``) or leave such files out (``"skip"``).
+
 1.3.0
 .....
 

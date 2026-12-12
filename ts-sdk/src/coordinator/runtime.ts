@@ -70,7 +70,7 @@ import {
   type Bundle,
   type BundleTask,
 } from "../sdk/bundle.js";
-import { finalizeDag, getAllIterationsArgNames, type Dag } from "../sdk/dag.js";
+import { finalizeDag, getAllIterationsArgNames, getDagTaskRecords, type Dag } from "../sdk/dag.js";
 import { SERIALIZATION_VERSION } from "../generated/dag-schema-fields.js";
 import { computeRelativeFileloc, serializeDag } from "./serde.js";
 import { buildOperatorContext, runOperator } from "./operator-runner.js";
@@ -434,8 +434,18 @@ async function handleTask(
     ...(loop != null && { loop: createLoopSource(loop, client) }),
   };
   const allIterationsArgs = readsAllIterations(task.dag, ti.task_id);
+  const doXcomPush = pushesReturnValue(task.dag, ti.task_id);
   if (task.kind === BundleTaskKind.HANDLER) {
-    return runHandler(details, task.fn, scope, client, logs, timeout, allIterationsArgs);
+    return runHandler(
+      details,
+      task.fn,
+      scope,
+      client,
+      logs,
+      timeout,
+      doXcomPush,
+      allIterationsArgs,
+    );
   }
 
   try {
@@ -453,6 +463,7 @@ async function handleTask(
               fail,
               scope,
               ...(allIterationsArgs && { allIterationsArgs }),
+              doXcomPush,
             }),
           ),
         );
@@ -468,6 +479,14 @@ async function handleTask(
  */
 function readsAllIterations(dag: Dag | undefined, taskId: string): ReadonlySet<string> | undefined {
   return dag === undefined ? undefined : getAllIterationsArgNames(dag, taskId);
+}
+
+/**
+ * Whether task `taskId` pushes its return value, as its `doXcomPush` says. Always for a Python Dag's
+ * task, whose options this bundle does not hold.
+ */
+function pushesReturnValue(dag: Dag | undefined, taskId: string): boolean {
+  return dag === undefined || (getDagTaskRecords(dag).get(taskId)?.spec.doXcomPush ?? true);
 }
 
 /** Bind a handler's arguments, or the failure to report when they cannot be bound. */
@@ -506,6 +525,7 @@ async function runHandler(
   client: CoordinatorClient,
   logs: LogChannel,
   timeout: ExecutionTimeout,
+  doXcomPush: boolean,
   allIterationsArgs?: ReadonlySet<string>,
 ): Promise<RuntimeSucceedTask | RuntimeRetryTask | RuntimeTaskState> {
   const { ctx } = scope;
@@ -522,7 +542,7 @@ async function runHandler(
     const result = await timeout.run(async () =>
       runInTaskScope(scope, () => handler(bound.args as never)),
     );
-    if (result !== undefined) {
+    if (doXcomPush && result !== undefined) {
       await client.setXCom({ key: XCOM_RETURN_KEY, value: result as JsonValue });
     }
     // SucceedTask MUST include task_outlets and outlet_events as

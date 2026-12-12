@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import csv
 import glob
+import hashlib
 import io
 import json
 from collections.abc import Iterator, Sequence
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Literal
 
 from airflow.providers.common.compat.sdk import (
+    AirflowException,
     AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
@@ -41,11 +43,13 @@ if TYPE_CHECKING:
     from airflow.sdk import Context
 
 
+# The skipped files named in the warning; the skipped_files XCom lists them all.
+_MAX_SKIPPED_FILES_SHOWN = 5
+
 # Type alias for path-like inputs that the parsers can read from. ``Path`` is
 # the local filesystem; ``ObjectStoragePath`` covers ``s3://``, ``gs://``,
 # ``azure://``, ``file://``, ... via fsspec. Both expose the methods we need
-# (``read_bytes``, ``open``, ``name``, ``suffix``) so the parsers stay
-# polymorphic.
+# (``read_bytes``, ``name``, ``suffix``) so the loader stays polymorphic.
 FilePathT = Any  # Path | ObjectStoragePath
 
 # Word allows at most 63 cells in a row, but rows whose borders do not line up add grid
@@ -220,7 +224,8 @@ class DocumentLoaderOperator(BaseOperator):
     :param metadata_fields: Extra key-value pairs merged into every
         document's ``metadata`` dict. Auto-extracted fields such as
         ``file_name``, ``file_path``, ``row_index``, ``item_index``,
-        ``page_number``, and ``has_text`` take precedence over keys with the same name.
+        ``page_number``, ``has_text``, and ``content_sha256`` and ``file_size`` when
+        ``content_hash=True`` take precedence over keys with the same name.
     :param encoding: Text encoding used for
         ``.txt``/``.md``/``.csv``/``.json``/``.jsonl`` and for the bytes path.
         Defaults to ``"utf-8"``.
@@ -238,6 +243,25 @@ class DocumentLoaderOperator(BaseOperator):
         ``text`` and ``has_text: False`` in its metadata, so a later task can OCR it;
         ``"fail"`` fails the task without retrying. With ``"skip"`` and ``"keep"``, a
         warning lists such pages. PDF pages with text have ``has_text: True``.
+    :param on_file_error: What to do with a file whose content cannot be parsed.
+        ``"raise"`` (default) raises the parser's error as it is, so the task's retries apply:
+        a file read while its producer is still writing it can parse on a later try.
+        ``"fail"`` fails the task without retrying, for files that are complete when the task
+        runs, since the same file then fails the same way on every retry; the parser's error
+        is the cause. ``"skip"`` leaves the file out, logs a warning and pushes the skipped
+        files and their errors to XCom under ``skipped_files`` (an empty list when nothing
+        was skipped), so one corrupt file does not stop the rest. When ``source_path`` is a
+        directory or a glob and none of its files can be parsed, the task fails without
+        retrying; a single named file, or ``source_bytes``, gives no documents. None of these applies
+        to a file that cannot be read, which raises as before so a retry can read it again,
+        nor to a ``parser``, ``file_type`` or ``encoding`` the loader cannot use, which fails
+        the task without retrying under every choice.
+    :param content_hash: When ``True``, add ``content_sha256`` and ``file_size`` (bytes) of
+        the source file to every document's metadata, so a pipeline can skip unchanged
+        files and spot duplicates. They are computed from the bytes read to parse the file,
+        so they cost no extra read. A file that parses to no documents, such as an empty or
+        header-only CSV, has no document to carry them, so its hash is not recorded.
+        Defaults to ``False``.
     """
 
     template_fields: Sequence[str] = (
@@ -273,6 +297,8 @@ class DocumentLoaderOperator(BaseOperator):
         encoding_errors: str = "strict",
         json_text_field: str | None = None,
         on_empty_page: Literal["skip", "keep", "fail"] = "skip",
+        on_file_error: Literal["raise", "fail", "skip"] = "raise",
+        content_hash: bool = False,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -284,6 +310,8 @@ class DocumentLoaderOperator(BaseOperator):
             raise ValueError("Provide exactly one of 'source_path' or 'source_bytes'.")
         if source_bytes is not None and file_type is None:
             raise ValueError("'file_type' is required when using 'source_bytes' (e.g. '.pdf').")
+        if on_file_error not in ("raise", "fail", "skip"):
+            raise ValueError(f"on_file_error must be 'raise', 'fail' or 'skip', got {on_file_error!r}.")
         self.source_path = source_path
         self.source_conn_id = source_conn_id
         self.source_bytes = source_bytes
@@ -295,13 +323,15 @@ class DocumentLoaderOperator(BaseOperator):
         self.encoding_errors = encoding_errors
         self.json_text_field = json_text_field
         self.on_empty_page = on_empty_page
+        self.on_file_error = on_file_error
+        self.content_hash = content_hash
 
     def execute(self, context: Context) -> list[dict[str, Any]]:
         # Provision -- whether an argument was supplied at all -- is settled in __init__.
         # Both guards below exist for a different reason: file_type and source_path are
         # template fields, so a supplied argument can still arrive here as None once it has
         # been rendered. __init__ cannot catch that, because it only ever sees the unrendered
-        # template string; _parse_bytes and _resolve_files need the rendered value to be real.
+        # template string; _parse_or_skip and _resolve_files need the rendered value to be real.
         if self.source_bytes is not None and self.file_type is None:
             raise ValueError(
                 "'file_type' was supplied but rendered to None. Check the template or the "
@@ -316,22 +346,38 @@ class DocumentLoaderOperator(BaseOperator):
         if self.source_bytes is not None:
             if TYPE_CHECKING:
                 assert self.file_type is not None
-            documents = self._parse_bytes(self.source_bytes, self.file_type)
+            skipped: list[dict[str, str]] = []
+            ext = _with_dot(self.file_type)
+            documents = self._parse_or_skip(
+                self.source_bytes, self._resolve_backend(ext), source_hint=f"<bytes:{ext}>", skipped=skipped
+            )
+            if self.content_hash:
+                info = _get_content_info(self.source_bytes)
+                for doc in documents:
+                    doc["metadata"].update(info)
             file_count = 1
+            names_one_file = True
         else:
             if TYPE_CHECKING:
                 assert self.source_path is not None
-            files = self._resolve_files(self.source_path)
+            files, names_one_file = self._resolve_files(self.source_path)
             if not files:
                 raise FileNotFoundError(f"No files found matching '{self.source_path}'.")
             file_count = len(files)
             documents = []
+            skipped = []
             for file_path in files:
-                ext = self.file_type or file_path.suffix.lower()
-                parsed = self._parse_file(file_path, ext)
+                # The parser is chosen before the file is read, so a file no parser can read
+                # fails before it is downloaded from object storage.
+                backend = self._resolve_backend(_with_dot(self.file_type or file_path.suffix.lower()))
+                # Each file is read once: the parser and the content hash see the same bytes.
+                raw = file_path.read_bytes()
+                parsed = self._parse_or_skip(raw, backend, source_hint=str(file_path), skipped=skipped)
+                file_info: dict[str, Any] = {"file_name": file_path.name, "file_path": str(file_path)}
+                if self.content_hash:
+                    file_info.update(_get_content_info(raw))
                 for doc in parsed:
-                    doc["metadata"]["file_name"] = file_path.name
-                    doc["metadata"]["file_path"] = str(file_path)
+                    doc["metadata"].update(file_info)
                 documents.extend(parsed)
 
         if self.metadata_fields:
@@ -340,10 +386,67 @@ class DocumentLoaderOperator(BaseOperator):
                 for key, value in self.metadata_fields.items():
                     doc["metadata"].setdefault(key, value)
 
+        ti = context.get("ti")
+        if self.on_file_error == "skip" and ti:
+            # Pushed on every run, empty when nothing was skipped, so a downstream task can tell
+            # a clean run from one that skipped files.
+            ti.xcom_push(key="skipped_files", value=skipped)
+        if skipped:
+            # Name only the first few: a glob over a broken export can skip hundreds of files,
+            # and the full list with each file's error goes to XCom.
+            shown = ", ".join(item["file_path"] for item in skipped[:_MAX_SKIPPED_FILES_SHOWN])
+            if len(skipped) > _MAX_SKIPPED_FILES_SHOWN:
+                shown += f" and {len(skipped) - _MAX_SKIPPED_FILES_SHOWN} more"
+            if ti:
+                shown += "; each file's error is in the skipped_files XCom"
+            if not names_one_file and len(skipped) == file_count:
+                # A directory or glob with no file that parses points to a setting or an export
+                # to fix, not to a few bad files, and a retry reads the same files. A file named
+                # on its own was asked to be skipped if it cannot be parsed, as a task mapped
+                # over files one at a time does, so it gives no documents instead.
+                files_found = "the only file" if file_count == 1 else f"any of the {file_count} files"
+                raise AirflowFailException(f"Could not parse {files_found} in {self.source_path}: {shown}")
+            self.log.warning(
+                "Skipped %d of %d files that could not be parsed: %s", len(skipped), file_count, shown
+            )
         self.log.info("Parsed %d documents from %d file(s)", len(documents), file_count)
         return documents
 
-    def _resolve_files(self, source_path: str) -> list[FilePathT]:
+    def _parse_or_skip(
+        self,
+        raw: bytes,
+        backend: str,
+        *,
+        source_hint: str,
+        skipped: list[dict[str, str]],
+    ) -> list[dict[str, Any]]:
+        """
+        Parse one file's bytes, and handle content the parser cannot read as ``on_file_error`` says.
+
+        ``source_hint`` names the file in errors and warnings.
+        """
+        try:
+            return self._parse_bytes(raw, backend, source_hint=source_hint)
+        except (AirflowException, MemoryError):
+            # A setting to fix, a missing extra, a task timeout or a worker out of memory is not
+            # a problem with the file.
+            raise
+        except Exception as e:
+            if self.on_file_error == "raise":
+                # As it is, so the task's retries apply: a file read while its producer is
+                # still writing it can parse on a later try.
+                raise
+            if self.on_file_error == "skip":
+                skipped.append({"file_path": source_hint, "error": repr(e)})
+                return []
+            # The bytes are already read, so the same file fails the same way on every retry.
+            # The loader's own errors, such as a decode error, already name the file.
+            detail = str(e)
+            message = detail if source_hint in detail else f"Could not parse {source_hint}: {detail}"
+            raise AirflowFailException(message) from e
+
+    def _resolve_files(self, source_path: str) -> tuple[list[FilePathT], bool]:
+        """Return the files ``source_path`` names, and whether it names a single file, not a directory or glob."""
         # A storage URI (``s3://``, ``gs://``, ``file://``, ...) goes through
         # ObjectStoragePath / fsspec; a bare local path keeps the existing
         # glob behaviour. The heuristic is intentionally simple: presence of
@@ -352,10 +455,10 @@ class DocumentLoaderOperator(BaseOperator):
             return self._resolve_remote_files(source_path)
         return self._resolve_local_files(source_path)
 
-    def _resolve_local_files(self, source_path: str) -> list[Path]:
+    def _resolve_local_files(self, source_path: str) -> tuple[list[Path], bool]:
         path = Path(source_path)
         if path.is_file():
-            return [path]
+            return [path], True
 
         if path.is_dir():
             candidates = sorted(p for p in path.iterdir() if not p.name.startswith("."))
@@ -365,9 +468,12 @@ class DocumentLoaderOperator(BaseOperator):
             candidates = [Path(p) for p in sorted(glob.glob(source_path, recursive=True))]
             is_directory_mode = False
 
-        return self._filter_files([p for p in candidates if p.is_file()], is_directory_mode=is_directory_mode)
+        files = self._filter_files(
+            [p for p in candidates if p.is_file()], is_directory_mode=is_directory_mode
+        )
+        return files, False
 
-    def _resolve_remote_files(self, source_path: str) -> list[FilePathT]:
+    def _resolve_remote_files(self, source_path: str) -> tuple[list[FilePathT], bool]:
         from airflow.providers.common.compat.sdk import ObjectStoragePath
 
         if any(char in source_path for char in "*?["):
@@ -376,7 +482,7 @@ class DocumentLoaderOperator(BaseOperator):
         root = ObjectStoragePath(source_path, conn_id=self.source_conn_id)
         try:
             if root.is_file():
-                return [root]
+                return [root], True
         except FileNotFoundError:
             # Some fsspec backends raise instead of returning False.
             pass
@@ -388,9 +494,9 @@ class DocumentLoaderOperator(BaseOperator):
             (p for p in root.iterdir() if not p.name.startswith(".")),
             key=str,
         )
-        return self._filter_files([p for p in candidates if p.is_file()], is_directory_mode=True)
+        return self._filter_files([p for p in candidates if p.is_file()], is_directory_mode=True), False
 
-    def _resolve_remote_glob(self, source_path: str) -> list[FilePathT]:
+    def _resolve_remote_glob(self, source_path: str) -> tuple[list[FilePathT], bool]:
         from airflow.providers.common.compat.sdk import ObjectStoragePath
 
         segments = source_path.split("/")
@@ -403,7 +509,7 @@ class DocumentLoaderOperator(BaseOperator):
 
         root = ObjectStoragePath("/".join(segments[:magic_at]), conn_id=self.source_conn_id)
         candidates = sorted(root.glob("/".join(segments[magic_at:])), key=str)
-        return self._filter_files([p for p in candidates if p.is_file()], is_directory_mode=False)
+        return self._filter_files([p for p in candidates if p.is_file()], is_directory_mode=False), False
 
     def _filter_files(self, results: list[FilePathT], *, is_directory_mode: bool) -> list[FilePathT]:
         if self.file_extensions:
@@ -427,11 +533,8 @@ class DocumentLoaderOperator(BaseOperator):
 
         return results
 
-    def _parse_bytes(self, raw: bytes, file_type: str) -> list[dict[str, Any]]:
-        ext = file_type if file_type.startswith(".") else f".{file_type}"
-        backend = self._resolve_backend(ext)
-        source_hint = f"<bytes:{ext}>"
-
+    def _parse_bytes(self, raw: bytes, backend: str, *, source_hint: str) -> list[dict[str, Any]]:
+        """Parse the bytes of one file with ``backend``; ``source_hint`` names it in errors and warnings."""
         if backend == "pypdf":
             return self._parse_pdf_stream(io.BytesIO(raw), source_hint=source_hint)
         if backend == "python-docx":
@@ -446,36 +549,22 @@ class DocumentLoaderOperator(BaseOperator):
             return self._parse_json_lines_text(text, source_hint=source_hint)
         return [{"text": text, "metadata": {}}]
 
-    def _parse_file(self, file_path: Path, ext: str) -> list[dict[str, Any]]:
-        backend = self._resolve_backend(ext)
-
-        if backend == "text":
-            return self._parse_text(file_path)
-        if backend == "csv":
-            return self._parse_csv(file_path)
-        if backend == "json":
-            return self._parse_json(file_path)
-        if backend == "jsonl":
-            return self._parse_json_lines(file_path)
-        if backend == "pypdf":
-            with file_path.open("rb") as fh:
-                return self._parse_pdf_stream(fh, source_hint=str(file_path))
-        if backend == "python-docx":
-            with file_path.open("rb") as fh:
-                return self._parse_docx_stream(fh, source_hint=str(file_path))
-
-        raise ValueError(f"No parser found for backend '{backend}'.")
-
     def _resolve_backend(self, ext: str) -> str:
+        """
+        Return the parsing backend for ``ext``, or for ``parser`` when it is set.
+
+        A missing backend is a setting to fix, and a retry renders the same setting, so it fails
+        the task without retrying.
+        """
         if self.parser != "auto":
             if self.parser not in set(self.EXTENSION_BACKEND_MAP.values()):
-                raise ValueError(f"No parser found for backend '{self.parser}'.")
+                raise AirflowFailException(f"No parser found for backend '{self.parser}'.")
             return self.parser
 
         ext = ext.lower()
         if ext not in self.EXTENSION_BACKEND_MAP:
             supported = ", ".join(sorted(self.EXTENSION_BACKEND_MAP.keys()))
-            raise ValueError(
+            raise AirflowFailException(
                 f"No parser registered for extension '{ext}'. "
                 f"Supported extensions: {supported}. "
                 f"Set 'parser' explicitly to override auto-detection."
@@ -490,15 +579,13 @@ class DocumentLoaderOperator(BaseOperator):
                 f"Failed to decode {source_hint} as {self.encoding!r}: {e}. "
                 f"Pass encoding=... or encoding_errors='replace' to tolerate this."
             ) from e
-
-    def _read_text(self, file_path: Path) -> str:
-        return self._decode(file_path.read_bytes(), source_hint=str(file_path))
-
-    def _parse_text(self, file_path: Path) -> list[dict[str, Any]]:
-        return [{"text": self._read_text(file_path), "metadata": {}}]
-
-    def _parse_csv(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_csv_text(self._read_text(file_path))
+        except LookupError as e:
+            # A mistyped or non-text encoding, or an unknown error handler, is a setting to fix:
+            # it fails every text file alike, and a retry renders the same setting.
+            raise AirflowFailException(
+                f"Cannot decode {source_hint} with encoding={self.encoding!r} and "
+                f"encoding_errors={self.encoding_errors!r}: {e}"
+            ) from e
 
     def _parse_csv_text(self, text: str) -> list[dict[str, Any]]:
         reader = csv.DictReader(io.StringIO(text))
@@ -509,17 +596,11 @@ class DocumentLoaderOperator(BaseOperator):
             documents.append({"text": row_text, "metadata": {"row_index": row_idx}})
         return documents
 
-    def _parse_json(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_json_text(self._read_text(file_path))
-
     def _parse_json_text(self, text: str) -> list[dict[str, Any]]:
         data = json.loads(text)
         if isinstance(data, list):
             return [self._json_item_to_doc(item, item_index=idx) for idx, item in enumerate(data)]
         return [self._json_item_to_doc(data, item_index=None)]
-
-    def _parse_json_lines(self, file_path: Path) -> list[dict[str, Any]]:
-        return self._parse_json_lines_text(self._read_text(file_path), source_hint=str(file_path))
 
     def _parse_json_lines_text(self, text: str, *, source_hint: str) -> list[dict[str, Any]]:
         documents: list[dict[str, Any]] = []
@@ -572,14 +653,20 @@ class DocumentLoaderOperator(BaseOperator):
     def _parse_pdf_stream(self, stream: BinaryIO, *, source_hint: str) -> list[dict[str, Any]]:
         try:
             from pypdf import PdfReader
+            from pypdf.errors import DependencyError
         except ImportError as e:
             raise AirflowOptionalProviderFeatureException(e)
 
-        reader = PdfReader(stream)
+        try:
+            reader = PdfReader(stream)
+            page_texts = [page.extract_text() or "" for page in reader.pages]
+        except DependencyError as e:
+            # An AES-encrypted PDF needs the ``cryptography`` package: a missing extra, not a
+            # problem with the file, so it is never skipped.
+            raise AirflowOptionalProviderFeatureException(f"{source_hint}: {e}") from e
         documents = []
         empty_pages = []
-        for page_num, page in enumerate(reader.pages, start=1):
-            text = page.extract_text() or ""
+        for page_num, text in enumerate(page_texts, start=1):
             if text.strip():
                 documents.append({"text": text, "metadata": {"page_number": page_num, "has_text": True}})
                 continue
@@ -588,7 +675,7 @@ class DocumentLoaderOperator(BaseOperator):
                 documents.append({"text": "", "metadata": {"page_number": page_num, "has_text": False}})
         if empty_pages:
             message = (
-                f"{source_hint}: no text layer on {len(empty_pages)} of {len(reader.pages)} pages "
+                f"{source_hint}: no text layer on {len(empty_pages)} of {len(page_texts)} pages "
                 f"({_format_page_numbers(empty_pages)}), for example scanned pages"
             )
             if self.on_empty_page == "fail":
@@ -782,3 +869,13 @@ class DocumentLoaderOperator(BaseOperator):
             if text:
                 parts.append(text)
         return " ".join(parts)
+
+
+def _with_dot(file_type: str) -> str:
+    """Return a file type such as ``"pdf"`` as an extension, ``".pdf"``."""
+    return file_type if file_type.startswith(".") else f".{file_type}"
+
+
+def _get_content_info(raw: bytes) -> dict[str, Any]:
+    """Return the SHA-256 and the size in bytes of a file's content."""
+    return {"content_sha256": hashlib.sha256(raw).hexdigest(), "file_size": len(raw)}

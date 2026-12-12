@@ -1040,7 +1040,7 @@ providers/jdbc/tests/unit/jdbc/hooks/test_jdbc.py::13
 providers/jenkins/tests/unit/jenkins/hooks/test_jenkins.py::8
 providers/jenkins/tests/unit/jenkins/operators/test_jenkins_job_trigger.py::12
 providers/jenkins/tests/unit/jenkins/sensors/test_jenkins.py::8
-providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::94
+providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_commands.py::92
 providers/keycloak/tests/unit/keycloak/auth_manager/cli/test_utils.py::1
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_login.py::37
 providers/keycloak/tests/unit/keycloak/auth_manager/routes/test_token.py::11
