@@ -704,7 +704,8 @@ class TestGetDags(TestDagEndpoint):
         if any(param in query_params for param in ["has_asset_schedule", "asset_dependency"]):
             self._create_asset_test_data(session)
 
-        with assert_queries_count(4):
+        # Matching on an asset name or URI also looks up the assets the caller can read.
+        with assert_queries_count(5 if "asset_dependency" in query_params else 4):
             response = test_client.get("/dags", params=query_params)
         assert response.status_code == 200
         body = response.json()
@@ -713,6 +714,62 @@ class TestGetDags(TestDagEndpoint):
         actual_ids = [dag["dag_id"] for dag in body["dags"]]
 
         assert actual_ids == expected_ids
+
+    @pytest.mark.parametrize(
+        ("readable_asset_names", "asset_dependency", "expected_ids"),
+        [
+            ({"test_asset_1"}, "test_asset", [ASSET_DEP_DAG_ID]),
+            ({"test_asset_1"}, "dataset", []),
+            ({"test_asset_1"}, "s3://", []),
+            (set(), "test_asset", []),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    def test_get_dags_asset_dependency_matches_only_readable_assets(
+        self,
+        mock_get_authorized_assets,
+        test_client,
+        readable_asset_names,
+        asset_dependency,
+        expected_ids,
+        session,
+    ):
+        self._create_asset_test_data(session)
+        mock_get_authorized_assets.return_value = set(
+            session.scalars(select(AssetModel.id).where(AssetModel.name.in_(readable_asset_names)))
+        )
+
+        response = test_client.get("/dags", params={"asset_dependency": asset_dependency})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert [dag["dag_id"] for dag in body["dags"]] == expected_ids
+        assert body["total_entries"] == len(expected_ids)
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.get_authorized_assets",
+        autospec=True,
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_asset",
+        autospec=True,
+        return_value=False,
+    )
+    def test_get_dags_asset_dependency_matches_nothing_without_asset_read(
+        self, mock_is_authorized_asset, mock_get_authorized_assets, test_client, session
+    ):
+        # An auth manager without per-asset permissions may return every asset from get_authorized_assets.
+        self._create_asset_test_data(session)
+        mock_get_authorized_assets.return_value = set(session.scalars(select(AssetModel.id)))
+
+        response = test_client.get("/dags", params={"asset_dependency": "test_asset"})
+
+        assert response.status_code == 200
+        assert response.json()["dags"] == []
+        assert response.json()["total_entries"] == 0
 
     # Ordering of nulls values is DB specific.
     @pytest.mark.backend("sqlite")
