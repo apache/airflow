@@ -920,7 +920,7 @@ class GCSToBigQueryOperator(BaseOperator):
             if WILDCARD in blob:
                 # For path with wildcard we attach a symlink with unmodified path.
                 additional_facets = {
-                    "symlink": SymlinksDatasetFacet(
+                    "symlinks": SymlinksDatasetFacet(
                         identifiers=[Identifier(namespace=f"gs://{self.bucket}", name=blob, type="file")]
                     ),
                 }

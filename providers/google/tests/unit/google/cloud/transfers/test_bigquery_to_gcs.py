@@ -474,7 +474,7 @@ class TestBigQueryToGCSOperator:
                     ),
                 }
             ),
-            "symlink": SymlinksDatasetFacet(
+            "symlinks": SymlinksDatasetFacet(
                 identifiers=[
                     Identifier(
                         namespace=f"gs://{TEST_BUCKET}",
