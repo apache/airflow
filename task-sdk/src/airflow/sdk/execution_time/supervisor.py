@@ -179,7 +179,7 @@ from airflow.sdk.execution_time.request_handlers import (
     handle_update_dag_run_note,
 )
 from airflow.sdk.execution_time.schema import get_schema_version_migrator, resolve_body_class
-from airflow.sdk.log import _supervisor_comms
+from airflow.sdk.log import _supervisor_comms, get_masked_logger, mask_logs
 
 try:
     from socket import send_fds
@@ -1022,7 +1022,7 @@ class WatchedSubprocess:
         # other end of the pair open
         cls._close_unused_sockets(child_stdout, child_stderr, child_logs)
 
-        logger = logger or cast("FilteringBoundLogger", structlog.get_logger(logger_name="task").bind())
+        logger = logger or get_masked_logger("task")
         proc = cls(
             pid=pid,
             stdin=read_requests,
@@ -1127,6 +1127,7 @@ class WatchedSubprocess:
             reconfigure_logger(
                 log,
                 structlog.processors.CallsiteParameterAdder,
+                without_processors=(mask_logs,),
             )
             for log in loggers
         )
@@ -3005,6 +3006,7 @@ def process_log_messages_from_subprocess(
             # We need these logger to print _everything_ they are given. The subprocess itself does the level
             # filtering.
             level_override=logging.NOTSET,
+            without_processors=(mask_logs,),
         )
         for log in loggers
     )
@@ -3038,7 +3040,13 @@ def process_log_messages_from_subprocess(
             event["error_detail"] = exc
 
         if level := NAME_TO_LEVEL.get(event.pop("level")):
-            msg = event.pop("event", None) or ""
+            redacted = redact(event)
+            if isinstance(redacted, dict):
+                msg = redacted.pop("event", None) or ""
+                event = redacted
+            else:
+                msg = str(redacted)
+                event = {}
             for target in loggers:
                 _log_to_target(target, level, msg, **event)
 
@@ -3063,6 +3071,7 @@ def forward_to_log(
             msg = line.decode("utf-8", errors="replace")
         except UnicodeDecodeError:
             msg = line.decode("ascii", errors="replace")
+        msg = str(redact(msg))
         for log in target_loggers:
             _log_to_target(log, level, msg, logger=logger)
 
@@ -3345,7 +3354,7 @@ def supervise_task(
             return _fail_task_before_runtime(
                 ti=ti,
                 client=client,
-                logger=logger or structlog.get_logger(logger_name="task").bind(),
+                logger=logger or get_masked_logger("task"),
                 error=e,
             )
         except httpx2.RequestError as e:

@@ -31,6 +31,7 @@ from unittest.mock import ANY, Mock, patch
 import httpx2
 import pytest
 import structlog
+from structlog.typing import FilteringBoundLogger
 from task_sdk import make_client
 
 from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
@@ -900,3 +901,30 @@ class TestSuperviseCallbackReportsTerminalState:
         mock_start.return_value = Mock(wait=Mock(return_value=0))
 
         assert self._supervise(client) == 0
+
+
+@patch("airflow.sdk.execution_time.callback_supervisor._make_process_nondumpable", autospec=True)
+@patch("airflow.sdk.execution_time.callback_supervisor.get_masked_logger", autospec=True)
+@patch.object(CallbackSubprocess, "start", autospec=True)
+def test_supervise_callback_uses_masked_logger_when_log_path_is_none(
+    mock_start, mock_get_masked_logger, _nondumpable, callback_client
+):
+    mock_logger = Mock(spec=FilteringBoundLogger)
+    mock_get_masked_logger.return_value = mock_logger
+    mock_proc = Mock(spec=CallbackSubprocess)
+    mock_proc.wait.return_value = 0
+    mock_start.return_value = mock_proc
+
+    assert (
+        supervise_callback(
+            id="01890a5d-ac70-7a5b-b7d5-0dd5b1c7be47",
+            callback_path="does.not.matter",
+            callback_kwargs={},
+            dag_rel_path=Path("dag.py"),
+            client=callback_client,
+        )
+        == 0
+    )
+
+    mock_get_masked_logger.assert_called_once_with("callback")
+    assert mock_start.call_args.kwargs["logger"] is mock_logger
