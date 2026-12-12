@@ -19,6 +19,9 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+import sqlalchemy as sa
+
 from airflow.providers.common.sql.hooks.handlers import (
     fetch_all_handler,
     fetch_one_handler,
@@ -36,6 +39,13 @@ class TestHandlers:
         assert return_single_query_results("SELECT 1", return_last=False, split_statements=True) is False
         assert return_single_query_results(["SELECT 1"], return_last=False, split_statements=True) is False
         assert return_single_query_results(["SELECT 1"], return_last=True, split_statements=True) is False
+
+    @pytest.mark.parametrize("return_last", [True, False])
+    @pytest.mark.parametrize("split_statements", [True, False, None])
+    def test_return_single_query_results_for_sqlalchemy_statement(self, return_last, split_statements):
+        assert return_single_query_results(
+            sa.select(sa.literal(1)), return_last=return_last, split_statements=split_statements
+        )
 
     def test_fetch_all_handler(self):
         cursor = MagicMock()

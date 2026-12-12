@@ -23,6 +23,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
+import sqlalchemy as sa
 
 from airflow.models import Connection
 from airflow.providers.common.compat.openlineage.facet import (
@@ -194,6 +195,15 @@ def test_exec_success(sql, return_last, split_statement, hook_results, hook_desc
             [[("id",), ("value",)]],
             ([("id",), ("value",)], [Row(id="1", value="value1"), Row(id="2", value="value2")]),
             id="Scalar: Single SQL statements, no return_last (doesn't matter), no split statement",
+        ),
+        pytest.param(
+            sa.select(sa.column("id"), sa.column("value")).select_from(sa.table("dummy")),
+            False,
+            False,
+            [Row(id="1", value="value1"), Row(id="2", value="value2")],
+            [[("id",), ("value",)]],
+            ([("id",), ("value",)], [Row(id="1", value="value1"), Row(id="2", value="value2")]),
+            id="Scalar: SQLAlchemy statement, no return_last (doesn't matter), no split statement",
         ),
         pytest.param(
             "select * from dummy",
