@@ -172,9 +172,9 @@ class IndexedTaskOutcome:
                     "task has no task instance of its own to reschedule."
                 )
             case None | Exception() | AirflowTaskTimeout():
-                # An AirflowTaskTimeout here is the operator's own, raised off the main thread (the
-                # parent's never gets here, IndexedTaskLifecycle.run re-raises it), and the runner
-                # judges it as it does for a plain task that raises it: a failure it retries.
+                # An AirflowTaskTimeout here is the operator's own (the parent's never gets here,
+                # IndexedTaskLifecycle.run re-raises it), and the runner judges it as it does for a
+                # plain task that raises it: a failure it retries.
                 return None
             case _:
                 return AirflowFailException(
@@ -1828,9 +1828,9 @@ class IndexedTaskLifecycle:
             await self._run.checkpoints.record(task, indexed_task_state)
         except (asyncio.CancelledError, AirflowTaskTimeout) as stopped:
             if isinstance(stopped, AirflowTaskTimeout) and runner.timed_out_on_its_own:
-                # Raised by the operator in its worker thread, which the parent's signal never
-                # reaches: this indexed task's own failure, as it is the mapped task instance's under
-                # .expand(); the siblings go on.
+                # Raised by the operator itself rather than the parent's timeout handler: this
+                # indexed task's own failure, as it is the mapped task instance's under .expand();
+                # the siblings go on.
                 return await self._record_failure(stopped)
             # Not this indexed task's outcome: it is being stopped from outside, by the executor
             # cancelling it or by the parent's execution_timeout, whose signal handler raises on the
