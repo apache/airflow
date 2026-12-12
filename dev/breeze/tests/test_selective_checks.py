@@ -4258,6 +4258,201 @@ def test_provider_compatibility_matrix_excludes_current_unreleased_version(mock_
     )
 
 
+AIRFLOW_CTL_COMPAT_SOURCE_MATRIX = [
+    {
+        "python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION,
+        "airflow-version": airflow_version,
+        "remove-providers": "",
+        "run-unit-tests": "true",
+    }
+    for airflow_version in ("3.10.1", "2.11.1", "3.10.0", "3.9.1")
+]
+AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS = [
+    {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.9.1"},
+    {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.10.1"},
+]
+
+
+@pytest.mark.parametrize(
+    ("files", "pr_labels", "github_event", "platform", "github_context_dict", "expected"),
+    [
+        pytest.param(
+            (),
+            (),
+            GithubEvents.SCHEDULE,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="canary-runs-latest-patch-of-two-newest-minors",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="airflow-ctl-source-change",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            ("latest versions only",),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="latest-versions-only-label-keeps-unbuilt-pythons",
+        ),
+        pytest.param(
+            ("airflow-ctl-tests/tests/airflowctl_tests/conftest.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="airflow-ctl-integration-test-change",
+        ),
+        pytest.param(
+            (".github/workflows/additional-prod-image-tests.yml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="compat-workflow-change",
+        ),
+        pytest.param(
+            ("airflow-core/docs/howto/docker-compose/docker-compose.yaml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="compat-docker-compose-change",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            (FULL_TESTS_NEEDED_LABEL,),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS,
+            id="full-tests-needed-label",
+        ),
+        pytest.param(
+            ("airflow-core/src/airflow/models/dag.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            [],
+            id="unrelated-change",
+        ),
+        pytest.param(
+            ("scripts/ci/docker-compose/base.yml",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            None,
+            [],
+            id="environment-file-forcing-full-tests",
+        ),
+        pytest.param(
+            (),
+            (),
+            GithubEvents.SCHEDULE,
+            CI_ARM_PLATFORM,
+            None,
+            [],
+            id="arm-canary",
+        ),
+        pytest.param(
+            ("airflow-ctl/src/airflowctl/api/client.py",),
+            (),
+            GithubEvents.PULL_REQUEST,
+            CI_AMD_PLATFORM,
+            {"base_ref": "airflow-ctl/v0-1-test"},
+            [],
+            id="airflow-ctl-component-branch",
+        ),
+    ],
+)
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix(
+    mock_get_airflow_version, files, pr_labels, github_event, platform, github_context_dict, expected
+):
+    checks = SelectiveChecks(
+        files=files,
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=github_event,
+        pr_labels=pr_labels,
+        default_branch="main",
+        platform=platform,
+        github_context_dict=github_context_dict,
+    )
+    assert json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"]) == expected
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_builds_prod_image(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=("airflow-core/docs/howto/docker-compose/docker-compose.yaml",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=(),
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(checks))["prod-image-build"] == "true"
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.11.0")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_runs_on_truncated_fork_push(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=("airflow-core/docs/index.rst",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PUSH,
+        github_repository="potiuk/airflow",
+        github_actor="potiuk",
+        fork_push=True,
+        fork_changes_truncated=True,
+    )
+    assert (
+        json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"])
+        == AIRFLOW_CTL_COMPAT_NEWEST_TWO_MINORS
+    )
+
+
+@patch("airflow_breeze.utils.selective_checks.get_airflow_version", autospec=True, return_value="3.10.1")
+@patch(
+    "airflow_breeze.utils.selective_checks.PROVIDERS_COMPATIBILITY_TESTS_MATRIX",
+    AIRFLOW_CTL_COMPAT_SOURCE_MATRIX,
+)
+def test_airflow_ctl_compat_tests_matrix_excludes_current_unreleased_version(mock_get_airflow_version):
+    checks = SelectiveChecks(
+        files=(),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.SCHEDULE,
+        pr_labels=(),
+        default_branch="main",
+    )
+    assert json.loads(get_outputs_from_stderr(str(checks))["airflow-ctl-compat-tests-matrix"]) == [
+        {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.9.1"},
+        {"python-version": DEFAULT_PYTHON_MAJOR_MINOR_VERSION, "airflow-version": "3.10.0"},
+    ]
+
+
 @pytest.mark.parametrize(
     ("files", "expected_outputs", "default_branch", "pr_labels"),
     [

@@ -96,8 +96,14 @@ HTTP client and operations: ``airflow-ctl/src/airflowctl/api/`` (``client.py``, 
    models or touch the metadata database.
 3. If the required API endpoint does not exist yet, add it first
    (see `Adding API Endpoints <16_adding_api_endpoints.rst>`__).
-4. Add tests under ``airflow-ctl/tests/``.
-5. Run integration tests with:
+4. CI also runs the integration tests against the latest release of each of the two newest Airflow
+   minor versions in ``PROVIDERS_COMPATIBILITY_TESTS_MATRIX``
+   (``dev/breeze/src/airflow_breeze/global_constants.py``). If one of those releases does not serve
+   an endpoint the command calls, add the command to ``MIN_AIRFLOW_VERSIONS`` in
+   ``airflow-ctl-tests/tests/airflowctl_tests/test_airflowctl_commands.py`` with the first Airflow
+   version that serves it.
+5. Add tests under ``airflow-ctl/tests/``.
+6. Run integration tests with:
 
    .. code-block:: bash
 
