@@ -51,6 +51,7 @@ export interface OperatorContextDeps {
   /** The arguments the task reads every iteration of a loop task through. */
   readonly allIterationsArgs?: ReadonlySet<string>;
   readonly fail: OperatorContext["fail"];
+  readonly doXcomPush: boolean;
 }
 
 /** Run `operator`: its `execute` on the first run, `executeComplete` on the run that resumes it. */
@@ -78,7 +79,7 @@ function failedToResume(op: OperatorContext, kwargs: Record<string, unknown>) {
 }
 
 export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext {
-  const { details, dag, ctx, client, logs, fail, allIterationsArgs } = deps;
+  const { details, dag, ctx, client, logs, fail, allIterationsArgs, doXcomPush } = deps;
   return {
     details,
     dag,
@@ -98,7 +99,7 @@ export function buildOperatorContext(deps: OperatorContextDeps): OperatorContext
       return bound.args;
     },
     async succeed(value, { loopDecision } = {}): Promise<RuntimeSucceedTask> {
-      if (value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });
+      if (doXcomPush && value !== undefined) await client.setXCom({ key: XCOM_RETURN_KEY, value });
       // The Execution API's TISuccessStatePayload validator rejects null for
       // `task_outlets` and `outlet_events`, so both are empty lists.
       return {
