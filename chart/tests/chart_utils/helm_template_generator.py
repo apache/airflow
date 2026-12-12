@@ -86,7 +86,7 @@ def get_schema_k8s(api_version, kind, kubernetes_version):
         try:
             with urlopen(url, timeout=30) as resp:
                 return json.loads(resp.read())
-        except (URLError, HTTPException, TimeoutError, OSError) as e:
+        except (URLError, HTTPException, OSError) as e:
             if isinstance(e, HTTPError):
                 if e.code == 404:
                     raise FileNotFoundError(
