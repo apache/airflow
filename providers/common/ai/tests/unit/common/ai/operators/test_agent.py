@@ -85,7 +85,11 @@ from airflow.providers.common.ai.durable import AirflowDurability
 from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX, RUN_ID_KEY, build_step_key
 from airflow.providers.common.ai.durable.journal import DurableJournal, DurableRun, journal_scope
 from airflow.providers.common.ai.durable.storage import DurableStorage
-from airflow.providers.common.ai.exceptions import DurableJournalError, UnsupportedToolDeferralError
+from airflow.providers.common.ai.exceptions import (
+    DurableJournalError,
+    SkillsConfigurationError,
+    UnsupportedToolDeferralError,
+)
 from airflow.providers.common.ai.hooks.pydantic_ai import PydanticAIHook
 from airflow.providers.common.ai.operators.agent import (
     AgentOperator,
@@ -100,12 +104,13 @@ from airflow.providers.common.ai.sandbox.base import (
     SandboxBackend,
     SandboxExecResult,
 )
+from airflow.providers.common.ai.skills import AgentSkills
 from airflow.providers.common.ai.toolsets.hook import HookToolset
 from airflow.providers.common.ai.toolsets.logging import ToolLoggingCapability
 from airflow.providers.common.ai.toolsets.mcp import MCPToolset
 from airflow.providers.common.ai.toolsets.sandbox import SandboxToolset
 from airflow.providers.common.ai.toolsets.sql import SQLToolset
-from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY
+from airflow.providers.common.ai.utils.logging import MODEL_NAME_XCOM_KEY, SKILLS_XCOM_KEY
 from airflow.providers.common.ai.utils.prompt_cache import PromptCaching
 from airflow.providers.common.ai.utils.toolset_base import MaskingToolset
 from airflow.providers.common.ai.utils.toolsets import find_toolset
@@ -139,7 +144,10 @@ from unit.common.ai.durable.capabilities import (
     ToolsetRebuiltForRun,
 )
 from unit.common.ai.durable.memory_storage import MemoryStorage
+from unit.common.ai.durable.skill_scripts import load_run_then_answer, write_counting_skill
+from unit.common.ai.durable.test_capability import Calls
 from unit.common.ai.sandbox.fake_tags import TaggedBackend
+from unit.common.ai.skills_xcom_parts import GET_CONTEXT, FakeTaskInstance
 from unit.common.ai.tool_parts import is_tool_retry
 
 if AIRFLOW_V_3_3_PLUS:
@@ -2449,6 +2457,108 @@ class TestAgentOperatorDurable:
         assert live == {"model": 1, "tool": 0}
         # And the journal is gone once the task succeeded.
         assert storage.entries == {}
+
+    def test_retry_replays_a_skill_script_instead_of_running_it_again(self, tmp_path):
+        """A script an ``AgentSkills`` capability runs on the worker is recorded, so a retry does not repeat its side effects.
+
+        The replayed call is in the transcript, so the retry still counts it for the AI Model tab.
+        """
+        library = tmp_path / "library"
+        write_counting_skill(library)
+        counter = tmp_path / "counter.txt"
+        fail_final = [True]
+        model_fn = load_run_then_answer(Calls(), counter, fail_final=fail_final)
+
+        storage = MemoryStorage()
+        for try_number in (1, 2):
+            op = AgentOperator(
+                task_id="t",
+                prompt="hi",
+                llm_conn_id="c",
+                durable=True,
+                enable_tool_logging=False,
+                capabilities=[AgentSkills([library])],
+            )
+            op.llm_hook = MagicMock(spec=["create_agent"])
+            op.llm_hook.create_agent.side_effect = lambda **kw: Agent(FunctionModel(model_fn), **kw)
+            context = _make_context(ti=_make_ti(id=f"ti-{try_number}", try_number=try_number))
+            # Airflow clears the XComs of an earlier try before the next one starts.
+            skills_ti = FakeTaskInstance()
+            with (
+                patch(GET_CONTEXT, autospec=True, return_value={"ti": skills_ti}),
+                patch.object(AgentOperator, "_build_durable_storage", autospec=True, return_value=storage),
+                pytest.raises(RuntimeError, match="worker died") if try_number == 1 else nullcontext(),
+            ):
+                op.execute(context=context)
+            fail_final[0] = False
+
+        assert counter.read_text() == "ran\n"
+        assert op._durable_journal.stats.replayed["tool"] == 1
+        assert skills_ti.pushes == 1
+        (entry,) = skills_ti.xcoms[SKILLS_XCOM_KEY]
+        assert entry["name"] == "counter"
+        assert entry["calls"] == {"load_skill": 1, "run_skill_script": 1}
+        assert list(entry["calls_by_run"].values()) == [{"load_skill": 1, "run_skill_script": 1}]
+
+    @pytest.mark.parametrize(
+        ("toolsets", "capabilities"),
+        [
+            pytest.param([FunctionToolset(id="agent_skills")], [AgentSkills(["a"])], id="toolset"),
+            pytest.param([], [AgentSkills(["a"]), AgentSkills(["b"])], id="two-agent-skills"),
+        ],
+    )
+    def test_a_second_toolset_with_the_agent_skills_id_is_refused_when_the_dag_loads(
+        self, toolsets, capabilities
+    ):
+        with pytest.raises(ValueError, match="more than one toolset has the id 'agent_skills'"):
+            AgentOperator(
+                task_id="t",
+                prompt="hi",
+                llm_conn_id="c",
+                durable=True,
+                enable_tool_logging=False,
+                toolsets=toolsets,
+                capabilities=capabilities,
+            )
+
+    @pytest.mark.parametrize("durable", [False, True])
+    def test_a_skills_configuration_error_fails_the_task_without_a_retry(self, durable, tmp_path):
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            durable=durable,
+            enable_tool_logging=False,
+            capabilities=[AgentSkills([tmp_path / "missing"])],
+        )
+        op.llm_hook = MagicMock(spec=["create_agent"])
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
+        )
+
+        with (
+            patch.object(
+                AgentOperator, "_build_durable_storage", autospec=True, return_value=MemoryStorage()
+            ),
+            pytest.raises(SkillsConfigurationError),
+        ):
+            op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
+
+    def test_a_second_agent_skills_fails_the_task_without_a_retry(self, tmp_path):
+        op = AgentOperator(
+            task_id="t",
+            prompt="hi",
+            llm_conn_id="c",
+            enable_tool_logging=False,
+            capabilities=[AgentSkills([tmp_path]), AgentSkills([tmp_path])],
+        )
+        op.llm_hook = MagicMock(spec=["create_agent"])
+        op.llm_hook.create_agent.side_effect = lambda **kw: Agent(
+            FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart("done")])), **kw
+        )
+
+        with pytest.raises(SkillsConfigurationError, match="only one AgentSkills"):
+            op.execute(context=_make_context(ti=_make_ti(id="ti-1", try_number=1)))
 
     def test_retry_keeps_the_first_attempts_run_id_and_conversation_id(self):
         """Capabilities that key their state on the run id must see the same one on a replay."""

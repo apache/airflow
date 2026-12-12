@@ -640,7 +640,7 @@ providers/common/ai/tests/unit/common/ai/toolsets/test_datafusion.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_hook.py::16
 providers/common/ai/tests/unit/common/ai/toolsets/test_logging.py::31
 providers/common/ai/tests/unit/common/ai/toolsets/test_mcp.py::13
-providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::7
+providers/common/ai/tests/unit/common/ai/toolsets/test_skills.py::5
 providers/common/ai/tests/unit/common/ai/toolsets/test_sql.py::88
 providers/common/ai/tests/unit/common/ai/utils/test_file_analysis.py::2
 providers/common/ai/tests/unit/common/ai/utils/test_logging.py::2

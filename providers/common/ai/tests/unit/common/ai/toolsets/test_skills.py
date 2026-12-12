@@ -23,29 +23,40 @@ pytest-asyncio mode.
 from __future__ import annotations
 
 import asyncio
-import os
+import re
 import sys
 import types
-from collections import Counter
-from unittest.mock import MagicMock, patch
+import warnings
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
-from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults
+from pydantic_ai import Agent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import ProcessHistory
 from pydantic_ai.exceptions import UnexpectedModelBehavior
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.toolsets import DynamicToolset
 
+from airflow.exceptions import AirflowProviderDeprecationWarning
 from airflow.providers.common.ai.skills import GitSkills, _SkillsLocation
-from airflow.providers.common.ai.toolsets.skills import (
-    AgentSkillsToolset,
-    _count_skill_calls,
-    _describe_skill_source,
-)
+from airflow.providers.common.ai.toolsets.skills import AgentSkillsToolset
 from airflow.providers.common.ai.utils.logging import SKILLS_XCOM_KEY
 
+from unit.common.ai.skills_xcom_parts import (
+    GET_CONTEXT,
+    FakeTaskInstance,
+    build_expected_entry,
+    build_local_source,
+    build_once_calling_model,
+    write_demo_skill,
+)
+
 pytest.importorskip("pydantic_ai_skills")
+
+# AgentSkillsToolset is deprecated; these tests cover its behavior until it is removed.
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:AgentSkillsToolset is deprecated:airflow.exceptions.AirflowProviderDeprecationWarning"
+)
 
 
 class _FakeInner:
@@ -65,16 +76,23 @@ class _FakeInner:
         return None
 
 
-def _write_skill(directory, name="demo-skill"):
-    skill_dir = directory / name
-    skill_dir.mkdir(parents=True)
-    (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: A {name} skill for tests.\n---\n\n# Demo\n"
-    )
-    return skill_dir
-
-
 class TestConstruction:
+    def test_construction_warns_with_the_reason_and_points_to_agent_skills(self):
+        with pytest.warns(AirflowProviderDeprecationWarning, match=r"skills\.AgentSkills") as record:
+            AgentSkillsToolset(sources=["./skills"])
+
+        assert len(record) == 1
+        assert record[0].filename == __file__
+        assert re.search(
+            r"wraps SkillsToolset, which pydantic-ai-skills 2\.0 removed", str(record[0].message)
+        )
+
+    def test_per_run_copy_does_not_warn_again(self):
+        toolset = AgentSkillsToolset(sources=["./skills"])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", AirflowProviderDeprecationWarning)
+            asyncio.run(toolset.for_run(create_autospec(RunContext, instance=True)))
+
     def test_is_abstract_toolset_and_lazy(self):
         from pydantic_ai.toolsets.abstract import AbstractToolset
 
@@ -86,14 +104,14 @@ class TestConstruction:
     def test_get_tools_before_enter_raises(self):
         toolset = AgentSkillsToolset(sources=["./skills"])
         with pytest.raises(RuntimeError, match="must be entered"):
-            asyncio.run(toolset.get_tools(MagicMock()))
+            asyncio.run(toolset.get_tools(create_autospec(RunContext, instance=True, messages=[])))
 
 
 class TestLifecycle:
     def test_enter_builds_inner_and_exit_tears_down(self, tmp_path):
         from pydantic_ai_skills import SkillsToolset
 
-        _write_skill(tmp_path)
+        write_demo_skill(tmp_path)
         toolset = AgentSkillsToolset(sources=[str(tmp_path)])
 
         async def run():
@@ -135,7 +153,7 @@ class TestLifecycle:
             autospec=True,
             return_value=([_SkillsLocation("/x")], lambda: None),
         ):
-            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):  # noqa: spec
+            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):
                 asyncio.run(_enter_exit(toolset))
 
         assert captured["exclude_resources"] == ["*.env", "secrets/*"]
@@ -155,7 +173,7 @@ class TestLifecycle:
             autospec=True,
             return_value=([_SkillsLocation("/x")], lambda: None),
         ):
-            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):  # noqa: spec
+            with patch("pydantic_ai_skills.SkillsToolset", fake_skillstoolset):
                 asyncio.run(_enter_exit(toolset))
 
         assert "exclude_tools" not in captured
@@ -172,7 +190,7 @@ class TestLifecycle:
         toolset = AgentSkillsToolset(
             sources=["/x"], exclude_tools={"run_skill_script"}, exclude_resources=["*.env"], max_retries=3
         )
-        per_run = asyncio.run(toolset.for_run(MagicMock()))  # noqa: spec  (for_run ignores ctx)
+        per_run = asyncio.run(toolset.for_run(create_autospec(RunContext, instance=True)))
         assert per_run is not toolset
         assert per_run._exclude_tools == {"run_skill_script"}
         assert per_run._exclude_resources == ["*.env"]
@@ -188,7 +206,7 @@ class TestLifecycle:
     )
     def test_max_retries_bounds_corrections_in_a_real_run(self, tmp_path, max_retries, agent_retries, fails):
         """Two unknown resource names in a row need a budget of at least two corrections."""
-        _write_skill(tmp_path)
+        write_demo_skill(tmp_path)
         calls = iter(
             [
                 {"skill_name": "demo-skill", "resource_name": "missing-1.md"},
@@ -262,61 +280,15 @@ async def _enter_exit(toolset):
     await toolset.__aexit__(None, None, None)
 
 
-def _calling(*tool_calls):
-    """A model that makes each (tool, args) call in turn, then answers "done"."""
-    calls = iter(tool_calls)
-
-    def model(messages, info):
-        if (call := next(calls, None)) is None:
-            return ModelResponse(parts=[TextPart("done")])
-        return ModelResponse(parts=[ToolCallPart(*call)])
-
-    return FunctionModel(model)
-
-
-_GET_CONTEXT = "airflow.providers.common.ai.toolsets.skills.get_current_context"
-
-
-class _FakeTaskInstance:
-    """Keeps what is pushed, so a later pull in the same task instance reads it back."""
-
-    task_id = "agent"
-    map_index = -1
-
-    def __init__(self, stored=None):
-        self.task = types.SimpleNamespace(do_xcom_push=True)
-        self.xcoms = {} if stored is None else {SKILLS_XCOM_KEY: stored}
-        self.pushes = 0
-
-    def xcom_pull(self, key, task_ids, map_indexes):
-        assert (task_ids, map_indexes) == (self.task_id, self.map_index)
-        return self.xcoms.get(key)
-
-    def xcom_push(self, key, value):
-        self.xcoms[key] = value
-        self.pushes += 1
-
-
-def _skill_entry(name, path, calls_by_run):
-    calls = sum((Counter(calls) for calls in calls_by_run.values()), Counter())
-    return {
-        "name": name,
-        "description": f"A {name} skill for tests.",
-        "source": {"path": os.path.realpath(path)},
-        "calls": dict(calls),
-        "calls_by_run": calls_by_run,
-    }
-
-
 class TestSkillsXCom:
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_pushes_available_skills_and_the_calls_made_for_each(self, mock_get_context, tmp_path):
-        alpha = _write_skill(tmp_path, "alpha")
+        alpha = write_demo_skill(tmp_path, "alpha")
         (alpha / "notes.md").write_text("notes")
-        beta = _write_skill(tmp_path, "beta")
-        ti = _FakeTaskInstance()
+        beta = write_demo_skill(tmp_path, "beta")
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
-        model = _calling(
+        model = build_once_calling_model(
             ("load_skill", {"skill_name": "alpha"}),
             ("read_skill_resource", {"skill_name": "alpha", "resource_name": "notes.md"}),
             # Not a skill: the failed lookup is not counted against any skill.
@@ -326,19 +298,21 @@ class TestSkillsXCom:
         Agent(model, toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            _skill_entry("alpha", alpha, {"run": {"load_skill": 1, "read_skill_resource": 1}}),
-            _skill_entry("beta", beta, {}),
+            build_expected_entry(
+                "alpha", build_local_source(alpha), {"run": {"load_skill": 1, "read_skill_resource": 1}}
+            ),
+            build_expected_entry("beta", build_local_source(beta), {}),
         ]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_counts_a_skill_call_approved_after_a_pause(self, mock_get_context, tmp_path):
         # The resumed run gets the paused run's transcript as history: the approved call was made
         # there, and only its return is in the resumed run's own messages.
-        alpha = _write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        alpha = write_demo_skill(tmp_path, "alpha")
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
-            _calling(("load_skill", {"skill_name": "alpha"})),
+            build_once_calling_model(("load_skill", {"skill_name": "alpha"})),
             toolsets=[
                 AgentSkillsToolset(sources=[str(tmp_path)]).approval_required(
                     lambda ctx, tool_def, args: tool_def.name == "load_skill"
@@ -355,87 +329,97 @@ class TestSkillsXCom:
             run_id="resumed",
         )
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {"resumed": {"load_skill": 1}})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            build_expected_entry("alpha", build_local_source(alpha), {"resumed": {"load_skill": 1}})
+        ]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_history_seeded_from_another_task_is_not_counted(self, mock_get_context, tmp_path):
-        alpha = _write_skill(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
+        alpha = write_demo_skill(tmp_path, "alpha")
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
         earlier = Agent(
-            _calling(("load_skill", {"skill_name": "alpha"})),
+            build_once_calling_model(("load_skill", {"skill_name": "alpha"})),
             toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])],
         ).run_sync("go", run_id="other-task")
-        ti = _FakeTaskInstance()
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
 
-        Agent(_calling(), toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync(
+        Agent(build_once_calling_model(), toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync(
             "go on", message_history=earlier.all_messages(), run_id="run"
         )
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [build_expected_entry("alpha", build_local_source(alpha), {})]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_counts_calls_after_a_history_processor_trims_the_transcript(self, mock_get_context, tmp_path):
-        alpha = _write_skill(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
-        seeded = Agent(_calling(), toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync(
-            "go", run_id="other-task"
-        )
-        ti = _FakeTaskInstance()
+        alpha = write_demo_skill(tmp_path, "alpha")
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
+        seeded = Agent(
+            build_once_calling_model(), toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]
+        ).run_sync("go", run_id="other-task")
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
-            _calling(("load_skill", {"skill_name": "alpha"})),
+            build_once_calling_model(("load_skill", {"skill_name": "alpha"})),
             toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])],
             capabilities=[ProcessHistory(lambda messages: messages[-3:])],
         )
 
         agent.run_sync("go on", message_history=seeded.all_messages() * 3, run_id="run")
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {"run": {"load_skill": 1}})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
+        ]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_adds_this_run_to_the_stored_runs_and_keeps_the_other_skills(self, mock_get_context, tmp_path):
-        alpha = _write_skill(tmp_path, "alpha")
-        other = _skill_entry("other", tmp_path / "elsewhere", {"earlier": {"load_skill": 3}})
-        stored_alpha = _skill_entry("alpha", alpha, {"earlier": {"load_skill": 1, "read_skill_resource": 1}})
-        ti = _FakeTaskInstance(stored=[stored_alpha, other])
+        alpha = write_demo_skill(tmp_path, "alpha")
+        other = build_expected_entry(
+            "other", build_local_source(tmp_path / "elsewhere"), {"earlier": {"load_skill": 3}}
+        )
+        stored_alpha = build_expected_entry(
+            "alpha", build_local_source(alpha), {"earlier": {"load_skill": 1, "read_skill_resource": 1}}
+        )
+        ti = FakeTaskInstance(stored=[stored_alpha, other])
         mock_get_context.return_value = {"ti": ti}
-        model = _calling(("load_skill", {"skill_name": "alpha"}))
+        model = build_once_calling_model(("load_skill", {"skill_name": "alpha"}))
 
         Agent(model, toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync("go", run_id="run")
 
         assert ti.xcoms[SKILLS_XCOM_KEY] == [
-            _skill_entry(
+            build_expected_entry(
                 "alpha",
-                alpha,
+                build_local_source(alpha),
                 {"earlier": {"load_skill": 1, "read_skill_resource": 1}, "run": {"load_skill": 1}},
             ),
             other,
         ]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_toolset_built_per_run_by_a_factory_publishes(self, mock_get_context, tmp_path):
         # DynamicToolset, which AgentOperator also wraps a toolset factory in, never calls the
         # built toolset's for_run.
-        alpha = _write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        alpha = write_demo_skill(tmp_path, "alpha")
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         toolset = DynamicToolset(lambda ctx: AgentSkillsToolset(sources=[str(tmp_path)]))
 
-        Agent(_calling(("load_skill", {"skill_name": "alpha"})), toolsets=[toolset]).run_sync(
+        Agent(build_once_calling_model(("load_skill", {"skill_name": "alpha"})), toolsets=[toolset]).run_sync(
             "go", run_id="run"
         )
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {"run": {"load_skill": 1}})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
+        ]
 
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_entering_the_agent_publishes_only_from_the_run(self, mock_get_context, tmp_path):
         # ``async with agent:`` enters the toolset itself, besides the copy for_run hands the run.
-        alpha = _write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        alpha = write_demo_skill(tmp_path, "alpha")
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         agent = Agent(
-            _calling(("load_skill", {"skill_name": "alpha"})),
+            build_once_calling_model(("load_skill", {"skill_name": "alpha"})),
             toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])],
         )
 
@@ -445,7 +429,9 @@ class TestSkillsXCom:
 
         asyncio.run(run())
 
-        assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {"run": {"load_skill": 1}})]
+        assert ti.xcoms[SKILLS_XCOM_KEY] == [
+            build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}})
+        ]
         assert ti.pushes == 1
 
     @pytest.mark.parametrize(
@@ -456,19 +442,19 @@ class TestSkillsXCom:
             pytest.param("alpha", None, id="same_skill_name"),
         ],
     )
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_two_prefixed_toolsets_each_count_their_own_skills(
         self, mock_get_context, tmp_path, second_skill, expected_second_calls
     ):
-        alpha = _write_skill(tmp_path / "one", "alpha")
-        second = _write_skill(tmp_path / "two", second_skill)
-        ti = _FakeTaskInstance()
+        alpha = write_demo_skill(tmp_path / "one", "alpha")
+        second = write_demo_skill(tmp_path / "two", second_skill)
+        ti = FakeTaskInstance()
         mock_get_context.return_value = {"ti": ti}
         toolsets = [
             AgentSkillsToolset(sources=[str(tmp_path / "one")]).prefixed("one"),
             AgentSkillsToolset(sources=[str(tmp_path / "two")]).prefixed("two"),
         ]
-        model = _calling(
+        model = build_once_calling_model(
             ("one_load_skill", {"skill_name": "alpha"}),
             ("two_load_skill", {"skill_name": second_skill}),
         )
@@ -477,27 +463,31 @@ class TestSkillsXCom:
 
         if expected_second_calls is None:
             # Toolsets exit in reverse order, so the first one's source is published last.
-            assert ti.xcoms[SKILLS_XCOM_KEY] == [_skill_entry("alpha", alpha, {"run": {"load_skill": 2}})]
+            assert ti.xcoms[SKILLS_XCOM_KEY] == [
+                build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 2}})
+            ]
         else:
             assert ti.xcoms[SKILLS_XCOM_KEY] == [
-                _skill_entry("alpha", alpha, {"run": {"load_skill": 1}}),
-                _skill_entry(second_skill, second, {"run": expected_second_calls}),
+                build_expected_entry("alpha", build_local_source(alpha), {"run": {"load_skill": 1}}),
+                build_expected_entry(
+                    second_skill, build_local_source(second), {"run": expected_second_calls}
+                ),
             ]
 
     @pytest.mark.parametrize(
         "in_task",
         [pytest.param(False, id="outside_a_task"), pytest.param(True, id="do_xcom_push_off")],
     )
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch(GET_CONTEXT, autospec=True)
     def test_nothing_pushed_without_a_task_that_pushes_xcom(self, mock_get_context, tmp_path, in_task):
-        _write_skill(tmp_path, "alpha")
-        ti = _FakeTaskInstance()
+        write_demo_skill(tmp_path, "alpha")
+        ti = FakeTaskInstance()
         ti.task.do_xcom_push = False
         if in_task:
             mock_get_context.return_value = {"ti": ti}
         else:
             mock_get_context.side_effect = RuntimeError("no task")
-        model = _calling(("load_skill", {"skill_name": "alpha"}))
+        model = build_once_calling_model(("load_skill", {"skill_name": "alpha"}))
 
         assert (
             Agent(model, toolsets=[AgentSkillsToolset(sources=[str(tmp_path)])]).run_sync("go").output
@@ -506,13 +496,11 @@ class TestSkillsXCom:
         mock_get_context.assert_called_once()
         assert ti.pushes == 0
 
-    @patch.object(
-        _FakeTaskInstance, "xcom_push", autospec=True, side_effect=RuntimeError("xcom backend down")
-    )
-    @patch(_GET_CONTEXT, autospec=True)
+    @patch.object(FakeTaskInstance, "xcom_push", autospec=True, side_effect=RuntimeError("xcom backend down"))
+    @patch(GET_CONTEXT, autospec=True)
     def test_failed_push_does_not_fail_the_run_or_skip_cleanup(self, mock_get_context, mock_push, tmp_path):
-        _write_skill(tmp_path, "alpha")
-        mock_get_context.return_value = {"ti": _FakeTaskInstance()}
+        write_demo_skill(tmp_path, "alpha")
+        mock_get_context.return_value = {"ti": FakeTaskInstance()}
         cleanup = MagicMock()
         toolset = AgentSkillsToolset(sources=[str(tmp_path)])
 
@@ -520,70 +508,8 @@ class TestSkillsXCom:
             "airflow.providers.common.ai.toolsets.skills._materialize_skills",
             return_value=([_SkillsLocation(str(tmp_path))], cleanup),
         ):
-            result = Agent(_calling(), toolsets=[toolset]).run_sync("go")
+            result = Agent(build_once_calling_model(), toolsets=[toolset]).run_sync("go")
 
         assert result.output == "done"
         mock_push.assert_called_once()
         cleanup.assert_called_once()
-
-
-class TestCountSkillCalls:
-    @pytest.mark.parametrize(
-        ("outcome", "expected"),
-        [
-            pytest.param("success", {"alpha": {"run_skill_script": 1}}, id="success"),
-            pytest.param("denied", {}, id="denied"),
-            pytest.param("failed", {}, id="failed"),
-            pytest.param("interrupted", {}, id="interrupted"),
-            # A missing resource or script: pydantic-ai records the ModelRetry as a "retried" return.
-            pytest.param("retried", {}, id="retried"),
-        ],
-    )
-    def test_counts_only_calls_that_succeeded(self, outcome, expected):
-        args = {"skill_name": "alpha", "script_name": "run.py"}
-        messages = [
-            ModelResponse(
-                parts=[ToolCallPart("run_skill_script", args, tool_call_id="call-1")], run_id="run"
-            ),
-            ModelRequest(
-                parts=[ToolReturnPart("run_skill_script", "output", tool_call_id="call-1", outcome=outcome)],
-                run_id="run",
-            ),
-        ]
-
-        assert _count_skill_calls(messages, "run") == expected
-
-
-class TestDescribeSkillSource:
-    @pytest.mark.parametrize(
-        ("repo_path", "expected_path"),
-        [
-            pytest.param("skills", "skills/alpha", id="sub_path"),
-            pytest.param("", "alpha", id="repo_root"),
-        ],
-    )
-    def test_git_skill_names_repository_path_and_commit(self, tmp_path, repo_path, expected_path):
-        skills_dir = tmp_path / "clone" / repo_path
-        skill_dir = _write_skill(skills_dir, "alpha")
-        source = GitSkills(repo_url="https://github.com/org/repo", path=repo_path, branch="main")
-        locations = [_SkillsLocation(str(skills_dir), git=source, commit="0123abc")]
-
-        assert _describe_skill_source(str(skill_dir), locations) == {
-            "repo_url": "https://github.com/org/repo",
-            "path": expected_path,
-            "branch": "main",
-            "commit": "0123abc",
-        }
-
-    @pytest.mark.parametrize("nested_first", [False, True], ids=["containing_first", "nested_first"])
-    def test_nested_source_wins_over_the_one_containing_it(self, tmp_path, nested_first):
-        skill_dir = _write_skill(tmp_path / "clone", "alpha")
-        source = GitSkills(repo_url="https://github.com/org/repo")
-        locations = [
-            _SkillsLocation(str(tmp_path)),
-            _SkillsLocation(str(tmp_path / "clone"), git=source, commit="0123abc"),
-        ]
-        if nested_first:
-            locations.reverse()
-
-        assert _describe_skill_source(str(skill_dir), locations)["repo_url"] == "https://github.com/org/repo"
