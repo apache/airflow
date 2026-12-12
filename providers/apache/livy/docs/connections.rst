@@ -23,6 +23,18 @@ Apache Livy Connection
 The Apache Livy connection type enables connection to Apache Livy.
 The Apache Livy connection uses the Http connection under the hood.
 
+Cookie persistence
+------------------
+
+The synchronous ``LivyHook`` retains response cookies across requests made by the
+same hook instance. This allows a load balancer to apply cookie-based persistence
+when a batch submission and subsequent polling use different TCP connections.
+Cookies retain their domain, path, expiry, and secure attributes.
+
+Cookies are not shared between hook instances or transferred to the triggerer
+when using a deferrable operator. The load balancer must still route subsequent
+requests to the Livy server that owns the batch.
+
 Default Connection IDs
 ----------------------
 
