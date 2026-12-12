@@ -228,26 +228,29 @@ class _ResponseFrame(_FrameMixin, msgspec.Struct, array_like=True, frozen=True, 
 
 class _RequestWorker:
     """
-    The one thread that makes a decoder's ``asend()`` requests, whichever event loop they come from.
+    Single-thread per-process executor backing a decoder's worker or writer thread.
 
-    Requests queue for it in the order they were made, and it needs no loop to finish one. The
-    first request of a process starts it: threads do not survive a fork, so a forked child gets
-    a thread of its own.
+    Requests or frame writes queue for it in the order they were made, and it needs no loop to
+    finish one. The first call in a process starts it: threads do not survive a fork, so a forked
+    child gets a thread of its own.
     """
 
-    __slots__ = ("_executor", "_lock", "_pid")
+    __slots__ = ("_executor", "_lock", "_pid", "_thread_name_prefix")
 
-    def __init__(self) -> None:
+    def __init__(self, thread_name_prefix: str = "supervisor-comms") -> None:
         self._executor: ThreadPoolExecutor | None = None
         self._pid: int | None = None
         self._lock = threading.Lock()
+        self._thread_name_prefix = thread_name_prefix
 
     def get_executor(self) -> ThreadPoolExecutor:
-        """Return this process's single-thread executor, for ``loop.run_in_executor``."""
+        """Return this process's single-thread executor."""
         if self._pid != (pid := os.getpid()):
             with self._lock:
                 if self._pid != pid:
-                    self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="supervisor-comms")
+                    self._executor = ThreadPoolExecutor(
+                        max_workers=1, thread_name_prefix=self._thread_name_prefix
+                    )
                     self._pid = pid
         if TYPE_CHECKING:
             assert self._executor is not None
@@ -280,6 +283,9 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     # moment is left where the thread holds the lock but is not yet known as its holder.
     _thread_lock: threading.RLock = attrs.field(factory=threading.RLock, repr=False)
     _worker: _RequestWorker = attrs.field(factory=_RequestWorker, repr=False, init=False)
+    _writer: _RequestWorker = attrs.field(
+        factory=lambda: _RequestWorker("supervisor-comms-writer"), repr=False, init=False
+    )
     # Whether the thread holding _thread_lock is between writing a request and reading its
     # response. Only that thread can read it as True once it holds the lock itself.
     _is_exchanging: bool = attrs.field(default=False, repr=False, init=False)
@@ -295,6 +301,14 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
     def has_api_errors(self) -> bool:
         """Whether this decoder has received an API_SERVER_ERROR, even if later requests succeed."""
         return self._received_api_error
+
+    # State of the response frame being read. It is kept across calls so that an exception raised
+    # part way through a read (for example AirflowTaskTimeout from the execution_timeout alarm)
+    # does not lose the framing: the next read finishes this frame before starting a new one.
+    _rx_header: bytearray = attrs.field(factory=bytearray, repr=False, init=False)
+    _rx_body: bytearray | None = attrs.field(default=None, repr=False, init=False)
+    _rx_pos: int = attrs.field(default=0, repr=False, init=False)
+    _rx_fds: list[int] = attrs.field(factory=list, repr=False, init=False)
 
     def _make_frame(self, msg: SendMsgType) -> _RequestFrame:
         carrier: dict[str, str] = {}
@@ -312,8 +326,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         itself in the middle of a request raises :class:`DeadlockImminentError`, as waiting there
         would never end.
         """
-        request_frame = self._make_frame(msg)
-        frame_bytes = request_frame.as_bytes()
+        frame = self._make_frame(msg)
         with self._thread_lock:
             # Another thread's request makes the acquire above wait for it. This thread's own lets
             # it in again: in the middle of that request, the call would wait for its own response,
@@ -321,28 +334,37 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             # channel is free and this call is exchanged whole in between.
             if self._is_exchanging:
                 raise DeadlockImminentError(msg)
-            return self._exchange(msg, request_frame.id, frame_bytes)
+            return self._exchange(msg, frame)
 
-    def _exchange(
-        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray
-    ) -> ReceiveMsgType | None:
+    def _write_frame(self, frame_bytes: bytes | bytearray) -> None:
+        """
+        Write one serialized request frame on the per-process writer thread.
+
+        Writing on a worker thread keeps a signal handler on the main thread (such as
+        ``execution_timeout``'s ``SIGALRM``) from aborting ``sendall`` mid-frame and leaving a
+        truncated frame on the socket; later requests queue behind it on the same writer.
+        """
+        self._writer.get_executor().submit(self.socket.sendall, frame_bytes).result()
+
+    def _exchange(self, msg: SendMsgType, frame: _RequestFrame) -> ReceiveMsgType | None:
         """
         Write one request and read its response; the caller holds ``_thread_lock``.
 
-        An exception raised between the write and the read leaves the response on the socket for
-        the next request: https://github.com/apache/airflow/issues/77240.
+        If an exception interrupted an earlier request after it was written, its response is still on
+        the socket: ``_read_response`` discards it and reads on to this request's own.
         """
         self._is_exchanging = True
         try:
-            self._pending_request_ids.add(request_id)
-            self.socket.sendall(frame_bytes)
+            frame_bytes = frame.as_bytes()
+            self._pending_request_ids.add(frame.id)
+            self._write_frame(frame_bytes)
             if isinstance(msg, ResendLoggingFD):
                 if recv_fds is None:
                     return None
                 # We need special handling here! The server can't send us the fd number, as the number on the
                 # supervisor will be different to in this process, so we have to mutate the message ourselves here.
-                frame, fds = self._read_frame(maxfds=1)
-                resp = self._from_frame(frame)
+                resp_frame, fds = self._read_response(frame.id, maxfds=1)
+                resp = self._from_frame(resp_frame)
                 if TYPE_CHECKING:
                     assert isinstance(resp, SentFDs)
                 resp.fds = fds
@@ -350,12 +372,12 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
                 # always be in the return type union
                 return resp  # type: ignore[return-value]
 
-            return self._get_response()
+            return self._get_response(frame.id)
         finally:
             self._is_exchanging = False
 
     def _acquire_and_exchange(
-        self, msg: SendMsgType, request_id: int, frame_bytes: bytes | bytearray, abandoned: threading.Event
+        self, msg: SendMsgType, frame: _RequestFrame, abandoned: threading.Event
     ) -> ReceiveMsgType | None:
         """
         Take ``_thread_lock``, exchange one request and its response, and release it.
@@ -368,7 +390,7 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         with self._thread_lock:
             if abandoned.is_set():
                 return None
-            return self._exchange(msg, request_id, frame_bytes)
+            return self._exchange(msg, frame)
 
     async def asend(self, msg: SendMsgType) -> ReceiveMsgType | None:
         """
@@ -380,17 +402,11 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         sent has its response drained before the thread lets go of the channel, so the next request
         never reads a response that was not its own.
         """
-        request_frame = self._make_frame(msg)
-        frame_bytes = request_frame.as_bytes()
+        frame = self._make_frame(msg)
         abandoned = threading.Event()
         try:
             return await asyncio.get_running_loop().run_in_executor(
-                self._worker.get_executor(),
-                self._acquire_and_exchange,
-                msg,
-                request_frame.id,
-                frame_bytes,
-                abandoned,
+                self._worker.get_executor(), self._acquire_and_exchange, msg, frame, abandoned
             )
         except BaseException:
             abandoned.set()
@@ -410,39 +426,94 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
         """
         if self.socket:
             self.socket.setblocking(True)
-        fds = None
-        if maxfds:
-            len_bytes, fds, flag, address = recv_fds(self.socket, 4, maxfds)
-        else:
-            len_bytes = self.socket.recv(4)
 
-        if not len_bytes:
-            raise EOFError("Request socket closed before length")
+        header = self._rx_header
+        if maxfds and not header:
+            len_bytes, fds, flag, address = recv_fds(self.socket, 4, maxfds)
+            if not len_bytes:
+                raise EOFError("Request socket closed before length")
+            self._rx_fds.extend(fds or [])
+            header.extend(len_bytes)
 
         # Stream sockets may return fewer bytes than requested; accumulate the header.
-        len_buf = bytearray(len_bytes)
-        while len(len_buf) < 4:
-            chunk = self.socket.recv(4 - len(len_buf))
+        while len(header) < 4:
+            chunk = self.socket.recv(4 - len(header))
             if not chunk:
-                raise EOFError(f"Request socket closed mid-length after {len(len_buf)} of 4 bytes")
-            len_buf.extend(chunk)
+                if not header:
+                    raise EOFError("Request socket closed before length")
+                raise EOFError(f"Request socket closed mid-length after {len(header)} of 4 bytes")
+            header.extend(chunk)
 
-        length = int.from_bytes(len_buf, byteorder="big")
-
-        buffer = bytearray(length)
-        mv = memoryview(buffer)
-
-        pos = 0
-        while pos < length:
-            nread = self.socket.recv_into(mv[pos:])
+        if self._rx_body is None:
+            self._rx_body = bytearray(int.from_bytes(header, byteorder="big"))
+        body = self._rx_body
+        length = len(body)
+        mv = memoryview(body)
+        while self._rx_pos < length:
+            nread = self.socket.recv_into(mv[self._rx_pos :])
             if nread == 0:
                 raise EOFError(f"Request socket closed before response was complete ({self.id_counter=})")
-            pos += nread
+            self._rx_pos += nread
 
-        resp = self.resp_decoder.decode(mv)
-        if maxfds:
-            return resp, fds or []
-        return resp
+        fds = self._rx_fds
+        # The frame is complete, start the next read from a clean state.
+        self._rx_header = bytearray()
+        self._rx_body = None
+        self._rx_pos = 0
+        self._rx_fds = []
+
+        if not maxfds:
+            # Only a frame of an interrupted request that asked for fds can carry them here. No caller
+            # will take ownership of them, so close them instead of leaking them.
+            for fd in fds:
+                os.close(fd)
+            return self.resp_decoder.decode(body)
+        try:
+            resp = self.resp_decoder.decode(body)
+        except BaseException:
+            for fd in fds:
+                os.close(fd)
+            raise
+        return resp, fds
+
+    @overload
+    def _read_response(self, request_id: int, maxfds: None = None) -> tuple[_ResponseFrame, None]: ...
+
+    @overload
+    def _read_response(self, request_id: int, maxfds: int) -> tuple[_ResponseFrame, list[int]]: ...
+
+    def _read_response(
+        self, request_id: int, maxfds: int | None = None
+    ) -> tuple[_ResponseFrame, list[int] | None]:
+        """
+        Read frames until the response to ``request_id`` arrives.
+
+        If an exception (such as a timeout raised from a signal handler) interrupted an earlier
+        request after it was sent, its response is still waiting on the socket. Without this check
+        the next request would read that response as its own, so responses to older requests are
+        discarded here.
+        """
+        fds: list[int] | None
+        while True:
+            if maxfds:
+                frame, fds = self._read_frame(maxfds=maxfds)
+            else:
+                frame, fds = self._read_frame(), None
+            if frame.id == request_id:
+                return frame, fds
+            if frame.id > request_id:
+                raise RuntimeError(
+                    f"Received a response for request {frame.id} while waiting for request {request_id}"
+                )
+            if self.log:
+                self.log.warning(
+                    "Discarding response to an interrupted request",
+                    response_id=frame.id,
+                    request_id=request_id,
+                )
+            self._pending_request_ids.discard(frame.id)
+            for fd in fds or ():
+                os.close(fd)
 
     def _from_frame(self, frame) -> ReceiveMsgType | None:
         from airflow.sdk.exceptions import AirflowRuntimeError
@@ -464,8 +535,17 @@ class CommsDecoder(Generic[ReceiveMsgType, SendMsgType]):
             self.log.exception("Unable to decode message")
             raise
 
-    def _get_response(self) -> ReceiveMsgType | None:
-        frame = self._read_frame()
+    def _get_response(self, request_id: int | None = None) -> ReceiveMsgType | None:
+        """
+        Read and decode a message from the parent.
+
+        With ``request_id``, wait for the response to that request. Without it, return the next
+        message, which is how the unsolicited startup message is received.
+        """
+        if request_id is None:
+            frame = self._read_frame()
+        else:
+            frame, _ = self._read_response(request_id)
         return self._from_frame(frame)
 
 
