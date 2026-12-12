@@ -21,7 +21,7 @@ from uuid import UUID
 from cadwyn import VersionedAPIRouter
 from fastapi import HTTPException, Security, status
 
-from airflow.api_fastapi.common.db.common import SessionDep
+from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.execution_api.datamodels.connection_test import (
     ConnectionTestConnectionResponse,
     ConnectionTestResultBody,
@@ -51,12 +51,12 @@ router = VersionedAPIRouter(
         },
     },
 )
-def get_connection_test_connection(
+async def get_connection_test_connection(
     connection_test_id: UUID,
-    session: SessionDep,
+    session: AsyncSessionDep,
 ) -> ConnectionTestConnectionResponse:
     """Return the test request's connection data and atomically mark it RUNNING (single-fetch)."""
-    ct = session.get(ConnectionTestRequest, connection_test_id, with_for_update=True)
+    ct = await session.get(ConnectionTestRequest, connection_test_id, with_for_update=True)
     if ct is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -100,13 +100,13 @@ def get_connection_test_connection(
         status.HTTP_409_CONFLICT: {"description": "Connection test already in a terminal state"},
     },
 )
-def patch_connection_test(
+async def patch_connection_test(
     connection_test_id: UUID,
     body: ConnectionTestResultBody,
-    session: SessionDep,
+    session: AsyncSessionDep,
 ) -> None:
     """Update the result of a connection test."""
-    ct = session.get(ConnectionTestRequest, connection_test_id, with_for_update=True)
+    ct = await session.get(ConnectionTestRequest, connection_test_id, with_for_update=True)
     if ct is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -137,7 +137,10 @@ def patch_connection_test(
     ct.result_message = body.result_message
 
     if body.state == ConnectionTestState.SUCCESS and ct.commit_on_success:
-        if not ct.commit_to_connection_table(session=session):
+        committed = await session.run_sync(
+            lambda sync_session: ct.commit_to_connection_table(session=sync_session)
+        )
+        if not committed:
             ct.state = ConnectionTestState.FAILED
             ct.result_message = (
                 f"Connection test succeeded, but connection `{ct.connection_id}` was created or moved to "

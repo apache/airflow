@@ -93,17 +93,19 @@ class TestPatchConnectionTest:
         assert "terminal state" in response.json()["detail"]["message"]
 
 
+@pytest.fixture
+def _clean_db():
+    clear_db_connections(add_default_connections_back=False)
+    clear_db_connection_tests()
+    yield
+    clear_db_connections(add_default_connections_back=False)
+    clear_db_connection_tests()
+    clear_db_teams()
+
+
+@pytest.mark.usefixtures("_clean_db")
 class TestPatchConnectionTestCommitOnSuccess:
     """Tests for the commit_on_success behavior in the execution API."""
-
-    @pytest.fixture(autouse=True)
-    def setup_teardown(self):
-        clear_db_connections(add_default_connections_back=False)
-        clear_db_connection_tests()
-        yield
-        clear_db_connections(add_default_connections_back=False)
-        clear_db_connection_tests()
-        clear_db_teams()
 
     def test_success_with_commit_creates_connection(self, client, session):
         """PATCH with state=success and commit_on_success creates a new connection."""
@@ -316,6 +318,10 @@ class TestGetConnectionTestConnection:
         assert data["port"] == 5432
         assert data["extra"] == '{"key": "value"}'
 
+        session.expire_all()
+        ct = session.get(ConnectionTestRequest, ct.id)
+        assert ct.state == ConnectionTestState.RUNNING
+
     def test_get_connection_returns_404_for_nonexistent(self, client):
         """GET with unknown id returns 404."""
         response = client.get("/execution/connection-tests/00000000-0000-0000-0000-000000000000/connection")
@@ -409,3 +415,27 @@ def test_execution_scope_token_rejected(client, session):
     resp = client.get(f"/execution/connection-tests/{ct.id}/connection")
     assert resp.status_code == 403, resp.json()
     clear_db_connection_tests()
+
+
+@pytest.mark.usefixtures("_clean_db")
+def test_connection_test_routes_run_no_sync_sql_on_event_loop(client, session, event_loop_queries):
+    """Both GET /connection and PATCH must execute zero sync SQL on the event loop."""
+    ct = ConnectionTestRequest(
+        connection_id="async_loop_conn",
+        conn_type="postgres",
+        host="https://example.com",
+        commit_on_success=True,
+    )
+    session.add(ct)
+    session.commit()
+
+    get_resp = client.get(f"/execution/connection-tests/{ct.id}/connection")
+    assert get_resp.status_code == 200
+    assert [query.site for query in event_loop_queries] == []
+
+    patch_resp = client.patch(
+        f"/execution/connection-tests/{ct.id}",
+        json={"state": "success", "result_message": "ok"},
+    )
+    assert patch_resp.status_code == 204
+    assert [query.site for query in event_loop_queries] == []
