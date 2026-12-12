@@ -22,7 +22,8 @@ import bisect
 import collections
 import contextvars
 import hashlib
-from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Mapping, Sequence, Sized
+from itertools import accumulate, islice
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol
 from urllib.parse import quote
 from uuid import UUID, uuid4
@@ -31,10 +32,13 @@ import attrs
 import structlog
 
 from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
+from airflow.sdk.configuration import conf
+from airflow.sdk.definitions._internal.expandinput import SharedReads, own_copy
 from airflow.sdk.exceptions import XComNotFound
 from airflow.sdk.execution_time.comms import (
     DeleteXCom,
     GetXCom,
+    GetXComByKeys,
     GetXComSequenceSlice,
     SetXCom,
     XComResult,
@@ -50,6 +54,18 @@ if TYPE_CHECKING:
 _XComValueWrapper = collections.namedtuple("_XComValueWrapper", "value")
 
 log = structlog.get_logger(logger_name="task")
+
+#: Default for ``[core] xcom_sequence_chunk_size``: values an :class:`XComIterable` fetches per
+#: request when iterated or sliced, and the most it holds at a time while iterated.
+XCOM_SEQUENCE_CHUNK_SIZE = 32
+#: Most keys the Execution API answers in one request (``MAX_XCOM_KEYS_PER_REQUEST`` there).
+MAX_XCOM_KEYS_PER_REQUEST = 1024
+
+
+def configured_chunk_size() -> int:
+    """Return ``[core] xcom_sequence_chunk_size``, within what one request can read."""
+    configured = conf.getint("core", "xcom_sequence_chunk_size", fallback=XCOM_SEQUENCE_CHUNK_SIZE)
+    return min(max(configured, 1), MAX_XCOM_KEYS_PER_REQUEST)
 
 
 @attrs.frozen
@@ -479,6 +495,98 @@ class BaseXCom:
         return msg
 
     @classmethod
+    def get_by_keys(
+        cls,
+        *,
+        keys: list[str],
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        map_index: int | None = None,
+        _previous_iteration: bool = False,
+        _region_id: UUID | None = None,
+        _region_index: int | None = None,
+    ) -> list[Any]:
+        """
+        Retrieve several XCom values of one task instance by key, in one round trip.
+
+        The values come back in the order of ``keys``, ``None`` for a key that has no XCom. This is
+        what :class:`XComIterable` iterates and slices with, since its values live under distinct
+        keys (``return_value_<index>``) of the same task instance.
+
+        :param keys: The XCom keys to read.
+        :param dag_id: Dag ID to pull the XComs from.
+        :param task_id: Task ID to pull the XComs from.
+        :param run_id: Dag run ID for the task.
+        :param map_index: Map index of the task instance. *None* (default) reads the XComs of a
+            non-mapped task, which has map index ``-1``.
+        """
+        from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
+
+        msg = SUPERVISOR_COMMS.send(
+            cls._by_keys_request(
+                keys, dag_id, task_id, run_id, map_index, _previous_iteration, _region_id, _region_index
+            )
+        )
+        return cls._load_many(cls._values_by_keys(msg))
+
+    @classmethod
+    async def aget_by_keys(
+        cls,
+        *,
+        keys: list[str],
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        map_index: int | None = None,
+        _previous_iteration: bool = False,
+        _region_id: UUID | None = None,
+        _region_index: int | None = None,
+    ) -> list[Any]:
+        """
+        Retrieve several XCom values of one task instance by key asynchronously; see :meth:`get_by_keys`.
+
+        The values are loaded in a worker thread, as :meth:`aget_one` loads its one: an XCom
+        backend may read each of them from where it stored it.
+        """
+        from airflow.sdk.execution_time.task_runner import SUPERVISOR_COMMS
+
+        msg = await SUPERVISOR_COMMS.asend(
+            cls._by_keys_request(
+                keys, dag_id, task_id, run_id, map_index, _previous_iteration, _region_id, _region_index
+            )
+        )
+        return await asyncio.to_thread(cls._load_many, cls._values_by_keys(msg))
+
+    @staticmethod
+    def _by_keys_request(
+        keys: list[str],
+        dag_id: str,
+        task_id: str,
+        run_id: str,
+        map_index: int | None,
+        previous_iteration: bool,
+        region_id: UUID | None,
+        region_index: int | None,
+    ) -> GetXComByKeys:
+        return GetXComByKeys(
+            previous_iteration=previous_iteration,
+            keys=keys,
+            dag_id=dag_id,
+            task_id=task_id,
+            run_id=run_id,
+            map_index=-1 if map_index is None else map_index,
+            region_id=region_id,
+            region_index=region_index,
+        )
+
+    @staticmethod
+    def _values_by_keys(msg: Any) -> list[JsonValue]:
+        if not isinstance(msg, XComSequenceSliceResult):
+            raise TypeError(f"Expected XComSequenceSliceResult, received: {type(msg)} {msg}")
+        return msg.root
+
+    @classmethod
     def get_one(
         cls,
         *,
@@ -906,6 +1014,230 @@ class IndexRanges:
         return index
 
 
+def _flatten(item: Any) -> Iterator[Any]:
+    """
+    Yield the items of a page: the elements of a list, anything else as the one item it is.
+
+    One level, never deeper: what a page holds is the task's data, and a row ``["a", 1, None]``
+    is an item there, which is what an insert's ``rows`` takes. Expanding as deep as the lists go
+    would hand that insert the cells of every row as its rows.
+
+    A mapping is an item, not a container: a dict is iterable over its keys, so without this
+    rule a row ``{"id": ..., "value": ...}`` would come out as its key strings. Strings and
+    bytes are items for the same reason.
+    """
+    if isinstance(item, Iterable) and not isinstance(item, (str, bytes, Mapping)):
+        yield from item
+    else:
+        yield item
+
+
+def flattened_count(value: Any) -> int:
+    """How many items ``value`` adds to a :class:`FlattenedXComIterable`; counted when it is pushed."""
+    return sum(1 for _ in _flatten(value))
+
+
+class FlattenedItems(Sequence):
+    """
+    A flattened sequence read one level further: the elements of each of its items.
+
+    This is what a second ``.flatten()`` gives, and a third over that: every call expands exactly
+    one level, by the rule of the first (:func:`_flatten`), so the Dag author states the depth.
+    Rows ``["a", 1]``, ``["b", 2]`` come out as ``"a", 1, "b", 2``.
+
+    Iterating reads the items in order and holds one of them at a time. The producer tallied the
+    count of the first level only, so ``len()`` and indexing read every item once to learn where
+    each one's elements start, and keep those positions, not the items.
+
+    ``items`` is a flattened view (:class:`FlattenedXComIterable`, the chunks of a spread task
+    read as one sequence, or this class): a sequence that also has the ``aget()`` the indexed
+    tasks of an iterated task read through.
+    """
+
+    def __init__(self, items: Sequence[Any]) -> None:
+        self._items = items
+        #: Position of each item's first element, and after the last one the length; None until read.
+        self._starts: list[int] | None = None
+        #: One indexed task reads the positions; the others that ask meanwhile wait for them.
+        self._locating = asyncio.Lock()
+
+    def __iter__(self) -> Iterator[Any]:
+        for item in self._items:
+            yield from _flatten(item)
+
+    def __len__(self) -> int:
+        return self._located()[-1]
+
+    def __getitem__(self, key: int | slice) -> Any | Sequence[Any]:
+        if isinstance(key, slice):
+            return [self[index] for index in range(*key.indices(len(self)))]
+        item, index = self._item_of(self._located(), key)
+        return self._element(self._items[item], index)
+
+    async def alen(self) -> int:
+        """Async twin of ``len(self)``: counted in a worker thread, since the count reads the items."""
+        return (await self._alocated())[-1]
+
+    async def aget(self, index: int) -> Any:
+        """
+        Async twin of ``self[index]``, for the indexed tasks of an iterated task reading at once.
+
+        The item is read through the ``aget()`` of the sequence underneath, which shares a page
+        read between the indexed tasks that ask for it at the same time.
+        """
+        item, index = self._item_of(await self._alocated(), index)
+        return self._element(await self._items.aget(item), index)  # type: ignore[attr-defined]
+
+    def flatten(self) -> FlattenedItems:
+        """Return these elements read one level further still."""
+        return FlattenedItems(self)
+
+    def _located(self) -> list[int]:
+        if self._starts is None:
+            self._starts = list(accumulate(map(flattened_count, self._items), initial=0))
+        return self._starts
+
+    async def _alocated(self) -> list[int]:
+        if self._starts is None:
+            async with self._locating:
+                # Read in a worker thread, once: whoever waited for the lock finds the positions.
+                await asyncio.to_thread(self._located)
+        return self._located()
+
+    @staticmethod
+    def _item_of(starts: list[int], index: int) -> tuple[int, int]:
+        """Return the item that holds position ``index`` and the element's position in that item."""
+        position = range(starts[-1])[index]
+        item = bisect.bisect_right(starts, position) - 1
+        return item, position - starts[item]
+
+    @staticmethod
+    def _element(item: Any, index: int) -> Any:
+        return next(islice(_flatten(item), index, None))
+
+    def __repr__(self) -> str:
+        return f"{self._items!r}.flatten()"
+
+
+class FlattenedChunks(Sequence):
+    """
+    The chunks of a spread task read as one sequence of their items, one chunk at a time.
+
+    A spread task (``.spread(across=...).iterate(...)``) pushes one chunk of results per task
+    instance, so pulling its result gives a sequence of chunks. The levels expanded here are the
+    ones the tasks made, never the data's own: the chunks, and in a chunk each result. So the
+    items are the same however the producing task was spread (results ``[a, b]`` and ``[c]`` come
+    out as ``a, b, c`` from one task instance and from four), and an item that is a list, a row
+    for an insert, stays whole.
+
+    Iterating reads a chunk when it is reached and keeps nothing of the chunks before it, so the
+    consuming task holds one chunk's items at most, not every item of every chunk.
+
+    ``len()`` asks each chunk for its length and remembers the total: a chunk that knows its
+    flattened length (the ``XComIterable`` of a spread task instance) has none of its items read.
+    Every iteration reads the chunks again, so a task that goes over a small result more than once
+    copies it first (``list(...)``).
+
+    Indexing, which is how an iterated task downstream reads its items, keeps each chunk's
+    flattened view once it has asked for them (``_locate``): a view remembers where the pages it
+    has read start, so reading the items in order reads every page once instead of walking to
+    each item from the chunk's first page. The indexed tasks read at the same time, so they go
+    through ``aget()``, which leaves the page reads to the view's own ``aget()``.
+    """
+
+    def __init__(self, chunks: Iterable[Any]) -> None:
+        self._chunks = chunks
+        self._length: int | None = None
+        self._views: list[Sequence[Any]] | None = None
+        #: Flattened position of each view's first item, and after the last one the length.
+        self._starts: list[int] = [0]
+        #: One indexed task lists the chunks; the others that ask meanwhile wait for its views.
+        self._locating = asyncio.Lock()
+
+    @staticmethod
+    def _items(chunk: Any) -> Iterable[Any]:
+        """
+        Return the items a chunk adds to the flattened sequence.
+
+        A chunk that flattens itself (the ``XComIterable`` of an iterated task instance) is asked
+        to: it gives the items of each of its results and knows how many there are without reading
+        them. Any other chunk is one result and adds its elements, by the same one-level rule
+        (:func:`_flatten`). A task instance that returned nothing adds nothing.
+        """
+        if chunk is None:
+            return ()
+        if callable(getattr(chunk, "flatten", None)):
+            return chunk.flatten()
+        return _flatten(chunk)
+
+    def __iter__(self) -> Iterator[Any]:
+        for chunk in self._chunks:
+            yield from self._items(chunk)
+
+    def __len__(self) -> int:
+        if self._length is None:
+            self._length = sum(
+                len(items) if isinstance(items, Sized) else sum(1 for _ in items)
+                for items in map(self._items, self._chunks)
+            )
+        return self._length
+
+    def __getitem__(self, key: int | slice) -> Any:
+        if isinstance(key, slice):
+            start, stop, step = key.indices(len(self))
+            if step > 0:
+                return list(islice(self, start, stop, step))
+            return list(self)[key]
+        view, index = self._located(key)
+        return view[index]
+
+    async def alen(self) -> int:
+        """Async twin of ``len(self)``: counted in a worker thread, since a count may read chunks."""
+        return await asyncio.to_thread(len, self)
+
+    async def aget(self, index: int) -> Any:
+        """
+        Async twin of ``self[index]``, for the indexed tasks of an iterated task reading at once.
+
+        The chunks are listed in a worker thread (listing them may call the supervisor), once:
+        every read after that finds its view on the loop, where a thread per item cost more than
+        the read itself. The item is then read through its view's own ``aget()`` when it has one,
+        which shares a page read between the indexed tasks that ask for it at the same time.
+        """
+        if self._views is None:
+            async with self._locating:
+                await asyncio.to_thread(self._locate)
+        view, index = self._located(index)
+        if hasattr(view, "aget"):
+            return await view.aget(index)
+        return view[index]
+
+    def flatten(self) -> FlattenedItems:
+        """Return the items read one level further: the elements of each (see :class:`FlattenedItems`)."""
+        return FlattenedItems(self)
+
+    def _located(self, index: int) -> tuple[Sequence[Any], int]:
+        """Return the flattened view that holds position ``index`` and the item's position in that view."""
+        views = self._locate()
+        position = range(self._starts[-1])[index]
+        view = bisect.bisect_right(self._starts, position) - 1
+        return views[view], position - self._starts[view]
+
+    def _locate(self) -> list[Sequence[Any]]:
+        """Keep the flattened view of every chunk and where each starts, listing the chunks once."""
+        if self._views is None:
+            views = [
+                items if isinstance(items, Sequence) else list(items)
+                for items in map(self._items, self._chunks)
+            ]
+            self._starts = list(accumulate(map(len, views), initial=0))
+            self._views, self._length = views, self._starts[-1]
+        return self._views
+
+    def __repr__(self) -> str:
+        return f"FlattenedChunks({self._chunks!r})"
+
+
 class XComIterable(Sequence):
     """
     An iterable that lazily fetches XCom values one by one instead of loading all at once.
@@ -925,9 +1257,12 @@ class XComIterable(Sequence):
     :class:`~airflow.sdk.exceptions.XComNotFound`: its iteration succeeded and pushed a value, so a
     missing one was lost, and reading it as ``None`` would hand the reader wrong data.
 
-    Every element is a remote fetch, so random access costs one XCom read per element, and so do
-    iterating and slicing: N elements are N requests. Reading several in one request needs an
-    Execution API endpoint that takes a list of keys, which does not exist yet.
+    A single index is one XCom read. Iterating or slicing fetches the values wanted a chunk at a
+    time, ``[core] xcom_sequence_chunk_size`` of them per ``GetXComByKeys`` request, since the values
+    live under distinct keys that the slice endpoint for a mapped task's XComs cannot address.
+    Iterating holds one chunk: the next one is fetched when the reader reaches it. The async reads
+    (:meth:`aget`, ``async for``) fetch the chunk a position is in, once for the readers that ask
+    for it at the same time, and keep the last :attr:`MAX_CHUNK_READS` of them.
 
     Inside a loop, the iterable records the region and pass of the task instance that pushed it
     (``region_id``, ``region_index``), and its element reads name them: a reader outside the loop,
@@ -941,6 +1276,10 @@ class XComIterable(Sequence):
 
     ``skipped`` and ``returned_none`` are taken as indices and kept as :class:`IndexRanges`, so the
     stored handle stays small however many iterations skipped or returned ``None``.
+
+    ``flattened_length`` is the item count of :meth:`flatten`, tallied by the producer as it pushes
+    each value (see :func:`flattened_count`) so the flattened view knows its length without reading
+    a page; ``None`` when the producer did not tally it.
     """
 
     #: Version of the serialized form, stored with it. Raised when a field changes what the stored
@@ -953,6 +1292,7 @@ class XComIterable(Sequence):
         "run_id",
         "map_index",
         "length",
+        "flattened_length",
         "skipped",
         "returned_none",
         "region_id",
@@ -961,6 +1301,10 @@ class XComIterable(Sequence):
     )
     #: The fields stored as the ``[start, stop]`` pairs of :class:`IndexRanges`.
     _RANGE_FIELDS: ClassVar[tuple[str, ...]] = ("skipped", "returned_none")
+
+    #: Chunk reads the async readers keep: the chunk they use now and the one they move on to,
+    #: since their positions straddle a chunk boundary part of the time.
+    MAX_CHUNK_READS: ClassVar[int] = 2
 
     def __init__(
         self,
@@ -975,6 +1319,7 @@ class XComIterable(Sequence):
         region_index: int | None = None,
         returned_none: Iterable[int] | IndexRanges = (),
         try_number: int | None = None,
+        flattened_length: int | None = None,
     ):
         self.task_id = task_id
         self.dag_id = dag_id
@@ -987,11 +1332,26 @@ class XComIterable(Sequence):
         self.region_id = UUID(str(region_id)) if region_id is not None else None
         self.region_index = region_index
         self.try_number = try_number
+        self.flattened_length = flattened_length
+        #: The chunk reads the async readers share, by the position a chunk starts at; made by the
+        #: first of them, with the chunk size configured then.
+        self._chunk_reads: SharedReads[dict[int, Any]] | None = None
+        self._chunk_size = XCOM_SEQUENCE_CHUNK_SIZE
+
+    def __getstate__(self) -> dict[str, Any]:
+        # A copy is another reader of the same items: it starts its own reads, as reads in flight
+        # belong to an event loop and cannot be copied.
+        return {**vars(self), "_chunk_reads": None}
+
+    @property
+    def _positions(self) -> range:
+        """The positions stored: XComIterable's own length, as a FlattenedXComIterable's len() counts items."""
+        return range(XComIterable.__len__(self))
 
     def _index_of(self, position: int) -> int:
         """Map ``position`` in the sequence to its input index, stepping over the skipped indices."""
         # range() maps a negative position from the end and raises IndexError past either end.
-        return self.skipped.index_of(range(len(self))[position])
+        return self.skipped.index_of(self._positions[position])
 
     def is_produced_by(self, ti: Any) -> bool:
         """
@@ -1013,13 +1373,15 @@ class XComIterable(Sequence):
         )
 
     def __iter__(self) -> Iterator[Any]:
-        return _XComIterator(self)
+        """Fetch the values a chunk at a time, each chunk when the reader reaches it."""
+        for chunk in self._chunked(range(len(self))):
+            yield from self._get_by_keys(chunk)
 
     def __len__(self) -> int:
         return self.length - len(self.skipped)
 
     async def alen(self) -> int:
-        """Async twin of ``len(self)``, for readers on the event loop that take a length before each read."""
+        """Async twin of ``len(self)``, for a length that may take a read (see :class:`FlattenedXComIterable`)."""
         return len(self)
 
     def __getitem__(self, key: int | slice) -> Any | Sequence[Any]:
@@ -1028,11 +1390,8 @@ class XComIterable(Sequence):
         from airflow.sdk.execution_time.xcom import XCom
 
         if isinstance(key, slice):
-            # TODO: One request per element: the keys differ (return_value_<index>), so the
-            # GetXComSequenceSlice endpoint, which ranges over map_index, cannot read them at once.
-            # Known issue #78599, addressed by PR #70223 (one request for several keys).
-            start, stop, step = key.indices(len(self))
-            return [self[i] for i in range(start, stop, step)]
+            positions = range(*key.indices(len(self)))
+            return [value for chunk in self._chunked(positions) for value in self._get_by_keys(chunk)]
 
         index = self._index_of(key)
         if index in self.returned_none:
@@ -1042,23 +1401,93 @@ class XComIterable(Sequence):
             raise self._not_found(query)
         return value
 
+    @staticmethod
+    def _chunked(positions: range) -> Iterator[range]:
+        """Split ``positions`` into the runs one request reads."""
+        size = configured_chunk_size()
+        for start in range(0, len(positions), size):
+            yield positions[start : start + size]
+
+    def _get_by_keys(self, positions: range) -> list[Any]:
+        """
+        Read the values at ``positions`` with one ``XCom.get_by_keys`` call; no call when none is to be read.
+
+        As for a single index, a position whose iteration returned ``None`` is not read, and any other
+        value that is not found raises :class:`~airflow.sdk.exceptions.XComNotFound`.
+        """
+        from airflow.sdk.execution_time.xcom import XCom
+
+        indices = [self._index_of(position) for position in positions]
+        pushed = self._pushed(indices)
+        values = (
+            dict(zip(pushed, XCom.get_by_keys(**self._keys_query(pushed)), strict=True)) if pushed else {}
+        )
+        for index in pushed:
+            if values[index] is None:
+                raise self._not_found(self._item_query(index))
+        return [values.get(index) for index in indices]
+
+    def _pushed(self, indices: Iterable[int]) -> list[int]:
+        """Return the input ``indices`` whose iterations pushed a value, which are the ones to read."""
+        return [index for index in indices if index not in self.returned_none]
+
+    def _keys_query(self, indices: list[int]) -> dict[str, Any]:
+        """
+        Build the arguments of the XCom read for the items of the input ``indices``, in one request.
+
+        The producer's region and pass are passed only when set, as :meth:`_item_query` does, so a
+        read outside a loop calls the XCom backend's ``get_by_keys``/``aget_by_keys`` with the same
+        arguments as before.
+        """
+        query: dict[str, Any] = {
+            "keys": [f"{BaseXCom.XCOM_RETURN_KEY}_{index}" for index in indices],
+            "dag_id": self.dag_id,
+            "task_id": self.task_id,
+            "run_id": self.run_id,
+            "map_index": self.map_index,
+        }
+        if self.region_id is not None:
+            query["_region_id"] = self.region_id
+            query["_region_index"] = self.region_index
+        return query
+
     async def aget(self, index: int) -> Any:
         """
-        Async counterpart of ``self[index]``: fetch one value through ``XCom.aget_one``.
+        Async counterpart of ``self[index]``: fetch the chunk the value is in through ``XCom.aget_by_keys``.
 
         Use it, or ``async for``, from code running on an event loop that has other SDK calls in
         flight (an iterated task consuming this iterable as its input): a synchronous read there
         would block the loop, and every call in flight on it, for its round trip to the supervisor.
-        """
-        from airflow.sdk.execution_time.xcom import XCom
 
-        input_index = self._index_of(index)
+        Chunks start at multiples of the chunk size, so the readers of one chunk ask for the same
+        read, and that read is shared (see :class:`~airflow.sdk.definitions._internal.expandinput.SharedReads`):
+        the indexed tasks of an iterated task cost one request per chunk, not one each. A list,
+        dict or set is handed as the reader's own copy, one level, as a read of its own would give
+        it. A value that is missing raises for the reader of its position only.
+        """
+        position = self._positions[index]
+        input_index = self.skipped.index_of(position)
         if input_index in self.returned_none:
             return None
-        query = self._item_query(input_index)
-        if (value := await XCom.aget_one(**query)) is None:
-            raise self._not_found(query)
-        return value
+        if self._chunk_reads is None:
+            self._chunk_size = self._choose_chunk_size()
+            self._chunk_reads = SharedReads(self._aread_chunk, self.MAX_CHUNK_READS)
+        values = await self._chunk_reads.read(position - position % self._chunk_size)
+        if (value := values[input_index]) is None:
+            raise self._not_found(self._item_query(input_index))
+        return own_copy(value)
+
+    def _choose_chunk_size(self) -> int:
+        """Return how many positions one request of the async reads fetches."""
+        return configured_chunk_size()
+
+    async def _aread_chunk(self, start: int) -> dict[int, Any]:
+        """Read the pushed values of the chunk of positions that starts at ``start``, by input index."""
+        from airflow.sdk.execution_time.xcom import XCom
+
+        positions = self._positions[start : start + self._chunk_size]
+        pushed = self._pushed(self.skipped.index_of(position) for position in positions)
+        return dict(zip(pushed, await XCom.aget_by_keys(**self._keys_query(pushed)), strict=True))
 
     def _not_found(self, query: dict[str, Any]) -> XComNotFound:
         """
@@ -1091,6 +1520,26 @@ class XComIterable(Sequence):
             query["_region_index"] = self.region_index
         return query
 
+    def flatten(self) -> Sequence[Any]:
+        """
+        Return a FlattenedXComIterable: the items of every page, one level (see :func:`_flatten`).
+
+        It reads the same pages, of the same loop pass when the producer ran inside a loop.
+        """
+        return FlattenedXComIterable(
+            task_id=self.task_id,
+            dag_id=self.dag_id,
+            run_id=self.run_id,
+            map_index=self.map_index,
+            length=self.length,
+            skipped=self.skipped,
+            region_id=self.region_id,
+            region_index=self.region_index,
+            returned_none=self.returned_none,
+            try_number=self.try_number,
+            flattened_length=self.flattened_length,
+        )
+
     def serialize(self) -> dict:
         """Ensure the object is JSON serializable."""
         data = {
@@ -1101,6 +1550,7 @@ class XComIterable(Sequence):
             "length": self.length,
             "skipped": self.skipped.serialize(),
             "returned_none": self.returned_none.serialize(),
+            "flattened_length": self.flattened_length,
         }
         if self.region_id is not None:
             data["region_id"] = str(self.region_id)
@@ -1130,6 +1580,145 @@ class XComIterable(Sequence):
         return cls(**fields)
 
 
+class FlattenedXComIterable(XComIterable):
+    """
+    An XComIterable read as the items of its pages: the elements of a page that is a list, one level.
+
+    A list inside a page, a mapping, a string and bytes are items (see :func:`_flatten`).
+
+    ``__len__``/``__getitem__`` speak in flattened positions, not the pages ``XComIterable`` stores.
+    The length is the ``flattened_length`` the producer tallied while pushing; an iterable pushed
+    without one is counted by reading its pages once. Sync reads hold the last page fetched,
+    flattened, and nothing more, so a sequential read (iteration, a slice) fetches every page
+    exactly once, and a jump backwards restarts from the first page.
+
+    The async reads of an iterated task (:meth:`aget`) run concurrently, one per indexed task in
+    flight, so nothing they share changes across an ``await``: the position where each page read
+    so far starts is recorded once (``_page_starts``), and the read of a page is shared between
+    the indexed tasks that ask for it at the same time, the reads of the last ``MAX_PAGE_READS``
+    pages held, in flight or done, the page the indexed tasks use now and the one they move on to
+    (see :class:`~airflow.sdk.definitions._internal.expandinput.SharedReads`). The pages themselves
+    come from :meth:`XComIterable.aget`, a chunk of pages per request. A page is a whole list, so
+    the chunk is sized in items, not pages: as many pages as hold about
+    ``[core] xcom_sequence_chunk_size`` items by the producer's tally, which is one page at a time
+    for large pages, and one page at a time without a tally. A reader behind the recorded pages
+    starts from them without a request.
+    """
+
+    #: Page reads held for the async reads: the page the indexed tasks use now and the one they
+    #: move on to, since their positions straddle a page boundary part of the time.
+    MAX_PAGE_READS: ClassVar[int] = 2
+
+    def __init__(self, *args: Any, **kwargs: Any):
+        super().__init__(*args, **kwargs)
+        self._page, self._offset = -1, 0
+        self._items: list[Any] = []
+        #: Flattened position where each page read so far starts; grows in page order.
+        self._page_starts: list[int] = [0]
+        #: The page reads the async readers share, by page; made by the first of them.
+        self._page_reads: SharedReads[list[Any]] | None = None
+
+    def __getstate__(self) -> dict[str, Any]:
+        # As for the chunk reads: a copy starts its own page reads.
+        return {**super().__getstate__(), "_page_reads": None}
+
+    def __len__(self) -> int:
+        if self.flattened_length is None:
+            self.flattened_length = sum(
+                flattened_count(XComIterable.__getitem__(self, page))
+                for page in range(XComIterable.__len__(self))
+            )
+        return self.flattened_length
+
+    def __iter__(self) -> Iterator[Any]:
+        """
+        Read the pages in order and yield the items of each, holding one page.
+
+        Its own, not ``XComIterable``'s: that one goes over positions, which are pages there and
+        items here, so however it reads them would hand this view pages for items.
+        """
+        for page in range(XComIterable.__len__(self)):
+            yield from _flatten(XComIterable.__getitem__(self, page))
+
+    async def alen(self) -> int:
+        if self.flattened_length is None:
+            # Counted one page at a time, like __len__, through the shared page reads, so the
+            # count records where every page starts and holds no more than MAX_PAGE_READS pages.
+            count = 0
+            for page in range(XComIterable.__len__(self)):
+                _, items = await self._page_items(page)
+                count += len(items)
+            self.flattened_length = count
+        return self.flattened_length
+
+    def _choose_chunk_size(self) -> int:
+        """
+        Return how many pages one request fetches: those that hold about a chunk of items.
+
+        The configured chunk size counts items, as it does for an iterable that is not flattened,
+        so pages of many items are fetched one at a time and small pages several per request. The
+        average page is taken from the producer's tally; without one, a page at a time.
+        """
+        pages = len(self._positions)
+        if not self.flattened_length:
+            return 1
+        size = configured_chunk_size()
+        return min(size, max(1, size * pages // self.flattened_length))
+
+    def _page_for(self, index: int) -> int | None:
+        """Return the next page to fetch on the way to flattened position ``index``, or None if held."""
+        if index < self._offset:
+            self._page, self._offset, self._items = -1, 0, []
+        if index < self._offset + len(self._items):
+            return None
+        return self._page + 1
+
+    def _hold(self, page: int, value: Any) -> None:
+        self._offset += len(self._items)
+        self._page, self._items = page, list(_flatten(value))
+
+    def __getitem__(self, key: int | slice) -> Any | Sequence[Any]:
+        if isinstance(key, slice):
+            return [self[index] for index in range(*key.indices(len(self)))]
+        index = range(len(self))[key]
+        while (page := self._page_for(index)) is not None:
+            self._hold(page, XComIterable.__getitem__(self, page))
+        return self._items[index - self._offset]
+
+    async def aget(self, index: int) -> Any:
+        """
+        Async counterpart of ``self[index]``: page reads through :meth:`XComIterable.aget`, shared.
+
+        Starts from the last recorded page that begins at or before ``index`` and walks the pages
+        from there, so the indexed tasks reading at the same time share the pages they ask for.
+        """
+        index = range(await self.alen())[index]
+        page = bisect.bisect_right(self._page_starts, index) - 1
+        while True:
+            start, items = await self._page_items(page)
+            if index < start + len(items):
+                return items[index - start]
+            page += 1
+
+    async def _page_items(self, page: int) -> tuple[int, list[Any]]:
+        """Return the flattened items of ``page`` and the position of its first one, recording the next page's."""
+        start = self._page_starts[page]
+        if self._page_reads is None:
+            self._page_reads = SharedReads(self._read_page, self.MAX_PAGE_READS)
+        items = await self._page_reads.read(page)
+        if len(self._page_starts) == page + 1:
+            self._page_starts.append(start + len(items))
+        return start, items
+
+    async def _read_page(self, page: int) -> list[Any]:
+        """Flatten ``page`` once for the readers that share it; its fetch is shared by chunk underneath."""
+        return list(_flatten(await XComIterable.aget(self, page)))
+
+    def flatten(self) -> FlattenedItems:
+        """Return the items read one level further: the elements of each (see :class:`FlattenedItems`)."""
+        return FlattenedItems(self)
+
+
 class _AsyncXComIterator:
     """Async iterator for XComIterable, one ``aget`` per position in order."""
 
@@ -1145,25 +1734,6 @@ class _AsyncXComIterator:
             raise StopAsyncIteration
 
         value = await self._iterable.aget(self._index)
-        self._index += 1
-        return value
-
-
-class _XComIterator:
-    """Iterator for XComIterable."""
-
-    def __init__(self, iterable: XComIterable):
-        self._iterable = iterable
-        self._index = 0
-
-    def __iter__(self):
-        return self
-
-    def __next__(self):
-        if self._index >= len(self._iterable):
-            raise StopIteration
-
-        value = self._iterable[self._index]
         self._index += 1
         return value
 

@@ -315,6 +315,9 @@ def mock_context(task, run_id: str | None = None) -> Iterator[Context]:
         value = context["ti"].xcom_pull(task_ids=task_id, dag_id=dag_id, key=key)
         return None if value is None else [value]
 
+    def _get_by_keys(cls, *, keys, dag_id, task_id, run_id, map_index=None, **kwargs):
+        return [_get_one(cls, key=key, dag_id=dag_id, task_id=task_id, run_id=run_id) for key in keys]
+
     with (
         patch.object(XCom, "set", classmethod(_set)),
         patch.object(XCom, "aset", classmethod(_aset)),
@@ -322,6 +325,7 @@ def mock_context(task, run_id: str | None = None) -> Iterator[Context]:
         patch.object(XCom, "_apush", classmethod(_apush)),
         patch.object(XCom, "get_one", classmethod(_get_one)),
         patch.object(XCom, "get_all", classmethod(_get_all)),
+        patch.object(XCom, "get_by_keys", classmethod(_get_by_keys)),
         patch.object(RuntimeTaskInstance, "task_state_store", property(lambda self: task_state_store)),
     ):
         yield context
@@ -2058,6 +2062,8 @@ class TestIterableOperator:
                 assert list(result.returned_none) == [1]
                 assert len(result) == 3
                 assert list(result) == [1, None, 4]
+                # The flattened view follows the same contract: one item per position that is left.
+                assert result.flattened_length == 3
                 assert store.checkpoint(1)["status"] == "success"
                 assert "result" not in store.checkpoint(1)
 
@@ -2081,6 +2087,7 @@ class TestIterableOperator:
 
                 assert list(result.returned_none) == [0]
                 assert list(result) == [None, (2, None, None)]
+                assert result.flattened_length == 1 + 3
 
     def test_the_result_names_the_attempt_that_pushed_its_items(self):
         """A task taking it as a partial kwarg then tells a cleared producer apart without reading an item."""
@@ -5271,10 +5278,16 @@ class TestFingerprintCoversPartialInputsFromUpstream:
         first = XComIterable(task_id="upstream", dag_id="test_dag", run_id="run", length=2)
         retry = XComIterable(task_id="upstream", dag_id="test_dag", run_id="run", length=2)
         items = {id(first): [1, 2], id(retry): retry_items}
+        current = [items[id(first)]]
         original_getitem = XComIterable.__getitem__
 
         def upstream_item(self, index):
-            return items[id(self)][index] if id(self) in items else original_getitem(self, index)
+            # Any copy of the upstream (a replayed result holds one) reads the items of the attempt
+            # in progress, never the mocked XCom store, which knows no upstream task.
+            if self.task_id != "upstream":
+                return original_getitem(self, index)
+            current[0] = items.get(id(self), current[0])
+            return current[0][index]
 
         with patch.object(XComIterable, "__getitem__", upstream_item):
             runs, _ = self._run_twice(retry, arg2_first=first)

@@ -30,24 +30,23 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
+from airflow.sdk.definitions._internal.expandinput import DictOfListsExpandInput
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
 from airflow.sdk.definitions.dag import DAG
+from airflow.sdk.definitions.iterableoperator import IterableOperator, MappedIterableOperator
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.xcom_arg import XComArg
 from airflow.sdk.execution_time.comms import (
     AssetResult,
     AssetsByAliasResult,
-    ErrorResponse,
     GetAssetByName,
     GetAssetsByAlias,
     GetTICount,
     GetXCom,
-    GetXComSequenceItem,
     GetXComSequenceSlice,
     SetXCom,
     TICount,
     XComResult,
-    XComSequenceIndexResult,
     XComSequenceSliceResult,
 )
 from airflow.sdk.execution_time.context import AssetStateStoreAccessor, InletEventsAccessor
@@ -186,6 +185,17 @@ def test_mapped_operator_reads_inherits_from_empty_operator(operator_class, expe
 def test_map_unknown_arg_raises():
     with pytest.raises(TypeError, match=r"argument 'file'"):
         BaseOperator.partial(task_id="a").expand(file=[1, 2, {"a": "b"}])
+
+
+def test_map_spread_across():
+    with DAG("test-dag", schedule=None):
+        expand_input = DictOfListsExpandInput({"arg1": [1, 2, 3]})
+        iterated = MockOperator.partial(task_id="task_1")._iterate(expand_input, strict=False)
+        assert isinstance(iterated, IterableOperator)
+
+        spread = MockOperator.partial(task_id="task_2").spread(across=3)._iterate(expand_input, strict=False)
+        assert isinstance(spread, MappedIterableOperator)
+        assert spread.spread_across == 3
 
 
 def test_map_xcom_arg():
@@ -772,17 +782,10 @@ def test_operator_mapped_task_group_receives_value(create_runtime_ti, mock_super
                 value = [v for k, v in expected_values.items() if k[0] == msg.task_id]
                 return XComResult(key=BaseXCom.XCOM_RETURN_KEY, value=value)
         elif isinstance(msg, GetXComSequenceSlice):
-            # Handle sequence slicing for pulling all XCom values from mapped tasks
+            # The aggregated task-group value resolves lazily and is read in chunks: honour the bounds.
             task_id = msg.task_id
             values = [v for k, v in expected_values.items() if k[0] == task_id and k[1] is not None]
-            return XComSequenceSliceResult(root=values)
-        elif isinstance(msg, GetXComSequenceItem):
-            # The aggregated task-group value now resolves lazily, so iterating it fetches one item at a time.
-            task_id = msg.task_id
-            values = [v for k, v in expected_values.items() if k[0] == task_id and k[1] is not None]
-            if 0 <= msg.offset < len(values):
-                return XComSequenceIndexResult(root=values[msg.offset])
-            return ErrorResponse()
+            return XComSequenceSliceResult(root=values[msg.start : msg.stop : msg.step])
         elif isinstance(msg, GetTICount):
             # Handle TI count queries for upstream_map_indexes computation
             if msg.task_ids:
