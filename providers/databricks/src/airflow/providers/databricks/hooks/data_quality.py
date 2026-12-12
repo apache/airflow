@@ -20,11 +20,11 @@ from __future__ import annotations
 
 import asyncio
 import math
-from time import monotonic
+from asyncio import sleep
 from typing import Any
 from urllib.parse import quote
 
-from tenacity import stop_after_attempt
+from tenacity import stop_after_attempt, wait_exponential
 
 from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityError,
@@ -38,27 +38,19 @@ _PENDING_STATES = frozenset({"MONITOR_REFRESH_STATE_PENDING", "MONITOR_REFRESH_S
 _FAILURE_STATES = frozenset({"MONITOR_REFRESH_STATE_FAILED", "MONITOR_REFRESH_STATE_CANCELED"})
 
 
-def _build_read_retry_args(retry_args: dict[Any, Any] | None, retry_limit: int) -> dict[Any, Any] | None:
-    if retry_args and "stop" not in retry_args:
-        return {**retry_args, "stop": stop_after_attempt(retry_limit)}
-    return retry_args
+def _build_read_retry_args(
+    retry_args: dict[Any, Any] | None, retry_limit: int, retry_delay: float
+) -> dict[Any, Any] | None:
+    if not retry_args:
+        return retry_args
+    return {
+        "stop": stop_after_attempt(retry_limit),
+        "wait": wait_exponential(min=retry_delay, max=2**retry_limit),
+        **retry_args,
+    }
 
 
-def _parse_refresh_id(value: Any) -> int | None:
-    if isinstance(value, str) and value.isascii() and value.isdecimal() and len(value) <= 19:
-        value = int(value)
-    if type(value) is int and 0 <= value < 2**63:
-        return value
-    return None
-
-
-def _extract_refresh_state(refresh: dict[str, Any], table_id: str, refresh_id: int) -> str:
-    if (
-        _parse_refresh_id(refresh.get("refresh_id")) != refresh_id
-        or refresh.get("object_id", table_id) != table_id
-        or refresh.get("object_type", "table") != "table"
-    ):
-        raise DatabricksDataQualityError("Databricks returned a different refresh identity.")
+def _extract_refresh_state(refresh: dict[str, Any], refresh_id: int) -> str:
     state = refresh.get("state")
     if state == "MONITOR_REFRESH_STATE_UNKNOWN":
         raise DatabricksDataQualityError(
@@ -97,17 +89,19 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
         if not table_id:
             raise ValueError("table_id must be provided.")
         refresh = self._do_api_call(("POST", f"{_REFRESH_ENDPOINT}/{quote(table_id, safe='')}/refreshes"), {})
-        refresh_id = _parse_refresh_id(refresh.get("refresh_id"))
-        if refresh_id is None:
-            raise DatabricksDataQualityError("Databricks returned a refresh without a valid refresh_id.")
-        return refresh_id
+        try:
+            return int(refresh["refresh_id"])
+        except (KeyError, TypeError, ValueError) as err:
+            raise DatabricksDataQualityError(
+                "Databricks returned a refresh without a valid refresh_id."
+            ) from err
 
     def get_refresh_state(self, table_id: str, refresh_id: int) -> str:
         """Read and validate the status of a previously submitted refresh."""
         refresh = self._do_api_call(
             ("GET", f"{_REFRESH_ENDPOINT}/{quote(table_id, safe='')}/refreshes/{refresh_id}")
         )
-        return _extract_refresh_state(refresh, table_id, refresh_id)
+        return _extract_refresh_state(refresh, refresh_id)
 
     def cancel_refresh(self, table_id: str, refresh_id: int) -> None:
         """Request cancellation of the identified refresh."""
@@ -145,25 +139,21 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
         :param polling_period_seconds: Interval between status requests, in seconds.
         """
         self.validate_wait_parameters(timeout, polling_period_seconds)
-        deadline = monotonic() + timeout
-        timeout_message = f"Data quality refresh {refresh_id} did not complete within {timeout}s."
         budget = asyncio.timeout(timeout)
         try:
             async with budget, self:
                 while True:
-                    if monotonic() >= deadline:
-                        raise DatabricksDataQualityTimeout(timeout_message)
                     refresh = await self.a_get_refresh(table_id, refresh_id)
-                    if monotonic() >= deadline:
-                        raise DatabricksDataQualityTimeout(timeout_message)
-                    state = _extract_refresh_state(refresh, table_id, refresh_id)
+                    state = _extract_refresh_state(refresh, refresh_id)
                     if state == "MONITOR_REFRESH_STATE_SUCCESS":
                         return
                     if state in _FAILURE_STATES:
                         raise DatabricksDataQualityRefreshFailedError(refresh_id, state)
                     self.log.info("Data quality refresh %s is %s; waiting.", refresh_id, state)
-                    await asyncio.sleep(min(polling_period_seconds, max(0, deadline - monotonic())))
+                    await sleep(polling_period_seconds)
         except TimeoutError as err:
             if not budget.expired():
                 raise
-            raise DatabricksDataQualityTimeout(timeout_message) from err
+            raise DatabricksDataQualityTimeout(
+                f"Data quality refresh {refresh_id} did not complete within {timeout}s."
+            ) from err

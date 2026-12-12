@@ -20,6 +20,7 @@ from unittest import mock
 
 import aiohttp
 import pytest
+from tenacity import wait_fixed
 
 from airflow.providers.common.compat.sdk import AirflowException, TaskDeferred
 from airflow.providers.databricks.exceptions import (
@@ -149,7 +150,8 @@ class TestDatabricksDataQualityRefreshOperator:
             "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes/42"
         ] * 2
 
-    def test_read_retry_limit_with_custom_retry_args(self, requests_mock, monkeypatch):
+    @pytest.mark.parametrize(("overrides", "expected_delay"), [({}, 3), ({"wait": wait_fixed(1)}, 1)])
+    def test_read_retry_policy_with_custom_args(self, requests_mock, monkeypatch, overrides, expected_delay):
         monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")
         read = requests_mock.get(
             "https://unit.invalid/api/data-quality/v1/monitors/table/table-id/refreshes/42",
@@ -159,16 +161,20 @@ class TestDatabricksDataQualityRefreshOperator:
                 {"json": {"refresh_id": 42, "state": "MONITOR_REFRESH_STATE_SUCCESS"}},
             ],
         )
+        delays = []
         task = DatabricksDataQualityRefreshOperator(
             task_id="refresh",
             table_name="catalog.schema.table",
             databricks_retry_limit=2,
-            databricks_retry_args={"reraise": True},
+            databricks_retry_delay=3,
+            databricks_retry_args={"reraise": True, "sleep": delays.append, **overrides},
+            deferrable=False,
         )
         with pytest.raises(DatabricksApiError) as exc:
             task.get_job_status({"table_id": "table-id", "refresh_id": 42}, {})
         assert exc.value.http_status_code == 503
         assert read.call_count == 2
+        assert delays == [expected_delay]
 
     def test_submit_503_with_custom_retry_args(self, requests_mock, monkeypatch):
         monkeypatch.setenv("AIRFLOW_CONN_DATABRICKS_DEFAULT", "databricks://user:token@unit.invalid")

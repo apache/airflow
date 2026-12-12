@@ -73,7 +73,7 @@ class DatabricksDataQualityRefreshTrigger(BaseTrigger):
                 databricks_conn_id=self.databricks_conn_id,
                 retry_limit=self.retry_limit,
                 retry_delay=self.retry_delay,
-                retry_args=_build_read_retry_args(self.retry_args, self.retry_limit),
+                retry_args=_build_read_retry_args(self.retry_args, self.retry_limit, self.retry_delay),
                 caller=type(self).__name__,
             )
             await hook.a_wait_for_refresh(

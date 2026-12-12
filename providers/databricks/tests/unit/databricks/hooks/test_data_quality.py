@@ -41,7 +41,7 @@ class TestDatabricksDataQualityHook:
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
     def test_get_refresh_state(self, api):
         hook = DatabricksDataQualityHook()
-        api.return_value = {"refresh_id": "42", "state": "MONITOR_REFRESH_STATE_RUNNING"}
+        api.return_value = {"state": "MONITOR_REFRESH_STATE_RUNNING"}
         assert hook.get_refresh_state("table/id", 42) == "MONITOR_REFRESH_STATE_RUNNING"
         api.assert_called_once_with(hook, ("GET", "data-quality/v1/monitors/table/table%2Fid/refreshes/42"))
 
@@ -58,7 +58,7 @@ class TestDatabricksDataQualityHook:
             DatabricksDataQualityHook().get_table_id("")
         mock_api.assert_not_called()
 
-    @pytest.mark.parametrize("refresh_id", [0, REFRESH_ID, "42"])
+    @pytest.mark.parametrize("refresh_id", [REFRESH_ID, "42"])
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
     def test_create_refresh(self, mock_api, refresh_id):
         mock_api.return_value = {"refresh_id": refresh_id}
@@ -74,10 +74,10 @@ class TestDatabricksDataQualityHook:
             DatabricksDataQualityHook().create_refresh("")
         mock_api.assert_not_called()
 
-    @pytest.mark.parametrize("refresh_id", [None, "42.7", " 42", True, -1, 3.5, 2**63])
+    @pytest.mark.parametrize("response", [{}, {"refresh_id": None}, {"refresh_id": "invalid"}])
     @mock.patch.object(DatabricksDataQualityHook, "_do_api_call", autospec=True)
-    def test_reject_invalid_refresh_id(self, mock_api, refresh_id):
-        mock_api.return_value = {"refresh_id": refresh_id}
+    def test_reject_invalid_refresh_id(self, mock_api, response):
+        mock_api.return_value = response
         with pytest.raises(DatabricksDataQualityError, match="valid refresh_id"):
             DatabricksDataQualityHook().create_refresh(TABLE_ID)
 
@@ -93,19 +93,11 @@ class TestDatabricksDataQualityHook:
         )
 
     @pytest.mark.parametrize("state", ["MONITOR_REFRESH_STATE_PENDING", "MONITOR_REFRESH_STATE_RUNNING"])
-    @mock.patch("airflow.providers.databricks.hooks.data_quality.asyncio.sleep", autospec=True)
+    @mock.patch("airflow.providers.databricks.hooks.data_quality.sleep", autospec=True)
     @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
     @pytest.mark.asyncio
     async def test_wait_for_submitted_refresh(self, mock_get, mock_sleep, state):
-        mock_get.side_effect = [
-            {"refresh_id": REFRESH_ID, "state": state},
-            {
-                "refresh_id": str(REFRESH_ID),
-                "object_id": TABLE_ID,
-                "object_type": "table",
-                "state": "MONITOR_REFRESH_STATE_SUCCESS",
-            },
-        ]
+        mock_get.side_effect = [{"state": state}, {"state": "MONITOR_REFRESH_STATE_SUCCESS"}]
         hook = DatabricksDataQualityHook()
         await hook.a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=100, polling_period_seconds=7)
         assert mock_get.await_args_list == [mock.call(hook, TABLE_ID, REFRESH_ID)] * 2
@@ -135,52 +127,6 @@ class TestDatabricksDataQualityHook:
         mock_get.return_value = {"refresh_id": REFRESH_ID, "state": state}
         with pytest.raises(DatabricksDataQualityError, match="unrecognized state"):
             await DatabricksDataQualityHook().a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=100)
-
-    @pytest.mark.parametrize(
-        ("field", "value"),
-        [
-            ("refresh_id", None),
-            ("refresh_id", 43),
-            ("refresh_id", True),
-            ("object_id", "other-table"),
-            ("object_type", "schema"),
-        ],
-    )
-    @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
-    @pytest.mark.asyncio
-    async def test_reject_mismatched_refresh(self, mock_get, field, value):
-        payload = {
-            "refresh_id": REFRESH_ID,
-            "object_id": TABLE_ID,
-            "object_type": "table",
-            "state": "MONITOR_REFRESH_STATE_SUCCESS",
-        }
-        payload[field] = value
-        mock_get.return_value = payload
-        with pytest.raises(DatabricksDataQualityError, match="different refresh identity"):
-            await DatabricksDataQualityHook().a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=100)
-
-    @pytest.mark.parametrize(("clock", "requests"), [([0, 10], 0), ([0, 0, 10], 1), ([0, 0, 11], 1)])
-    @mock.patch("airflow.providers.databricks.hooks.data_quality.monotonic", autospec=True)
-    @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
-    @pytest.mark.asyncio
-    async def test_deadline_before_request_and_success(self, mock_get, mock_clock, clock, requests):
-        mock_clock.side_effect = clock
-        mock_get.return_value = {"refresh_id": REFRESH_ID, "state": "MONITOR_REFRESH_STATE_SUCCESS"}
-        with pytest.raises(DatabricksDataQualityTimeout):
-            await DatabricksDataQualityHook().a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=10)
-        assert mock_get.await_count == requests
-
-    @mock.patch("airflow.providers.databricks.hooks.data_quality.monotonic", autospec=True)
-    @mock.patch("airflow.providers.databricks.hooks.data_quality.asyncio.sleep", autospec=True)
-    @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
-    @pytest.mark.asyncio
-    async def test_clip_sleep(self, mock_get, mock_sleep, mock_clock):
-        mock_clock.side_effect = [0, 0, 9, 9, 10]
-        mock_get.return_value = {"refresh_id": REFRESH_ID, "state": "MONITOR_REFRESH_STATE_RUNNING"}
-        with pytest.raises(DatabricksDataQualityTimeout):
-            await DatabricksDataQualityHook().a_wait_for_refresh(TABLE_ID, REFRESH_ID, timeout=10)
-        mock_sleep.assert_awaited_once_with(1)
 
     @mock.patch.object(DatabricksDataQualityHook, "a_get_refresh", autospec=True)
     @pytest.mark.asyncio

@@ -62,7 +62,10 @@ class DatabricksDataQualityRefreshOperator(ResumableJobMixin, BaseOperator):
     :param timeout: Maximum wait after submission, including status requests and retries. Defaults to 3600 seconds.
     :param databricks_retry_limit: Maximum HTTP attempts, including the initial request. Defaults to three for reads. Submission always uses one attempt.
     :param databricks_retry_delay: Minimum delay between retryable HTTP attempts. Defaults to 1 second.
-    :param databricks_retry_args: Optional ``tenacity.Retrying`` configuration for reads. Deferred polling requires serializable values.
+    :param databricks_retry_args: Optional ``tenacity.Retrying`` configuration for reads. By default,
+        ``stop`` limits attempts to ``databricks_retry_limit`` and ``wait`` uses exponential backoff
+        with ``databricks_retry_delay`` as the minimum delay. Either option can be overridden independently.
+        Deferred polling requires serializable values.
     :param deferrable: Wait in the triggerer. Defaults to the operators.default_deferrable setting.
     :param durable: Persist refresh IDs for reconnection. Defaults to enabled on Airflow 3.3 and later.
     """
@@ -110,7 +113,9 @@ class DatabricksDataQualityRefreshOperator(ResumableJobMixin, BaseOperator):
             databricks_conn_id=self.databricks_conn_id,
             retry_limit=self.databricks_retry_limit,
             retry_delay=self.databricks_retry_delay,
-            retry_args=_build_read_retry_args(self.databricks_retry_args, self.databricks_retry_limit),
+            retry_args=_build_read_retry_args(
+                self.databricks_retry_args, self.databricks_retry_limit, self.databricks_retry_delay
+            ),
             caller=type(self).__name__,
         )
 
