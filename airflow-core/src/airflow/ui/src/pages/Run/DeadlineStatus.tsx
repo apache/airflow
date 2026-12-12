@@ -26,12 +26,17 @@ import { FiAlertTriangle, FiCheck, FiClock } from "react-icons/fi";
 import { useDeadlinesServiceGetDagDeadlineAlerts, useDeadlinesServiceGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
-import { Tooltip } from "src/system-components";
+import { RouterLink, Tooltip } from "src/system-components";
 
 import Time from "src/components/Time";
 
 import { useDurationFormat } from "src/utils";
-import { translateCompletionRule } from "src/utils/deadlines";
+import {
+  getDeadlineEndDate,
+  getDeadlineTaskLabel,
+  getDeadlineTaskLink,
+  translateCompletionRule,
+} from "src/utils/deadlines";
 
 import { DeadlineStatusModal } from "./DeadlineStatusModal";
 
@@ -156,12 +161,14 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
       ? alertMap.get(deadline.alert_id)
       : undefined;
   const completionRule = translateCompletionRule(translate, alert, locale);
+  const taskLink = getDeadlineTaskLink(deadline);
   const deadlineTime = dayjs(deadline.deadline_time);
+  const actualEndDate = getDeadlineEndDate(deadline, runEndDate);
 
   let actualDurationLabel: string | undefined;
 
-  if (deadline.missed && runEndDate !== undefined) {
-    const diff = dayjs(runEndDate).diff(deadlineTime);
+  if (deadline.missed && actualEndDate !== undefined) {
+    const diff = dayjs(actualEndDate).diff(deadlineTime);
     const dur = renderDuration(Math.abs(diff) / 1000);
 
     if (dur !== undefined) {
@@ -184,6 +191,11 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
             ({deadline.alert_name})
           </Text>
         )}
+        {taskLink === undefined ? undefined : (
+          <RouterLink fontSize="xs" to={taskLink}>
+            {getDeadlineTaskLabel(deadline)}
+          </RouterLink>
+        )}
       </HStack>
       {completionRule === undefined ? undefined : (
         <Text color="fg.muted" fontSize="xs">
@@ -200,12 +212,12 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
         <Text color="fg.muted" fontSize="xs">
           {translate("deadlineStatus.actual")}:
         </Text>
-        {runEndDate === undefined ? (
+        {actualEndDate === undefined ? (
           <Text color="fg.muted" fontSize="xs">
             {translate("deadlineStatus.stillRunning")}
           </Text>
         ) : (
-          <Time datetime={runEndDate} fontSize="xs" />
+          <Time datetime={actualEndDate} fontSize="xs" />
         )}
       </HStack>
       {actualDurationLabel === undefined ? undefined : (

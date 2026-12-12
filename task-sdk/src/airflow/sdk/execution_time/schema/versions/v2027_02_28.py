@@ -48,7 +48,7 @@ from airflow.sdk.api.datamodels._generated import (
     VariableResponse,
 )
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, GetXCom, PutVariable
+from airflow.sdk.execution_time.comms import ErrorResponse, GetPreviousTI, GetXCom, PutVariable
 
 
 class AddCallbackContextToDagFileParseRequest(VersionChange):
@@ -169,3 +169,11 @@ class AddRegionToGetXCom(VersionChange):
         schema(GetXCom).field("region_id").didnt_exist,
         schema(GetXCom).field("region_index").didnt_exist,
     )
+
+
+class AddRunIdToGetPreviousTI(VersionChange):
+    """Add ``run_id`` to ``GetPreviousTI``, to read the task instance of one Dag run."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (schema(GetPreviousTI).field("run_id").didnt_exist,)

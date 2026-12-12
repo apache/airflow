@@ -117,6 +117,7 @@ from airflow.sdk.execution_time.comms import (
     HITLDetailResponseResult,
     MaskSecret,
     OKResponse,
+    PreviousTIResult,
     PutVariable,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
@@ -556,6 +557,7 @@ ToTriggerRunner = Annotated[
     | TaskStatesResult
     | AssetStateStoreResult
     | HITLDetailResponseResult
+    | PreviousTIResult
     | ErrorResponse
     | OKResponse,
     Field(discriminator="type"),
@@ -1616,6 +1618,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                         "id": deadline_context.get("deadline_id"),
                         "deadline_time": deadline_context.get("deadline_time"),
                     }
+                    if task_id := deadline_context.get("task_id"):
+                        deadline_data |= {"task_id": task_id, "map_index": deadline_context.get("map_index")}
                     if serialized_dag_model := dag_bag.get_serialized_dag_model_for_run(
                         dag_run, session=session
                     ):
@@ -2250,6 +2254,8 @@ class TriggerRunner:
             DagSerialization.from_dict(encoded_dag) if encoded_dag else None,  # type: ignore[arg-type]
             deadline_id=deadline.get("id"),
             deadline_time=deadline.get("deadline_time"),
+            deadline_task_id=deadline.get("task_id"),
+            deadline_map_index=deadline.get("map_index"),
             multi_team=conf.getboolean("core", "multi_team"),
         )
 

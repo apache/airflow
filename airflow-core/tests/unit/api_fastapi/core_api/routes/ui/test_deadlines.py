@@ -25,7 +25,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.core_api.routes.ui.deadlines import get_dag_deadline_alerts
@@ -36,14 +36,21 @@ from airflow.models.dagrun import DagRun
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.sdk import task_group
 from airflow.sdk.definitions.callback import AsyncCallback
-from airflow.sdk.definitions.deadline import DeadlineReference, VariableInterval
-from airflow.utils.state import DagRunState
+from airflow.sdk.definitions.deadline import (
+    DeadlineAlert as SdkDeadlineAlert,
+    DeadlineReference,
+    VariableInterval,
+)
+from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
+from tests_common.test_utils.dag import sync_dag_to_db
 from tests_common.test_utils.db import (
     clear_db_callbacks,
     clear_db_dag_bundles,
@@ -761,6 +768,210 @@ class TestGetDagDeadlineAlerts:
     def test_should_response_403(self, unauthorized_test_client):
         response = unauthorized_test_client.get(f"/dags/{DAG_ID}/deadlineAlerts")
         assert response.status_code == 403
+
+
+TASK_DAG_ID = "test_task_deadlines_dag"
+TASK_RUN_ID = "run_task_deadlines"
+
+
+def _task_alert(name: str | None = None) -> SdkDeadlineAlert:
+    return SdkDeadlineAlert(
+        reference=DeadlineReference.DAGRUN_QUEUED_AT,
+        interval=timedelta(minutes=5),
+        callback=_cb(),
+        name=name,
+    )
+
+
+class TestTaskDeadlines:
+    """Task deadlines and task alerts on the deadline endpoints."""
+
+    @pytest.fixture
+    def task_dag(self, dag_maker, session):
+        with dag_maker(TASK_DAG_ID, serialized=True, session=session):
+            EmptyOperator(task_id="plain", deadline=_task_alert("plain_alert"))
+            EmptyOperator.partial(task_id="mapped", deadline=_task_alert()).expand_kwargs([{}, {}])
+            EmptyOperator(task_id="no_deadline")
+        sync_dag_to_db(dag_maker.dag, bundle_name="dag_maker", session=session)
+        # Load the stored Dag afresh; dag_maker's copy still has the alert definitions.
+        session.expunge(SerializedDagModel.get(dag_maker.dag.dag_id, session=session))
+        dag_maker.serialized_model = SerializedDagModel.get(dag_maker.dag.dag_id, session=session)
+        dag_run = dag_maker.create_dagrun(
+            run_id=TASK_RUN_ID,
+            state=DagRunState.RUNNING,
+            run_type=DagRunType.MANUAL,
+            logical_date=timezone.datetime(2024, 12, 1),
+            triggered_by=DagRunTriggeredByType.TEST,
+        )
+        # The literal list expands the mapped task when the run is created.
+        assert session.scalars(
+            select(TaskInstance.map_index).where(
+                TaskInstance.run_id == TASK_RUN_ID, TaskInstance.task_id == "mapped"
+            )
+        ).all() == [0, 1]
+        # Keep only the deadlines added below.
+        session.execute(delete(Deadline).where(Deadline.dagrun_id == dag_run.id))
+        session.add(
+            DeadlineAlert(
+                serialized_dag_id=session.scalar(
+                    select(SerializedDagModel.id).where(SerializedDagModel.dag_id == TASK_DAG_ID)
+                ),
+                name="dag_alert",
+                reference=DeadlineReference.DAGRUN_QUEUED_AT.serialize_reference(),
+                interval=3600.0,
+                callback_def={"path": _CALLBACK_PATH},
+            )
+        )
+        for task_id, map_index in ((None, None), ("plain", None), ("mapped", None), ("mapped", 1)):
+            session.add(
+                Deadline(
+                    deadline_time=timezone.datetime(2024, 12, 1, 1),
+                    callback=_cb(),
+                    dagrun_id=dag_run.id,
+                    deadline_alert_id=None,
+                    task_id=task_id,
+                    map_index=map_index,
+                )
+            )
+        session.commit()
+
+    @pytest.mark.usefixtures("task_dag")
+    def test_deadlines_name_their_task(self, test_client):
+        response = test_client.get(f"/dags/{TASK_DAG_ID}/dagRuns/{TASK_RUN_ID}/deadlines")
+
+        assert response.status_code == 200
+        assert {
+            (deadline["task_id"], deadline["map_index"], deadline["task_is_mapped"])
+            for deadline in response.json()["deadlines"]
+        } == {
+            (None, None, None),
+            ("mapped", 1, True),
+            ("mapped", None, True),
+            ("plain", None, False),
+        }
+
+    @pytest.mark.usefixtures("task_dag")
+    def test_task_deadlines_end_when_their_task_instances_end(self, test_client, session):
+        for task_id, map_index, state, end_date in (
+            ("plain", -1, TaskInstanceState.SUCCESS, timezone.datetime(2024, 12, 1, 1, 30)),
+            ("mapped", 0, TaskInstanceState.RUNNING, None),
+            ("mapped", 1, TaskInstanceState.FAILED, timezone.datetime(2024, 12, 1, 1, 20)),
+        ):
+            session.execute(
+                update(TaskInstance)
+                .where(
+                    TaskInstance.run_id == TASK_RUN_ID,
+                    TaskInstance.task_id == task_id,
+                    TaskInstance.map_index == map_index,
+                )
+                .values(state=state, end_date=end_date)
+            )
+        session.execute(
+            update(DagRun)
+            .where(DagRun.run_id == TASK_RUN_ID)
+            .values(state=DagRunState.FAILED, end_date=timezone.datetime(2024, 12, 1, 2))
+        )
+        session.commit()
+
+        response = test_client.get(f"/dags/{TASK_DAG_ID}/dagRuns/{TASK_RUN_ID}/deadlines")
+
+        assert response.status_code == 200
+        assert {
+            (deadline["task_id"], deadline["map_index"], deadline["task_end_date"])
+            for deadline in response.json()["deadlines"]
+        } == {
+            (None, None, None),
+            ("mapped", 1, "2024-12-01T01:20:00Z"),
+            ("mapped", None, None),
+            ("plain", None, "2024-12-01T01:30:00Z"),
+        }
+
+    def test_looped_task_deadline_is_not_mapped(self, test_client, dag_maker, session):
+        @task_group
+        def looped():
+            EmptyOperator(task_id="step", deadline=_task_alert())
+
+        with dag_maker("test_looped_task_deadline", serialized=True, session=session):
+            looped.loop(max_iterations=1)
+        dag_run = dag_maker.create_dagrun(
+            run_id=TASK_RUN_ID,
+            state=DagRunState.RUNNING,
+            run_type=DagRunType.MANUAL,
+            logical_date=timezone.datetime(2024, 12, 1),
+            triggered_by=DagRunTriggeredByType.TEST,
+        )
+        # A task inside a loop stores its iteration in the same column a mapped task stores its index in.
+        region_indexes = session.scalars(
+            select(TaskInstance.region_index).where(
+                TaskInstance.dag_id == "test_looped_task_deadline", TaskInstance.task_id == "looped.step"
+            )
+        ).all()
+        assert region_indexes
+        assert all(region_index >= 0 for region_index in region_indexes)
+        session.execute(delete(Deadline).where(Deadline.dagrun_id == dag_run.id))
+        session.add(
+            Deadline(
+                deadline_time=timezone.datetime(2024, 12, 1, 1),
+                callback=_cb(),
+                dagrun_id=dag_run.id,
+                deadline_alert_id=None,
+                task_id="looped.step",
+            )
+        )
+        session.commit()
+
+        response = test_client.get(f"/dags/test_looped_task_deadline/dagRuns/{TASK_RUN_ID}/deadlines")
+
+        assert response.status_code == 200
+        assert [
+            (deadline["task_id"], deadline["task_is_mapped"]) for deadline in response.json()["deadlines"]
+        ] == [("looped.step", False)]
+
+    @pytest.mark.usefixtures("task_dag")
+    def test_alerts_include_task_alerts(self, test_client):
+        response = test_client.get(f"/dags/{TASK_DAG_ID}/deadlineAlerts")
+
+        assert response.status_code == 200
+        data = response.json()
+        assert data["total_entries"] == 3
+        assert sorted(
+            (str(alert["name"]), alert["reference_type"], alert["interval"])
+            for alert in data["deadline_alerts"]
+        ) == [
+            ("None", "DagRunQueuedAtDeadline", 300.0),
+            ("dag_alert", "DagRunQueuedAtDeadline", 3600.0),
+            ("plain_alert", "DagRunQueuedAtDeadline", 300.0),
+        ]
+        assert all(alert["id"] for alert in data["deadline_alerts"])
+
+    @pytest.mark.usefixtures("task_dag")
+    def test_task_deadline_names_its_alert(self, test_client, session):
+        alert_id = session.scalar(select(DeadlineAlert.id).where(DeadlineAlert.name == "plain_alert"))
+        session.execute(
+            update(Deadline).where(Deadline.task_id == "plain").values(deadline_alert_id=alert_id)
+        )
+        session.commit()
+
+        response = test_client.get(f"/dags/{TASK_DAG_ID}/dagRuns/{TASK_RUN_ID}/deadlines")
+
+        assert response.status_code == 200
+        (deadline,) = (d for d in response.json()["deadlines"] if d["task_id"] == "plain")
+        assert (deadline["alert_id"], deadline["alert_name"]) == (str(alert_id), "plain_alert")
+
+    @pytest.mark.usefixtures("task_dag")
+    @pytest.mark.parametrize(
+        ("params", "expected"),
+        [
+            pytest.param({"name_pattern": "alert"}, {"dag_alert", "plain_alert"}, id="name_pattern"),
+            pytest.param({"name_pattern": "PLAIN|dag_"}, {"dag_alert", "plain_alert"}, id="name_pattern_or"),
+            pytest.param({"name_pattern": "plain%al_rt"}, {"plain_alert"}, id="name_pattern_wildcards"),
+        ],
+    )
+    def test_alerts_filter_task_alerts(self, test_client, params, expected):
+        response = test_client.get(f"/dags/{TASK_DAG_ID}/deadlineAlerts", params=params)
+
+        assert response.status_code == 200
+        assert {alert["name"] for alert in response.json()["deadline_alerts"]} == expected
 
 
 class TestDeadlineAlertsIntervalSerialization:

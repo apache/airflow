@@ -1077,6 +1077,9 @@ type GetPreviousTI struct {
 	// MapIndex corresponds to the JSON schema field "map_index".
 	MapIndex *int `msgpack:"map_index,omitempty"`
 
+	// RunID corresponds to the JSON schema field "run_id".
+	RunID interface{} `msgpack:"run_id,omitempty"`
+
 	// State corresponds to the JSON schema field "state".
 	State interface{} `msgpack:"state,omitempty"`
 
@@ -1991,24 +1994,7 @@ type TaskState struct {
 type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
-
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
-
 const TaskStateStateRemoved TaskStateState = "removed"
-
-type VersionData map[string]interface{}
-
 const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
@@ -2060,6 +2046,8 @@ type TriggerDagRun struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+type TriggerKwargs map[string]interface{}
+
 type UpdateDagRunNote struct {
 	// Note corresponds to the JSON schema field "note".
 	Note interface{} `msgpack:"note"`
@@ -2070,6 +2058,30 @@ type UpdateDagRunNote struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type VariableKeysResult struct {
+	// Keys corresponds to the JSON schema field "keys".
+	Keys []string `msgpack:"keys"`
+
+	// TotalEntries corresponds to the JSON schema field "total_entries".
+	TotalEntries int `msgpack:"total_entries"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
+type VersionData map[string]interface{}
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type Warnings []interface{}
 
 // Update the response content part of an existing Human-in-the-loop response.
 type UpdateHITLDetail struct {
@@ -2089,17 +2101,6 @@ type UpdateHITLDetail struct {
 type ValidateInletsAndOutlets struct {
 	// TIID corresponds to the JSON schema field "ti_id".
 	TIID string `msgpack:"ti_id"`
-
-	// Type corresponds to the JSON schema field "type".
-	Type string `msgpack:"type,omitempty"`
-}
-
-type VariableKeysResult struct {
-	// Keys corresponds to the JSON schema field "keys".
-	Keys []string `msgpack:"keys"`
-
-	// TotalEntries corresponds to the JSON schema field "total_entries".
-	TotalEntries int `msgpack:"total_entries"`
 
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`

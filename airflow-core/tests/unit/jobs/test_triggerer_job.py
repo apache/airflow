@@ -131,9 +131,11 @@ from airflow.sdk.execution_time.comms import (
     ErrorResponse,
     GetAssetStateStoreByName,
     GetAssetStateStoreByUri,
+    GetPreviousTI,
     GetXCom,
     MaskSecret,
     OKResponse,
+    PreviousTIResult,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
     ToSupervisor,
@@ -1701,6 +1703,58 @@ class TestCreateWorkloadCallbackContext:
         assert workload.deadline_data == {"id": "abc-123", "deadline_time": "2024-01-01T01:00:00+00:00"}
         log_path = jobless_supervisor.logger_cache[trigger.id].log_path
         assert log_path == f"triggerer_callbacks/{dr.dag_id}/{dr.run_id}/{trigger.callback.id}/callback.log"
+
+    def test_task_deadline_context_has_the_task(
+        self, jobless_supervisor, session, dag_maker, mocker, mock_supervisor_comms
+    ):
+        with dag_maker(dag_id="deadline_dag", session=session):
+            EmptyOperator(task_id="empty")
+        dr = dag_maker.create_dagrun(run_id="deadline_run")
+        session.flush()
+        trigger = mocker.Mock(spec=Trigger, id=78, classpath="x.Trigger", encrypted_kwargs="e")
+        trigger.task_instance = None
+        trigger.assets = []
+        trigger.callback.data = {
+            "dag_id": dr.dag_id,
+            DEADLINE_CONTEXT_KEY: {
+                "run_id": dr.run_id,
+                "deadline_id": "abc-123",
+                "deadline_time": "2024-01-01T01:00:00+00:00",
+                "task_id": "empty",
+                "map_index": 2,
+            },
+        }
+
+        workload = jobless_supervisor._create_workload(
+            trigger=trigger, dag_bag=DBDagBag(), render_log_fname=_render_task_log_fname, session=session
+        )
+        jobless_supervisor.client = mocker.MagicMock(spec=Client)
+        jobless_supervisor.client.task_instances.get_previous.return_value = PreviousTIResult(
+            task_instance={"task_id": "empty", "dag_id": dr.dag_id, "run_id": dr.run_id, "try_number": 1}
+        )
+
+        def exchange(msg):
+            # The supervisor answers the request and the trigger runner decodes the answer, as over the socket.
+            with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as send_msg:
+                jobless_supervisor._handle_request(msg, log=jobless_supervisor.process_log, req_id=0)
+            wire = _new_encoder().encode(send_msg.call_args.args[1].model_dump())
+            return TypeAdapter(ToTriggerRunner).validate_python(msgspec.msgpack.decode(wire))
+
+        mock_supervisor_comms.send.side_effect = exchange
+        context = TriggerRunner._build_callback_context(
+            workload.dag_run_data, workload.dag_data, workload.deadline_data
+        )
+
+        assert (context["deadline"].task_id, context["deadline"]["map_index"]) == ("empty", 2)
+        mock_supervisor_comms.send.assert_called_once_with(
+            GetPreviousTI(dag_id=dr.dag_id, task_id="empty", run_id=dr.run_id, map_index=2)
+        )
+        assert (context["deadline"].task_instance.task_id, context["deadline"].task_instance.try_number) == (
+            "empty",
+            1,
+        )
+        assert "task_instance" not in context
+        assert "ti" not in context
 
     def test_workload_dag_run_has_the_note(self, jobless_supervisor, session, dag_maker):
         with dag_maker(dag_id="deadline_dag", session=session):
@@ -6423,7 +6477,6 @@ class TestTriggererMessageTypes:
             "XComCountResponse",
             "XComSequenceIndexResult",
             "PreviousDagRunResult",
-            "PreviousTIResult",
             "HITLDetailRequestResult",
             "DagResult",
             # AIP-103 task store result — worker-only response to the above messages.

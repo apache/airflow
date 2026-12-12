@@ -279,6 +279,8 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
     """
     Recalculate deadline times for deadlines that reference dagrun.queued_at.
 
+    Task deadlines are set once per run, so they are left alone.
+
     :param dagrun: The DagRun whose deadlines should be recalculated
     :param session: Database session
 
@@ -289,6 +291,7 @@ def _recalculate_dagrun_queued_at_deadlines(dagrun: DagRun, *, session: Session)
         .join(DeadlineAlertModel, Deadline.deadline_alert_id == DeadlineAlertModel.id)
         .where(
             Deadline.dagrun_id == dagrun.id,
+            Deadline.task_id.is_(None),
             Deadline.missed == false(),
             or_(
                 DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string() == DAGRUN_QUEUED_TIMING,

@@ -26,13 +26,18 @@ import { FiAlertTriangle, FiClock } from "react-icons/fi";
 import { useDeadlinesServiceGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
 
-import { Modal, Pagination } from "src/system-components";
+import { Modal, Pagination, RouterLink } from "src/system-components";
 
 import { ErrorAlert } from "src/components/ErrorAlert";
 import Time from "src/components/Time";
 
 import { useDurationFormat } from "src/utils";
-import { translateCompletionRule } from "src/utils/deadlines";
+import {
+  getDeadlineEndDate,
+  getDeadlineTaskLabel,
+  getDeadlineTaskLink,
+  translateCompletionRule,
+} from "src/utils/deadlines";
 
 const PAGE_LIMIT = 10;
 
@@ -121,12 +126,14 @@ export const DeadlineStatusModal = ({
                 ? alertMap.get(deadline.alert_id)
                 : undefined;
             const completionRule = translateCompletionRule(translate, alert, locale);
+            const taskLink = getDeadlineTaskLink(deadline);
             const deadlineTime = dayjs(deadline.deadline_time);
+            const actualEndDate = getDeadlineEndDate(deadline, runEndDate);
 
             let actualDurationLabel: string | undefined;
 
-            if (deadline.missed && runEndDate !== undefined) {
-              const diff = dayjs(runEndDate).diff(deadlineTime);
+            if (deadline.missed && actualEndDate !== undefined) {
+              const diff = dayjs(actualEndDate).diff(deadlineTime);
               const dur = renderDuration(Math.abs(diff) / 1000);
 
               if (dur !== undefined) {
@@ -149,6 +156,11 @@ export const DeadlineStatusModal = ({
                       {deadline.alert_name}
                     </Text>
                   )}
+                  {taskLink === undefined ? undefined : (
+                    <RouterLink fontSize="xs" to={taskLink}>
+                      {getDeadlineTaskLabel(deadline)}
+                    </RouterLink>
+                  )}
                 </HStack>
                 {completionRule === undefined ? undefined : (
                   <Text color="fg.muted" fontSize="xs">
@@ -165,12 +177,12 @@ export const DeadlineStatusModal = ({
                   <Text color="fg.muted" fontSize="xs">
                     {translate("deadlineStatus.actual")}:
                   </Text>
-                  {runEndDate === undefined ? (
+                  {actualEndDate === undefined ? (
                     <Text color="fg.muted" fontSize="xs">
                       {translate("deadlineStatus.stillRunning")}
                     </Text>
                   ) : (
-                    <Time datetime={runEndDate} fontSize="xs" />
+                    <Time datetime={actualEndDate} fontSize="xs" />
                   )}
                 </HStack>
                 {actualDurationLabel === undefined ? undefined : (

@@ -4836,6 +4836,35 @@ components:
         dag_run_id:
           type: string
           title: Dag Run Id
+        task_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task Id
+          description: The task of a task deadline; null for a Dag run deadline.
+        map_index:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Map Index
+          description: The mapped task instance of a task deadline; null when it covers
+            every instance of the task.
+        task_is_mapped:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Task Is Mapped
+          description: Whether the task of a task deadline was expanded into mapped
+            instances in this Dag run.
+        task_end_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Task End Date
+          description: 'When the task of a task deadline finished: the end date of
+            the last instance it covers to finish, once all of them have finished.
+            Null while any of them is still running.'
         alert_id:
           anyOf:
           - type: string

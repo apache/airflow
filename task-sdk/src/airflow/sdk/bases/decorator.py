@@ -739,6 +739,7 @@ class _TaskDecorator(ExpandableFactory, Generic[FParams, FReturn, OperatorSubcla
             ("retry_delay", coerce_timedelta),
             ("max_retry_delay", coerce_timedelta),
             ("resources", coerce_resources),
+            ("deadline", BaseOperator._convert_deadline),
         ):
             if (v := partial_kwargs.get(fld, NOTSET)) is not NOTSET:
                 partial_kwargs[fld] = convert(v)

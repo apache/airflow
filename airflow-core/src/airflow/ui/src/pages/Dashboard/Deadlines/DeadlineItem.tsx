@@ -24,6 +24,8 @@ import type { DeadlineResponse } from "openapi/requests/types.gen";
 import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
+import { getDeadlineTaskLabel, getDeadlineTaskLink } from "src/utils/deadlines";
+
 type DeadlineItemProps = {
   readonly deadline: DeadlineResponse;
 };
@@ -31,6 +33,18 @@ type DeadlineItemProps = {
 const focusStyles = {
   _focus: { outline: "none" },
   _focusVisible: { outline: "2px solid", outlineColor: "brand.focusRing", outlineOffset: "2px" },
+};
+
+const TaskLink = ({ deadline }: DeadlineItemProps) => {
+  const taskLink = getDeadlineTaskLink(deadline);
+
+  return taskLink === undefined ? undefined : (
+    <Link asChild color="fg.muted" fontSize="xs" {...focusStyles}>
+      <RouterLink to={taskLink}>
+        <TruncatedText text={getDeadlineTaskLabel(deadline) ?? ""} />
+      </RouterLink>
+    </Link>
+  );
 };
 
 export const DeadlineItem = ({ deadline }: DeadlineItemProps) => (
@@ -46,6 +60,7 @@ export const DeadlineItem = ({ deadline }: DeadlineItemProps) => (
           <TruncatedText text={deadline.dag_run_id} />
         </RouterLink>
       </Link>
+      <TaskLink deadline={deadline} />
     </VStack>
     <Box color="fg.muted" flexShrink={0} fontSize="xs">
       <Time datetime={deadline.deadline_time} />

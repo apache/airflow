@@ -19,9 +19,9 @@
 import type { TFunction } from "i18next";
 import { describe, expect, it } from "vitest";
 
-import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
+import type { DeadlineAlertResponse, DeadlineResponse } from "openapi/requests/types.gen";
 
-import { translateCompletionRule } from "./deadlines";
+import { getDeadlineTaskLabel, getDeadlineTaskLink, translateCompletionRule } from "./deadlines";
 
 const translate = ((key: string, options?: { interval?: string; reference?: string }) =>
   options?.reference === undefined
@@ -48,5 +48,45 @@ describe("translateCompletionRule", () => {
 
   it("has no rule to name without an alert", () => {
     expect(translateCompletionRule(translate, undefined)).toBeUndefined();
+  });
+});
+
+const baseDeadline: DeadlineResponse = {
+  callback_id: "callback-1",
+  callback_type: "triggerer",
+  created_at: "2025-01-01T00:00:00Z",
+  dag_id: "dag",
+  dag_run_id: "run",
+  deadline_time: "2025-01-01T01:00:00Z",
+  id: "deadline-1",
+  missed: true,
+};
+
+describe("getDeadlineTaskLink", () => {
+  it.each([
+    { expected: undefined, label: undefined, name: "a Dag run deadline", task: {} },
+    {
+      expected: "/dags/dag/runs/run/tasks/extract",
+      label: "extract",
+      name: "a task deadline",
+      task: { task_id: "extract", task_is_mapped: false },
+    },
+    {
+      expected: "/dags/dag/runs/run/tasks/load/mapped",
+      label: "load",
+      name: "a deadline covering every mapped instance",
+      task: { task_id: "load", task_is_mapped: true },
+    },
+    {
+      expected: "/dags/dag/runs/run/tasks/load/mapped/2",
+      label: "load [2]",
+      name: "a deadline for one mapped instance",
+      task: { map_index: 2, task_id: "load", task_is_mapped: true },
+    },
+  ])("links $name to its task", ({ expected, label, task }) => {
+    const deadline = { ...baseDeadline, ...task };
+
+    expect(getDeadlineTaskLink(deadline)).toBe(expected);
+    expect(getDeadlineTaskLabel(deadline)).toBe(label);
   });
 });
