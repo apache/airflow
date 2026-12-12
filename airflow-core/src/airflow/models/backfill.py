@@ -695,20 +695,6 @@ def _create_backfill(
                 f"{dag_id} has a non-periodic schedule that does not support backfills"
             )
 
-        num_active = session.scalar(
-            select(func.count()).where(
-                Backfill.dag_id == dag_id,
-                Backfill.completed_at.is_(None),
-            )
-        )
-        if num_active is None:
-            raise UnknownActiveBackfills(dag_id)
-        if num_active > 0:
-            raise AlreadyRunningBackfill(
-                f"Another backfill is running for Dag {dag_id}. "
-                f"There can be only one running backfill per Dag."
-            )
-
         _validate_backfill_params(
             dag,
             reverse,
@@ -727,6 +713,29 @@ def _create_backfill(
         if not dagrun_info_list:
             raise NoBackfillRunsToCreate(
                 f"No runs to create for Dag {dag_id} in the range [{from_date}, {to_date}]"
+            )
+
+        session.scalar(
+            with_row_locks(
+                select(DagModel).where(DagModel.dag_id == dag_id),
+                of=DagModel,
+                session=session,
+                key_share=False,
+            )
+        )
+
+        num_active = session.scalar(
+            select(func.count()).where(
+                Backfill.dag_id == dag_id,
+                Backfill.completed_at.is_(None),
+            )
+        )
+        if num_active is None:
+            raise UnknownActiveBackfills(dag_id)
+        if num_active > 0:
+            raise AlreadyRunningBackfill(
+                f"Another backfill is running for Dag {dag_id}. "
+                f"There can be only one running backfill per Dag."
             )
 
         backfill = Backfill(
