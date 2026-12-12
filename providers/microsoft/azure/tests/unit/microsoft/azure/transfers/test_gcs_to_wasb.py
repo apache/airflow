@@ -174,6 +174,65 @@ class TestGCSToAzureBlobStorageOperator:
         assert kw["blob_name"] == f"{BLOB_PREFIX}/a.txt"
         assert kw["overwrite"] is True
 
+    @pytest.mark.parametrize(
+        ("gcs_object", "flatten_structure", "replace"),
+        [
+            ("data/../../../../other-container/a.txt", False, True),
+            ("data/../../a.txt", False, False),
+            ("data/./a.txt", False, True),
+            ("/data/a.txt", False, True),
+            ("data/..", True, True),
+            ("data\\..\\..\\other-container\\a.txt", False, True),
+        ],
+    )
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook")
+    def test_execute_rejects_object_outside_blob_prefix(
+        self, mock_gcs_hook, mock_wasb_hook, gcs_object, flatten_structure, replace
+    ):
+        mock_gcs_hook.return_value.list.return_value = ["data/a.txt", gcs_object]
+        mock_wasb_hook.return_value.get_blobs_list_recursive.return_value = []
+
+        op = GCSToAzureBlobStorageOperator(
+            task_id=TASK_ID,
+            gcs_bucket=GCS_BUCKET,
+            container_name=CONTAINER,
+            blob_prefix=BLOB_PREFIX,
+            replace=replace,
+            flatten_structure=flatten_structure,
+        )
+        with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+            op.execute(context=None)
+
+        mock_gcs_hook.return_value.provide_file.assert_not_called()
+        mock_wasb_hook.return_value.load_file.assert_not_called()
+
+    @pytest.mark.parametrize("blob_prefix", [BLOB_PREFIX, ""])
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")
+    @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook")
+    def test_execute_rejects_absolute_prefix_without_directory_structure(
+        self, mock_gcs_hook, mock_wasb_hook, blob_prefix
+    ):
+        # GCS lists objects whose names start with ``prefix``, so a ``prefix`` starting with ``/``
+        # yields absolute object names; joined to ``blob_prefix`` they would replace it.
+        mock_gcs_hook.return_value.list.return_value = ["/data/a.txt"]
+        mock_wasb_hook.return_value.get_blobs_list_recursive.return_value = []
+
+        op = GCSToAzureBlobStorageOperator(
+            task_id=TASK_ID,
+            gcs_bucket=GCS_BUCKET,
+            prefix="/data",
+            container_name=CONTAINER,
+            blob_prefix=blob_prefix,
+            replace=True,
+            keep_directory_structure=False,
+        )
+        with pytest.raises(ValueError, match="outside the configured blob_prefix"):
+            op.execute(context=None)
+
+        mock_gcs_hook.return_value.provide_file.assert_not_called()
+        mock_wasb_hook.return_value.load_file.assert_not_called()
+
     @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.WasbHook")
     @mock.patch("airflow.providers.microsoft.azure.transfers.gcs_to_wasb.GCSHook")
     def test_execute_dedups_collisions_when_replace_true(self, mock_gcs_hook, mock_wasb_hook):
