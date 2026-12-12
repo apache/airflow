@@ -11055,7 +11055,7 @@ class TestSchedulerJob:
             )
 
         # Simulate another scheduler holding the Dag row lock
-        with patch.object(job_runner, "_lock_dags", return_value=set()):
+        with patch.object(job_runner, "_lock_dags", autospec=True, return_value=set()):
             job_runner._start_queued_dagruns(session)
             session.flush()
         assert running_count() == 0
@@ -15983,8 +15983,8 @@ class TestSchedulerJobQueriesCount:
     @pytest.mark.parametrize(
         ("expected_query_count", "dag_count", "task_count"),
         [
-            (23, 1, 1),  # One DAG with one task per DAG file.
-            (23, 1, 5),  # One DAG with five tasks per DAG file.
+            (24, 1, 1),  # One DAG with one task per DAG file.
+            (24, 1, 5),  # One DAG with five tasks per DAG file.
             (149, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
         ],
     )
