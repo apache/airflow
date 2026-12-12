@@ -1189,6 +1189,27 @@ workers:
 
     schedulerName: ~
 
+  local:
+    # Persistence volume configuration for the scheduler when using LocalExecutor
+    persistence:
+      # Enable persistent volumes
+      enabled: true
+
+      # This policy determines whether PVCs should be deleted when StatefulSet is scaled down or removed
+      persistentVolumeClaimRetentionPolicy: ~
+      # persistentVolumeClaimRetentionPolicy:
+      #   whenDeleted: Delete
+      #   whenScaled: Delete
+
+      # Volume size for scheduler StatefulSet
+      size: 100Gi
+
+      # If using a custom storageClass, pass name ref to all StatefulSets here
+      storageClassName: ~
+
+      # Annotations to add to scheduler volumes
+      annotations: {}
+
 # Airflow scheduler settings
 scheduler:
   enabled: true
