@@ -1564,22 +1564,22 @@ class AssetModelOperation(NamedTuple):
                 trigger_hash for trigger_hashes in refs_to_add.values() for trigger_hash in trigger_hashes
             }
 
-            all_trigger_keys: set[tuple[str, str]] = {
-                (
-                    triggers[trigger_hash]["classpath"],
-                    Trigger.encrypt_kwargs(triggers[trigger_hash]["kwargs"]),
-                )
-                for trigger_hashes in refs_to_add.values()
-                for trigger_hash in trigger_hashes
+            # Match existing triggers on their decrypted kwargs, not on the
+            # stored ciphertext: Fernet encrypts the same kwargs to a
+            # different value every time, so looking up
+            # (classpath, encrypt_kwargs(kwargs)) never finds a trigger that
+            # was stored earlier when a Fernet key is set, and an identical
+            # watcher declared later gets a duplicate Trigger row.
+            all_trigger_classpaths: set[str] = {
+                triggers[trigger_hash]["classpath"] for trigger_hash in all_trigger_hashes
             }
-            orm_triggers: dict[int, Trigger] = {
-                BaseEventTrigger.hash(trigger.classpath, trigger.kwargs): trigger
-                for trigger in session.scalars(
-                    select(Trigger).where(
-                        tuple_(Trigger.classpath, Trigger.encrypted_kwargs).in_(all_trigger_keys)
-                    )
-                )
-            }
+            orm_triggers: dict[int, Trigger] = {}
+            for trigger in session.scalars(
+                select(Trigger).where(Trigger.classpath.in_(all_trigger_classpaths))
+            ):
+                trigger_hash = BaseEventTrigger.hash(trigger.classpath, trigger.kwargs)
+                if trigger_hash in all_trigger_hashes:
+                    orm_triggers.setdefault(trigger_hash, trigger)
 
             # Create new triggers
             new_trigger_models = [
