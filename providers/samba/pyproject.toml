@@ -60,7 +60,8 @@ requires-python = ">=3.11"
 dependencies = [
     "apache-airflow>=2.11.0",
     "apache-airflow-providers-common-compat>=1.10.1",
-    "smbprotocol>=1.5.0",
+    "fsspec>=2024.6.0",
+    "smbprotocol>=1.17.0",
 ]
 
 # The optional dependencies should be modified in place in the generated file
@@ -71,7 +72,7 @@ dependencies = [
 ]
 "kerberos" = [
     "krb5>=0.8.0",
-    "smbprotocol[kerberos]>=1.5.0",
+    "smbprotocol[kerberos]>=1.17.0",
 ]
 
 [dependency-groups]
