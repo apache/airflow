@@ -19,7 +19,7 @@ from __future__ import annotations
 import contextlib
 from collections.abc import Callable, Generator
 from functools import wraps
-from inspect import signature
+from inspect import Parameter, signature
 from typing import TYPE_CHECKING, ParamSpec, TypeVar, cast
 
 from airflow import settings
@@ -91,10 +91,11 @@ def provide_session(func: Callable[PS, RT]) -> Callable[PS, RT]:
     will create one and close it for you.
     """
     session_args_idx = find_session_idx(func)
+    session_is_keyword_only = signature(func).parameters["session"].kind == Parameter.KEYWORD_ONLY
 
     @wraps(func)
     def wrapper(*args, **kwargs) -> RT:
-        if "session" in kwargs or session_args_idx < len(args):
+        if "session" in kwargs or (not session_is_keyword_only and session_args_idx < len(args)):
             return func(*args, **kwargs)
         with create_session() as session:
             return func(*args, session=session, **kwargs)  # type: ignore[arg-type]
