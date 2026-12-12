@@ -87,6 +87,8 @@ def test_openlineage_converter_includes_published_commit_version():
             "source_revision": "rev456",
             "source_config_name": "en",
             "source_split": "train",
+            "row_count": 50000,
+            "file_format": "parquet",
         },
     )
     converted = convert_asset_to_openlineage(asset, object())
@@ -96,6 +98,8 @@ def test_openlineage_converter_includes_published_commit_version():
     assert converted.facets["huggingface"].source_revision == "rev456"
     assert converted.facets["huggingface"].source_config_name == "en"
     assert converted.facets["huggingface"].source_split == "train"
+    assert converted.facets["huggingface"].row_count == 50000
+    assert converted.facets["huggingface"].file_format == "parquet"
 
 
 def test_rejects_malformed_dataset_asset_uri():

@@ -63,6 +63,11 @@ an Airflow connection alone does not select it. If an operator's
 ``storage_conn_id`` is set, do not also put a connection ID in the URI: which
 one takes precedence differs between supported Airflow versions.
 
+OpenLineage conversion is optional and requires the separate
+``apache-airflow-providers-openlineage`` provider. Install and configure that
+provider to emit Hugging Face asset lineage; the Hugging Face provider alone
+does not install the OpenLineage client or enable lineage emission.
+
 Guides
 ------
 
