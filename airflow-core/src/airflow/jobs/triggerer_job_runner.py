@@ -730,6 +730,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     )
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
+    # Triggers the runner reported finished whose log file is kept open until the log socket has been read.
+    _finished_trigger_logs: list[int] = attrs.field(factory=list, init=False)
 
     # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
@@ -856,7 +858,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
-                self.finalize_trigger_log(id)
+                self._finished_trigger_logs.append(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
 
@@ -1178,6 +1180,50 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         for attempt in run_with_db_retries():
             with attempt, create_session() as session:
                 Trigger.clean_unused(session=session)
+
+    def _service_subprocess(
+        self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
+    ):
+        try:
+            return super()._service_subprocess(
+                max_wait_time, raise_on_timeout=raise_on_timeout, expect_signal=expect_signal
+            )
+        finally:
+            self.finalize_finished_trigger_logs()
+
+    def finalize_finished_trigger_logs(self) -> None:
+        """
+        Finalize the log files of the triggers the runner reported finished since the last call.
+
+        The runner logs a trigger's last lines before it reports the trigger finished, but they come on
+        the log socket, which is read apart from the requests socket. Those still unread there are read
+        first, so they reach the trigger's file rather than the triggerer's output.
+        """
+        if not self._finished_trigger_logs:
+            return
+        self._read_pending_log_lines()
+        trigger_ids, self._finished_trigger_logs = self._finished_trigger_logs, []
+        for trigger_id in trigger_ids:
+            self.finalize_trigger_log(trigger_id)
+
+    def _read_pending_log_lines(self) -> None:
+        logs = next((sock for sock, kind in self._open_sockets.items() if kind == "logs"), None)
+        if logs is None:
+            return
+        socket_handler, on_close = self.selector.get_key(logs).data
+        # Bounded, as a runner that keeps logging would otherwise hold the loop here.
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline and any(
+            key.fileobj is logs for key, _ in self.selector.select(timeout=0)
+        ):
+            try:
+                need_more = socket_handler(logs)
+            except (BrokenPipeError, ConnectionResetError):
+                need_more = False
+            if not need_more:
+                on_close(logs)
+                logs.close()
+                return
 
     def finalize_trigger_log(self, trigger_id: int) -> None:
         """
