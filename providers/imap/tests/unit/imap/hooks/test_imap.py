@@ -26,7 +26,7 @@ import pytest
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
-from airflow.providers.imap.hooks.imap import ImapHook
+from airflow.providers.imap.hooks.imap import ImapHook, Mail
 
 from tests_common.test_utils.config import conf_vars
 
@@ -586,3 +586,45 @@ class TestImapHook:
 
         assert result is True
         assert 1 <= mock_conn.fetch.call_count <= 2
+
+    @patch(imaplib_string, autospec=True)
+    def test_retrieve_mail_attachments_from_mail_with_non_utf8_part(self, mock_imaplib):
+        mock_conn = _create_fake_imap(mock_imaplib, with_mail=True)
+        mail_bytes = (
+            b"Content-Type: multipart/mixed; boundary=123\r\n\r\n"
+            b"--123\r\n"
+            b"Content-Type: text/plain; charset=iso-8859-1\r\n"
+            b"Content-Transfer-Encoding: 8bit\r\n\r\n"
+            b"\xa1Hola!\r\n"
+            b"--123\r\n"
+            b'Content-Disposition: attachment; filename="test1.csv"\r\n'
+            b"Content-Transfer-Encoding: base64\r\n\r\n"
+            b"SWQsTmFtZQoxLEZlbGl4\r\n"
+            b"--123--"
+        )
+        mock_conn.fetch.return_value = ("OK", [(b"", mail_bytes)])
+
+        with ImapHook() as imap_hook:
+            attachments = imap_hook.retrieve_mail_attachments("test1.csv")
+
+        assert attachments == [("test1.csv", b"Id,Name\n1,Felix")]
+
+
+@pytest.mark.parametrize("mail_body_type", [bytes, str])
+def test_mail_keeps_8bit_attachment_payload_and_raw_utf8_filename(mail_body_type):
+    # Some mail clients send a non-ASCII filename as raw UTF-8 instead of RFC 2047 or RFC 2231.
+    attachment_name = "\u0442\u0435\u0441\u0442.csv"
+    payload = "Id,Name\n1,Jos\u00e9\n2,\u0416\u0435\u043d\u044f".encode()
+    mail_bytes = (
+        b"Content-Type: multipart/mixed; boundary=123\r\n\r\n"
+        b"--123\r\n"
+        b"Content-Type: text/csv; charset=utf-8\r\n"
+        b'Content-Disposition: attachment; filename="' + attachment_name.encode() + b'"\r\n'
+        b"Content-Transfer-Encoding: 8bit\r\n\r\n" + payload + b"\r\n"
+        b"--123--"
+    )
+    mail_body = mail_bytes if mail_body_type is bytes else mail_bytes.decode()
+
+    attachments = Mail(mail_body).get_attachments_by_name(attachment_name, check_regex=False)
+
+    assert attachments == [(attachment_name, payload)]
