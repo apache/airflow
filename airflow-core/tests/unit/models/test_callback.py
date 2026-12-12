@@ -195,6 +195,25 @@ class TestCallback:
         }
 
     @pytest.mark.parametrize(
+        ("build_callback", "expected_dag_run_id"),
+        [
+            pytest.param(
+                lambda: ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH),
+                "42",
+                id="executor",
+            ),
+            pytest.param(lambda: TriggererCallback(TEST_ASYNC_CALLBACK), None, id="triggerer"),
+        ],
+    )
+    def test_get_metric_info_dagrun_id_tag(self, build_callback, expected_dag_run_id):
+        callback = build_callback()
+        callback.dagrun_id = 42
+
+        metric_info = callback.get_metric_info(CallbackState.SUCCESS, "0")
+
+        assert metric_info["tags"].get("dag_run_id") == expected_dag_run_id
+
+    @pytest.mark.parametrize(
         "encoded_interval",
         [
             pytest.param(
@@ -309,6 +328,7 @@ class TestTriggererCallback:
         assert retrieved.priority_weight == 1
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
+        assert retrieved.dagrun_id is None
 
     def test_queue(self, session):
         callback = TriggererCallback(TEST_ASYNC_CALLBACK)
@@ -483,6 +503,23 @@ class TestTriggererCallback:
 
 
 class TestExecutorCallback:
+    def test_is_deleted_with_its_dag_run(self, dag_maker, session):
+        with dag_maker(dag_id="test_executor_callback_cascade"):
+            pass
+        dag_run = dag_maker.create_dagrun()
+        callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
+        callback.dagrun_id = dag_run.id
+        session.add(callback)
+        session.flush()
+
+        callback_id = callback.id
+        assert dag_run.callbacks == [callback]
+
+        session.delete(dag_run)
+        session.flush()
+
+        assert session.get(Callback, callback_id) is None
+
     def test_polymorphic_serde(self, session):
         """Test that ExecutorCallback can be serialized and deserialized"""
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.IMPORT_PATH)
@@ -498,6 +535,7 @@ class TestExecutorCallback:
         assert retrieved.priority_weight == 1
         assert retrieved.created_at is not None
         assert retrieved.trigger_id is None
+        assert retrieved.dagrun_id is None
 
     def test_queue(self, session):
         callback = ExecutorCallback(TEST_SYNC_CALLBACK, fetch_method=CallbackFetchMethod.DAG_ATTRIBUTE)
