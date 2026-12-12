@@ -34,7 +34,7 @@ if typing.TYPE_CHECKING:
 
     from sqlalchemy.orm import Session
 
-    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesResponse
+    from airflow.providers.standard.utils.sensor_helper import StatesByRunAndTask, TaskStatesByRun
     from airflow.utils.state import DagRunState
 
 
@@ -111,7 +111,7 @@ class WorkflowTrigger(BaseTrigger):
 
         async def get_count(
             states: Collection[str] | None,
-            task_states: StatesByRunAndTask | TaskStatesResponse | None,
+            task_states: StatesByRunAndTask | TaskStatesByRun | None,
             *,
             any_instance: bool = False,
         ) -> int:
@@ -142,7 +142,7 @@ class WorkflowTrigger(BaseTrigger):
             self.log.info("Sleeping for %s seconds", self.poke_interval)
             await asyncio.sleep(self.poke_interval)
 
-    async def _read_task_states_af_3(self) -> StatesByRunAndTask | TaskStatesResponse | None:
+    async def _read_task_states_af_3(self) -> StatesByRunAndTask | TaskStatesByRun | None:
         """
         Read the states of the external task instances, by run; None when waiting for whole Dag runs.
 
@@ -150,7 +150,7 @@ class WorkflowTrigger(BaseTrigger):
         ``{run_id: {task_id: [state of each task instance]}}``: states per task instance rather than a count,
         as a mapped task has one task instance per map index. Ids whose state keys could be confused
         (``load`` and ``load_1``) are asked for in separate calls. With ``external_task_group_id`` it is the
-        ``get_task_states`` response as is, a ``TaskStatesResponse``, ``{run_id: {key: state}}``.
+        ``get_task_states`` response as is, a ``TaskStatesByRun``, ``{run_id: {key: state}}``.
         """
         from airflow.providers.standard.utils.sensor_helper import (
             _states_by_run_and_task,
@@ -183,7 +183,7 @@ class WorkflowTrigger(BaseTrigger):
         states: Collection[str] | None,
         *,
         any_instance: bool = False,
-        task_states: StatesByRunAndTask | TaskStatesResponse | None = None,
+        task_states: StatesByRunAndTask | TaskStatesByRun | None = None,
     ) -> int:
         """
         Return how many of the external runs match ``states``.
@@ -192,7 +192,7 @@ class WorkflowTrigger(BaseTrigger):
             ``states`` (failed and skipped states) instead of only if all of them are. A task group still
             counts a run only when all of its task instances are in ``states``.
         :param task_states: the states ``_read_task_states_af_3`` returned for this poll, read when omitted:
-            a ``StatesByRunAndTask`` with ``external_task_ids``, the raw ``TaskStatesResponse`` with
+            a ``StatesByRunAndTask`` with ``external_task_ids``, the raw ``TaskStatesByRun`` with
             ``external_task_group_id``.
         """
         from airflow.providers.standard.utils.sensor_helper import (

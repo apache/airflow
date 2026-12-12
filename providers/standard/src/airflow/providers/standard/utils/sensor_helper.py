@@ -31,9 +31,10 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
     from sqlalchemy.sql import Select
 
-TaskStatesResponse: TypeAlias = dict[str, dict[str, Any]]
+TaskStatesByRun: TypeAlias = dict[str, dict[str, Any]]
 """
-What ``get_task_states`` returns: ``{run_id: {key: state}}``.
+What ``ti.get_task_states()`` returns: ``{run_id: {key: state}}``, the dict inside the Execution API's
+``TaskStatesResponse`` model.
 
 The key is ``<task_id>`` for an unmapped task and ``<task_id>_<map_index>`` for each instance of a mapped task.
 """
@@ -197,7 +198,7 @@ def _unambiguous_task_id_groups(task_ids: Collection[str]) -> list[list[str]]:
 
 
 def _states_by_run_and_task(
-    run_id_task_state_maps: Iterable[tuple[Collection[str], TaskStatesResponse]],
+    run_id_task_state_maps: Iterable[tuple[Collection[str], TaskStatesByRun]],
 ) -> StatesByRunAndTask:
     """
     Merge ``get_task_states`` responses into the states of each task, by run.
@@ -256,7 +257,7 @@ def _count_runs_by_task_states(
 
 
 def _get_count_by_matched_states(
-    run_id_task_state_map: TaskStatesResponse,
+    run_id_task_state_map: TaskStatesByRun,
     states: Collection[str],
 ):
     count = 0
