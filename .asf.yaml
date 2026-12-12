@@ -236,12 +236,28 @@ github:
         policies:
           - name: main
             type: branch
-    # Holds the Docker Hub credentials that push the released images
-    # (.github/workflows/release_single_dockerhub_image.yml). Release images are built from main or the
-    # vX-Y-stable branches. vX-Y-test is left out on purpose: a committer can merge their own PR there,
-    # while main and vX-Y-stable need a second committer.
+    # Holds the Docker Hub credentials the publish-images job of
+    # .github/workflows/release_dockerhub_image.yml copies the staged release images to Docker Hub with;
+    # the images are built without them. Release images are built from main or the vX-Y-stable branches.
+    # vX-Y-test is left out on purpose: a committer can merge their own PR there, while main and
+    # vX-Y-stable need a second committer. A release manager other than the one who started the run
+    # approves the publish (at most 6 reviewers can be listed).
     dockerhub-release:
       wait_timer: 0
+      prevent_self_review: true
+      required_reviewers:
+        - id: vatsrahul1001
+          type: User
+        - id: potiuk
+          type: User
+        - id: ephraimbuddy
+          type: User
+        - id: kaxil
+          type: User
+        - id: eladkal
+          type: User
+        - id: jedcunningham
+          type: User
       deployment_branch_policy:
         protected_branches: false
         policies:

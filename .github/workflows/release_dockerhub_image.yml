@@ -53,6 +53,9 @@ jobs:
       platformMatrix: ${{ steps.determine-matrix.outputs.platformMatrix }}
       airflowVersion: ${{ steps.check-airflow-version.outputs.airflowVersion }}
       skipLatest: ${{ steps.check-airflow-version.outputs.skipLatest }}
+      # Released images are built and merged here, without the Docker Hub credentials, and copied from
+      # here to Docker Hub by the publish-images job.
+      staging-repo: "ghcr.io/${{ github.repository }}/release-staging"
       amd-runners: "[\"runs-on=${{ github.run_id }}/env=flex/family=m8a+m8i+m7a+m7i+m6i\
         /image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=8+16/ram=32+64\"]"
       arm-runners: "[\"runs-on=${{ github.run_id }}/env=flex/family=m8g+m7g+m6g\
@@ -153,13 +156,9 @@ jobs:
       matrix:
         python: ${{ fromJSON(needs.build-info.outputs.pythonVersions) }}
     uses: ./.github/workflows/release_single_dockerhub_image.yml
-    secrets:
-      DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
-      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     permissions:
       contents: read
-      id-token: write
-      attestations: write
+      packages: write
     with:
       pythonVersion: ${{ matrix.python }}
       airflowVersion: ${{ needs.build-info.outputs.airflowVersion }}
@@ -167,3 +166,123 @@ jobs:
       skipLatest: ${{ needs.build-info.outputs.skipLatest }}
       armRunners: ${{ needs.build-info.outputs.arm-runners }}
       amdRunners: ${{ needs.build-info.outputs.amd-runners }}
+      stagingRepo: ${{ needs.build-info.outputs.staging-repo }}
+
+  publish-images:
+    timeout-minutes: 30
+    name: "Publish: ${{ needs.build-info.outputs.airflowVersion }}, ${{ matrix.python }}"
+    # After all images are staged, so that one approval publishes all of them, and a failed build
+    # publishes none.
+    needs: [build-info, release-images]
+    # regctl below is the linux-amd64 build.
+    runs-on: ${{ fromJSON(needs.build-info.outputs.amd-runners) }}
+    # The only job that can use the Docker Hub credentials. It runs no build: it copies the staged
+    # images, which were built without them, to Docker Hub.
+    environment: dockerhub-release
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.build-info.outputs.pythonVersions) }}
+    # The attestations are signed with a Sigstore certificate issued for this workflow's OIDC token.
+    permissions:
+      contents: read
+      packages: read
+      id-token: write
+      attestations: write
+    env:
+      AIRFLOW_VERSION: ${{ needs.build-info.outputs.airflowVersion }}
+      PYTHON_MAJOR_MINOR_VERSION: ${{ matrix.python }}
+      SKIP_LATEST: ${{ needs.build-info.outputs.skipLatest == 'true' && '--skip-latest' || '' }}
+      REPOSITORY: ${{ github.repository }}
+      STAGING_REPO: ${{ needs.build-info.outputs.staging-repo }}
+    steps:
+      - name: "Cleanup repo"
+        shell: bash
+        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
+      - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: "Install Breeze"
+        uses: ./.github/actions/breeze
+      - name: "Download staged digests"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          path: ./staged
+          name: staged-digests-${{ matrix.python }}
+      - name: "List staged digests"
+        shell: bash
+        run: find ./staged -name '*.json' -print -exec cat {} \;
+      - name: "Install buildx plugin"
+        # yamllint disable rule:line-length
+        run: |
+          sudo apt-get update
+          sudo apt-get install ca-certificates curl
+          sudo install -m 0755 -d /etc/apt/keyrings
+          sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+          sudo chmod a+r /etc/apt/keyrings/docker.asc
+
+          # Add the repository to Apt sources:
+          echo \
+          "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
+          $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+          sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+          sudo apt-get update
+          sudo apt install docker-buildx-plugin
+      - name: "Install regctl"
+        # yamllint disable rule:line-length
+        env:
+          REGCTL_VERSION: "v0.12.0"
+          # GitHub-computed digest of the regctl-linux-amd64 asset of that release.
+          REGCTL_SHA256: "5d29de7d03b04b50e03d7504bf57430d0d0cb434ffa126989b09960f1b0180e4"
+        run: |
+          mkdir -p ~/bin
+          curl -fsSL -o "${HOME}/bin/regctl" \
+            "https://github.com/regclient/regclient/releases/download/${REGCTL_VERSION}/regctl-linux-amd64"
+          echo "${REGCTL_SHA256}  ${HOME}/bin/regctl" | sha256sum --check --strict
+          chmod 755 ${HOME}/bin/regctl
+          echo "${HOME}/bin" >>${GITHUB_PATH}
+      - name: Login to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "${GITHUB_TOKEN}" | docker login ghcr.io -u ${ACTOR} --password-stdin
+      # Last of the setup steps, so that none of them runs while the Docker Hub login is stored.
+      - name: "Login to hub.docker.com"
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USER }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "${DOCKERHUB_TOKEN}" | docker login --password-stdin --username "${DOCKERHUB_USER}"
+      - name: "Publish regular images ${{ needs.build-info.outputs.airflowVersion }}, ${{ matrix.python }}"
+        id: publish-regular
+        run: >
+          breeze release-management publish-prod-images --dockerhub-repo "${REPOSITORY}"
+          --staging-repo "${STAGING_REPO}" --staged-digests-folder staged
+          --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
+          --python ${PYTHON_MAJOR_MINOR_VERSION}
+      - name: "Publish slim images ${{ needs.build-info.outputs.airflowVersion }}, ${{ matrix.python }}"
+        id: publish-slim
+        run: >
+          breeze release-management publish-prod-images --dockerhub-repo "${REPOSITORY}"
+          --staging-repo "${STAGING_REPO}" --staged-digests-folder staged
+          --airflow-version "${AIRFLOW_VERSION}" ${SKIP_LATEST}
+          --python ${PYTHON_MAJOR_MINOR_VERSION} --slim-images
+      # After both publishes, so a failure to sign does not keep an image from being published. Each
+      # one only after its own publish succeeded: otherwise the tag would still name the previous image.
+      - name: "Attest regular images ${{ needs.build-info.outputs.airflowVersion }}, ${{ matrix.python }}"
+        if: ${{ !cancelled() && steps.publish-regular.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:${{ needs.build-info.outputs.airflowVersion }}-python${{ matrix.python }}"
+          subject-name: "docker.io/${{ github.repository }}"
+      - name: "Attest slim images ${{ needs.build-info.outputs.airflowVersion }}, ${{ matrix.python }}"
+        if: ${{ !cancelled() && steps.publish-slim.outcome == 'success' }}
+        uses: ./.github/actions/attest-prod-image
+        with:
+          image: "${{ github.repository }}:slim-${{ needs.build-info.outputs.airflowVersion }}-python${{ matrix.python }}"
+          subject-name: "docker.io/${{ github.repository }}"
+      - name: "Docker logout"
+        run: |
+          docker logout
+          docker logout ghcr.io
+        if: always()
