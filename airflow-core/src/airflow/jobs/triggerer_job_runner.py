@@ -193,7 +193,7 @@ _USER_ACTION_CANCEL_MSG = "__airflow_user_action__"
 # run_trigger() drops it locally without invoking on_kill()
 _REASSIGNED_CANCEL_MSG = "__airflow_reassigned__"
 
-_ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=30)
+_ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout")
 # The margin past on_kill_timeout covers the log call before on_kill() and the trigger's cleanup()
 # after it, which a redelivered cancel would also abort.
 _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5

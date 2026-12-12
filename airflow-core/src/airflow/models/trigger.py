@@ -195,7 +195,7 @@ class Trigger(Base):
 
     callback = relationship("Callback", back_populates="trigger", uselist=False)
 
-    max_trigger_to_select_per_loop = conf.getint("triggerer", "max_trigger_to_select_per_loop", fallback=50)
+    max_trigger_to_select_per_loop = conf.getint("triggerer", "max_trigger_to_select_per_loop")
 
     def __init__(
         self,
@@ -352,7 +352,7 @@ class Trigger(Base):
 
         Database errors are not retried; to retry, run the call again in a new transaction.
         """
-        batch_size = conf.getint("triggerer", "unreferenced_triggers_cleanup_batch_size", fallback=500)
+        batch_size = conf.getint("triggerer", "unreferenced_triggers_cleanup_batch_size")
         if batch_size <= 0:
             raise ValueError("[triggerer] unreferenced_triggers_cleanup_batch_size must be at least 1")
 
