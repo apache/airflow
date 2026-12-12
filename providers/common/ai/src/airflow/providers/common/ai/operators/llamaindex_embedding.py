@@ -51,10 +51,11 @@ _BATCH_KEY_PREFIX = f"{DURABLE_KEY_PREFIX}embed_batch_"
 _BATCH_COUNT_KEY = f"{DURABLE_KEY_PREFIX}embed_batch_count"
 _UNREADABLE = "Durable: could not read the kept batches, so this attempt embeds the rest without keeping them"
 _UNRECORDED = "Durable: could not record how many batches this attempt keeps, so it keeps none of them"
-# Metadata DocumentLoaderOperator adds for bookkeeping rather than content: the file's hash and
-# size (``content_hash=True``) and whether a PDF page has a text layer. Embedded with every chunk,
-# a 64-character hash adds noise to the vector and takes room from the chunk's text.
-_BOOKKEEPING_METADATA_KEYS = ("content_sha256", "file_size", "has_text")
+# Left out of the embedded text by default: metadata DocumentLoaderOperator adds for bookkeeping
+# rather than content, the file's hash and size (``content_hash=True``) and whether a PDF page has
+# a text layer. Embedded with every chunk, a 64-character hash adds noise to the vector and takes
+# room from the chunk's text.
+_DEFAULT_EXCLUDED_METADATA_KEYS = ("content_sha256", "file_size", "has_text")
 
 
 class LlamaIndexEmbeddingOperator(BaseOperator):
@@ -105,10 +106,12 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
     :param chunk_size: Chunk size for the sentence splitter.
     :param chunk_overlap: Overlap between chunks.
     :param excluded_metadata_keys: Metadata keys to leave out of the text embedded with
-        each chunk, besides ``content_sha256``, ``file_size`` and ``has_text``, which
-        ``DocumentLoaderOperator`` adds for bookkeeping and which are always left out. Every
-        other key is embedded with the chunk as a ``key: value`` line. Left-out keys stay in
-        each chunk's ``metadata`` in the output.
+        each chunk. They are also left out of the metadata text an LLM reads from a
+        persisted index, so a query engine cannot cite them. Defaults to ``content_sha256``,
+        ``file_size`` and ``has_text``, which ``DocumentLoaderOperator`` adds for
+        bookkeeping. A list replaces the default, so name those keys too to keep them out;
+        ``[]`` embeds every key. Every other key is embedded with the chunk as a
+        ``key: value`` line. Left-out keys stay in each chunk's ``metadata`` in the output.
     :param persist_dir: Optional path to persist the index. Accepts local
         paths and storage URIs (``s3://``, ``gs://``, ...) resolved via
         :class:`~airflow.sdk.ObjectStoragePath`.
@@ -145,7 +148,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
         embedding_kwargs: dict[str, Any] | None = None,
         chunk_size: int = 512,
         chunk_overlap: int = 50,
-        excluded_metadata_keys: Sequence[str] = (),
+        excluded_metadata_keys: Sequence[str] = _DEFAULT_EXCLUDED_METADATA_KEYS,
         persist_dir: str | None = None,
         persist_conn_id: str | None = None,
         durable: bool = False,
@@ -183,7 +186,7 @@ class LlamaIndexEmbeddingOperator(BaseOperator):
 
         embed_model = self._resolve_embed_model()
 
-        excluded = list(dict.fromkeys([*_BOOKKEEPING_METADATA_KEYS, *self.excluded_metadata_keys]))
+        excluded = list(dict.fromkeys(self.excluded_metadata_keys))
         # Left out of the LLM's metadata text too: the splitter sizes each chunk by the longer of
         # the two, so a key left out of only one would still take room from the chunk's text.
         # Every chunk inherits both lists, and keeps them in a persisted index.

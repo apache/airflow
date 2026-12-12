@@ -266,24 +266,45 @@ class TestEmbeddingOperatorMetadata:
     def test_more_keys_can_be_left_out(self):
         result, embedded = _embed_and_record(
             documents=[{"text": "Revenue grew.", "metadata": _LOADER_METADATA}],
-            excluded_metadata_keys=["file_name"],
+            excluded_metadata_keys=["content_sha256", "file_size", "has_text", "file_name"],
         )
 
         assert embedded == ["page_number: 3\n\nRevenue grew."]
         assert result["chunks"][0]["metadata"] == _LOADER_METADATA
+
+    def test_a_list_replaces_the_default(self):
+        _, embedded = _embed_and_record(
+            documents=[{"text": "Revenue grew.", "metadata": _LOADER_METADATA}],
+            excluded_metadata_keys=["file_name"],
+        )
+
+        [text] = embedded
+        assert "file_name" not in text
+        assert "file_size: 48213" in text
+        assert "has_text: True" in text
+
+    def test_an_empty_list_embeds_every_key(self):
+        _, embedded = _embed_and_record(
+            documents=[{"text": "Revenue grew.", "metadata": _LOADER_METADATA}], excluded_metadata_keys=[]
+        )
+
+        [text] = embedded
+        assert [line.split(":")[0] for line in text.split("\n\n")[0].split("\n")] == list(_LOADER_METADATA)
 
     def test_bookkeeping_metadata_takes_no_room_from_a_chunk(self):
         # The splitter sizes a chunk by the longer of its embedded and LLM metadata text, so a
         # key left out of the embedded text alone would still make every chunk smaller.
         text = " ".join(f"Sentence {i} of the annual report." for i in range(200))
 
-        def chunk_texts(metadata):
+        def get_chunk_texts(metadata):
             result, _ = _embed_and_record(
                 documents=[{"text": text, "metadata": metadata}], chunk_size=128, chunk_overlap=0
             )
             return [chunk["text"] for chunk in result["chunks"]]
 
-        assert chunk_texts(_LOADER_METADATA) == chunk_texts({"file_name": "report.pdf", "page_number": 3})
+        assert get_chunk_texts(_LOADER_METADATA) == get_chunk_texts(
+            {"file_name": "report.pdf", "page_number": 3}
+        )
 
     def test_a_string_of_keys_is_refused(self):
         with pytest.raises(TypeError, match="list of keys"):
