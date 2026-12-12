@@ -3319,6 +3319,62 @@ async def test_advance_failure_fans_out_to_all_subscribers():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_pump", [False, True], ids=["producer-cancelled", "pump-cancelled"])
+async def test_advance_cancellation(cancel_pump):
+    advancing = asyncio.Event()
+
+    class _CancellingProducer(SharedStreamProducer):
+        async def open_stream(self):
+            yield {"n": 1}, "p1"
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            advancing.set()
+            if cancel_pump:
+                await asyncio.Event().wait()
+            raise asyncio.CancelledError()
+
+    class _CancellingTrigger(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _CancellingProducer()
+
+    trigger = _CancellingTrigger()
+    key = trigger.shared_stream_key()
+    manager = SharedStreamManager()
+    s1 = manager.subscribe(trigger_id=1, trigger=trigger, key=key)
+    s2 = manager.subscribe(trigger_id=2, trigger=trigger, key=key)
+    group = manager._groups[key]
+
+    async def consume(stream):
+        async for _ in stream:
+            pass
+
+    subscribers = [asyncio.create_task(consume(stream)) for stream in (s1, s2)]
+    try:
+        await asyncio.wait_for(advancing.wait(), timeout=5)
+        pump = group._pump_task
+        assert pump is not None
+        if cancel_pump:
+            pump.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pump
+            assert key in manager._groups
+            assert not any(task.done() for task in subscribers)
+        else:
+            failures = await asyncio.wait_for(asyncio.gather(*subscribers, return_exceptions=True), timeout=5)
+            assert key not in manager._groups
+            for failure in failures:
+                assert isinstance(failure, RuntimeError)
+                assert isinstance(failure.__cause__, asyncio.CancelledError)
+    finally:
+        for task in subscribers:
+            task.cancel()
+        await asyncio.gather(*subscribers, return_exceptions=True)
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
 async def test_advance_failure_idempotent_with_stop():
     """advance failure followed by stop() does not double-broadcast _PollFailure."""
     advance_started = asyncio.Event()
