@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Button, Field, HStack, Input, Text } from "@chakra-ui/react";
+import { Field, HStack, Input, Text } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import {
   useAssetServiceCreateAssetEvent,

@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, HStack, Icon, VisuallyHidden } from "@chakra-ui/react";
+import { HStack, Icon, VisuallyHidden } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiUsers } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import type { DagScheduleAssetReference, TaskOutletAssetReference } from "openapi/requests/types.gen";
 
@@ -68,7 +70,7 @@ export const DependencyPopover = ({ dependencies, type }: Props) => {
     // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount unmountOnExit>
       <Popover.Trigger asChild disabled={dependencies.length === 0}>
-        <Button variant="outline">
+        <Button variant="secondary">
           {formatNumber(dependencies.length, i18n.language)}{" "}
           {translate(dependencyKey, { count: dependencies.length })}
         </Button>

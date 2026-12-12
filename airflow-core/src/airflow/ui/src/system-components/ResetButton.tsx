@@ -16,9 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuX } from "react-icons/lu";
+
+import { Button } from "flo";
 
 type Props = {
   readonly filterCount: number;
@@ -33,7 +34,7 @@ export const ResetButton = ({ filterCount, onClearFilters }: Props) => {
   }
 
   return (
-    <Button onClick={onClearFilters} variant="outline">
+    <Button onClick={onClearFilters} variant="secondary">
       <LuX />
       {translate("table.filterReset", { count: filterCount })}
     </Button>

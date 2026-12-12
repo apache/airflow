@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Button, HStack, Text } from "@chakra-ui/react";
+import { HStack, Text } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiDatabase } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useAssetServiceGetDagAssetQueuedEvents, useAssetServiceNextRunAssets } from "openapi/queries";
 import type { NextRunAssetEventResponse } from "openapi/requests/types.gen";

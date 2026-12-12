@@ -18,8 +18,10 @@
  */
 import { useLayoutEffect, useRef, useState } from "react";
 
-import { Box, Button } from "@chakra-ui/react";
+import { Box } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { UIAlert } from "openapi/requests/types.gen";
 
@@ -102,7 +104,7 @@ export const AlertContent = ({ alert }: { readonly alert: UIAlert }) => {
           }}
           px={0}
           size="sm"
-          variant="plain"
+          variant="link"
         >
           {isExpanded ? translate("alerts.seeLessContext") : translate("alerts.seeMoreContext")}
         </Button>

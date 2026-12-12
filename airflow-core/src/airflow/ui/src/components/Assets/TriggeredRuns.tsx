@@ -16,8 +16,10 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, Flex, Text } from "@chakra-ui/react";
+import { Flex, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { DagRunAssetReference, DagRunState } from "openapi/requests/types.gen";
 
@@ -52,7 +54,7 @@ const DagRunGroup = ({
     // eslint-disable-next-line jsx-a11y/no-autofocus
     <Popover.Root autoFocus={false} lazyMount unmountOnExit>
       <Popover.Trigger asChild>
-        <Button variant="outline">
+        <Button variant="secondary">
           {`${formatNumber(dagRuns.length, i18n.language)} ${prefix} ${translate("dagRun_other", { count: dagRuns.length })}`}
         </Button>
       </Popover.Trigger>

@@ -16,13 +16,15 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Flex, HStack, LinkOverlay, Text, useToken } from "@chakra-ui/react";
+import { Box, Flex, HStack, LinkOverlay, Text, useToken } from "@chakra-ui/react";
 import type { NodeProps, Node as NodeType } from "@xyflow/react";
 import { useTranslation } from "react-i18next";
 import { AiOutlineGroup } from "react-icons/ai";
 import { useParams } from "react-router-dom";
 
 import { MAPPED_PAGE_SIZE } from "src/layouts/Details/Grid/constants";
+
+import { Button } from "flo";
 
 import { StateBadge } from "src/components/StateBadge";
 import TaskInstanceTooltip from "src/components/TaskInstanceTooltip";
@@ -228,7 +230,7 @@ export const TaskNode = ({
                 px={1}
                 right={0}
                 top={0}
-                variant="plain"
+                variant="link"
               >
                 {isOpen ? "- " : "+ "}
                 {translate("graph.taskCount", { count: childCount ?? 0 })}

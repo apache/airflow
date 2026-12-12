@@ -16,10 +16,12 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Button, Field, HStack, Input, Spacer, Textarea } from "@chakra-ui/react";
+import { Box, Field, HStack, Input, Spacer, Textarea } from "@chakra-ui/react";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiSave } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Alert } from "src/system-components";
 
@@ -142,7 +144,7 @@ const VariableForm = ({ error, initialVariable, isPending, manageMutate, setErro
       <Box as="footer" display="flex" justifyContent="flex-end" mt={8}>
         <HStack w="full">
           {isDirty ? (
-            <Button onClick={handleReset} variant="outline">
+            <Button onClick={handleReset} variant="secondary">
               {translate("common:reset")}
             </Button>
           ) : undefined}

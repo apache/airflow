@@ -16,13 +16,15 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Badge, Button, HStack, Text } from "@chakra-ui/react";
+import { Badge, HStack, Text } from "@chakra-ui/react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ColumnDef } from "@tanstack/react-table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { MdPause, MdPlayArrow, MdStop } from "react-icons/md";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+
+import { Button } from "flo";
 
 import {
   useBackfillServiceCancelBackfill,
@@ -87,10 +89,10 @@ const getColumns = ({
     cell: ({ row }) => (
       <Button
         aria-label={translate("components:backfill.viewSlots", { id: row.original.id })}
-        colorPalette="brand"
+
         fontWeight="bold"
         onClick={() => onSelectBackfill(row.original.id)}
-        variant="plain"
+        variant="link"
       >
         <Time datetime={row.original.from_date} />
       </Button>

@@ -18,17 +18,12 @@
  */
 import { useEffect, useRef, useState } from "react";
 
-import {
-  Button,
-  type NumberInputValueChangeDetails,
-  Portal,
-  Separator,
-  Text,
-  VStack,
-} from "@chakra-ui/react";
+import { type NumberInputValueChangeDetails, Portal, Separator, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiSearch } from "react-icons/fi";
 import { useParams, useSearchParams } from "react-router-dom";
+
+import { Button } from "flo";
 
 import type { TaskInstanceState } from "openapi/requests/types.gen";
 
@@ -266,7 +261,7 @@ export const GraphTaskFilters = () => {
             )}
 
             {hasActiveFilters ? (
-              <Button onClick={clearAllFilters} variant="outline" width="100%">
+              <Button onClick={clearAllFilters} variant="secondary" width="100%">
                 {translate("dag:panel.graphFilters.clearFilters")}
               </Button>
             ) : undefined}

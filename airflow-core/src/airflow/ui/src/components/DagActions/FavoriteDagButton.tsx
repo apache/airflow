@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { ButtonProps } from "@chakra-ui/react";
+import type { IconButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { MdStar, MdStarOutline } from "react-icons/md";
 
@@ -27,7 +27,7 @@ import { useToggleFavoriteDag } from "src/queries/useToggleFavoriteDag";
 type FavoriteDagButtonProps = {
   readonly dagId: string;
   readonly isFavorite?: boolean;
-} & ButtonProps;
+} & IconButtonProps;
 
 export const FavoriteDagButton = ({ dagId, isFavorite = false, ...rest }: FavoriteDagButtonProps) => {
   const { t: translate } = useTranslation("dags");

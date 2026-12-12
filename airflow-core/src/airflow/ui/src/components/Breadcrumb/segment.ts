@@ -16,7 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import type { BoxProps, ButtonProps } from "@chakra-ui/react";
+import type { BoxProps } from "@chakra-ui/react";
+
+import type { ButtonProps } from "flo";
 
 export type CrumbShape = {
   readonly hasNotch: boolean;

@@ -18,8 +18,10 @@
  */
 import { useEffect, useState } from "react";
 
-import { Button, Flex } from "@chakra-ui/react";
+import { Flex } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
+
+import { Button } from "flo";
 
 import type { TaskInstanceResponse, TaskInstanceState } from "openapi/requests/types.gen";
 

@@ -18,9 +18,11 @@
  */
 import { type MouseEvent, useState } from "react";
 
-import { Box, Button, HStack } from "@chakra-ui/react";
+import { Box, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiEdit } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { IconButton } from "src/system-components";
 

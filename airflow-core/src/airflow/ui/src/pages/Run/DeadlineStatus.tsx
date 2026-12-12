@@ -18,10 +18,12 @@
  */
 import { useState } from "react";
 
-import { Badge, Button, HStack, Text, VStack } from "@chakra-ui/react";
+import { Badge, HStack, Text, VStack } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiCheck, FiClock } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useDeadlinesServiceGetDagDeadlineAlerts, useDeadlinesServiceGetDeadlines } from "openapi/queries";
 import type { DeadlineAlertResponse } from "openapi/requests/types.gen";
@@ -126,7 +128,7 @@ export const DeadlineStatus = ({ dagId, dagRunId, endDate }: DeadlineStatusProps
 
     return (
       <>
-        <Button onClick={() => setIsModalOpen(true)} p={0} variant="plain">
+        <Button onClick={() => setIsModalOpen(true)} p={0} variant="link">
           <Badge colorPalette={hasMissed ? "red" : "blue"} size="sm" variant="solid">
             {hasMissed ? <FiAlertTriangle /> : <FiClock />}
             {label}

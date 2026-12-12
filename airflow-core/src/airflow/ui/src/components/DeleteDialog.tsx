@@ -16,9 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Button, Text } from "@chakra-ui/react";
+import { Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiTrash2 } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { Modal } from "src/system-components";
 
@@ -51,10 +53,10 @@ const DeleteDialog = ({
       data-testid="delete-dialog"
       footerActions={
         <Button
-          colorPalette="danger"
           data-testid="delete-confirm-button"
           loading={isDeleting}
           onClick={onDelete}
+          variant="destructive"
         >
           <FiTrash2 />
           {deleteButtonText ?? translate("modal.delete.button")}

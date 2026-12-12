@@ -18,8 +18,8 @@
  */
 import { forwardRef } from "react";
 
-import type { ButtonProps, InputProps } from "@chakra-ui/react";
-import { Clipboard as ChakraClipboard, Input } from "@chakra-ui/react";
+import type { InputProps } from "@chakra-ui/react";
+import { Clipboard as ChakraClipboard, Input, type IconButtonProps } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { LuCheck, LuClipboard } from "react-icons/lu";
 
@@ -41,26 +41,21 @@ const ClipboardCopyText = forwardRef<HTMLDivElement, ChakraClipboard.IndicatorPr
   );
 });
 
-export const ClipboardIconButton = forwardRef<HTMLButtonElement, { readonly label?: string } & ButtonProps>(
-  ({ label, ...props }, ref) => {
-    const { t: translate } = useTranslation("components");
+export const ClipboardIconButton = forwardRef<
+  HTMLButtonElement,
+  { readonly label?: string } & IconButtonProps
+>(({ label, ...props }, ref) => {
+  const { t: translate } = useTranslation("components");
 
-    return (
-      <ChakraClipboard.Trigger asChild>
-        <IconButton
-          label={label ?? translate("clipboard.copy")}
-          ref={ref}
-          size="xs"
-          variant="ghost"
-          {...props}
-        >
-          <ClipboardIcon />
-          <ClipboardCopyText srOnly />
-        </IconButton>
-      </ChakraClipboard.Trigger>
-    );
-  },
-);
+  return (
+    <ChakraClipboard.Trigger asChild>
+      <IconButton label={label ?? translate("clipboard.copy")} ref={ref} size="xs" variant="ghost" {...props}>
+        <ClipboardIcon />
+        <ClipboardCopyText srOnly />
+      </IconButton>
+    </ChakraClipboard.Trigger>
+  );
+});
 
 export const ClipboardInput = forwardRef<HTMLInputElement, InputProps>((props, ref) => (
   <ChakraClipboard.Input asChild>

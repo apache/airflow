@@ -18,7 +18,8 @@
  */
 import { type ReactNode, useState } from "react";
 
-import { Button, VStack } from "@chakra-ui/react";
+// oxlint-disable-next-line airflow/flo-boundary -- outside Flo's five variants: variant set at runtime
+import { VStack, Button as ChakraButton } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useSearchParams } from "react-router-dom";
 
@@ -98,7 +99,7 @@ export const IterationSwitcherButton = ({ children, includeWholeLoop = false, op
       search={
         <VStack align="stretch" gap={0} maxHeight="320px" minWidth="32" overflowY="auto">
           {passes.map((option) => (
-            <Button
+            <ChakraButton
               aria-current={isActive(option)}
               justifyContent="flex-start"
               key={option.value}
@@ -107,7 +108,7 @@ export const IterationSwitcherButton = ({ children, includeWholeLoop = false, op
               variant={isActive(option) ? "subtle" : "ghost"}
             >
               <LoopOptionLabel hideLoopName option={option} />
-            </Button>
+            </ChakraButton>
           ))}
         </VStack>
       }

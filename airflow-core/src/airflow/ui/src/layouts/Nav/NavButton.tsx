@@ -18,9 +18,11 @@
  */
 import type { ReactNode, ForwardRefExoticComponent, RefAttributes } from "react";
 
-import { Box, type BoxProps, Button, Icon, type IconProps, Link, type ButtonProps } from "@chakra-ui/react";
+import { Box, type BoxProps, Icon, type IconProps, Link } from "@chakra-ui/react";
 import type { IconType } from "react-icons";
 import { Link as RouterLink, matchPath, useLocation } from "react-router-dom";
+
+import { Button, type ButtonProps } from "flo";
 
 const commonLabelProps: BoxProps = {
   fontSize: "2xs",
@@ -87,7 +89,6 @@ export const NavButton = ({
     borderWidth: 0,
     boxSize: 14,
     color: isActive ? "white" : "fg.muted",
-    colorPalette: "brand",
     cursor: "pointer",
     flexDir: "column",
     gap: 0,
@@ -96,7 +97,7 @@ export const NavButton = ({
     textDecoration: "none",
 
     transition: "background-color 0.2s ease, color 0.2s ease",
-    variant: "plain",
+    variant: "link",
     whiteSpace: "wrap",
     ...rest,
   };

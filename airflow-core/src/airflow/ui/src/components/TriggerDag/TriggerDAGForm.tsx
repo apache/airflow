@@ -18,11 +18,13 @@
  */
 import { useCallback, useEffect, useState } from "react";
 
-import { Button, Box, Spacer, HStack, Field, Stack, Text, VStack } from "@chakra-ui/react";
+import { Box, Spacer, HStack, Field, Stack, Text, VStack } from "@chakra-ui/react";
 import dayjs from "dayjs";
 import { Controller, useForm } from "react-hook-form";
 import { useTranslation } from "react-i18next";
 import { FiPlay } from "react-icons/fi";
+
+import { Button } from "flo";
 
 import { useDagServiceGetDagDetails } from "openapi/queries";
 

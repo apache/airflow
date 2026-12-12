@@ -348,9 +348,24 @@
   },
   "overrides": [
     {
-      "files": ["rules/**/*.{js,jsx,ts,tsx}", "src/**/*.{js,jsx,ts,tsx}", "./*.{js,jsx,ts,tsx}"],
+      "files": [
+        "libs/**/*.{js,jsx,ts,tsx}",
+        "rules/**/*.{js,jsx,ts,tsx}",
+        "src/**/*.{js,jsx,ts,tsx}",
+        "./*.{js,jsx,ts,tsx}"
+      ],
       "rules": {
         "accessor-pairs": "error",
+        "airflow/flo-boundary": [
+          "error",
+          {
+            "namespaceImportAllowedIn": [
+              "src/utils/registerPluginDependencies.ts",
+              "src/utils/registerPluginDependencies.test.ts"
+            ],
+            "owned": ["Button", "ButtonGroup", "ButtonPropsProvider"]
+          }
+        ],
         "airflow/naming-convention": "error",
         "airflow/no-react-namespace-types": "error",
         "array-callback-return": "error",
@@ -705,6 +720,24 @@
         "typescript/use-unknown-in-catch-callback-variable": "error"
       },
       "plugins": ["typescript"]
+    },
+    {
+      "files": ["src/**/*.{js,jsx,ts,tsx}"],
+      "rules": {
+        "airflow/no-raw-style-values": [
+          "error",
+          {
+            "exemptionsFile": "rules/airflow-plugin/raw-style-values.exemptions.json"
+          }
+        ]
+      },
+      "jsPlugins": [
+        {
+          "name": "airflow",
+          "specifier": "./rules/airflow-plugin/index.js"
+        }
+      ],
+      "excludeFiles": ["src/**/*.test.{ts,tsx}"]
     },
     {
       "files": ["src/**/*.{j,t}s{x,}"],
