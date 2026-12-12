@@ -445,7 +445,7 @@ def _get_variable(key: str, deserialize_json: bool) -> Any:
             if var_val is not None:
                 # Save raw value before deserialization to maintain cache consistency
                 SecretCache.save_variable(key, var_val, team_name=_current_team_name)
-                return _mask_and_deserialize_variable(var_val, key, deserialize_json)
+                break
         except AirflowSecretsBackendAccessDenied:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
@@ -454,6 +454,12 @@ def _get_variable(key: str, deserialize_json: bool) -> Any:
                 "Unable to retrieve variable from secrets backend (%s). Checking subsequent secrets backend.",
                 type(secrets_backend).__name__,
             )
+
+    else:
+        var_val = None
+    if var_val is not None:
+        # Deserialize outside the loop so a malformed value is not mistaken for a backend failure.
+        return _mask_and_deserialize_variable(var_val, key, deserialize_json)
 
     # If no backend found the variable, raise a not found error (mirrors _get_connection)
     from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
@@ -495,7 +501,7 @@ async def _async_get_variable(key: str, deserialize_json: bool) -> Any:
             if var_val is not None:
                 # Save raw value before deserialization to maintain cache consistency
                 SecretCache.save_variable(key, var_val, team_name=_current_team_name)
-                return await _async_mask_and_deserialize_variable(var_val, key, deserialize_json)
+                break
         except AirflowSecretsBackendAccessDenied:
             # Authoritative deny — must NOT fall through to a less-restrictive backend.
             raise
@@ -504,6 +510,12 @@ async def _async_get_variable(key: str, deserialize_json: bool) -> Any:
                 "Unable to retrieve variable from secrets backend (%s). Checking subsequent secrets backend.",
                 type(secrets_backend).__name__,
             )
+
+    else:
+        var_val = None
+    if var_val is not None:
+        # Deserialize outside the loop so a malformed value is not mistaken for a backend failure.
+        return await _async_mask_and_deserialize_variable(var_val, key, deserialize_json)
 
     # If no backend found the variable, raise a not found error (mirrors _get_connection)
     from airflow.sdk.exceptions import AirflowRuntimeError, ErrorType
