@@ -20,7 +20,7 @@ from __future__ import annotations
 from unittest import mock
 
 import pytest
-from google.cloud.bigquery import Table
+from google.cloud.bigquery import CopyJob, Table
 
 from airflow.providers.common.compat.openlineage.facet import (
     ColumnLineageDatasetFacet,
@@ -205,9 +205,9 @@ class TestBigQueryToBigQueryOperator:
         )
         mock_hook.return_value.split_tablename.side_effect = split_tablename_side_effect
         mock_hook.return_value.generate_job_id.return_value = "real_job_id"
-        job = mock_hook.return_value.insert_job.return_value
-        job.location = "asia-northeast3"
+        job = mock.MagicMock(spec=CopyJob, location="asia-northeast3")
         job.result.side_effect = lambda *args, **kwargs: operator.on_kill()
+        mock_hook.return_value.insert_job.return_value = job
 
         operator.execute(context=mock.MagicMock(spec=Context))
 
