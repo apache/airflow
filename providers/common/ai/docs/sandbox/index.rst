@@ -157,7 +157,7 @@ stays where the task runs:
             end
             sbx["sbx microVM<br/>local development only"]
         end
-        remote["Modal, OpenSandbox, OpenShell, Boat or Islo sandbox<br/>run_command, read_file,<br/>write_file, list_directory"]
+        remote["Modal, OpenSandbox, OpenShell, Boat, Islo or boxd sandbox<br/>run_command, read_file,<br/>write_file, list_directory"]
         model <--> loop
         db <--> other
         loop <--> other
@@ -207,7 +207,7 @@ reach the same sandbox: there is one per agent run whichever way a call arrives.
 Choose a backend
 ----------------
 
-Six backends ship. Swapping one for another means swapping the backend's constructor;
+Seven backends ship. Swapping one for another means swapping the backend's constructor;
 the tools the model sees stay the same:
 
 .. list-table::
@@ -230,6 +230,10 @@ the tools the model sees stay the same:
      - Boat's infrastructure (hosted)
      - ``boat_conn_id``, or ``BOAT_API_KEY``
      - A hosted sandbox that may have open egress: Boat cannot restrict it
+   * - :doc:`boxd <backends/boxd>`
+     - boxd's infrastructure (hosted)
+     - ``boxd_conn_id``, or ``BOXD_API_KEY``
+     - A hosted sandbox, including from workers on Kubernetes
    * - :doc:`OpenSandbox <backends/opensandbox>`
      - Your OpenSandbox server, on Docker or Kubernetes (self-hosted)
      - ``opensandbox_conn_id``, or ``OPEN_SANDBOX_DOMAIN`` and ``OPEN_SANDBOX_API_KEY``
@@ -244,7 +248,7 @@ the tools the model sees stay the same:
      - Local development only
 
 An ``sbx`` microVM cannot run inside an unprivileged pod, so a worker on Kubernetes
-needs one of the other five. How isolation, egress enforcement, command timeouts and
+needs one of the other six. How isolation, egress enforcement, command timeouts and
 attaching differ between them is on :doc:`backends/index`, and
 :ref:`sandbox-byo` covers plugging in a vendor that is not listed.
 
@@ -262,19 +266,19 @@ you picked in advance; the opening of this page lists what to use instead.
   on the same agent leaves that credential within reach of a steered model
   (:ref:`sandbox-security`).
 - **Nothing survives the run** in a sandbox the toolset provisions itself, including
-  across task retries. On Modal, a task can provision a sandbox for the agent to attach
-  to, and that one does (:ref:`sandbox-attach`).
+  across task retries. On Modal and boxd, a task can provision a sandbox for the agent to
+  attach to, and that one does (:ref:`sandbox-attach`).
 - **A file the agent built leaves through** ``exports`` **or a task**, never through
   the model's context, which is text-only and capped (:ref:`sandbox-results`).
 - **An agent's sandbox gets a credential from a connection only when a task provisions
-  the sandbox and the agent attaches to it**, which needs Modal, and anything injected is
-  readable by the model (:ref:`sandbox-credentials`).
+  the sandbox and the agent attaches to it**, which needs Modal or boxd, and anything
+  injected is readable by the model (:ref:`sandbox-credentials`).
 - **It cannot be combined with durable execution.** ``durable=True`` raises, and by
   default the operator turns durable execution off for that task and logs why. HITL
   review and per-tool approval work only when the toolset is attached to a sandbox
   another task created with ``attach_to`` (:ref:`sandbox-lifecycle`).
 - **A run that outlives its sandbox's lifetime fails the task**: ``sandbox_timeout``,
-  or ``ttl_seconds`` on Boat (:ref:`sandbox-lifecycle`).
+  ``ttl_seconds`` on Boat, or ``delete_after`` on boxd (:ref:`sandbox-lifecycle`).
 - **A backend refuses a network rule it cannot enforce.** It raises rather than
   provisioning a looser sandbox, so the same
   ``SandboxSpec`` can work on one backend and be refused on another
