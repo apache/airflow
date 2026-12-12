@@ -481,6 +481,142 @@ func TestRunPack_PacksABundleWithNoDags(t *testing.T) {
 	assert.Contains(t, stdout.String(), "task_handler_dags=0, native_dags=0")
 }
 
+// writePrebuiltBundleFixture writes a pre-built binary, its entrypoint source and a JSON
+// manifest whose Dag entries are dagsJSON, so the pack runs without go build.
+func writePrebuiltBundleFixture(
+	t *testing.T,
+	dagsJSON func(source string) string,
+) (exe, source, meta, out string) {
+	t.Helper()
+	dir := t.TempDir()
+	exe = filepath.Join(dir, "bundle-binary")
+	require.NoError(t, os.WriteFile(exe, []byte("bundle-binary-bytes"), 0o755))
+	source = filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(source, []byte("package main\nfunc main() {}\n"), 0o644))
+	meta = filepath.Join(dir, "airflow-metadata.json")
+	require.NoError(t, os.WriteFile(meta, []byte(
+		`{"airflow_bundle_metadata_version":"1.0",`+
+			`"sdk":{"language":"go","version":"0.1.0","supervisor_schema_version":"2026-06-16"},`+
+			dagsJSON(source)+`}`,
+	), 0o644))
+	return exe, source, meta, filepath.Join(dir, "bundle")
+}
+
+// noDagsJSON registers neither a task handler nor a Dag declared with airflow.Dag.
+func noDagsJSON(string) string { return `"dags":{}` }
+
+// --strict fails a bundle that registers nothing, instead of warning, and writes no bundle.
+func TestRunPack_StrictRejectsABundleWithNoDags(t *testing.T) {
+	exe, source, meta, out := writePrebuiltBundleFixture(t, noDagsJSON)
+
+	var stdout, stderr bytes.Buffer
+	err := runPack(&stdout, &stderr, &packOptions{
+		executable:      exe,
+		source:          source,
+		airflowMetadata: meta,
+		output:          out,
+		strict:          true,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no Dags or task handlers were registered at pack time")
+	assert.Contains(t, err.Error(), "--strict")
+	assert.NotContains(t, stderr.String(), "warning: no Dags or task handlers")
+	assert.Empty(t, stdout.String())
+	assert.NoFileExists(t, out, "a strict failure must not write a bundle")
+}
+
+// --strict counts both kinds of registration: task handlers for Python Dags, and
+// Dags declared with airflow.Dag. Either one alone is enough to pack.
+func TestRunPack_StrictPacksABundleWithTaskHandlersOrNativeDags(t *testing.T) {
+	cases := []struct {
+		name     string
+		dagsJSON func(source string) string
+		summary  string
+	}{
+		{
+			name:     "task handlers only",
+			dagsJSON: func(string) string { return `"dags":{"py_etl":{"tasks":["extract"]}}` },
+			summary:  "task_handler_dags=1, native_dags=0",
+		},
+		{
+			name: "native Dags only",
+			dagsJSON: func(source string) string {
+				return `"dags":{},"dag_source_files":{"native_dag":` + strconv.Quote(source) + `}`
+			},
+			summary: "task_handler_dags=0, native_dags=1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exe, source, meta, out := writePrebuiltBundleFixture(t, tc.dagsJSON)
+
+			var stdout, stderr bytes.Buffer
+			err := runPack(&stdout, &stderr, &packOptions{
+				executable:      exe,
+				source:          source,
+				airflowMetadata: meta,
+				output:          out,
+				strict:          true,
+			})
+			require.NoError(t, err)
+			assert.FileExists(t, out)
+			assert.Contains(t, stdout.String(), tc.summary)
+			assert.NotContains(t, stderr.String(), "no Dags or task handlers")
+		})
+	}
+}
+
+// The --strict flag reaches runPack, and packing without it still only warns.
+func TestRootCmd_StrictFlag(t *testing.T) {
+	cases := []struct {
+		name    string
+		strict  bool
+		wantErr bool
+	}{
+		{name: "default warns and packs", strict: false, wantErr: false},
+		{name: "--strict fails", strict: true, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			exe, source, meta, out := writePrebuiltBundleFixture(t, noDagsJSON)
+			argv := []string{
+				"--executable", exe,
+				"--source", source,
+				"--airflow-metadata", meta,
+				"--output", out,
+			}
+			if tc.strict {
+				argv = append(argv, "--strict")
+			}
+
+			cmd := newRootCmd()
+			var stderr bytes.Buffer
+			cmd.SetOut(io.Discard)
+			cmd.SetErr(&stderr)
+			cmd.SetArgs(argv)
+			err := cmd.Execute()
+
+			if tc.wantErr {
+				// runPack's own message, so an unknown --strict flag cannot pass for it.
+				require.ErrorContains(
+					t,
+					err,
+					"no Dags or task handlers were registered at pack time, and --strict",
+				)
+				assert.NoFileExists(t, out)
+				return
+			}
+			require.NoError(t, err)
+			assert.FileExists(t, out)
+			assert.Contains(
+				t,
+				stderr.String(),
+				"warning: no Dags or task handlers were registered at pack time",
+			)
+		})
+	}
+}
+
 // --airflow-metadata also accepts a YAML manifest, not only the JSON the
 // binary prints.
 func TestRunPack_AcceptsYAMLMetadataFile(t *testing.T) {

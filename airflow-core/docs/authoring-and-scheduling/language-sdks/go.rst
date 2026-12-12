@@ -707,6 +707,9 @@ content was changed after it was built.
 
 * ``--output <path>`` sets the output file. By default, the bundle is written to the current directory, named
   after the package's directory.
+* ``--strict`` fails the build when the bundle registers no Dags and no task handlers, for example because a
+  build tag left out the file that registers them. Without it, ``airflow-go-pack`` only prints a warning, since a
+  bundle can also create its Dags at run time.
 * Flags after ``--`` are passed to ``go build``.
 * ``go tool airflow-go-pack inspect <bundle>`` prints a bundle's manifest.
 
