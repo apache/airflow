@@ -542,8 +542,8 @@ class TestEdgeWorker:
         heartbeat_request.assert_awaited_once()
         fetch_request.assert_awaited_once()
 
-    @pytest.mark.parametrize("reason", ["drain", "maintenance", "heartbeat", "capacity"])
-    async def test_in_flight_claim_is_not_launched_after_admission_pauses(
+    @pytest.mark.parametrize("reason", ["drain", "maintenance", "capacity"])
+    async def test_in_flight_claim_is_returned_when_worker_stops_accepting_jobs(
         self, worker_with_job, mocker, reason
     ):
         job = worker_with_job.jobs.pop()
@@ -564,8 +564,6 @@ class TestEdgeWorker:
             worker_with_job.signal_drain()
         elif reason == "maintenance":
             worker_with_job.maintenance_mode = True
-        elif reason == "heartbeat":
-            worker_with_job._handle_api_error("heartbeat", ClientConnectionError("unavailable"))
         else:
             worker_with_job.concurrency = 0
         release.set()
@@ -574,8 +572,72 @@ class TestEdgeWorker:
         assert not worker_with_job.jobs
         await worker_with_job._flush_job_reports()
         state.assert_awaited_once_with(
-            job.edge_job.key, TaskInstanceState.FAILED, task_instance_id=job.edge_job.task_instance_id
+            job.edge_job.key, TaskInstanceState.QUEUED, task_instance_id=job.edge_job.task_instance_id
         )
+
+    @pytest.mark.parametrize("reason", ["pending_report", "heartbeat_failure"])
+    async def test_in_flight_claim_is_launched_while_reports_pend_or_api_fails(
+        self, worker_with_job, mocker, reason
+    ):
+        claimed = worker_with_job.jobs.pop()
+        claimed.process._is_alive = True
+        finished_job = claimed.edge_job.model_copy(update={"task_id": "finished"})
+        entered = Event()
+        release = Event()
+
+        async def fetch(*args, **kwargs):
+            entered.set()
+            await release.wait()
+            return claimed.edge_job
+
+        mocker.patch("airflow.providers.edge3.cli.worker.jobs_fetch", autospec=True, side_effect=fetch)
+        launch = mocker.patch.object(worker_with_job, "_launch_job", autospec=True, return_value=claimed)
+        fetch_task = create_task(worker_with_job.fetch_and_run_job())
+        await wait_for(entered.wait(), timeout=1)
+        if reason == "pending_report":
+            worker_with_job.pending_job_reports[worker_with_job._get_job_key(finished_job)] = JobReport(
+                edge_job=finished_job, state=TaskInstanceState.SUCCESS
+            )
+        else:
+            worker_with_job._handle_api_error("heartbeat", ClientConnectionError("unavailable"))
+        release.set()
+        await wait_for(fetch_task, timeout=1)
+        launch.assert_called_once()
+        assert worker_with_job.jobs == [claimed]
+        claimed_report = worker_with_job.pending_job_reports[worker_with_job._get_job_key(claimed.edge_job)]
+        assert claimed_report.state == TaskInstanceState.RUNNING
+        assert worker_with_job._is_acquisition_paused() == (reason == "heartbeat_failure")
+
+    async def test_acknowledged_report_resumes_acquisition_while_new_reports_arrive(
+        self, worker_with_job, mocker
+    ):
+        first_job = worker_with_job.jobs.pop().edge_job
+        second_job = first_job.model_copy(update={"task_id": "second"})
+        second_key = worker_with_job._get_job_key(second_job)
+        worker_with_job.pending_job_reports[worker_with_job._get_job_key(first_job)] = JobReport(
+            edge_job=first_job, state=TaskInstanceState.SUCCESS, logs_pushed=True
+        )
+        attempts = 0
+
+        async def acknowledge_while_second_job_finishes(*args, **kwargs):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ClientConnectionError("unavailable")
+            worker_with_job.pending_job_reports[second_key] = JobReport(
+                edge_job=second_job, state=TaskInstanceState.SUCCESS, logs_pushed=True
+            )
+
+        mocker.patch(
+            "airflow.providers.edge3.cli.worker.jobs_set_state",
+            autospec=True,
+            side_effect=acknowledge_while_second_job_finishes,
+        )
+        await worker_with_job._flush_job_reports()
+        assert worker_with_job._api_failures == {"state"}
+        await worker_with_job._flush_job_reports()
+        assert not worker_with_job._api_failures
+        assert list(worker_with_job.pending_job_reports) == [second_key]
 
     async def test_permanent_heartbeat_failure_drains_without_discarding_process(
         self, worker_with_job, mocker

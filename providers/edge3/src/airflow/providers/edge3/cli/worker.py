@@ -347,13 +347,7 @@ class EdgeWorker:
         return time.monotonic() - min(report.queued_at for report in self.pending_job_reports.values())
 
     def _is_acquisition_paused(self) -> bool:
-        return bool(
-            self.drain
-            or self.maintenance_mode
-            or self._api_failures
-            or self._permanent_api_error
-            or self.pending_job_reports
-        )
+        return bool(self.drain or self.maintenance_mode or self._api_failures or self._permanent_api_error)
 
     def _handle_api_error(self, operation: str, error: BaseException) -> None:
         if not is_recoverable_error(error):
@@ -464,12 +458,11 @@ class EdgeWorker:
             except Exception as error:
                 self._handle_api_error("state", error)
                 return
+            self._mark_api_recovered("state")
             if self.pending_job_reports.get(job_key) is report:
                 del self.pending_job_reports[job_key]
                 if report.state != TaskInstanceState.RUNNING:
                     self._log_tasks.pop(job_key, None)
-        if not self.pending_job_reports:
-            self._mark_api_recovered("state")
 
     def _drain_policy_description(self) -> str:
         """One-line description of the configured drain-timeout policy for logging."""
@@ -963,12 +956,13 @@ class EdgeWorker:
 
         logger.info("Received job: %s", edge_job.identifier)
 
-        if self._is_acquisition_paused() or edge_job.concurrency_slots > self.free_concurrency:
+        if self.drain or self.maintenance_mode or edge_job.concurrency_slots > self.free_concurrency:
+            # The fetch already committed the claim; a QUEUED report releases it to any worker.
             self.pending_job_reports[self._get_job_key(edge_job)] = JobReport(
-                edge_job=edge_job, state=TaskInstanceState.FAILED
+                edge_job=edge_job, state=TaskInstanceState.QUEUED
             )
             logger.warning(
-                "Unable to launch claimed job while worker is draining or unavailable: %s",
+                "Returning claimed job to the queue because the worker stopped accepting jobs: %s",
                 edge_job.identifier,
             )
             return
