@@ -505,16 +505,29 @@ class SerializedDagModel(Base):
             # this triggers _generate_deadline_uuids to create fresh UUIDs
             return None
 
+        def _matches_stored(new: Any, stored: Any) -> bool:
+            """Whether ``new`` agrees with ``stored`` on every field the stored value already has."""
+            if isinstance(stored, dict):
+                return isinstance(new, dict) and all(
+                    field in new and _matches_stored(new[field], value) for field, value in stored.items()
+                )
+            if isinstance(stored, list):
+                return (
+                    isinstance(new, list)
+                    and len(new) == len(stored)
+                    and all(_matches_stored(new_item, stored_item) for new_item, stored_item in zip(new, stored))
+                )
+            return new == stored
+
         def _definitions_match(deadline_data: dict, existing: DeadlineAlertModel) -> bool:
             """Check if raw deadline data matches an existing DeadlineAlert's definition."""
-            # The reference is compared on the fields the stored row already has: a field added to
+            # Each part is compared on the fields the stored row already has: a field added to
             # the serialized form by an upgrade would otherwise mark every stored alert as changed,
             # orphaning the deadlines of running Dag runs. Such a row is refreshed in place below.
-            new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
             return (
-                all(new_reference.get(field) == value for field, value in existing.reference.items())
-                and deadline_data[DeadlineAlertFields.INTERVAL] == existing.interval
-                and deadline_data[DeadlineAlertFields.CALLBACK] == existing.callback_def
+                _matches_stored(deadline_data[DeadlineAlertFields.REFERENCE], existing.reference)
+                and _matches_stored(deadline_data[DeadlineAlertFields.INTERVAL], existing.interval)
+                and _matches_stored(deadline_data[DeadlineAlertFields.CALLBACK], existing.callback_def)
             )
 
         if len(existing_deadline_uuids) != len(new_deadline_data):
@@ -553,6 +566,12 @@ class SerializedDagModel(Base):
                     new_reference = deadline_data[DeadlineAlertFields.REFERENCE]
                     if new_reference != existing_alert.reference:
                         updates["reference"] = new_reference
+                    new_interval = deadline_data[DeadlineAlertFields.INTERVAL]
+                    if new_interval != existing_alert.interval:
+                        updates["interval"] = new_interval
+                    new_callback = deadline_data[DeadlineAlertFields.CALLBACK]
+                    if new_callback != existing_alert.callback_def:
+                        updates["callback_def"] = new_callback
                     if updates:
                         row_updates[uuid_str] = updates
                     break
