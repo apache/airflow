@@ -2553,18 +2553,10 @@ REQUEST_TEST_CASES = [
     RequestTestCase(
         message=DeferTask(next_method="execute_callback", classpath="my-classpath"),
         test_id="patch_task_instance_to_deferred",
-        client_mock=ClientMock(
-            method_path="task_instances.defer",
-            args=(TI_ID, DeferTask(next_method="execute_callback", classpath="my-classpath")),
-        ),
     ),
     RequestTestCase(
         message=AwaitInputTask(next_method="execute_complete"),
         test_id="patch_task_instance_to_awaiting_input",
-        client_mock=ClientMock(
-            method_path="task_instances.await_input",
-            args=(TI_ID, AwaitInputTask(next_method="execute_complete")),
-        ),
     ),
     RequestTestCase(
         message=RescheduleTask(
@@ -2572,16 +2564,6 @@ REQUEST_TEST_CASES = [
             end_date=timezone.parse("2024-10-31T12:00:00Z"),
         ),
         test_id="patch_task_instance_to_up_for_reschedule",
-        client_mock=ClientMock(
-            method_path="task_instances.reschedule",
-            args=(
-                TI_ID,
-                RescheduleTask(
-                    reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
-                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
-                ),
-            ),
-        ),
     ),
     RequestTestCase(
         message=GetXCom(dag_id="test_dag", run_id="test_run", task_id="test_task", key="test_key"),
@@ -4892,31 +4874,6 @@ class TestHandleRequest:
                 TaskInstanceState.SUCCESS,
                 id="succeed",
             ),
-            pytest.param(
-                DeferTask(
-                    next_method="execute_complete",
-                    classpath="airflow.providers.standard.triggers.external_task.WorkflowTrigger",
-                    trigger_kwargs={},
-                ),
-                "defer",
-                TaskInstanceState.DEFERRED,
-                id="defer",
-            ),
-            pytest.param(
-                RescheduleTask(
-                    reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
-                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
-                ),
-                "reschedule",
-                TaskInstanceState.UP_FOR_RESCHEDULE,
-                id="reschedule",
-            ),
-            pytest.param(
-                AwaitInputTask(next_method="execute_complete"),
-                "await_input",
-                TaskInstanceState.AWAITING_INPUT,
-                id="await_input",
-            ),
         ],
     )
     def test_worker_outcome_retained_when_direct_api_fails(
@@ -5165,7 +5122,11 @@ class TestHandleRequest:
 @pytest.mark.parametrize(
     ("test_method", "excluded_message_types"),
     [
-        (TestHandleRequest.test_worker_outcome_retained_when_direct_api_fails, {TaskState, RetryTask}),
+        (
+            TestHandleRequest.test_worker_outcome_retained_when_direct_api_fails,
+            # These are reported from wait(), not by their request handlers.
+            {TaskState, RetryTask, DeferTask, AwaitInputTask, RescheduleTask},
+        ),
         (TestHandleRequest.test_update_task_state_replays_pending_terminal_state_call, {TaskState}),
     ],
 )
@@ -5848,6 +5809,96 @@ def test_logs_uploaded_even_when_state_update_fails(mocker):
         proc.wait()
 
     upload_logs.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    ("msg", "handler", "api_method"),
+    [
+        pytest.param(
+            DeferTask(next_method="execute_complete", classpath="my-classpath"),
+            "_handle_suspended_task",
+            "defer",
+            id="defer",
+        ),
+        pytest.param(
+            AwaitInputTask(next_method="execute_complete"),
+            "_handle_suspended_task",
+            "await_input",
+            id="await_input",
+        ),
+        pytest.param(
+            RescheduleTask(
+                reschedule_date=timezone.parse("2024-10-31T12:00:00Z"),
+                end_date=timezone.parse("2024-10-31T12:00:00Z"),
+            ),
+            "_handle_reschedule_task",
+            "reschedule",
+            id="reschedule",
+        ),
+    ],
+)
+def test_suspension_is_reported_only_after_the_log_upload(mocker, msg, handler, api_method):
+    """The part that resumes the try appends to the same log file, which the upload can delete.
+
+    Reporting the suspension starts that part, so it must come after this part's upload.
+    """
+    proc = ActivitySubprocess(
+        process_log=mocker.MagicMock(),
+        id=TI_ID,
+        pid=12345,
+        stdin=mocker.MagicMock(),
+        client=mocker.Mock(spec=sdk_client.Client),
+        process=mocker.MagicMock(),
+    )
+    proc._exit_code = 0
+    mocker.patch.object(ActivitySubprocess, "_monitor_subprocess")
+    events: list[str] = []
+    mocker.patch.object(
+        ActivitySubprocess, "_upload_logs", autospec=True, side_effect=lambda self: events.append("upload")
+    )
+    report = getattr(proc.client.task_instances, api_method)
+    report.side_effect = lambda *args: events.append("report")
+
+    getattr(proc, handler)(msg, mocker.Mock(), 1)
+
+    assert events == []
+    assert proc.wait() == 0
+    assert events == ["upload", "report"]
+    report.assert_called_once_with(TI_ID, msg)
+    proc.client.task_instances.finish.assert_not_called()
+
+
+def test_upload_before_suspension_report_keeps_heartbeating(mocker):
+    """The server sees the task instance running until the suspension is reported.
+
+    A slow upload must therefore not let its heartbeat time out and fail a task that only deferred.
+    """
+    proc = ActivitySubprocess(
+        process_log=mocker.MagicMock(),
+        id=TI_ID,
+        pid=12345,
+        stdin=mocker.MagicMock(),
+        client=mocker.Mock(spec=sdk_client.Client),
+        process=mocker.MagicMock(),
+    )
+    proc._exit_code = 0
+    mocker.patch.object(ActivitySubprocess, "_monitor_subprocess")
+    mocker.patch.object(supervisor, "MIN_HEARTBEAT_INTERVAL", 0)
+    heartbeat_sent = threading.Event()
+    proc.client.task_instances.heartbeat.side_effect = lambda *args, **kwargs: heartbeat_sent.set()
+    heartbeat_seen_during_upload = []
+    mocker.patch.object(
+        ActivitySubprocess,
+        "_upload_logs",
+        autospec=True,
+        side_effect=lambda self: heartbeat_seen_during_upload.append(heartbeat_sent.wait(timeout=30)),
+    )
+    msg = DeferTask(next_method="execute_complete", classpath="my-classpath")
+    proc._handle_suspended_task(msg, mocker.Mock(), 1)
+
+    assert proc.wait() == 0
+    assert heartbeat_seen_during_upload == [True]
+    proc.client.task_instances.defer.assert_called_once_with(TI_ID, msg)
 
 
 def test_remote_logging_conn_sets_process_context(monkeypatch, mocker):

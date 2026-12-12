@@ -313,8 +313,8 @@ KILLED_TASK_CLEANUP_TIME: float = conf.getfloat("core", "killed_task_cleanup_tim
 SERVER_TERMINATED = TerminalStateNonSuccess.SERVER_TERMINATED.value
 
 # These are the task instance states that require some additional information to transition into.
-# "Directly" here means that the PATCH API calls to transition into these states are
-# made from _handle_request() itself and don't have to come all the way to wait().
+# "Directly" here means that the transition uses the state's own API call, made from _handle_request()
+# or, for the suspensions in _RESUMED_IN_SAME_LOG_MSGS, from wait(), rather than finish().
 STATES_SENT_DIRECTLY: frozenset[TaskInstanceState | str] = frozenset(
     {
         TaskInstanceState.DEFERRED,
@@ -324,6 +324,9 @@ STATES_SENT_DIRECTLY: frozenset[TaskInstanceState | str] = frozenset(
         TaskInstanceState.SUCCESS,
     }
 )
+
+# Suspensions whose resumed part keeps the try number, so it appends to the same log file.
+_RESUMED_IN_SAME_LOG_MSGS = (DeferTask, AwaitInputTask, RescheduleTask)
 
 # Setting a fair buffer size here to handle most message sizes. Intention is to enforce a buffer size
 # that is big enough to handle small to medium messages while not enforcing hard latency issues
@@ -1824,6 +1827,15 @@ class ActivitySubprocess(WatchedSubprocess):
                 reported_state=self._terminal_state,
             )
 
+        if isinstance(self._pending_terminal_state_msg, _RESUMED_IN_SAME_LOG_MSGS):
+            # The part that resumes this try appends to the same log file, and the upload can delete the
+            # local log once it is stored. Reporting the suspension only after the upload keeps the resumed
+            # part from starting, on this worker, while the upload can still delete the file it writes to.
+            self._wait_completed = True
+            self._upload_logs_while_heartbeating()
+            self.update_task_state_if_needed()
+            return self._exit_code
+
         try:
             self.update_task_state_if_needed()
         finally:
@@ -1837,7 +1849,9 @@ class ActivitySubprocess(WatchedSubprocess):
 
     def update_task_state_if_needed(self):
         if self._terminal_state != SERVER_TERMINATED and self._pending_terminal_state_msg is not None:
-            if isinstance(self._pending_terminal_state_msg, (TaskState, RetryTask)):
+            if isinstance(
+                self._pending_terminal_state_msg, (TaskState, RetryTask, *_RESUMED_IN_SAME_LOG_MSGS)
+            ):
                 self._send_terminal_state_msg(self._pending_terminal_state_msg)
             else:
                 self._replay_pending_terminal_state_msg()
@@ -1959,6 +1973,32 @@ class ActivitySubprocess(WatchedSubprocess):
                 upload_to_remote(self.process_log, self.ti)
         except Exception:
             self.process_log.exception("Failed to upload remote logs", ti_id=self.id, pid=self.pid)
+
+    def _upload_logs_while_heartbeating(self) -> None:
+        """
+        Upload the logs while heartbeating for the task instance.
+
+        Until its suspension is reported, the server sees the task instance as running, so a slow
+        upload must not let the heartbeat time out and fail a task that only suspended.
+        """
+        uploaded = threading.Event()
+
+        def heartbeat() -> None:
+            while True:
+                last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
+                # Same cadence as _monitor_subprocess.
+                interval = max(0, min(HEARTBEAT_TIMEOUT - last_heartbeat_ago * 0.75, MIN_HEARTBEAT_INTERVAL))
+                if uploaded.wait(timeout=interval):
+                    return
+                self._send_heartbeat_if_needed()
+
+        heartbeater = threading.Thread(target=heartbeat, name="heartbeat-during-log-upload", daemon=True)
+        heartbeater.start()
+        try:
+            self._upload_logs()
+        finally:
+            uploaded.set()
+            heartbeater.join()
 
     def _monitor_subprocess(self):
         """
@@ -2176,14 +2216,20 @@ class ActivitySubprocess(WatchedSubprocess):
         self, msg: DeferTask | AwaitInputTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self._rendered_map_index = msg.rendered_map_index
-        self._send_terminal_state_msg(msg)
+        self._hold_report_until_log_upload(msg)
         return None, {}
 
     def _handle_reschedule_task(
         self, msg: RescheduleTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
-        self._send_terminal_state_msg(msg)
+        self._hold_report_until_log_upload(msg)
         return None, {}
+
+    def _hold_report_until_log_upload(self, msg: DeferTask | AwaitInputTask | RescheduleTask) -> None:
+        """Record a suspension for ``wait()`` to report once this part's log is uploaded."""
+        if self._terminal_state != SERVER_TERMINATED:
+            self._terminal_state = msg.state
+            self._pending_terminal_state_msg = msg
 
     def _handle_skip_downstream_tasks(
         self, msg: SkipDownstreamTasks, log: FilteringBoundLogger, req_id: int
