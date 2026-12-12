@@ -26,7 +26,7 @@ import attrs
 import structlog
 from fastapi import HTTPException, status
 from sqlalchemy import select, tuple_
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from airflow.api.common.mark_tasks import (
     set_dag_run_state_to_failed,
@@ -60,6 +60,7 @@ from airflow.api_fastapi.core_api.services.public.task_coordinates import task_c
 from airflow.api_fastapi.core_api.services.public.task_instances import _emit_state_listener_hooks
 from airflow.listeners.listener import get_listener_manager
 from airflow.models.dagrun import DagRun, clear_partition_runs
+from airflow.models.deadline import Deadline
 from airflow.models.renderedtifields import load_legacy_rendered_fields
 from airflow.models.task_coordinates import (
     TaskCoordinateResolver,
@@ -426,7 +427,7 @@ class BulkDagRunService(BulkService[BulkDAGRunBody]):
         return (dag_id, dag_run_id)
 
     def _categorize_dag_runs(
-        self, keys: set[tuple[str, str]]
+        self, keys: set[tuple[str, str]], *, load_delete_relations: bool = False
     ) -> tuple[dict[tuple[str, str], DagRun], set[tuple[str, str]], set[tuple[str, str]]]:
         """
         Split the requested ``(dag_id, dag_run_id)`` keys into existing and missing ones.
@@ -434,12 +435,14 @@ class BulkDagRunService(BulkService[BulkDAGRunBody]):
         :return: tuple of (dag_run_map, matched_keys, not_found_keys). Shared by the bulk
             update and delete handlers.
         """
-        dag_run_map = {
-            (dr.dag_id, dr.run_id): dr
-            for dr in self.session.scalars(
-                select(DagRun).where(tuple_(DagRun.dag_id, DagRun.run_id).in_(list(keys)))
+        query = select(DagRun).where(tuple_(DagRun.dag_id, DagRun.run_id).in_(list(keys)))
+        if load_delete_relations:
+            query = query.options(
+                joinedload(DagRun.dag_run_note),
+                selectinload(DagRun.deadlines).selectinload(Deadline.callback),
+                selectinload(DagRun.consumed_asset_events),
             )
-        }
+        dag_run_map = {(dr.dag_id, dr.run_id): dr for dr in self.session.scalars(query)}
         matched_keys = set(dag_run_map.keys())
         not_found_keys = keys - matched_keys
         return dag_run_map, matched_keys, not_found_keys
@@ -512,7 +515,9 @@ class BulkDagRunService(BulkService[BulkDAGRunBody]):
         if not to_delete_keys:
             return
 
-        dag_run_map, matched_keys, not_found_keys = self._categorize_dag_runs(to_delete_keys)
+        dag_run_map, matched_keys, not_found_keys = self._categorize_dag_runs(
+            to_delete_keys, load_delete_relations=True
+        )
         deletable_states = {s.value for s in DagRunMutableStates}
 
         try:

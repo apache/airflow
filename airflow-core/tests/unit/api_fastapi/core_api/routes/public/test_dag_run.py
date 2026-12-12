@@ -77,7 +77,7 @@ from airflow.utils.state import DagRunState, DagSchedulingState, State, TaskInst
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.api_fastapi import _check_dag_run_note, _check_last_log
-from tests_common.test_utils.asserts import assert_queries_count
+from tests_common.test_utils.asserts import assert_queries_count, count_queries
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
@@ -5406,6 +5406,47 @@ class TestBulkDagRuns:
         session.expire_all()
         remaining = session.scalars(select(DagRun).where(DagRun.dag_id == DAG1_ID)).all()
         assert remaining == []
+
+    @pytest.mark.parametrize("run_count", [2, 10, 20])
+    def test_bulk_delete_query_count_is_independent_of_run_count(
+        self, test_client, dag_maker, session, run_count
+    ):
+        """Regression guard: the notes, deadlines, callbacks and asset events deleted with a run are loaded together, not per run."""
+        EXPECTED_QUERY_COUNT = 12
+
+        dag_id = f"bulk_delete_perf_dag_{run_count}"
+        with dag_maker(dag_id=dag_id, session=session):
+            EmptyOperator(task_id="t1")
+        run_ids = [f"perf_run_{i}" for i in range(run_count)]
+        asset = AssetModel(name=f"bulk_delete_perf_asset_{run_count}", uri=f"s3://bucket/perf_{run_count}")
+        session.add(asset)
+        session.flush()
+        for run_id in run_ids:
+            dag_run = dag_maker.create_dagrun(run_id=run_id, state=DagRunState.SUCCESS, logical_date=None)
+            dag_run.note = ("a note", None)
+            session.add(
+                Deadline(
+                    dagrun_id=dag_run.id,
+                    deadline_alert_id=None,
+                    deadline_time=timezone.utcnow() + timedelta(minutes=30),
+                    callback=AsyncCallback("classpath.notify"),
+                    dag_id=dag_id,
+                )
+            )
+            event = AssetEvent(asset_id=asset.id, timestamp=timezone.utcnow())
+            event.created_dagruns.append(dag_run)
+            session.add(event)
+        session.commit()
+
+        with count_queries() as result:
+            response = test_client.patch(
+                f"/dags/{dag_id}/dagRuns",
+                json={"actions": [{"action": "delete", "entities": run_ids}]},
+            )
+
+        assert response.status_code == 200
+        assert len(response.json()["delete"]["success"]) == run_count
+        assert sum(result.values()) == EXPECTED_QUERY_COUNT
 
     def test_bulk_delete_with_entity_object(self, test_client, session):
         response = test_client.patch(
