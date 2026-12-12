@@ -128,6 +128,17 @@ class Window(ABC):
     def to_upstream(self, decoded_downstream: Any) -> Iterable[Any]:
         """Yield each decoded upstream item composing *decoded_downstream*."""
 
+    def next_period_start(self, period_start: Any) -> Any | None:
+        """
+        Return the decoded start of the period immediately following *period_start*.
+
+        Used by :class:`~airflow.partition_mappers.base.RollupMapper` to route
+        upstream keys belonging to a ``BACKWARD`` window ``(prev_start, period_start]``
+        to the following downstream period. Returns ``None`` for windows without
+        a sequential next period (e.g. :class:`SegmentWindow`).
+        """
+        return None
+
     def serialize(self) -> dict[str, Any]:
         return {"direction": self.direction.value}
 
@@ -145,6 +156,9 @@ class HourWindow(Window):
         return _build_directional_steps(
             period_start, 60, lambda s, i: s + timedelta(minutes=i), self.direction
         )
+
+    def next_period_start(self, period_start: datetime) -> datetime:
+        return period_start + timedelta(hours=1)
 
 
 class DayWindow(Window):
@@ -187,6 +201,9 @@ class DayWindow(Window):
     def to_upstream(self, period_start: datetime) -> Iterable[datetime]:
         return _build_directional_steps(period_start, 24, lambda s, i: s + timedelta(hours=i), self.direction)
 
+    def next_period_start(self, period_start: datetime) -> datetime:
+        return period_start + timedelta(days=1)
+
 
 class WeekWindow(Window):
     """Seven consecutive daily period-starts making up one week."""
@@ -195,6 +212,9 @@ class WeekWindow(Window):
 
     def to_upstream(self, period_start: datetime) -> Iterable[datetime]:
         return _build_directional_steps(period_start, 7, lambda s, i: s + timedelta(days=i), self.direction)
+
+    def next_period_start(self, period_start: datetime) -> datetime:
+        return period_start + timedelta(days=7)
 
 
 class MonthWindow(Window):
@@ -229,6 +249,10 @@ class MonthWindow(Window):
         days = (next_start - period_start).days
         return (period_start + timedelta(days=i) for i in range(days))
 
+    def next_period_start(self, period_start: datetime) -> datetime:
+        _require_day_one(period_start, type(self))
+        return _shift_months(period_start, 1)
+
 
 class QuarterWindow(Window):
     """Three monthly period-starts making up one calendar quarter (e.g. Jan/Feb/Mar for Q1)."""
@@ -239,6 +263,10 @@ class QuarterWindow(Window):
         _require_day_one(period_start, type(self))
         return _build_directional_steps(period_start, 3, _shift_months, self.direction)
 
+    def next_period_start(self, period_start: datetime) -> datetime:
+        _require_day_one(period_start, type(self))
+        return _shift_months(period_start, 3)
+
 
 class YearWindow(Window):
     """Twelve consecutive monthly period-starts making up one calendar year."""
@@ -248,6 +276,10 @@ class YearWindow(Window):
     def to_upstream(self, period_start: datetime) -> Iterable[datetime]:
         _require_day_one(period_start, type(self))
         return _build_directional_steps(period_start, 12, _shift_months, self.direction)
+
+    def next_period_start(self, period_start: datetime) -> datetime:
+        _require_day_one(period_start, type(self))
+        return _shift_months(period_start, 12)
 
 
 def _convert_segments(segments: Iterable[str]) -> frozenset[str]:
