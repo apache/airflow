@@ -293,14 +293,7 @@ class DbtCloudRunJobOperator(ResumableJobMixin, BaseOperator):
         return self.run_id
 
     def _defer_until_complete(self, run_id: int) -> None:
-        # Derive absolute deadlines for deferrable execution.
-        # execution_timeout is a hard task-level limit (cancels the job),
-        # while timeout only limits how long we wait for the job to finish.
-        # If both are set, the earliest deadline wins.
         end_time = time.time() + self.timeout
-        execution_deadline = None
-        if self.execution_timeout is not None:
-            execution_deadline = time.time() + self.execution_timeout.total_seconds()
 
         job_run_info = JobRunInfo(account_id=self.account_id, run_id=run_id)
         job_run_status = self.hook.get_job_run_status(**job_run_info)
@@ -308,12 +301,11 @@ class DbtCloudRunJobOperator(ResumableJobMixin, BaseOperator):
             self._handle_terminal_status(job_run_status)
             return
         self.defer(
-            timeout=None,
+            timeout=self.execution_timeout,
             trigger=DbtCloudRunJobTrigger(
                 conn_id=self.dbt_cloud_conn_id,
                 run_id=run_id,
                 end_time=end_time,
-                execution_deadline=execution_deadline,
                 account_id=self.account_id,
                 poll_interval=self.check_interval,
                 hook_params=self.hook_params,
@@ -382,25 +374,6 @@ class DbtCloudRunJobOperator(ResumableJobMixin, BaseOperator):
         if event["status"] == "error":
             self.hook.log_job_run_failure_details(run_id=int(self.run_id), account_id=self.account_id)
             raise DbtCloudJobRunException(f"Job run {self.run_id} has failed.")
-
-        # Enforce execution_timeout semantics in deferrable mode by cancelling the job.
-        if event["status"] == "timeout":
-            if self.run_id is not None:
-                self.log.info("Cancelling DBT job run %s due to execution timeout", self.run_id)
-
-                # Attempt best-effort job run cancellation.
-                try:
-                    self.hook.cancel_job_run(account_id=self.account_id, run_id=self.run_id)
-                except Exception:
-                    self.log.warning(
-                        "Failed to cancel DBT job run %s after timeout",
-                        self.run_id,
-                        exc_info=True,
-                    )
-            else:
-                self.log.warning("No run_id found; skipping cancellation")
-
-            raise DbtCloudJobRunException(f"Job run {self.run_id} has timed out.")
 
         self.log.info(event["message"])
         return int(event["run_id"])

@@ -198,7 +198,7 @@ class TestDbtCloudRunJobOperator:
         "airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.trigger_job_run",
         return_value=mock_response_json(DEFAULT_ACCOUNT_JOB_RUN_RESPONSE),
     )
-    def test_execute_deferrable_does_not_pass_execution_timeout_to_defer(
+    def test_execute_deferrable_passes_execution_timeout_to_defer(
         self,
         mock_trigger_job_run,
         mock_dbt_hook,
@@ -219,22 +219,18 @@ class TestDbtCloudRunJobOperator:
 
         dbt_op.execute({"ti": MagicMock()})
 
-        # Explicitly pass timeout=None to defer() so Airflow's framework-level
-        # deferred timeout handling does not raise TaskDeferredTimeout before
-        # execute_complete() can perform dbt job cancellation.
+        # Core enforces the deferred task's execution timeout and invokes the
+        # trigger's on_timeout hook to cancel the external dbt Cloud job.
         mock_defer.assert_called_once_with(
             method_name="execute_complete",
             trigger=mock_dbt_trigger.return_value,
-            timeout=None,
+            timeout=timedelta(seconds=3),
         )
 
-        # The dbt trigger should still receive the calculated execution deadline
-        # used for dbt job cancellation handling within execute_complete().
         mock_dbt_trigger.assert_called_once_with(
             conn_id=ACCOUNT_ID_CONN,
             run_id=5555,
             end_time=ANY,
-            execution_deadline=ANY,
             account_id=None,
             poll_interval=1,
             hook_params={},
@@ -309,114 +305,6 @@ class TestDbtCloudRunJobOperator:
         with pytest.raises(TaskDeferred) as exc:
             dbt_op.execute({"ti": MagicMock()})
         assert isinstance(exc.value.trigger, DbtCloudRunJobTrigger), "Trigger is not a DbtCloudRunJobTrigger"
-
-    def test_execute_complete_timeout_without_run_id(self):
-        """
-        Verify that when a deferrable dbt job emits a timeout event with no run_id,
-        the operator cancels the job and fails.
-        """
-
-        operator = DbtCloudRunJobOperator(
-            task_id=TASK_ID,
-            dbt_cloud_conn_id=ACCOUNT_ID_CONN,
-            job_id=JOB_ID,
-            dag=self.dag,
-            deferrable=True,
-        )
-
-        # Pretend the job was already triggered.
-        operator.run_id = None
-
-        # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
-
-        timeout_event = {
-            "status": "timeout",
-            "run_id": None,
-            "message": "Job run timed out.",
-        }
-
-        with pytest.raises(DbtCloudJobRunException):
-            operator.execute_complete(
-                context=self.mock_context,
-                event=timeout_event,
-            )
-
-        operator.hook.cancel_job_run.assert_not_called()
-
-    def test_execute_complete_timeout_cancels_job(self):
-        """
-        Verify that when a deferrable dbt job emits a timeout event,
-        the operator cancels the job and fails.
-        """
-        operator = DbtCloudRunJobOperator(
-            task_id=TASK_ID,
-            dbt_cloud_conn_id=ACCOUNT_ID_CONN,
-            job_id=JOB_ID,
-            dag=self.dag,
-            deferrable=True,
-        )
-
-        # Pretend the job was already triggered.
-        operator.run_id = RUN_ID
-
-        # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
-
-        timeout_event = {
-            "status": "timeout",
-            "run_id": RUN_ID,
-            "message": "Job run timed out.",
-        }
-
-        with pytest.raises(DbtCloudJobRunException, match="has timed out"):
-            operator.execute_complete(
-                context=self.mock_context,
-                event=timeout_event,
-            )
-
-        operator.hook.cancel_job_run.assert_called_once_with(
-            account_id=operator.account_id,
-            run_id=RUN_ID,
-        )
-
-    def test_execute_complete_timeout_cancel_job_does_not_mask_original_error(self):
-        """
-        Verify that when a deferrable dbt job is cancelled after a timeout event is received,
-        the original error is not masked.
-        """
-        operator = DbtCloudRunJobOperator(
-            task_id=TASK_ID,
-            dbt_cloud_conn_id=ACCOUNT_ID_CONN,
-            job_id=JOB_ID,
-            dag=self.dag,
-            deferrable=True,
-        )
-
-        # Pretend the job was already triggered.
-        operator.run_id = RUN_ID
-
-        # Mock the hook so we can assert cancellation.
-        operator.hook = MagicMock()
-
-        operator.hook.cancel_job_run.side_effect = Exception("Cancellation failed")
-
-        timeout_event = {
-            "status": "timeout",
-            "run_id": RUN_ID,
-            "message": "Job run timed out.",
-        }
-
-        with pytest.raises(DbtCloudJobRunException, match="has timed out"):
-            operator.execute_complete(
-                context=self.mock_context,
-                event=timeout_event,
-            )
-
-        operator.hook.cancel_job_run.assert_called_once_with(
-            account_id=operator.account_id,
-            run_id=RUN_ID,
-        )
 
     @pytest.mark.parametrize(
         "event",

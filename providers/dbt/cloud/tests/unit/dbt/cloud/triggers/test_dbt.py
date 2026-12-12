@@ -42,17 +42,12 @@ class TestDbtCloudRunJobTrigger:
     def end_time(self):
         return time.time() + 60 * 60 * 24 * 7
 
-    @pytest.fixture
-    def execution_deadline(self):
-        return time.time() + 60 * 60 * 24 * 7
-
-    def test_serialization(self, end_time, execution_deadline):
+    def test_serialization(self, end_time):
         """Assert DbtCloudRunJobTrigger correctly serializes its arguments and classpath."""
         trigger = DbtCloudRunJobTrigger(
             conn_id=self.CONN_ID,
             poll_interval=self.POLL_INTERVAL,
             end_time=end_time,
-            execution_deadline=execution_deadline,
             run_id=self.RUN_ID,
             account_id=self.ACCOUNT_ID,
             hook_params={"retry_delay": 10},
@@ -64,7 +59,6 @@ class TestDbtCloudRunJobTrigger:
             "account_id": self.ACCOUNT_ID,
             "conn_id": self.CONN_ID,
             "end_time": end_time,
-            "execution_deadline": execution_deadline,
             "poll_interval": self.POLL_INTERVAL,
             "hook_params": {"retry_delay": 10},
         }
@@ -223,32 +217,48 @@ class TestDbtCloudRunJobTrigger:
         assert TriggerEvent(expected_result) == events[0]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.dbt.cloud.hooks.dbt.DbtCloudHook.get_job_status")
-    async def test_dbt_job_run_execution_timeout(self, mock_get_job_status, end_time):
-        """Assert that run emits timeout event after execution_deadline elapsed."""
-
-        mock_get_job_status.return_value = DbtCloudJobRunStatus.RUNNING.value
-
-        execution_deadline = time.time() - 1
-
+    @pytest.mark.parametrize("hook_name", ["on_kill", "on_timeout"])
+    @mock.patch.object(DbtCloudHook, "cancel_job_run", autospec=True)
+    async def test_cancellation_hook_cancels_job_run(self, mock_cancel_job_run, hook_name, end_time):
+        """Assert cancellation hooks cancel the external dbt Cloud job."""
         trigger = DbtCloudRunJobTrigger(
             conn_id=self.CONN_ID,
             poll_interval=self.POLL_INTERVAL,
             end_time=end_time,
-            execution_deadline=execution_deadline,
             run_id=self.RUN_ID,
             account_id=self.ACCOUNT_ID,
         )
 
-        expected_result = {
-            "status": "timeout",
-            "message": f"Job run {self.RUN_ID} has timed out.",
-            "run_id": self.RUN_ID,
-        }
+        await getattr(trigger, hook_name)()
 
-        events = [e async for e in trigger.run()]
-        assert len(events) == 1
-        assert TriggerEvent(expected_result) == events[0]
+        mock_cancel_job_run.assert_called_once_with(
+            mock.ANY,
+            account_id=self.ACCOUNT_ID,
+            run_id=self.RUN_ID,
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hook_name", ["on_kill", "on_timeout"])
+    @mock.patch.object(
+        DbtCloudHook,
+        "cancel_job_run",
+        autospec=True,
+        side_effect=RuntimeError("dbt Cloud API unavailable"),
+    )
+    async def test_cancellation_hook_propagates_exception(self, mock_cancel_job_run, hook_name, end_time):
+        """Assert cancellation errors propagate to the triggerer."""
+        trigger = DbtCloudRunJobTrigger(
+            conn_id=self.CONN_ID,
+            poll_interval=self.POLL_INTERVAL,
+            end_time=end_time,
+            run_id=self.RUN_ID,
+            account_id=self.ACCOUNT_ID,
+        )
+
+        with pytest.raises(RuntimeError, match="dbt Cloud API unavailable"):
+            await getattr(trigger, hook_name)()
+
+        mock_cancel_job_run.assert_called_once()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
