@@ -921,6 +921,27 @@ class TestDagBag:
                 "AirflowTimetableInvalid: Asset AND conditions require batch_asset_events=True"
             ]
 
+    def test_process_file_cron_that_never_fires(self, tmp_path):
+        """A cron schedule no date ever matches (February 31) is an import error, not a silently unscheduled Dag."""
+        (tmp_path / "never_fires.py").write_text(
+            textwrap.dedent(
+                """
+                from airflow.sdk import DAG
+
+                with DAG("never_fires", schedule="0 0 31 2 *"):
+                    pass
+
+                with DAG("fires_daily", schedule="0 0 * * *"):
+                    pass
+                """
+            )
+        )
+        dagbag = DagBag(dag_folder=os.fspath(tmp_path))
+        assert list(dagbag.dags) == ["fires_daily"]
+        (error,) = dagbag.import_errors.values()
+        assert "never matches a date" in error
+        assert "use schedule=None" in error
+
     def test_process_file_invalid_param_check(self, tmp_path):
         """
         test if an invalid param in the dags can be identified

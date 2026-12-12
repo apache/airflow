@@ -5363,6 +5363,25 @@ class TestValidateSerializedDag:
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
             DagSerialization.validate_serialized_dag(data)
 
+    def test_rejects_a_cron_timetable_that_never_fires(self):
+        data = self._serialize()
+        data["dag"]["timetable"] = {
+            "__type": "airflow.timetables.trigger.CronTriggerTimetable",
+            "__var": {
+                "expression": "0 0 31 2 *",
+                "timezone": "UTC",
+                "interval": 0.0,
+                "run_immediately": False,
+            },
+        }
+
+        error = (
+            "Dag 'checked_dag' has an invalid timetable: Cron expression '0 0 31 2 *' never matches a date, "
+            "so it is never scheduled; use schedule=None for a Dag that only runs when triggered"
+        )
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
     @pytest.mark.parametrize(
         ("deadline", "error"),
         [
