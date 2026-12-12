@@ -370,7 +370,7 @@ to non-suspended/removed providers. We are running basic import compatibility ch
 the compatibility checks should be updated when min Airflow version is updated.
 
 Details on how this should be done are described in
-`Provider policies <https://github.com/apache/airflow/blob/main/dev/README_RELEASE_PROVIDER_PACKAGES.md>`_
+`Provider release guide <https://github.com/apache/airflow/blob/main/dev/README_RELEASE_PROVIDERS.md>`_
 
 
 Suspending providers
