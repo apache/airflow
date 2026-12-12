@@ -64,6 +64,9 @@ to pick the one that fits your use case:
    * - Retrieve relevant chunks from a vector index
      - :class:`~airflow.providers.common.ai.operators.llamaindex_retrieval.LlamaIndexRetrievalOperator`
      - *(no decorator)*
+   * - Reorder retrieved chunks by relevance to the query
+     - :class:`~airflow.providers.common.ai.operators.llm_rerank.LLMRerankOperator`
+     - *(no decorator)*
 
 **LLMOperator / @task.llm**: stateless, single-turn calls. Use this for classification,
 summarization, extraction, or any prompt that produces one response. Supports structured output
