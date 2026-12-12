@@ -254,7 +254,7 @@ value of an upstream task itself, through ``client.getXCom``:
     public class Load implements Task {
       @Override
       public void execute(Context context, Client client) {
-        var extracted = ((Number) client.getXCom("extract")).longValue();
+        var extracted = client.getXCom(Long.class, "extract");
       }
     }
 
@@ -399,7 +399,7 @@ With the interface, implement ``ConditionTask`` and register it with ``dag.If``:
     public class HasRows implements ConditionTask {
       @Override
       public boolean decide(Context context, Client client) {
-        return ((Number) client.getXCom("transform")).longValue() > 0;
+        return client.getXCom(Long.class, "transform") > 0;
       }
     }
 
@@ -440,7 +440,7 @@ With the interface, implement ``SwitchTask`` and register it with ``dag.Switch``
     public class PickReport implements SwitchTask {
       @Override
       public Class<? extends Task> choose(Context context, Client client) {
-        return ((Number) client.getXCom("transform")).longValue() > 100 ? ReportLong.class : ReportShort.class;
+        return client.getXCom(Long.class, "transform") > 100 ? ReportLong.class : ReportShort.class;
       }
     }
 
@@ -710,6 +710,10 @@ The ``Client``
        task, it is the values of all its instances in a ``List`` ordered by map index. Overloads read another
        key, Dag, run, or one instance of a mapped task; a map index that selects no task instance reads
        ``null``. See the API reference. For the Java types values arrive as, see :ref:`java-sdk/types`.
+   * - ``getXCom(type, taskId)``
+     - The same XCom, read into an instance of ``type``, or ``null`` when it does not exist. Keys match fields as
+       they do for :ref:`the Dag run conf <java-sdk/dag-run-conf>`. Read a mapped task's result into an array class,
+       such as ``Long[].class``.
    * - ``setXCom(value)`` / ``setXCom(key, value)``
      - Publishes an XCom value. The value must be JSON-serializable; ``null`` stores a null XCom.
        See :ref:`java-sdk/types`.
@@ -721,6 +725,8 @@ The ``Client``
 
    A value from a secrets backend, such as an ``AIRFLOW_VAR_*`` environment variable, still wins over the stored
    value when the Variable is read back. ``setVariable`` without a description clears the existing description.
+
+.. _java-sdk/dag-run-conf:
 
 The Dag run conf
 ~~~~~~~~~~~~~~~~
@@ -926,7 +932,7 @@ For Log4j 2, declare the appender in ``log4j2.xml``:
 XCom type mapping
 -----------------
 
-XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matching Java type:
+XComs are stored as JSON, so a value read with ``getXCom(taskId)`` arrives as the matching Java type:
 
 .. list-table::
    :header-rows: 1
@@ -960,8 +966,8 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
 ``setXCom`` and the task-state store encode other objects with Jackson and any Jackson module in the bundle, so Scala values need ``jackson-module-scala`` (Spark bundles already include it). An object with no properties to encode fails with ``IllegalArgumentException``. For details, see ``Client.setXCom`` in the `Java SDK API reference <https://airflow.apache.org/docs/java-sdk/stable/>`__.
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
-``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
-longer than one character.
+``List<Double>`` holds ``Double`` elements. ``getXCom(type, taskId)`` likewise converts the XCom value to ``type``.
+Use ``String`` rather than ``char``: a ``char`` parameter fails on a string longer than one character.
 
 .. _java-sdk/build:
 
