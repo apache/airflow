@@ -37,12 +37,15 @@ class EventScheduler(scheduler, LoggingMixin):
         """
         Call a function at (roughly) a given interval.
 
+        :param delay: Interval in seconds; must be greater than zero.
         :param non_fatal: If True, an exception raised by ``action`` is logged and
             swallowed instead of propagating, so a single bad cycle can't kill
             whatever is driving this scheduler. The next cycle is still scheduled either
             way. Defaults to False (propagate), preserving prior behavior for callers
             that rely on the exception surfacing.
         """
+        if delay <= 0:
+            raise ValueError("delay must be greater than zero")
 
         def repeat(*args, **kwargs):
             self.log.debug("Calling %s", action)
