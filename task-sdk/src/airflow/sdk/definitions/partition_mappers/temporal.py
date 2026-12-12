@@ -23,17 +23,20 @@ import attrs
 
 from airflow.sdk._shared.timezones.timezone import parse_timezone
 from airflow.sdk.definitions.partition_mappers.base import PartitionMapper
+from airflow.sdk.definitions.timetables._cron import convert_zoneinfo
 
 if TYPE_CHECKING:
+    from zoneinfo import ZoneInfo
+
     from pendulum import FixedTimezone, Timezone
 
     from airflow.sdk.definitions.partition_mappers.window import Window
 
 
-def _timezone_converter(value: str | Timezone | FixedTimezone) -> Timezone | FixedTimezone:
+def _timezone_converter(value: str | Timezone | FixedTimezone | ZoneInfo) -> Timezone | FixedTimezone:
     if isinstance(value, str):
         return parse_timezone(value)
-    return value
+    return convert_zoneinfo(value)
 
 
 @attrs.define

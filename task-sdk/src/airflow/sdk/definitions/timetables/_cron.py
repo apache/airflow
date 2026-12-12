@@ -16,11 +16,14 @@
 # under the License.
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, overload
+from zoneinfo import ZoneInfo
 
 import attrs
+import pendulum
 from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
+from airflow.sdk._shared.timezones.timezone import parse_timezone
 from airflow.sdk.exceptions import AirflowTimetableInvalid
 
 if TYPE_CHECKING:
@@ -39,12 +42,34 @@ CRON_PRESETS: dict[str, str] = {
 }
 
 
+@overload
+def convert_zoneinfo(value: str) -> str: ...
+@overload
+def convert_zoneinfo(value: Timezone | FixedTimezone | ZoneInfo) -> Timezone | FixedTimezone: ...
+def convert_zoneinfo(value: str | Timezone | FixedTimezone | ZoneInfo) -> str | Timezone | FixedTimezone:
+    """
+    Turn a stdlib ``zoneinfo.ZoneInfo`` into the pendulum ``Timezone`` with the same key.
+
+    Airflow works with pendulum time zones, so this lets Dag authors pass a ``ZoneInfo``
+    while the timetable holds the same type as it would for ``pendulum.timezone(key)``.
+    Any other value is returned unchanged.
+    """
+    # pendulum.Timezone subclasses ZoneInfo, so it must not be converted again.
+    if isinstance(value, pendulum.Timezone) or not isinstance(value, ZoneInfo):
+        return value
+    if value.key is None:  # Made by ZoneInfo.from_file(), which has no name to store.
+        raise ValueError(
+            f"A zoneinfo.ZoneInfo timezone needs a key, such as ZoneInfo('Europe/Amsterdam'), not {value!r}"
+        )
+    return parse_timezone(value.key)
+
+
 @attrs.define
 class CronMixin:
     """Mixin to provide interface to work with croniter."""
 
     expression: str
-    timezone: str | Timezone | FixedTimezone
+    timezone: str | Timezone | FixedTimezone = attrs.field(converter=convert_zoneinfo)
 
     def __attrs_post_init__(self) -> None:
         # Resolve preset aliases (e.g. "@quarterly") to their cron expressions

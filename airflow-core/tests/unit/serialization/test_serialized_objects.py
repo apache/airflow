@@ -24,6 +24,7 @@ import sys
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 import pendulum
 import pytest
@@ -987,6 +988,12 @@ def test_encode_timezone():
         (
             StartOfDayMapper,
             {"timezone": "Asia/Taipei"},
+            "airflow.partition_mappers.temporal.StartOfDayMapper",
+            {"timezone": "Asia/Taipei", "input_format": "%Y-%m-%dT%H:%M:%S", "output_format": "%Y-%m-%d"},
+        ),
+        (
+            StartOfDayMapper,
+            {"timezone": ZoneInfo("Asia/Taipei")},
             "airflow.partition_mappers.temporal.StartOfDayMapper",
             {"timezone": "Asia/Taipei", "input_format": "%Y-%m-%dT%H:%M:%S", "output_format": "%Y-%m-%d"},
         ),
