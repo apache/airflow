@@ -18,12 +18,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
 from airflow.providers.common.compat.sdk import (
+    AirflowFailException,
     AirflowOptionalProviderFeatureException,
     BaseOperator,
 )
@@ -31,9 +33,14 @@ from airflow.providers.common.compat.sdk import (
 if TYPE_CHECKING:
     from llama_index.core.base.embeddings.base import BaseEmbedding
     from llama_index.core.indices.base import BaseIndex
-    from llama_index.core.vector_stores.types import BasePydanticVectorStore
+    from llama_index.core.vector_stores.types import BasePydanticVectorStore, MetadataFilters
 
     from airflow.sdk import Context
+
+# Filter keys and values reach the vector store's own query language, and some stores write
+# them into their query text as they are. So a key must be a plain field name, and a value a
+# string or a number, with no quote or backslash in a string.
+_FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
 class LlamaIndexRetrievalOperator(BaseOperator):
@@ -92,6 +99,13 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         override hook-provided request values, including credentials, the model,
         and the input. Only pass trusted values.
     :param top_k: Number of top results to retrieve.
+    :param filters: Search only the chunks whose metadata matches, such as
+        ``{"ticker": "AAPL", "fiscal_year": [2024, 2025]}``. Each key names a metadata field;
+        a single value must equal the field, and a list matches any of its values. A chunk
+        must match every key. Values are strings or numbers, of the type the metadata holds:
+        a year stored as a number is filtered with a number. A key must be letters, digits
+        and underscores, and a string can't contain a quote or a backslash. Works with
+        ``vector_store`` and ``index_persist_dir``. Supports Jinja templating.
     """
 
     template_fields: Sequence[str] = (
@@ -102,6 +116,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         "llm_conn_id",
         "embed_conn_id",
         "embedding_kwargs",
+        "filters",
     )
 
     def __init__(
@@ -116,6 +131,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         embed_conn_id: str | None = None,
         embedding_kwargs: dict[str, Any] | None = None,
         top_k: int = 5,
+        filters: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -131,6 +147,7 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         self.embed_conn_id = embed_conn_id
         self.embedding_kwargs = embedding_kwargs or {}
         self.top_k = top_k
+        self.filters = filters
 
     def execute(self, context: Context) -> dict[str, Any]:
         try:
@@ -138,6 +155,8 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         except ImportError as e:
             raise AirflowOptionalProviderFeatureException(e)
 
+        # Checked before anything is opened, since a retry can't fix a bad filter.
+        metadata_filters = self._metadata_filters()
         embed_model = self._resolve_embed_model()
         index: BaseIndex
         if self.vector_store is not None:
@@ -150,9 +169,18 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             storage_context = self._open_storage_context(StorageContext, persist_dir)
             index = load_index_from_storage(storage_context, embed_model=embed_model)
 
-        retriever = index.as_retriever(similarity_top_k=self.top_k)
+        retriever_kwargs: dict[str, Any] = {"similarity_top_k": self.top_k}
+        if metadata_filters is not None:
+            retriever_kwargs["filters"] = metadata_filters
+        retriever = index.as_retriever(**retriever_kwargs)
         results = retriever.retrieve(self.query)
         self.log.info("Retrieved %d chunks for query: %s", len(results), self.query[:100])
+        if metadata_filters is not None and not results:
+            self.log.warning(
+                "No chunk matches the filters %s. Check the field names, and that each value has "
+                "the type the metadata holds.",
+                self.filters,
+            )
 
         chunks = [
             {
@@ -168,6 +196,36 @@ class LlamaIndexRetrievalOperator(BaseOperator):
             "query": self.query,
             "chunks": chunks,
         }
+
+    def _metadata_filters(self) -> MetadataFilters | None:
+        """Turn ``filters`` into LlamaIndex ``MetadataFilters``: equal for a value, any of for a list."""
+        if not self.filters:
+            return None
+        if not isinstance(self.filters, dict):
+            raise AirflowFailException(
+                "filters must be a dict of metadata field names to values, "
+                f"got {type(self.filters).__name__}."
+            )
+        from llama_index.core.vector_stores.types import FilterOperator, MetadataFilter, MetadataFilters
+
+        conditions: list[MetadataFilter | MetadataFilters] = []
+        for key, value in self.filters.items():
+            if not isinstance(key, str) or not _FILTER_KEY.fullmatch(key):
+                raise AirflowFailException(
+                    f"Filter key {key!r} must be a field name made of letters, digits and underscores."
+                )
+            values = list(value) if isinstance(value, (list, tuple)) else [value]
+            if not values:
+                raise AirflowFailException(f"Filter {key!r} has an empty list, which no chunk matches.")
+            for item in values:
+                _check_filter_value(key, item)
+            if len({type(item) for item in values}) > 1:
+                raise AirflowFailException(f"Filter {key!r} mixes types in its list: use one type.")
+            if isinstance(value, (list, tuple)):
+                conditions.append(MetadataFilter(key=key, value=values, operator=FilterOperator.IN))
+            else:
+                conditions.append(MetadataFilter(key=key, value=value, operator=FilterOperator.EQ))
+        return MetadataFilters(filters=conditions)
 
     def _resolve_embed_model(self) -> BaseEmbedding:
         """
@@ -237,3 +295,15 @@ class LlamaIndexRetrievalOperator(BaseOperator):
                 "Did you run LlamaIndexEmbeddingOperator with the same persist_dir first?"
             )
         return storage_context_cls.from_defaults(persist_dir=persist_dir)
+
+
+def _check_filter_value(key: str, value: Any) -> None:
+    """Refuse a filter value that isn't a plain string or number."""
+    # ``bool`` is an ``int``, but stores compare it in different ways, so it is refused too.
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise AirflowFailException(f"Filter {key!r} takes strings and numbers, got {type(value).__name__}.")
+    if isinstance(value, str) and ("'" in value or "\\" in value):
+        raise AirflowFailException(
+            f"Filter {key!r} has a value with a quote or a backslash, which some vector stores "
+            f"can't take safely: {value!r}."
+        )
