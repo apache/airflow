@@ -144,7 +144,7 @@ class BaseDAGRunClear(StrictBaseModel):
     @model_validator(mode="before")
     @classmethod
     def validate_only_new_only_failed_mutually_exclusive(cls, data: Any) -> Any:
-        if data.get("only_new") and data.get("only_failed"):
+        if isinstance(data, dict) and data.get("only_new") and data.get("only_failed"):
             raise ValueError("only_new and only_failed are mutually exclusive")
         return data
 
