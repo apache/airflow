@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import hashlib
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -30,9 +30,11 @@ pytest.importorskip("flask_session")
 from airflow import DAG
 from airflow.models.baseoperator import BaseOperator
 from airflow.providers.common.compat.sdk import AirflowException, timezone
-from airflow.providers.databricks.hooks.databricks import RunLifeCycleState
+from airflow.providers.databricks.exceptions import DatabricksRunRepairError
+from airflow.providers.databricks.hooks.databricks import RunLifeCycleState, RunState
 from airflow.providers.databricks.operators.databricks import DatabricksNotebookOperator
 from airflow.providers.databricks.operators.databricks_workflow import (
+    DatabricksRepairFailedOperator,
     DatabricksWorkflowTaskGroup,
     WorkflowRunMetadata,
     _CreateDatabricksWorkflowOperator,
@@ -649,3 +651,86 @@ class TestTaskGroupExternalDependencyTransfer:
             tg >> end
         nb = dag.get_task("tg.nb")
         assert "end" in nb.downstream_task_ids
+
+
+RUNNING = RunState("RUNNING")
+SUCCEEDED = RunState("TERMINATED", "SUCCESS")
+FAILED = RunState("TERMINATED", "FAILED", "Task notebook_1 failed")
+
+
+class TestDatabricksRepairFailedOperator:
+    @pytest.fixture
+    def repair_context(self):
+        ti = MagicMock(spec=["xcom_pull"])
+        ti.xcom_pull.return_value = {"conn_id": "databricks_default", "job_id": 123, "run_id": 789}
+        return {"ti": ti}
+
+    @pytest.fixture
+    def make_operator(self, mock_task_group):
+        mock_task_group.databricks_conn_id = "databricks_default"
+
+        def _make(**kwargs):
+            return DatabricksRepairFailedOperator(
+                task_id="repair", workflow_task_group=mock_task_group, **kwargs
+            )
+
+        return _make
+
+    def test_init_reads_task_group(self, make_operator):
+        operator = make_operator()
+
+        assert operator.databricks_conn_id == "databricks_default"
+        assert operator.launch_task_id == "test_group.launch"
+        assert operator.trigger_rule == "all_done"
+        assert operator.max_repair_attempts == 1
+
+    @patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
+    def test_does_not_repair_a_successful_run(
+        self, mock_time, mock_databricks_hook, make_operator, repair_context
+    ):
+        hook = mock_databricks_hook.return_value
+        hook.get_run_state.side_effect = [RUNNING, SUCCEEDED]
+
+        make_operator(polling_period_seconds=5).execute(repair_context)
+
+        repair_context["ti"].xcom_pull.assert_called_once_with(task_ids="test_group.launch")
+        mock_databricks_hook.assert_called_once_with("databricks_default")
+        hook.repair_run.assert_not_called()
+        mock_time.sleep.assert_called_once_with(5)
+
+    @patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
+    def test_repairs_a_failed_run_until_it_succeeds(
+        self, mock_time, mock_databricks_hook, make_operator, repair_context
+    ):
+        hook = mock_databricks_hook.return_value
+        hook.get_run_state.side_effect = [FAILED, RUNNING, SUCCEEDED]
+        hook.get_latest_repair_id.return_value = None
+
+        make_operator(max_repair_attempts=2).execute(repair_context)
+
+        hook.repair_run.assert_called_once_with({"run_id": 789, "rerun_all_failed_tasks": True})
+        assert hook.get_run_state.call_count == 3
+
+    @patch("airflow.providers.databricks.operators.databricks_workflow.time", autospec=True)
+    def test_raises_when_repairs_run_out(
+        self, mock_time, mock_databricks_hook, make_operator, repair_context
+    ):
+        hook = mock_databricks_hook.return_value
+        hook.get_run_state.side_effect = [FAILED, FAILED, FAILED]
+        hook.get_latest_repair_id.side_effect = [None, 555]
+
+        with pytest.raises(DatabricksRunRepairError, match="still failing after 2 repair attempt"):
+            make_operator(max_repair_attempts=2).execute(repair_context)
+
+        assert hook.repair_run.call_args_list == [
+            call({"run_id": 789, "rerun_all_failed_tasks": True}),
+            call({"run_id": 789, "rerun_all_failed_tasks": True, "latest_repair_id": 555}),
+        ]
+
+    def test_raises_without_launch_metadata(self, mock_databricks_hook, make_operator, repair_context):
+        repair_context["ti"].xcom_pull.return_value = None
+
+        with pytest.raises(ValueError, match="No run metadata found from task test_group.launch"):
+            make_operator().execute(repair_context)
+
+        mock_databricks_hook.assert_not_called()

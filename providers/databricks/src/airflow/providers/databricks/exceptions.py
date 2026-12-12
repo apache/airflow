@@ -59,6 +59,10 @@ class DatabricksApiError(AirflowException):
         self.error_code = error_code
 
 
+class DatabricksRunRepairError(AirflowException):
+    """Raised when a Databricks run is still failing after all allowed repairs."""
+
+
 class DatabricksDeltaTableError(AirflowException):
     """Raised when a Delta table cannot be read or its version cannot be determined."""
 
