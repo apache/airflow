@@ -20,7 +20,8 @@ from unittest import mock
 
 import jwt
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
 from itsdangerous import BadSignature
 
 from airflow.api_fastapi.auth.tokens import JWKS, JWTGenerator, generate_private_key
@@ -155,12 +156,56 @@ class TestJwtTokenAuthorizationRest:
     async def test_strips_edge_worker_v1_prefix_and_falls_back_to_full_path(
         self, mock_jwt_token_authorization, path, expected_method
     ):
-        request = mock.MagicMock(spec=Request)
-        request.url.path = path
+        request = Request({"type": "http", "path": path, "headers": [], "query_string": b""})
 
         await jwt_token_authorization_rest(request, authorization="some-token")
 
         mock_jwt_token_authorization.assert_called_once_with(expected_method, "some-token")
+
+    @pytest.mark.parametrize(
+        ("path", "expected_method"),
+        [
+            ("/edge_worker/v1/jobs/fetch/worker1?other", "jobs/fetch/worker1?other"),
+            ("/edge_worker/v1/jobs/fetch/worker1#other", "jobs/fetch/worker1#other"),
+        ],
+    )
+    @mock.patch("airflow.providers.edge3.worker_api.auth.jwt_token_authorization", autospec=True)
+    async def test_uses_full_decoded_path(self, mock_jwt_token_authorization, path, expected_method):
+        request = Request({"type": "http", "path": path, "headers": [], "query_string": b""})
+
+        await jwt_token_authorization_rest(request, authorization="some-token")
+
+        mock_jwt_token_authorization.assert_called_once_with(expected_method, "some-token")
+
+    @pytest.fixture
+    def client(self):
+        sub_app = FastAPI()
+
+        @sub_app.post("/v1/worker/{worker_name}", dependencies=[Depends(jwt_token_authorization_rest)])
+        def worker(worker_name: str) -> str:
+            return worker_name
+
+        app = FastAPI()
+        app.mount("/edge_worker", sub_app)
+        with conf_vars({("api_auth", "jwt_secret"): JWT_SECRET, ("api_auth", "jwt_leeway"): "5"}):
+            with TestClient(app, raise_server_exceptions=False) as client:
+                yield client
+
+    def test_token_for_routed_path_is_accepted(self, client):
+        response = client.post(
+            "/edge_worker/v1/worker/worker1", headers={"Authorization": _token("worker/worker1")}
+        )
+
+        assert response.status_code == 200
+        assert response.json() == "worker1"
+
+    @pytest.mark.parametrize(
+        "path", ["/edge_worker/v1/worker/worker1%3Fother", "/edge_worker/v1/worker/worker1%23other"]
+    )
+    def test_token_for_other_path_is_forbidden(self, client, path):
+        response = client.post(path, headers={"Authorization": _token("worker/worker1")})
+
+        assert response.status_code == 403
 
 
 class TestOidcConfig:
