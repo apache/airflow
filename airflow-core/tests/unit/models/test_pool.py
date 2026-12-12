@@ -131,6 +131,27 @@ class TestPool:
             },
         }
 
+    def test_restarting_task_occupies_pool_slot(self, dag_maker):
+        pool = Pool(pool="test_pool", slots=1, include_deferred=False)
+        with dag_maker(dag_id="test_restarting_task_occupies_pool_slot", start_date=DEFAULT_DATE):
+            task = EmptyOperator(task_id="task", pool="test_pool")
+
+        dag_run = dag_maker.create_dagrun()
+        ti = dag_run.get_task_instance(task_id=task.task_id)
+        ti.state = State.RESTARTING
+
+        session = settings.Session()
+        session.add(pool)
+        session.merge(ti)
+        session.commit()
+        session.close()
+
+        assert pool.occupied_slots() == 1
+        assert pool.open_slots() == 0
+        assert pool.running_slots() == 1
+        assert pool.slots_stats()["test_pool"]["running"] == 1
+        assert pool.slots_stats()["test_pool"]["open"] == 0
+
     def test_open_slots_including_deferred(self, dag_maker):
         pool = Pool(pool="test_pool", slots=5, include_deferred=True)
         with dag_maker(
