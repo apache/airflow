@@ -68,6 +68,7 @@ from airflow_breeze.utils.fork_ci_messages import (
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
     GATE_PROTECTED_PATHS,
+    GITHUB_ACTIONS_APP_ID,
     JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT,
     JOB_STATUSES_FAILED_REASON,
     MAX_CI_RUN_STARTED_PER_RUN,
@@ -78,6 +79,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     RATE_LIMITED_NOTE,
     RATE_LIMITED_RUNS_BEFORE_ALERT,
     STALE_BEHIND_REASON,
+    UP_TO_DATE_QUERY,
     BaseGateConfigs,
     BypassFinder,
     DraftChange,
@@ -7616,12 +7618,23 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
             id="push-run-ignored",
         ),
         pytest.param(
+            [_passed_suite(5), _passed_suite(6, created="2026-11-10T11:00:00Z", conclusion=None)],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="run-without-the-job-ignored",
+        ),
+        pytest.param(
             [_passed_suite(6, path=".github/workflows/other.yml")], None, id="other-workflow-ignored"
         ),
     ],
 )
 def test_find_passed_run(suites, expected):
     assert find_passed_run(_passed_node(suites=suites)) == expected
+
+
+def test_up_to_date_query_filters_check_suites_by_app_only():
+    query = UP_TO_DATE_QUERY % {"context": CI_PASSED_CONTEXT, "app_id": GITHUB_ACTIONS_APP_ID}
+
+    assert f"checkSuites(first: 20, filterBy: {{appId: {GITHUB_ACTIONS_APP_ID}}})" in query
 
 
 def _passed_runs_rest_get(checks, runs):

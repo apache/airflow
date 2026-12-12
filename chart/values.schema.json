@@ -3219,6 +3219,51 @@
                     "type": "boolean",
                     "default": true
                 },
+                "image": {
+                    "description": "Set the component-level image for the scheduler container. Sidecar and init containers keep using ``images.airflow``. A digest is not inherited once any of repository/tag/digest is set.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repository": {
+                            "description": "The image repository.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "tag": {
+                            "description": "The image tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "digest": {
+                            "description": "The image digest. Takes precedence over tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "pullPolicy": {
+                            "description": "The image pull policy.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "enum": [
+                                null,
+                                "Always",
+                                "Never",
+                                "IfNotPresent"
+                            ],
+                            "default": null
+                        }
+                    }
+                },
                 "hostAliases": {
                     "description": "HostAliases for the scheduler pod.",
                     "items": {
@@ -3804,6 +3849,51 @@
                     "description": "Enable triggerer",
                     "type": "boolean",
                     "default": true
+                },
+                "image": {
+                    "description": "Set the component-level image for the triggerer container. Sidecar and init containers keep using ``images.airflow``. A digest is not inherited once any of repository/tag/digest is set.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repository": {
+                            "description": "The image repository.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "tag": {
+                            "description": "The image tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "digest": {
+                            "description": "The image digest. Takes precedence over tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "pullPolicy": {
+                            "description": "The image pull policy.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "enum": [
+                                null,
+                                "Always",
+                                "Never",
+                                "IfNotPresent"
+                            ],
+                            "default": null
+                        }
+                    }
                 },
                 "hostAliases": {
                     "description": "HostAliases for the triggerer pod.",
@@ -4431,6 +4521,51 @@
                     "description": "Enable standalone dag processor.",
                     "type": "boolean",
                     "default": true
+                },
+                "image": {
+                    "description": "Set the component-level image for the dag processor container. Sidecar and init containers keep using ``images.airflow``. A digest is not inherited once any of repository/tag/digest is set.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repository": {
+                            "description": "The image repository.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "tag": {
+                            "description": "The image tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "digest": {
+                            "description": "The image digest. Takes precedence over tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "pullPolicy": {
+                            "description": "The image pull policy.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "enum": [
+                                null,
+                                "Always",
+                                "Never",
+                                "IfNotPresent"
+                            ],
+                            "default": null
+                        }
+                    }
                 },
                 "dagBundleConfigList": {
                     "description": "Define Dag bundles in a structured YAML format. This will be automatically converted to JSON string format for config.dag_processor.dag_bundle_config_list.",
@@ -5659,6 +5794,51 @@
                     "description": "Enable Airflow API server deployment.",
                     "type": "boolean",
                     "default": true
+                },
+                "image": {
+                    "description": "Set the component-level image for the API server container. Sidecar and init containers keep using ``images.airflow``. A digest is not inherited once any of repository/tag/digest is set.",
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "repository": {
+                            "description": "The image repository.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "tag": {
+                            "description": "The image tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "digest": {
+                            "description": "The image digest. Takes precedence over tag.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "default": null
+                        },
+                        "pullPolicy": {
+                            "description": "The image pull policy.",
+                            "type": [
+                                "null",
+                                "string"
+                            ],
+                            "enum": [
+                                null,
+                                "Always",
+                                "Never",
+                                "IfNotPresent"
+                            ],
+                            "default": null
+                        }
+                    }
                 },
                 "httpRoute": {
                     "$ref": "#/definitions/httpRoute",
