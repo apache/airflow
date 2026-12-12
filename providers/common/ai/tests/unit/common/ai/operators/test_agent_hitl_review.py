@@ -326,24 +326,25 @@ class TestDurable:
         assert _unwrap_pushed(ctx, f"{XCOM_AGENT_OUTPUT_PREFIX}1") == "summary 3 after []"
         assert (writer.requests, writer.fetches) == (5, 1)
 
-    def test_a_reject_that_skips_downstream_deletes_the_journal_and_starts_nothing_over(
-        self, park, ctx, caplog
-    ):
+    def test_a_reject_that_skips_downstream_deletes_the_journal_and_starts_nothing_over(self, park, ctx):
         writer = _Writer()
         first = park(lambda: self._operator(writer, fail_on_reject=False).execute(ctx))
         with DAG("d", schedule=None):
             resumed = self._operator(writer, fail_on_reject=False)
 
-        with patch.object(AgentOperator, "skip", autospec=True) as skip, caplog.at_level(logging.INFO):
+        with (
+            patch.object(AgentOperator, "skip", autospec=True) as skip,
+            patch.object(DurableJournal, "ask_model_again", autospec=True) as ask_model_again,
+        ):
             result = resumed.resume_hitl_review(
                 {**ctx, "task": resumed, "ti": ctx["task_instance"]}, **first.kwargs, event=REJECT
             )
 
         assert result is None
         skip.assert_called_once()
+        ask_model_again.assert_not_called()
         assert [key for key in ctx["task_state_store"].data if key.startswith(DURABLE_KEY_PREFIX)] == []
         assert _HITL_REVIEW_ANSWERS_KEY not in ctx["task_state_store"].data
-        assert "a retry asks the model again" not in caplog.text
 
     def test_a_retry_after_the_review_timed_out_asks_about_the_same_round_again(self, park, ctx):
         writer = _Writer()
