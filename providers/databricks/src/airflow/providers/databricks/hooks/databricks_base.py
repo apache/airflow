@@ -33,7 +33,7 @@ import time
 from asyncio.exceptions import TimeoutError
 from functools import cached_property
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import aiohttp
 import requests
@@ -72,6 +72,7 @@ AZURE_METADATA_SERVICE_TOKEN_URL = "http://169.254.169.254/metadata/identity/oau
 AZURE_METADATA_SERVICE_INSTANCE_URL = "http://169.254.169.254/metadata/instance"
 
 TOKEN_REFRESH_LEAD_TIME = 120
+DEFAULT_SERVICE_PRINCIPAL_OAUTH_SCOPE = "all-apis"
 AZURE_MANAGEMENT_ENDPOINT = "https://management.core.windows.net/"
 DEFAULT_DATABRICKS_SCOPE = "2ff814a6-3304-4ab8-85cb-cd0e6f879c1d"
 OIDC_TOKEN_SERVICE_URL = "{}/oidc/v1/token"
@@ -142,6 +143,7 @@ class BaseDatabricksHook(BaseHook):
         "azure_tenant_id",
         "proxies",
         "service_principal_oauth",
+        "service_principal_oauth_scope",
         "federated_k8s",
         "federated_token_provider",
         "federated_aws",
@@ -299,6 +301,18 @@ class BaseDatabricksHook(BaseHook):
 
         return proxies or None
 
+    @cached_property
+    def _sp_token_request_data(self) -> str:
+        scope = self.databricks_conn.extra_dejson.get(
+            "service_principal_oauth_scope", DEFAULT_SERVICE_PRINCIPAL_OAUTH_SCOPE
+        )
+        if not isinstance(scope, str) or not scope.strip():
+            raise ValueError(
+                "Connection extra 'service_principal_oauth_scope' must be a non-empty string "
+                "of space-separated OAuth scopes."
+            )
+        return urlencode({"grant_type": "client_credentials", "scope": scope.strip()})
+
     def _get_requests_kwargs(self) -> dict[str, Any]:
         return {"proxies": self.proxies} if self.proxies else {}
 
@@ -340,7 +354,7 @@ class BaseDatabricksHook(BaseHook):
                     resp = requests.post(
                         resource,
                         auth=HTTPBasicAuth(self._get_connection_attr("login"), self.databricks_conn.password),
-                        data="grant_type=client_credentials&scope=all-apis",
+                        data=self._sp_token_request_data,
                         headers={
                             **self.user_agent_header,
                             "Content-Type": "application/x-www-form-urlencoded",
@@ -382,7 +396,7 @@ class BaseDatabricksHook(BaseHook):
                         auth=aiohttp.BasicAuth(
                             self._get_connection_attr("login"), self.databricks_conn.password
                         ),
-                        data="grant_type=client_credentials&scope=all-apis",
+                        data=self._sp_token_request_data,
                         headers={
                             **self.user_agent_header,
                             "Content-Type": "application/x-www-form-urlencoded",
