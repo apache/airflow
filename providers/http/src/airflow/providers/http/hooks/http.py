@@ -18,9 +18,12 @@
 from __future__ import annotations
 
 import copy
+import math
 import random
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlparse
 
@@ -36,7 +39,7 @@ from requests_toolbelt.adapters.socket_options import TCPKeepAliveAdapter
 from tenacity import retry_if_exception
 from urllib3.exceptions import ConnectTimeoutError
 
-from airflow.providers.common.compat.sdk import AirflowException, BaseHook
+from airflow.providers.common.compat.sdk import BaseHook
 from airflow.providers.http.exceptions import HttpErrorException, HttpMethodException, HttpSrvLookupException
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.strings import to_boolean
@@ -169,6 +172,27 @@ def _build_connection_header_middleware(names: set[str]) -> ClientMiddlewareType
         return await handler(req)
 
     return middleware
+
+
+def _parse_retry_after(value: str | None) -> float | None:
+    """
+    Return the wait a ``Retry-After`` header asks for, in seconds.
+
+    The header holds either a number of seconds or an HTTP date. A date in the past is a wait of 0.
+    """
+    if value is None:
+        return None
+    value = value.strip()
+    if value.isdecimal():
+        seconds = float(value)
+        return seconds if math.isfinite(seconds) else None
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (ValueError, OverflowError):
+        return None
+    if retry_at.tzinfo is None:
+        retry_at = retry_at.replace(tzinfo=UTC)
+    return max((retry_at - datetime.now(UTC)).total_seconds(), 0.0)
 
 
 def _retryable_error_async(exception: BaseException) -> bool:
@@ -455,15 +479,20 @@ class HttpHook(BaseHook):
         Check the status code and raise on failure.
 
         :param response: A requests response object.
-        :raise AirflowException: If the response contains a status code not
-            in the 2xx and 3xx range.
+        :raise HttpErrorException: If the response contains a status code not
+            in the 2xx and 3xx range. It is an ``AirflowException`` that carries the
+            status as ``http_status_code`` and the ``Retry-After`` wait as ``retry_after``.
         """
         try:
             response.raise_for_status()
-        except HTTPError:
+        except HTTPError as e:
             self.log.error("HTTP error: %s", response.reason)
             self.log.error(response.text)
-            raise AirflowException(str(response.status_code) + ":" + response.reason)
+            raise HttpErrorException(
+                f"{response.status_code}:{response.reason}",
+                http_status_code=response.status_code,
+                retry_after=_parse_retry_after(response.headers.get("Retry-After")),
+            ) from e
 
     def run_and_check(
         self,
@@ -954,4 +983,8 @@ class HttpAsyncHook(BaseHook):
                     endpoint=endpoint, data=data, json=json, headers=headers, extra_options=extra_options
                 )
         except ClientResponseError as e:
-            raise HttpErrorException(f"{e.status}:{e.message}")
+            raise HttpErrorException(
+                f"{e.status}:{e.message}",
+                http_status_code=e.status,
+                retry_after=_parse_retry_after(e.headers.get("Retry-After") if e.headers else None),
+            ) from e

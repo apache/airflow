@@ -249,9 +249,10 @@ The triage workflow uses the following labels and states:
 
 ## Pull requests gated to fork CI
 
-Pull requests labelled `fork ci required` run their CI in the contributor's fork. The scheduled
-fork CI reconciler (`breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml`) owns five things
-for them, and the triage skill must treat those pull requests as out of scope for each:
+Pull requests labelled `fork ci required` run their CI in the contributor's fork. The fork CI
+reconciler (`breeze ci fork-ci-reconcile`, run by `fork-ci-monitor.yml` on a schedule and for each
+push to them) owns five things for them, and the triage skill must treat those pull requests as out
+of scope for each:
 
 - **Draft state.** The reconciler keeps the pull request in draft until the fork CI runs for its
   latest commit, undrafts it only when that run is green, and undrafts only what it drafted. A

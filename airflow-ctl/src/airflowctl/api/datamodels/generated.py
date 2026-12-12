@@ -1770,10 +1770,17 @@ class TriggerResponse(BaseModel):
 
     id: Annotated[int, Field(title="Id")]
     classpath: Annotated[str, Field(title="Classpath")]
-    kwargs: Annotated[str, Field(deprecated=True, title="Kwargs")]
     created_date: Annotated[datetime, Field(title="Created Date")]
     queue: Annotated[str | None, Field(title="Queue")]
     triggerer_id: Annotated[int | None, Field(title="Triggerer Id")]
+    kwargs: Annotated[
+        str,
+        Field(
+            deprecated=True,
+            description="Return empty trigger kwargs, kept for backwards compatibility.",
+            title="Kwargs",
+        ),
+    ]
 
 
 class TriggerStatus(str, Enum):

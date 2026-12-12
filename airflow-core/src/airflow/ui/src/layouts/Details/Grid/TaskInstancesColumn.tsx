@@ -23,18 +23,22 @@ import type { VirtualItem } from "@tanstack/react-virtual";
 import { useParams } from "react-router-dom";
 
 import type { GridRunsResponse, GridTISummaries } from "openapi/requests";
-import type { LightGridTaskInstanceSummary } from "openapi/requests/types.gen";
+import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi/requests/types.gen";
 
 import { VersionIndicatorOptions } from "src/constants/showVersionIndicatorOptions";
 import type { GridCell } from "src/context/gridSelection";
 
 import { GridTI } from "./GridTI";
+import { MappedGridTI } from "./MappedGridTI";
 import { DagVersionIndicator } from "./VersionIndicator";
 import { ROW_HEIGHT } from "./constants";
 import { getCellKey } from "./useGridSelection";
-import type { GridTask } from "./utils";
+import { getMappedCellKey } from "./useMappedRows";
+import { isMapRowListedFor, type GridTask } from "./utils";
 
 type Props = {
+  /** Task instances of the listed map index rows, by `getMappedCellKey`. */
+  readonly mappedCells?: Map<string, TaskInstanceResponse>;
   readonly nodes: Array<GridTask>;
   readonly onCellClick?: (event: MouseEvent<HTMLAnchorElement>, cell: GridCell) => void;
   readonly run: GridRunsResponse;
@@ -57,6 +61,7 @@ const taskInstanceCellBorderProps = (hideRowBorders: boolean, rowIndex: number):
       };
 
 export const TaskInstancesColumn = ({
+  mappedCells,
   nodes,
   onCellClick,
   run,
@@ -65,7 +70,7 @@ export const TaskInstancesColumn = ({
   tiSummaries,
   virtualItems,
 }: Props) => {
-  const { dagId = "", runId } = useParams();
+  const { dagId = "", mapIndex: selectedMapIndex, runId } = useParams();
   const isSelected = runId === run.run_id;
 
   const itemsToRender =
@@ -99,6 +104,29 @@ export const TaskInstancesColumn = ({
 
         if (!node) {
           return undefined;
+        }
+
+        if (node.mapParent !== undefined && node.mapIndex !== undefined) {
+          return (
+            <Box
+              {...taskInstanceCellBorderProps(hideRowBorders, virtualItem.index)}
+              height={`${ROW_HEIGHT}px`}
+              key={`${node.id}-${run.run_id}`}
+              left={0}
+              position="absolute"
+              top={0}
+              transform={`translateY(${virtualItem.start}px)`}
+            >
+              <MappedGridTI
+                dagId={dagId}
+                instance={mappedCells?.get(getMappedCellKey(run.run_id, node.mapParent, node.mapIndex))}
+                mapIndex={node.mapIndex}
+                rowId={node.id}
+                runId={run.run_id}
+                taskId={node.mapParent}
+              />
+            </Box>
+          );
         }
 
         const taskInstance = taskInstanceMap.get(node.id);
@@ -154,6 +182,7 @@ export const TaskInstancesColumn = ({
             <GridTI
               dagId={dagId}
               hasNote={taskInstance.has_note ?? false}
+              hasSelectedMapRow={isMapRowListedFor(node, selectedMapIndex)}
               instance={taskInstance}
               isGroup={node.isGroup}
               isMapped={node.is_mapped}

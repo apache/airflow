@@ -54,6 +54,26 @@ CI_PASSED_REVOKED_DESCRIPTION = "Fork CI result no longer trusted for this commi
 # `use project ci`.
 CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION = "Waiting for project CI (use project ci)"
 CI_PASSED_PROJECT_DESCRIPTION = "Project CI passed for this commit"
+# A failure rather than a missing status, which GitHub shows as waiting, on a gated pull request whose
+# fork result cannot count: it changes CI-defining files, or shares its head commit with a gated pull
+# request to another base. It stays until a maintainer adds `use project ci` or the author pushes.
+CI_PASSED_CHANGES_CI_DESCRIPTION = "Changes CI files: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION = "Needs project CI: a maintainer adds `use project ci` after review"
+CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS = (
+    CI_PASSED_CHANGES_CI_DESCRIPTION,
+    CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTION,
+)
+# Posted by the monitor over project CI's own `CI passed` check of an approved pull request whose latest
+# green project CI run tested a base branch commit that is too old to merge on: 200 or more commits
+# behind, or older than the newest commit that changed the files in REBASE_FLOOR_PATHS. GitHub requires
+# both a check run and a status of one required name to pass, so the failing status blocks the merge.
+CI_PASSED_STALE_PREFIX = "Author's turn: rebase onto main and push - "
+CI_PASSED_STALE_DOCS_URL = (
+    "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
+    "#when-ci-passed-asks-to-rebase"
+)
+# Replaces that failure when the head commit no longer needs project CI and its fork run is not green.
+CI_PASSED_WAITING_FORK_CI_DESCRIPTION = "Waiting for fork CI to pass for this commit"
 # Also required by the merge rulesets, so GitHub lists it as expected and waiting on every pull
 # request from the moment it is pushed. The reconciler reports it, linking the run: for a gated pull
 # request once the fork has a run for the head commit, for any other once project CI has one.
@@ -70,10 +90,11 @@ MARKER_PREFIX = "<!-- fork-ci-gate: "
 MARKER_PATTERN = re.compile(r"<!-- fork-ci-gate: (?P<payload>.*?) -->")
 # Texts on pull requests are for their authors, so they link the contributor documentation; it links
 # the design document for maintainers.
-CONTRIBUTING_URL = (
+CONTRIBUTION_WORKFLOW_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/18_contribution_workflow.rst"
-    "#ci-in-your-fork"
 )
+CONTRIBUTING_URL = f"{CONTRIBUTION_WORKFLOW_URL}#ci-in-your-fork"
+TARGET_BRANCH_FAILURE_URL = f"{CONTRIBUTION_WORKFLOW_URL}#when-fork-ci-fails-in-code-you-did-not-change"
 OPEN_PR_LIMIT_URL = (
     "https://github.com/apache/airflow/blob/main/contributing-docs/32_open_pull_request_limit.rst"
 )
@@ -317,9 +338,13 @@ TURNS = {
     TurnCase("failed"): Turn(
         Owner.AUTHOR,
         "fix the failed jobs",
-        author="CI for `{sha}` failed in your fork. Fix the failures and push again. If a failure does not "
-        "come from your change, re-run the failed jobs in your fork instead.",
+        author="CI for `{sha}` failed in your fork. Fix the failures and push again. A failure in code you "
+        "did not change can also come from a flaky test or from `{base_ref}`. Re-running the failed jobs "
+        "helps with a flaky test, but not with a failure from `{base_ref}`, because the re-run tests the "
+        "same commit of `{base_ref}` again: once `{base_ref}` is fixed, merge it or rebase on it, and push.",
         maintainers=_UNTIL_GREEN,
+        more=f"[When fork CI fails in code you did not change]({TARGET_BRANCH_FAILURE_URL}) shows how to "
+        "tell whether a failure comes from `{base_ref}`.",
     ),
     # A run that fails to start has no jobs and no log: GitHub rejected the workflow before running it,
     # which the "failed" texts, asking to fix the failures, do not explain.
@@ -373,8 +398,8 @@ TURNS = {
         "review and add `use project ci`",
         author="{project_ci_reason} Nothing to do: a maintainer reviews this pull request and moves it to "
         f"project CI with the `use project ci` label. {_FORK_JOB_CHECKS_FOR_INFORMATION}",
-        maintainers="Review this pull request. If it is fine, add the `use project ci` label, then close and "
-        "reopen it: the original run may not be eligible for an automatic rerun.",
+        maintainers="Review this pull request. If it is fine, add the `use project ci` label. "
+        "The monitor checks authorization and starts eligible project CI on its next run.",
     ),
     TurnCase("needs_project_ci", author_draft=True): Turn(
         Owner.AUTHOR,
@@ -389,9 +414,9 @@ TURNS = {
         Owner.NOBODY,
         "moved to project CI",
         author="A maintainer moved this pull request to project CI with the `use project ci` label, so its "
-        "CI runs in apache/airflow. An authorized rerun may start it without another push.",
-        maintainers="If project CI has not started for `{sha}`, close and reopen this pull request: the "
-        "original run may not be eligible for an automatic rerun.",
+        "CI runs in apache/airflow. The monitor starts eligible project CI without another push.",
+        maintainers="The monitor starts eligible project CI. If the original run is unavailable, "
+        "a new push or closing and reopening the pull request can start it.",
         runs_in_fork=False,
     ),
     TurnCase("ungated"): Turn(
@@ -538,6 +563,15 @@ def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
 
 
+def stale_ci_passed_description(reason: str) -> str:
+    return f"{CI_PASSED_STALE_PREFIX}{reason}"
+
+
+def is_stale_ci_passed_description(description: str | None) -> bool:
+    """Whether a `CI passed` status description is the monitor's request to rebase a project CI result."""
+    return bool(description) and description.startswith(CI_PASSED_STALE_PREFIX)  # type: ignore[union-attr]
+
+
 def is_fork_ci_passed_description(description: str | None) -> bool:
     """
     Whether a `CI passed` status description is one the reconciler wrote from a fork run.
@@ -552,7 +586,22 @@ def is_fork_ci_passed_description(description: str | None) -> bool:
     ) or description in (
         CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
         CI_PASSED_REVOKED_DESCRIPTION,
+        *CI_PASSED_NEEDS_PROJECT_CI_DESCRIPTIONS,
+        CI_PASSED_WAITING_FORK_CI_DESCRIPTION,
     )
+
+
+def is_project_ci_passed_description(description: str | None) -> bool:
+    """
+    Whether a `CI passed` status description is one the monitor writes for project CI.
+
+    The scheduled runs' passes over the pull requests whose CI runs in apache/airflow write it, and
+    write it back when a gated pull request with the same head commit overwrites it.
+    """
+    return description in (
+        CI_PASSED_PROJECT_DESCRIPTION,
+        CI_PASSED_WAITING_PROJECT_CI_DESCRIPTION,
+    ) or is_stale_ci_passed_description(description)
 
 
 def state_comment(
@@ -597,7 +646,7 @@ def state_comment(
         if marker.failed_run and fork:
             run_id = marker.failed_run.split(":", 1)[0]
             rerun = _build_bash_block(f"gh run rerun {run_id} --failed -R {fork}")
-            parts.append(f"To re-run only the failed jobs:\n\n{rerun}")
+            parts.append(f"To re-run only the failed jobs, for a flaky test:\n\n{rerun}")
     parts.append(f"**Maintainers:** {turn.maintainers.format(**fields)}")
     more = [turn.more.format(**fields)] if turn.more else []
     if base is not None:
@@ -712,7 +761,9 @@ def ci_change_approval_comment(*, ci_files: list[str]) -> str:
         + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
         "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
         "cannot verify this change, so a maintainer moves this pull request to project CI with the "
-        "`use project ci` label after reviewing it. " + WHY_FORK_CI + FOOTER
+        "`use project ci` label after reviewing it. The monitor checks that the label was "
+        "applied by a user with write permission or higher and starts eligible project CI "
+        "on its next run. " + WHY_FORK_CI + FOOTER
     )
 
 
@@ -841,3 +892,11 @@ def split_job_counts(description: str) -> tuple[str, JobCounts | None]:
     if match is None:
         return description, None
     return description[: match.start()], JobCounts(int(match[1]), int(match[2] or 0))
+
+
+def unauthorized_project_ci_label_comment() -> str:
+    return (
+        "The `use project ci` label was removed because its latest actor does not "
+        "have write permission or higher. A project committer must apply the label "
+        "to authorize project CI." + FOOTER
+    )
