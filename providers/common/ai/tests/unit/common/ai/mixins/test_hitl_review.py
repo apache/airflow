@@ -701,6 +701,27 @@ class TestParkedReview:
         assert ti.xcoms[XCOM_AGENT_SESSION]["status"] == SessionStatus.REJECTED
         assert ctx["task_state_store"].get("common_ai_hitl_review_state") is None
 
+    def test_approve_and_request_changes_log_the_reviewer(self, park, op, ctx):
+        alice = {"responded_by_user": {"id": "7", "name": "alice"}}
+        paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
+        second = park(
+            lambda: op.resume_hitl_review(
+                ctx, **paused.kwargs, event={**_answer("Request changes", "Shorter"), **alice}
+            )
+        )
+
+        op.resume_hitl_review(ctx, **second.kwargs, event={**_answer("Approve"), **alice})
+
+        op.log.info.assert_any_call("Feedback received from %s (iteration %d): %s", "alice", 1, "Shorter")
+        op.log.info.assert_any_call("Output approved at iteration %d by %s.", 2, "alice")
+
+    def test_reject_names_the_reviewer(self, park, op, ctx):
+        paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
+        event = {**_answer("Reject"), "responded_by_user": {"id": "7", "name": "alice"}}
+
+        with pytest.raises(HITLRejectException, match="Output rejected at iteration 1 by alice"):
+            op.resume_hitl_review(ctx, **paused.kwargs, event=event)
+
     def test_timeout_event_raises_hitl_timeout_error(self, park, op, ti, ctx):
         paused = park(lambda: op.run_hitl_review(ctx, "Initial", message_history=[]))
         timeout_event = {"error": "No response before the deadline.", "error_type": "timeout"}
