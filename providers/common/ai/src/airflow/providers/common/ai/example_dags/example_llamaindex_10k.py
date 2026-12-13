@@ -31,7 +31,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
 
 .. code-block:: text
 
-    download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+    download_filings (@task, each company's latest 10-Ks from SEC EDGAR, each saved as a file)
         -> load_filings  (DocumentLoaderOperator, mapped x N filings)
         -> check_filings (@task, checked against the 10-K spec, cut into its items)
         -> build_index   (LlamaIndexEmbeddingOperator, mapped x N filings, into one pgvector table)
@@ -72,7 +72,9 @@ is supported -- configure via the ``tickers`` Dag parameter.
   the report says so.
 * Each filing has a ``document_id`` made from its CIK, form type and fiscal
   period end. Indexing a filing again replaces its chunks instead of adding a
-  second copy, and a new year's filing is added beside the last one.
+  second copy, and a new year's filing is added beside the last one. The
+  ``filings_per_company`` Dag param fetches more than the latest filing, so
+  questions about earlier years have filings to search from the first run.
 * The synthesis step's token budget (``UsageLimits``) and output schema
   (``AnalysisReport``) are auditable in XCom.
 * On Airflow 3.1+, an analyst enters the question and reviews the report
@@ -120,7 +122,7 @@ from airflow.providers.common.ai.example_dags.filings_10k import (
     filing_id,
     filings_store,
 )
-from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_filing
+from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_recent_filings
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
@@ -147,7 +149,7 @@ FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
 
 # What each filing must contain and carry before it is embedded, and where filings come from:
-# the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
+# the latest 10-Ks and 10-KTs on SEC EDGAR. See document_spec.py and sec_edgar.py.
 SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 
 # SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
@@ -250,6 +252,15 @@ DEFAULT_QUESTION = (
             type="string",
             description="Folder or object storage path where filings are saved, one file per filing",
         ),
+        "filings_per_company": Param(
+            1,
+            type="integer",
+            minimum=1,
+            description=(
+                "How many of each company's latest 10-K filings to fetch and index, newest first. "
+                "1 fetches the latest only; 3 also covers the two fiscal years before it."
+            ),
+        ),
     },
     tags=["example", "llamaindex", "10k"],
 )
@@ -262,7 +273,7 @@ def example_llamaindex_10k_index():
 
     Task graph::
 
-        download_filings (@task, each company's latest 10-K from SEC EDGAR, saved as a file)
+        download_filings (@task, each company's latest 10-Ks from SEC EDGAR, each saved as a file)
             -> load_filings  (DocumentLoaderOperator x N filings)
             -> check_filings (@task, checked against the 10-K spec, cut into its items)
             -> build_index   (LlamaIndexEmbeddingOperator x N filings, into one pgvector table)
@@ -273,11 +284,17 @@ def example_llamaindex_10k_index():
     def download_filings(params: dict) -> list[dict]:
         # A ticker listed twice is fetched once.
         tickers = list(dict.fromkeys(t.strip().upper() for t in params["tickers"].split(",") if t.strip()))
+        # Each filing is saved under its own path and loaded, checked and indexed on its own, under
+        # its own document_id, so each fiscal year's chunks sit beside the others in the table.
         filings = [
-            download_filing(ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT) for ticker in tickers
+            filing
+            for ticker in tickers
+            for filing in download_recent_filings(
+                ticker, params["filings_path"], SPEC, EDGAR_USER_AGENT, count=params["filings_per_company"]
+            )
         ]
-        # Two tickers of one company, such as GOOG and GOOGL, share its 10-K and so its document_id,
-        # and their tasks would replace each other's chunks.
+        # Two tickers of one company, such as GOOG and GOOGL, share its 10-Ks and so their
+        # document_ids, and their tasks would replace each other's chunks.
         tickers_by_cik: dict[str, str] = {}
         for filing in filings:
             fields = filing["metadata_fields"]
