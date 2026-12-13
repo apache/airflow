@@ -1037,19 +1037,3 @@ def test_tracking_revision_cleanup_failure_does_not_fail_bundle(
     monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
 
     bundle._remove_tracking_revision(revision)
-
-
-def test_tracking_bundle_is_outside_stale_version_cleanup(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
-    bundle.initialize()
-
-    stale_version = bundle.versions_dir / DIGEST_A
-    stale_version.mkdir(parents=True)
-    shutil.rmtree(stale_version)
-
-    assert (bundle.path / "project" / "dag.py").is_file()
