@@ -470,6 +470,7 @@ class _SubscriberBinding:
     2. every trigger event seq the subscriber derived from the event has been confirmed persisted
     """
 
+    subscriber_gen: int = 0
     window_closed: bool = False
     unconfirmed_seqs: set[int] = field(default_factory=set)
 
@@ -534,6 +535,11 @@ class _SharedStreamGroup:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._subscribers: dict[int, asyncio.Queue] = {}
+        # Monotonic generation per active subscription, so an overdue entry from
+        # an earlier subscriber run with the same trigger_id never fails a
+        # re-created subscriber run.
+        self._subscriber_gens: dict[int, int] = {}
+        self._next_subscriber_gen: int = 0
         # Subscribers already force-failed (queue overflow or ack timeout);
         # excluded from subsequent broadcasts until they unsubscribe.
         self._failed_subscribers: set[int] = set()
@@ -738,7 +744,12 @@ class _SharedStreamGroup:
                         created_at=self._now(),
                         broker_payload=broker_payload,
                         lane=lane,
-                        bindings={trigger_id: _SubscriberBinding() for trigger_id in snapshot},
+                        bindings={
+                            trigger_id: _SubscriberBinding(
+                                subscriber_gen=self._subscriber_gens.get(trigger_id, 0)
+                            )
+                            for trigger_id in snapshot
+                        },
                     )
                     lane_queue.append(event_id)
                     if not snapshot:
@@ -757,7 +768,10 @@ class _SharedStreamGroup:
                             # it still owes; fail it out of every outstanding
                             # entry (including this one) so it cannot
                             # head-block the ordered advance pump.
-                            self._fail_subscriber_in_outstanding(trigger_id)
+                            self._fail_subscriber_in_outstanding(
+                                trigger_id,
+                                subscriber_gen=self._subscriber_gens.get(trigger_id),
+                            )
                 else:
                     raw_event = item
                     for trigger_id, queue in self._subscribers.items():
@@ -947,7 +961,12 @@ class _SharedStreamGroup:
             binding.unconfirmed_seqs.discard(seq)
             self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
 
-    def _fail_subscriber_in_outstanding(self, trigger_id: int) -> None:
+    def _fail_subscriber_in_outstanding(
+        self,
+        trigger_id: int,
+        *,
+        subscriber_gen: int | None = None,
+    ) -> None:
         """
         Resolve ``trigger_id`` as failed in every outstanding entry.
 
@@ -956,8 +975,17 @@ class _SharedStreamGroup:
         would head-block the ordered advance pump until each entry's own ack
         timeout. This is the retroactive counterpart of excluding the
         subscriber from future broadcasts via ``_failed_subscribers``.
+
+        When ``subscriber_gen`` is given, only entries whose binding matches
+        that subscription generation are failed — leaving any unconfirmed
+        entries from an earlier, already-unsubscribed run to their own
+        confirmation / timeout lifecycle.
         """
-        for event_id in list(self._outstanding):
+        for event_id, entry in list(self._outstanding.items()):
+            if subscriber_gen is not None:
+                binding = entry.bindings.get(trigger_id)
+                if binding is None or binding.subscriber_gen != subscriber_gen:
+                    continue
             self._resolve_subscriber(event_id=event_id, trigger_id=trigger_id, resolution="failed")
 
     async def _run_ack_timeout_loop(self) -> None:
@@ -976,8 +1004,15 @@ class _SharedStreamGroup:
                     continue
                 timed_out = set(entry.pending)
                 for trigger_id in timed_out:
+                    binding = entry.bindings.get(trigger_id)
+                    current_gen = self._subscriber_gens.get(trigger_id)
                     queue = self._subscribers.get(trigger_id)
-                    if queue is not None:
+                    if (
+                        queue is not None
+                        and binding is not None
+                        and current_gen is not None
+                        and binding.subscriber_gen == current_gen
+                    ):
                         self.log.warning(
                             "Ack timeout; force-failing subscriber",
                             key=self.key,
@@ -996,10 +1031,21 @@ class _SharedStreamGroup:
                             ),
                         )
                         self._failed_subscribers.add(trigger_id)
-                    # Fail the subscriber out of every outstanding entry (not
-                    # just this one); the resolution wakes the pump, which
-                    # owns entry deletion and the ordered broker advance.
-                    self._fail_subscriber_in_outstanding(trigger_id)
+                        # Fail the subscriber out of every outstanding entry
+                        # belonging to this run; the resolution wakes the pump,
+                        # which owns entry deletion and the ordered broker
+                        # advance.
+                        self._fail_subscriber_in_outstanding(trigger_id, subscriber_gen=current_gen)
+                    else:
+                        # The subscriber run that received this event has already
+                        # left (and may have been re-created with a new
+                        # generation). Resolve only this overdue entry as failed
+                        # without disturbing any re-created subscriber run.
+                        self._resolve_subscriber(
+                            event_id=event_id,
+                            trigger_id=trigger_id,
+                            resolution="failed",
+                        )
 
     async def _ack_drain(self, trigger_id: int, queue: asyncio.Queue) -> AsyncGenerator[Any, None]:
         """
@@ -1046,6 +1092,8 @@ class _SharedStreamGroup:
             raise RuntimeError(f"Trigger {trigger_id} already subscribed to shared stream {self.key!r}")
         queue: asyncio.Queue = asyncio.Queue(maxsize=self._max_subscriber_queue)
         self._subscribers[trigger_id] = queue
+        self._subscriber_gens[trigger_id] = self._next_subscriber_gen
+        self._next_subscriber_gen += 1
         if self._ack_required:
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
@@ -1054,6 +1102,7 @@ class _SharedStreamGroup:
         # Active subscribers exit through their consuming task being cancelled
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
+        self._subscriber_gens.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.

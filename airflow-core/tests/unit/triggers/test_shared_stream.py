@@ -3400,3 +3400,191 @@ async def test_trickle_resolution_yields_singleton_batches():
     finally:
         await _cancel_quietly(next_task)
         await manager.unsubscribe(1, key)
+
+
+@pytest.mark.asyncio
+async def test_ack_timeout_does_not_fail_recreated_subscriber_for_previous_run_event():
+    """
+    A re-created subscriber with the same ``trigger_id`` must not be failed by
+    ``AckTimeout`` for an unconfirmed event left behind by its previous run.
+    """
+    feed: asyncio.Queue[tuple[dict, str]] = asyncio.Queue()
+
+    class _DynamicProducer(SharedStreamProducer):
+        def __init__(self, trigger_cls):
+            self._trigger_cls = trigger_cls
+
+        async def open_stream(self):
+            while True:
+                yield await feed.get()
+
+        async def advance(self, batch):
+            self._trigger_cls.advanced.extend(item.broker_payload for item in batch)
+            self._trigger_cls.outcomes.extend(item.outcome for item in batch)
+
+    class _DynamicAckTrigger(_ProgrammableSharedStreamTrigger):
+        advanced: list[str] = []
+        outcomes: list[AdvanceOutcome] = []
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _DynamicProducer(cls)
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    t_keepalive = _DynamicAckTrigger()
+    t1_run1 = _DynamicAckTrigger()
+    t1_run2 = _DynamicAckTrigger()
+    key = t_keepalive.shared_stream_key()
+
+    fake_clock: list[float] = [0.0]
+
+    def now() -> float:
+        return fake_clock[0]
+
+    manager = SharedStreamManager(ack_timeout=0.1, _now=now)
+    next_task = None
+    try:
+        s_keepalive = manager.subscribe(trigger_id=2, trigger=t_keepalive, key=key)
+        s1_old = manager.subscribe(trigger_id=1, trigger=t1_run1, key=key)
+
+        async with _consume_in_background(s_keepalive) as c_keepalive:
+            # Broadcast first event at t=0.0.
+            feed.put_nowait(({"n": 1}, "p1"))
+            await c_keepalive.wait_for(1)
+
+            # Previous run of trigger_id=1 pulls p1, emits a TriggerEvent (binding
+            # a persist seq), and unsubscribes (crash/release) before confirm_persisted.
+            it1_old = s1_old.__aiter__()
+            await _pull_raw(it1_old)
+            seq_old = manager.bind_pending_event(trigger_id=1, key=key)
+            assert seq_old is not None
+            await manager.unsubscribe(1, key)
+
+            # A new run of trigger_id=1 is re-created and subscribes to the live group.
+            s1_new = manager.subscribe(trigger_id=1, trigger=t1_run2, key=key)
+
+            # Advance clock past ack_timeout so p1 times out for the previous run.
+            fake_clock[0] = 0.2
+            await asyncio.sleep(0.05)
+
+            assert _DynamicAckTrigger.advanced == ["p1"]
+            assert _DynamicAckTrigger.outcomes == [AdvanceOutcome(acked=1, failed=1)]
+
+            group = manager._groups[key]
+            new_queue = group._subscribers.get(1)
+            assert new_queue is not None
+            assert new_queue.empty(), "re-created run must not receive AckTimeout for previous run"
+            assert 1 not in group._failed_subscribers
+
+            # Now broadcast a second event; the re-created run must consume and ack it normally.
+            feed.put_nowait(({"n": 2}, "p2"))
+            it1_new = s1_new.__aiter__()
+            raw2 = await _pull_raw(it1_new)
+            assert raw2 == {"n": 2}
+            seq_new = manager.bind_pending_event(trigger_id=1, key=key)
+            assert seq_new is not None
+            next_task = await _resume_past_yield(it1_new)
+            manager.confirm_persisted([seq_new])
+            await c_keepalive.wait_for(2)
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+            assert _DynamicAckTrigger.advanced == ["p1", "p2"]
+            assert _DynamicAckTrigger.outcomes == [
+                AdvanceOutcome(acked=1, failed=1),
+                AdvanceOutcome(acked=2, failed=0),
+            ]
+    finally:
+        await _cancel_quietly(next_task)
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
+async def test_ack_timeout_still_fails_recreated_subscriber_for_its_own_stuck_event():
+    """
+    While a re-created subscriber ignores its previous run's overdue event,
+    it must still fail with ``AckTimeout`` if its *own* run gets stuck on an event.
+    """
+    feed: asyncio.Queue[tuple[dict, str]] = asyncio.Queue()
+
+    class _DynamicProducer(SharedStreamProducer):
+        def __init__(self, trigger_cls):
+            self._trigger_cls = trigger_cls
+
+        async def open_stream(self):
+            while True:
+                yield await feed.get()
+
+        async def advance(self, batch):
+            self._trigger_cls.advanced.extend(item.broker_payload for item in batch)
+            self._trigger_cls.outcomes.extend(item.outcome for item in batch)
+
+    class _DynamicAckTrigger(_ProgrammableSharedStreamTrigger):
+        advanced: list[str] = []
+        outcomes: list[AdvanceOutcome] = []
+
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return _DynamicProducer(cls)
+
+        async def filter_shared_stream(self, shared_stream):
+            async for raw in shared_stream:
+                yield TriggerEvent(raw)
+
+    t_keepalive = _DynamicAckTrigger()
+    t1_run1 = _DynamicAckTrigger()
+    t1_run2 = _DynamicAckTrigger()
+    key = t_keepalive.shared_stream_key()
+
+    fake_clock: list[float] = [0.0]
+
+    def now() -> float:
+        return fake_clock[0]
+
+    manager = SharedStreamManager(ack_timeout=0.1, _now=now)
+    try:
+        s_keepalive = manager.subscribe(trigger_id=2, trigger=t_keepalive, key=key)
+        s1_old = manager.subscribe(trigger_id=1, trigger=t1_run1, key=key)
+
+        async with _consume_in_background(s_keepalive) as c_keepalive:
+            # Run 1 receives p1, binds seq, and unsubscribes before confirm_persisted.
+            feed.put_nowait(({"n": 1}, "p1"))
+            await c_keepalive.wait_for(1)
+            it1_old = s1_old.__aiter__()
+            await _pull_raw(it1_old)
+            assert manager.bind_pending_event(trigger_id=1, key=key) is not None
+            await manager.unsubscribe(1, key)
+
+            # Run 2 subscribes and p1 times out at t=0.2 without failing Run 2.
+            s1_new = manager.subscribe(trigger_id=1, trigger=t1_run2, key=key)
+            fake_clock[0] = 0.2
+            await asyncio.sleep(0.05)
+            assert _DynamicAckTrigger.advanced == ["p1"]
+
+            # Run 2 receives p2 at t=0.2 and gets stuck on it.
+            feed.put_nowait(({"n": 2}, "p2"))
+            await c_keepalive.wait_for(2)
+            it1_new = s1_new.__aiter__()
+            await _pull_raw(it1_new)
+
+            # Advance clock past ack_timeout for p2 (0.4 - 0.2 >= 0.1).
+            fake_clock[0] = 0.4
+            await asyncio.sleep(0.05)
+
+            group = manager._groups[key]
+            new_queue = group._subscribers.get(1)
+            assert new_queue is not None
+            sentinel = new_queue.get_nowait()
+            assert isinstance(sentinel, _PollFailure)
+            assert isinstance(sentinel.exc, AckTimeout)
+            assert 1 in group._failed_subscribers
+            assert _DynamicAckTrigger.advanced == ["p1", "p2"]
+            assert _DynamicAckTrigger.outcomes == [
+                AdvanceOutcome(acked=1, failed=1),
+                AdvanceOutcome(acked=1, failed=1),
+            ]
+    finally:
+        await manager.stop_all()
