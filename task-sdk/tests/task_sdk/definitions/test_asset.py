@@ -30,6 +30,7 @@ from airflow.sdk.definitions.asset import (
     AssetAll,
     AssetAny,
     AssetUniqueKey,
+    AssetWatcher,
     BaseAsset,
     Dataset,
     Model,
@@ -39,6 +40,7 @@ from airflow.sdk.definitions.asset import (
 from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.io import ObjectStoragePath
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetAny
+from airflow.triggers.base import BaseEventTrigger
 
 from tests_common.test_utils.dag import create_scheduler_dag
 
@@ -85,6 +87,12 @@ def test_invalid_names(sql_conn_value, name, should_raise, monkeypatch):
             Asset(name=name)
     else:
         Asset(name=name)
+
+
+def test_asset_watcher_name_too_long():
+    trigger = mock.create_autospec(BaseEventTrigger, instance=True)
+    with pytest.raises(ValueError, match="AssetWatcher name cannot exceed 1500 characters"):
+        AssetWatcher(name="a" * 1501, trigger=trigger)
 
 
 @pytest.mark.parametrize(
