@@ -381,6 +381,8 @@ jobs:
             if (( ${#files[@]} > 0 )); then
               PRE_COMMIT_FROM_REF="${PUSH_BASE_COMMIT}" PRE_COMMIT_TO_REF="${GITHUB_SHA}" \
                 prek "${prek_args[@]}" --files "${files[@]}"
+            else
+              prek "${prek_args[@]}" check-no-new-transfer-operators --all-files
             fi
           else
             PRE_COMMIT_FROM_REF="${tested}^" PRE_COMMIT_TO_REF="${tested}" \
