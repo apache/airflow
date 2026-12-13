@@ -1239,7 +1239,7 @@ providers/standard/tests/unit/standard/operators/test_hitl.py::6
 providers/standard/tests/unit/standard/operators/test_python.py::21
 providers/standard/tests/unit/standard/operators/test_trigger_dagrun.py::35
 providers/standard/tests/unit/standard/sensors/test_date_time.py::2
-providers/standard/tests/unit/standard/sensors/test_external_task.py::13
+providers/standard/tests/unit/standard/sensors/test_external_task.py::11
 providers/standard/tests/unit/standard/sensors/test_filesystem.py::1
 providers/standard/tests/unit/standard/sensors/test_time_delta.py::6
 providers/standard/tests/unit/standard/triggers/test_external_task.py::19

@@ -212,6 +212,35 @@ github:
       required_linear_history: true
       required_conversation_resolution: true
       required_signatures: false
+    # Nobody can delete the default branch or a release branch, the Write role included: a branch
+    # deleted by mistake takes its open pull requests with it. Only deletion is blocked here, so
+    # release managers can still force-push the v*-test branches. The "Branch protection" ruleset
+    # above already blocks deleting main and the stable branches; this one also covers the test
+    # and provider branches, and the constraints branches that installs read their pinned
+    # dependencies from (constraints-main and one per release line, such as constraints-3-4). The
+    # temporary constraints-*-fix branches stay deletable. Raw payload with no bypass actors, so no
+    # team is named. An old branch that should go away needs an INFRA ticket.
+    - name: "Prevent deleting release branches"
+      target: branch
+      enforcement: active
+      conditions:
+        ref_name:
+          include:
+            - "~DEFAULT_BRANCH"
+            - "refs/heads/v*-test"
+            - "refs/heads/v*-stable"
+            - "refs/heads/providers-*/v*"
+            - "refs/heads/chart/v*-test"
+            - "refs/heads/chart/v*-stable"
+            - "refs/heads/airflow-ctl/v*-test"
+            - "refs/heads/airflow-ctl/v*-stable"
+            - "refs/heads/constraints-main"
+            - "refs/heads/constraints-[0-9]-[0-9]"
+            - "refs/heads/constraints-[0-9]-[0-9][0-9]"
+          exclude: []
+      bypass_actors: []
+      rules:
+        - type: deletion
 
   environments:
     # Gates the upload of the scheduled canary's docs build to the apache-airflow-docs bucket
