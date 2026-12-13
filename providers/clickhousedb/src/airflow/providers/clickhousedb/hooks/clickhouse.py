@@ -28,6 +28,8 @@ from urllib.parse import quote_plus
 from airflow.providers.common.sql.hooks.sql import DbApiHook
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     import clickhouse_connect.driver.client
     from clickhouse_connect.dbapi.cursor import Cursor as ClickHouseDbApiCursor
 
@@ -103,7 +105,9 @@ def _uses_session_per_connection(client_kwargs: dict[str, Any]) -> bool:
 
 
 @cache
-def _session_cursor_class() -> type[ClickHouseDbApiCursor]:
+def _session_cursor_class() -> Callable[
+    [clickhouse_connect.driver.client.Client, str], ClickHouseDbApiCursor
+]:
     """Build the session-aware cursor class on first use, so ``clickhouse_connect`` is imported lazily."""
     from clickhouse_connect.dbapi.cursor import Cursor
 
