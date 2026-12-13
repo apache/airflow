@@ -7503,9 +7503,9 @@ class TestUsedByOfTriggersCreatedWithoutIt:
         assert (trigger.dag_id, trigger.used_by_ref) == ("d", {"ti_id": "x"})
 
     def test_record_missing_used_by_uses_core_update_when_session_provided(self, mocker):
-        ti = mocker.Mock(dag_id="my_dag", id=uuid.uuid4())
+        ti = mocker.Mock(spec=TaskInstance, dag_id="my_dag", id=uuid.uuid4())
         trigger = mocker.Mock(spec=Trigger, id=42, used_by_ref=None, dag_id=None, task_instance=ti)
-        session = mocker.Mock()
+        session = mocker.Mock(spec=Session)
 
         TriggerRunnerSupervisor._record_missing_used_by(trigger, session=session)
 
