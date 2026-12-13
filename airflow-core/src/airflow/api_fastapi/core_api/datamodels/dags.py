@@ -18,7 +18,7 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from datetime import datetime, timedelta
 from functools import cache
 from typing import TYPE_CHECKING, Any
@@ -190,7 +190,7 @@ class BulkDAGBody(DAGPatchBody):
 class DAGCollectionResponse(BaseModel):
     """Dag Collection serializer for responses."""
 
-    dags: Iterable[DAGResponse]
+    dags: list[DAGResponse]
     total_entries: int
 
 
@@ -235,7 +235,7 @@ class DAGDetailsResponse(DAGResponse):
         """Convert timezone attribute to string representation."""
         if tz is None:
             return None
-        return str(tz)
+        return tz.name
 
     @field_validator("doc_md", mode="before")
     @classmethod

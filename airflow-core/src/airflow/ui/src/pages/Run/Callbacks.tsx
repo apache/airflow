@@ -27,6 +27,8 @@ import { useParams } from "react-router-dom";
 import { useDagRunServiceGetDagRun, useDeadlinesServiceGetDeadlines } from "openapi/queries";
 import type { DeadlineResponse } from "openapi/requests/types.gen";
 
+import { RouterLink } from "src/system-components";
+
 import { DataTable } from "src/components/DataTable";
 import type { DataTableFeatures } from "src/components/DataTable/features";
 import { useTableURLState } from "src/components/DataTable/useTableUrlState";
@@ -35,7 +37,7 @@ import { StateBadge } from "src/components/StateBadge";
 import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
-import { type DurationFormat, useAutoRefresh, useDurationFormat } from "src/utils";
+import { type DurationFormat, shouldListReportError, useAutoRefresh, useDurationFormat } from "src/utils";
 
 import { CallbackLogs } from "./CallbackLogs";
 
@@ -97,6 +99,18 @@ const getCallbackColumns = (
     header: translate("callbacks.columns.missedBy"),
   },
   {
+    accessorKey: "callback_trigger_id",
+    // Only an async callback has a trigger, and only while it runs.
+    cell: ({ row: { original } }) =>
+      original.callback_trigger_id === null || original.callback_trigger_id === undefined ? undefined : (
+        <RouterLink to={`/triggers/${original.callback_trigger_id}`}>
+          {original.callback_trigger_id}
+        </RouterLink>
+      ),
+    enableSorting: false,
+    header: translate("common:trigger_one"),
+  },
+  {
     accessorKey: "logs",
     cell: ({ row }) => (
       <Button
@@ -148,7 +162,8 @@ export const Callbacks = () => {
     <DataTable
       columns={getCallbackColumns(translate, dagRun?.end_date, renderDuration)}
       data={data?.deadlines ?? []}
-      errorMessage={<ErrorAlert error={error} />}
+      // Only ever a run's tab, so a 404 here is always the run's own, stated in its header.
+      errorMessage={shouldListReportError(error, true) ? <ErrorAlert error={error} /> : undefined}
       getRowId={(deadline) => deadline.callback_id}
       initialState={tableURLState}
       isLoading={isLoading}

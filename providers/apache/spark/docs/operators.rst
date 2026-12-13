@@ -223,15 +223,38 @@ prerequisite each one needs before the operator can check driver status on retry
     immediately) still emits a deprecation warning on every Airflow version and maps onto
     ``durable``.
 
-Clearing a task is treated the same as a retry, which matters specifically for a task whose driver
-already succeeded: clearing does not delete the stored driver ID, so the next attempt reads it
-back and returns immediately without resubmitting. See
-:doc:`apache-airflow:core-concepts/resumable-tasks` for why, and for the
-``[state_store] clear_on_success`` setting that restores "clearing always resubmits."
+Clearing a task instance from the UI or the REST API (so ``airflowctl`` too) deletes the stored
+driver ID by default from Airflow 3.4. Every other clear, such as ``airflow tasks clear`` or
+clearing a whole Dag run, does so from Airflow 3.5. To keep it, tick **Keep task state and resume**
+in the Clear dialog, or send ``"keep_task_state": true`` in the request. The
+**Keep task state on clear** UI setting ticks that box by default. From Airflow 3.5,
+``airflow tasks clear --keep-task-state`` keeps it too. The next attempt then reads the stored
+driver ID back. What the next attempt does depends on the state of the driver at that point:
 
-This is most reliable for deferred tasks (``deferrable=True``); clearing a task that's actively
-polling synchronously can cancel the driver via ``on_kill`` before the next attempt gets a chance
-to reconnect -- see :doc:`apache-airflow:core-concepts/resumable-tasks` for why.
+.. list-table::
+   :header-rows: 1
+   :widths: 20 40 40
+
+   * - Driver state
+     - Default clear
+     - Clear that keeps task state
+   * - Still running (the task had already failed, or its worker died)
+     - Submits a new driver. The first one keeps running.
+     - Reconnects to the running driver.
+   * - Succeeded
+     - Submits a new driver.
+     - Returns right away without submitting another one.
+   * - Failed or killed
+     - Submits a new driver.
+     - Submits a new driver.
+
+With ``[state_store] clear_on_success`` on, the stored driver ID is deleted when the task succeeds,
+so clearing a succeeded task submits again even when task state is kept.
+
+Keep task state when a driver is still running and nothing about the code or inputs changed, so
+you don't pay for two. This assumes the driver survives the clear; keeping task state does not
+prevent cancellation via ``on_kill``. See :doc:`apache-airflow:core-concepts/resumable-tasks`
+for the ways of clearing.
 
 .. _cluster-mode-crash-recovery-spark-standalone:
 
@@ -284,12 +307,45 @@ before polling begins, and a retry reconnects to that pod instead of submitting 
   conflicts with the flag and a ``ValueError`` will be raised at task start.
 * The Airflow worker must be able to reach the Kubernetes API server and have permission to
   read and delete pods in the driver's namespace; otherwise pod tracking and cleanup will fail.
-* Pod completion is detected from ``pod.status.phase``. If your driver pods have sidecar
-  containers (e.g. Istio injection enabled for the driver namespace), the pod phase may not
-  advance to ``Succeeded`` until all sidecars exit. In that case the poll loop will wait
-  indefinitely — set ``execution_timeout`` as a hard bound.
+* Set ``durable=True`` (the default) to enable crash recovery: the driver pod name is
+  persisted to task state before polling begins, so a worker crash and retry reconnects to the
+  existing pod instead of submitting a fresh one. Set ``durable=False`` to always
+  submit a fresh driver on retry.
 
-Set ``durable=False`` to always submit a fresh driver on retry.
+**Sidecar containers and driver container identification**
+
+Completion is detected from the driver container's own exit code rather than from
+``pod.status.phase`` alone as long as the driver container can be identified. By default
+the driver container is identified by name, preferring a container with ``driver`` in
+its name, then one with ``spark`` in its name, falling back to the pod's only container if there
+is just one. If this heuristic doesn't match your setup, set ``kubernetes_driver_container_name`` to
+the exact container name:
+
+.. code-block:: python
+
+   run_spark = SparkSubmitOperator(
+       task_id="run_spark",
+       application="local:///opt/spark/examples/jars/spark-examples.jar",
+       conn_id="spark_k8s",
+       deploy_mode="cluster",
+       track_driver_via_k8s_api=True,
+       kubernetes_driver_container_name="spark-kubernetes-driver",
+   )
+
+If ``kubernetes_driver_container_name`` doesn't match any container on the pod, the task fails
+immediately with a ``ValueError`` rather than silently falling back to the heuristic. Before
+failing, the operator deletes the driver pod, which terminates the running Spark application. Since
+``kubernetes_driver_container_name`` is a templated field, a typo in it will therefore kill a
+live job. A value that is empty or only whitespace after rendering is treated as unset.
+
+If the pod phase reports ``Failed`` but the driver container itself exited 0 (for example, a
+sidecar crashed after the driver finished), the operator logs a warning and still treats the task
+as succeeded.
+
+If the driver container could not be identified, ``pod.status.phase`` will be used to track
+completion. This matters if your driver pods have sidecar containers: the pod
+phase may not advance to ``Succeeded`` until every container exits. To avoid indefinite
+waits, set ``execution_timeout`` as a hard bound.
 
 .. _yarn-resourcemanager-api-tracking:
 

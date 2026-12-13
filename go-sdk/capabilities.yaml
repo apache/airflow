@@ -17,11 +17,11 @@
 ---
 sdk: go
 
-min_airflow_version: "3.4.0"
+min_airflow_version: "3.5.0"
 
 # Keep in sync with SupervisorSchemaVersion in pkg/execution/messages.go, which is embedded in
 # bundle metadata. The render hook fails if the two disagree.
-supervisor_schema_version: "2026-10-30"
+supervisor_schema_version: "2027-02-28"
 
 # The task runner terminates a task with SucceedTask, RetryTask, or TaskState (failed/removed); only
 # an airflow.TriggerDagRun task emits TaskState skipped or DeferTask. It does not emit RescheduleTask
@@ -73,6 +73,11 @@ capabilities:
     since: "3.4.0"
     sdk_version: "1.0.0"
     note: "PushXCom / GetXCom"
+  custom-xcom-backend:
+    supported: true
+    since: "3.5.0"
+    sdk_version: "1.0.0"
+    note: "the supervisor runs the configured [core] xcom_backend"
   connection-read:
     supported: true
     since: "3.4.0"
@@ -119,6 +124,9 @@ capabilities:
     supported: true
     since: "3.4.0"
     sdk_version: "1.0.0"
+  timetable:
+    supported: false
+    note: "a schedule is a cron expression or preset only"
   task-args:
     supported: true
     since: "3.4.0"
@@ -169,8 +177,14 @@ capabilities:
     sdk_version: "1.0.0"
   human-in-the-loop:
     supported: false
+  task-test:
+    supported: false
+    note: >-
+      a task can be unit-tested with a Context from airflow.NewContext, but there is no local task
+      runner yet; the "airflow tasks test" command does not take a Go Dag
   dag-test:
     supported: false
+    note: 'no local Dag runner yet; the "airflow dags test" command does not take a Go Dag'
   asset-definition:
     supported: false
   asset-scheduling:

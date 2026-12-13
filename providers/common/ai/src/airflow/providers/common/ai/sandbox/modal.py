@@ -111,7 +111,7 @@ _ALLOWED_HOSTNAME = re.compile(
 EgressEnforcement = Literal["strict", "sni"]
 
 # What reading credentials from the connection can raise before Modal is reached at all: a
-# named connection that does not exist, or one that sets only half of the token.
+# named connection that does not exist, or one whose credential fields are half filled.
 _CREDENTIAL_ERRORS = (AirflowNotFoundException, ModalConnectionError)
 # Serializes building a backend's Modal client. ModalHook resolves its connection and builds
 # its client without a lock, so concurrent first calls on a backend shared by several agent
@@ -1093,10 +1093,10 @@ class ModalSandboxBackend(AttachableSandboxBackend):
             return SandboxError(f"The command hit its deadline: {error}")
         if isinstance(error, modal.exception.AuthError):
             if self._hook.credentials is not None:
-                # The token came from the connection, so worker settings would change nothing.
+                # The credentials came from the connection, so worker settings would change nothing.
                 return SandboxTerminalError(
-                    f"Modal rejected the token on connection {self._hook.modal_conn_id!r}. Update its "
-                    f"login and password: {error}"
+                    f"Modal rejected the credentials on connection {self._hook.modal_conn_id!r}. "
+                    f"Update the connection: {error}"
                 )
             return SandboxTerminalError(
                 "Modal rejected the credentials. Create a 'modal' connection, run 'modal token "

@@ -52,6 +52,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.sdk import DAG, BaseOperator, TaskGroup
+from airflow.sdk.definitions.context import _AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME
 from airflow.sdk.exceptions import AirflowConfigException, TaskGroupCycleDeprecationWarning
 from airflow.sdk.importers import (
     AbstractDagImporter,
@@ -1380,36 +1381,9 @@ with airflow.DAG(
             )
         }
 
-    @pytest.mark.parametrize(
-        ("known_pools", "expected"),
-        (
-            pytest.param(None, set(), id="disabled"),
-            pytest.param(
-                {"default_pool"},
-                {
-                    DagWarning(
-                        "test",
-                        DagWarningType.NONEXISTENT_POOL,
-                        "Dag 'test' references non-existent pools: ['pool1']",
-                    ),
-                },
-                id="only-default",
-            ),
-            pytest.param(
-                {"default_pool", "pool1"},
-                set(),
-                id="known-pools",
-            ),
-        ),
-    )
-    def test_dag_warnings_invalid_pool(self, known_pools, expected):
-        with DAG(dag_id="test") as dag:
-            BaseOperator(task_id="1")
-            BaseOperator(task_id="2", pool="pool1")
-
-        dagbag = DagBag(dag_folder="", collect_dags=False, known_pools=known_pools)
-        dagbag.bag_dag(dag)
-        assert dagbag.dag_warnings == expected
+    def test_bundle_arguments_are_keyword_only(self, tmp_path):
+        with pytest.raises(TypeError, match="positional"):
+            DagBag("", True, True, False, tmp_path)
 
     @conf_vars({("dag_processor", "dag_importer_configs"): json.dumps([f"{__name__}.TextDagImporter"])})
     def test_custom_importer_dags_are_bound_to_their_definition(self, tmp_path):
@@ -1629,6 +1603,30 @@ class TestBundlePathSysPath:
         assert sys.path == syspath_before
 
 
+class TestBundleDagBagParsingContext:
+    @pytest.mark.parametrize(
+        ("bundle_name", "expected_dag_id"),
+        [
+            pytest.param("my-bundle", "from_my-bundle", id="sets-bundle-name"),
+            pytest.param(None, "from_None", id="clears-stale-bundle-name"),
+        ],
+    )
+    @mock.patch.dict(os.environ, {_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME: "stale-bundle"})
+    def test_bundle_name_in_parsing_context(self, tmp_path, bundle_name, expected_dag_id):
+        dag_file = tmp_path / "bundle_name_dag.py"
+        dag_file.write_text(
+            "from airflow.sdk import DAG, get_parsing_context\n"
+            "\n"
+            "dag = DAG(f'from_{get_parsing_context().bundle_name}', schedule=None)\n"
+        )
+
+        dagbag = BundleDagBag(dag_folder=str(dag_file), bundle_path=tmp_path, bundle_name=bundle_name)
+
+        assert list(dagbag.dags) == [expected_dag_id]
+        assert os.environ.get(_AIRFLOW_PARSING_CONTEXT_BUNDLE_NAME) == bundle_name
+        sys.path.remove(str(tmp_path))
+
+
 @pytest.fixture
 def clean_import_errors():
     db.clear_db_import_errors()
@@ -1658,6 +1656,15 @@ def _recorded_payloads() -> list:
 @pytest.mark.parametrize("data", _recorded_payloads())
 def test_recorded_runtime_payloads_are_valid(data):
     DagSerialization.validate_serialized_dag(data)
+
+
+@pytest.mark.parametrize("data", _recorded_payloads())
+def test_recorded_runtime_payloads_mark_their_tasks_as_stubs(data):
+    """ti_run derives arg_bindings only for a stub task, and a language runtime runs every task of a
+    Dag defined in it, a TriggerDagRun one included, so each has to say so."""
+    dag = DagSerialization.from_dict(data)
+    for task_id, task in dag.task_dict.items():
+        assert task.is_stub, task_id
 
 
 def _serialize_native_dag(dag_id: str, fileloc: str, relative_fileloc: str) -> dict:

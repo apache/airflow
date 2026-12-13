@@ -51,6 +51,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -67,8 +68,9 @@ CI_PASSED_JOB = "CI passed"
 # Starts the notice; it records the run it is about, so another run never reports into it.
 COMMENT_MARKER = "<!-- spot-interruption-notice"
 NOTICE_RUN = re.compile(r"^<!-- spot-interruption-notice run=(\d+) -->")
-# The GitHub App RunsOn re-runs the failed jobs of an interrupted run as.
-RUNS_ON_BOT = "runsonairflow[bot]"
+# The GitHub App RunsOn re-runs the failed jobs of an interrupted run as. Its re-runs come from
+# `runs-on-airflow-2[bot]`; the earlier name is kept so no older installation's re-run is missed.
+RUNS_ON_BOTS = frozenset({"runs-on-airflow-2[bot]", "runsonairflow[bot]"})
 CI_WORKFLOW = "ci-amd.yml"
 # A completed run is looked at while it changed recently: RunsOn's re-run may finish long after the
 # run was created, so the creation window is wide and the update window is what bounds the work.
@@ -78,6 +80,14 @@ UPDATED_WINDOW = timedelta(hours=2)
 COMMENT_AUTHOR = "github-actions[bot]"
 # A job cancelled while its run was not, e.g. by its timeout, is a failure too.
 FAILED_CONCLUSIONS = ("failure", "cancelled", "timed_out")
+# GitHub answers with a server error while overloaded, and the same request often succeeds later.
+# Server errors, and connections GitHub dropped mid-request (an HTTP/2 stream reset, for one).
+TRANSIENT_ERROR = re.compile(
+    r"\(HTTP 5\d\d\)|stream error|connection reset by peer|unexpected EOF|TLS handshake timeout|i/o timeout"
+)
+NOT_FOUND_ERROR = re.compile(r"\(HTTP 404\)")
+GH_API_ATTEMPTS = 3
+GH_API_RETRY_DELAY_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -89,8 +99,26 @@ class FailedJob:
     conclusion: str = "failure"
 
 
+def is_transient(error: subprocess.CalledProcessError) -> bool:
+    return bool(TRANSIENT_ERROR.search(error.stderr or ""))
+
+
+def is_not_found(error: subprocess.CalledProcessError) -> bool:
+    return bool(NOT_FOUND_ERROR.search(error.stderr or ""))
+
+
 def gh_api(*args: str) -> str:
-    return subprocess.run(["gh", "api", *args], check=True, capture_output=True, text=True).stdout
+    command = ["gh", "api", *args]
+    # A POST that failed with a server error may still have created the comment.
+    attempts = 1 if "POST" in args else GH_API_ATTEMPTS
+    for attempt in range(1, attempts):
+        try:
+            return subprocess.run(command, check=True, capture_output=True, text=True).stdout
+        except subprocess.CalledProcessError as e:
+            if not is_transient(e):
+                raise
+            time.sleep(GH_API_RETRY_DELAY_SECONDS * attempt)
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout
 
 
 def is_spot_interrupted(repo: str, job_id: int) -> bool:
@@ -136,7 +164,7 @@ def find_real_failures(jobs: list[FailedJob]) -> list[FailedJob]:
 
 def should_skip_slack(jobs: list[FailedJob], attempt: int, triggering_actor: str) -> bool:
     # A maintainer's re-run is not reported; RunsOn's re-run is, as the attempt before it was not.
-    if attempt > 1 and triggering_actor != RUNS_ON_BOT:
+    if attempt > 1 and triggering_actor not in RUNS_ON_BOTS:
         return True
     spot_only = any(job.spot for job in jobs) and not find_real_failures(jobs)
     return spot_only and attempt <= LAST_RETRIED_ATTEMPT
@@ -316,7 +344,7 @@ def list_pull_request_runs(repo: str, now: datetime) -> list[dict]:
 def update_notice(repo: str, run: dict) -> None:
     """Post or update the notice for the pull request of a run, when there is anything to say."""
     run_id, attempt, completed = run["id"], run["run_attempt"], run["status"] == "completed"
-    retried_by_runs_on = attempt > 1 and run.get("triggering_actor") == RUNS_ON_BOT
+    retried_by_runs_on = attempt > 1 and run.get("triggering_actor") in RUNS_ON_BOTS
     jobs = get_failed_jobs(repo, str(run_id))
     has_spot = any(job.spot for job in jobs)
     # Without interruptions in this attempt, there is only the outcome of a finished re-run, or the
@@ -331,7 +359,7 @@ def update_notice(repo: str, run: dict) -> None:
 
 def update_notice_on(repo: str, pr_number: int, run: dict, jobs: list[FailedJob]) -> None:
     run_id, attempt, completed = run["id"], run["run_attempt"], run["status"] == "completed"
-    retried_by_runs_on = attempt > 1 and run.get("triggering_actor") == RUNS_ON_BOT
+    retried_by_runs_on = attempt > 1 and run.get("triggering_actor") in RUNS_ON_BOTS
     has_spot = any(job.spot for job in jobs)
     existing = find_comment(repo, pr_number)
     notice_of_run = existing is not None and existing.run_id == run_id
@@ -362,15 +390,45 @@ def update_notice_on(repo: str, pr_number: int, run: dict, jobs: list[FailedJob]
     write_comment(repo, pr_number, existing, body)
 
 
+def is_run_deleted(repo: str, run_id: int) -> bool:
+    try:
+        gh_api(f"repos/{repo}/actions/runs/{run_id}", "--jq", ".id")
+    except subprocess.CalledProcessError as e:
+        return is_not_found(e)
+    return False
+
+
+def describe_error(error: subprocess.CalledProcessError) -> str:
+    return " ".join((error.stderr or str(error)).split())
+
+
 def run_pr_comments(repo: str, now: datetime) -> bool:
-    """Update the notices; return whether every run could be handled."""
+    """
+    Update the notices; return False when a run could not be handled for a lasting reason.
+
+    Server errors that outlast the retries only skip the work they hit: the next scheduled run does
+    it again.
+    """
+    try:
+        runs = list_pull_request_runs(repo, now)
+    except subprocess.CalledProcessError as e:
+        if not is_transient(e):
+            raise
+        print(f"::warning::Could not list the CI runs, GitHub keeps failing: {describe_error(e)}")
+        return True
     ok = True
-    for run in list_pull_request_runs(repo, now):
+    for run in runs:
         try:
             update_notice(repo, run)
         except subprocess.CalledProcessError as e:
-            print(f"Could not handle run {run['html_url']}: {e.stderr or e}", file=sys.stderr)
-            ok = False
+            if is_transient(e):
+                print(f"::warning::Skipped run {run['html_url']}, GitHub keeps failing: {describe_error(e)}")
+            elif is_not_found(e) and is_run_deleted(repo, run["id"]):
+                # Runs are deleted at any time, also between listing them and reading their jobs.
+                print(f"Skipped run {run['html_url']}: it was deleted")
+            else:
+                print(f"Could not handle run {run['html_url']}: {describe_error(e)}", file=sys.stderr)
+                ok = False
     return ok
 
 

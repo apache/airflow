@@ -944,9 +944,32 @@ class TestAwsAuthManager:
 
         assert auth_manager.filter_authorized_assets(assets=[], user=test_user, method="GET") == set()
 
-    def test_get_url_login(self, auth_manager):
-        result = auth_manager.get_url_login()
-        assert result == f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login"
+    @pytest.mark.parametrize(
+        ("kwargs", "expected"),
+        [
+            ({}, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login"),
+            ({"next_url": "/dags/my_dag"}, f"{AUTH_MANAGER_FASTAPI_APP_PREFIX}/login?next=%2Fdags%2Fmy_dag"),
+        ],
+    )
+    def test_get_url_login(self, auth_manager, kwargs, expected):
+        result = auth_manager.get_url_login(**kwargs)
+        assert result == expected
 
     def test_get_cli_commands_return_cli_commands(self, auth_manager):
         assert len(auth_manager.get_cli_commands()) > 0
+
+    def test_deserialize_user(self, auth_manager):
+        token = {
+            "sub": "test_user_id",
+            "groups": ["group1", "group2"],
+            "username": "test_username",
+            "email": "test@example.com",
+        }
+        token_copy = dict(token)
+        user = auth_manager.deserialize_user(token)
+
+        assert user.get_id() == "test_user_id"
+        assert user.get_groups() == ["group1", "group2"]
+        assert user.username == "test_username"
+        assert user.email == "test@example.com"
+        assert token == token_copy

@@ -28,8 +28,8 @@ Before running:
 1. Install ADK and this provider's ``anthropic`` and ``sql`` extras, without Airflow's
    constraints file:
    ``pip install "google-adk>=2.9.1" "apache-airflow-providers-common-ai[anthropic,sql]"``.
-   ADK caps OpenTelemetry at 1.42.1, below the version that file pins; Airflow itself
-   accepts it. The Anthropic model below needs ``anthropic`` and ``SQLToolset`` needs
+   ADK requires ``websockets`` below 16, and the constraints files of Airflow 3.1.8
+   and later pin a newer one. The Anthropic model below needs ``anthropic`` and ``SQLToolset`` needs
    ``sqlglot``.
 2. Create a connection (``LLM_CONN_ID``, default ``anthropic_default``) whose
    password is an Anthropic API key. Set its host only to route through a gateway.
@@ -58,6 +58,7 @@ def example_adk_agent():
 
     @task
     def run_adk_agent(question: str = DEFAULT_QUESTION) -> str:
+        # ADK is an optional dependency, so it is imported when the task runs, not at parse time.
         from anthropic import AsyncAnthropic
         from google.adk.agents import LlmAgent
         from google.adk.models.anthropic_llm import AnthropicLlm

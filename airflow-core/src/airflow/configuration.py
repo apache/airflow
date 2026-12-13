@@ -40,7 +40,11 @@ from airflow._shared.configuration.parser import (
     configure_parser_from_configuration_description,
 )
 from airflow._shared.module_loading import import_string
-from airflow.exceptions import AirflowConfigException, RemovedInAirflow4Warning
+from airflow.exceptions import (
+    AirflowConfigException,
+    AirflowProviderDeprecationWarning,
+    RemovedInAirflow4Warning,
+)
 from airflow.secrets import DEFAULT_SECRETS_SEARCH_PATH
 from airflow.task.weight_rule import WeightRule
 from airflow.utils import yaml
@@ -51,10 +55,17 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# show Airflow's deprecation warnings
-if not sys.warnoptions:
+
+def _show_airflow_deprecation_warnings() -> None:
     warnings.filterwarnings(action="default", category=DeprecationWarning, module="airflow")
     warnings.filterwarnings(action="default", category=PendingDeprecationWarning, module="airflow")
+    # A provider deprecation is attributed to the code using the deprecated feature, usually a Dag file,
+    # which the ``module`` filters above do not match.
+    warnings.filterwarnings(action="default", category=AirflowProviderDeprecationWarning)
+
+
+if not sys.warnoptions:
+    _show_airflow_deprecation_warnings()
 
 ConfigType = str | int | float | bool
 ConfigOptionsDictType = dict[str, ConfigType]
@@ -62,6 +73,12 @@ ConfigSectionSourcesType = dict[str, str | tuple[str, str]]
 ConfigSourcesType = dict[str, ConfigSectionSourcesType]
 
 ENV_VAR_PREFIX = "AIRFLOW__"
+
+_AIRFLOW_V2_SENSITIVE_OPTIONS = {
+    ("core", "dataset_manager_kwargs"),
+    ("core", "internal_api_secret_key"),
+    ("smtp", "smtp_password"),
+}
 
 
 class _SecretKeys:
@@ -282,6 +299,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         include_descriptions: bool = True,
         extra_spacing: bool = True,
         modifications: ConfigModifications | None = None,
+        hide_sensitive: bool = False,
     ) -> None:
         """
         Write a configuration file using a ConfigModifications object.
@@ -298,6 +316,8 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         :param include_descriptions: Whether to include section descriptions.
         :param extra_spacing: Whether to insert an extra blank line after each option.
         :param modifications: ConfigModifications instance with rename, remove, and default updates.
+        :param hide_sensitive: If True, values of options registered as sensitive are written as
+            ``< hidden >``. Only suitable for preview output, never for a real configuration file.
         """
         modifications = modifications or ConfigModifications()
         output: dict[str, list[tuple[str, str, bool, str]]] = {}
@@ -327,8 +347,15 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
 
                 default_value = self.get_default_value(effective_section, effective_option, fallback="")
                 is_default = str(value) == str(default_value)
+                value_to_write = str(value)
+                if hide_sensitive and (
+                    key in _AIRFLOW_V2_SENSITIVE_OPTIONS
+                    or self.is_sensitive_option(section, option)
+                    or self.is_sensitive_option(effective_section, effective_option)
+                ):
+                    value_to_write = "< hidden >"
                 output.setdefault(effective_section.lower(), []).append(
-                    (effective_option, str(value), is_default, mod_comment)
+                    (effective_option, value_to_write, is_default, mod_comment)
                 )
 
         for section, options in output.items():
@@ -486,7 +513,7 @@ class AirflowConfigParser(_SharedAirflowConfigParser):
         # We need those globals before we run "get_all_expansion_variables" because this is where
         # the variables are expanded from in the configuration - set to random values for tests
         _SecretKeys.fernet_key = Fernet.generate_key().decode()
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = _generate_secret_key()
         self.expand_all_configuration_values()
         log.info("Unit test configuration loaded from 'config_unit_tests.cfg'")
 
@@ -574,6 +601,12 @@ def get_all_expansion_variables() -> dict[str, Any]:
     }
 
 
+def _generate_secret_key() -> str:
+    # 48 random bytes base64-encode to 64 characters: HS512 requires a 64-byte HMAC key
+    # (RFC 7518 section 3.2), and PyJWT warns on shorter keys.
+    return b64encode(os.urandom(48)).decode("utf-8")
+
+
 def _generate_fernet_key() -> str:
     from cryptography.fernet import Fernet
 
@@ -627,7 +660,7 @@ def write_default_airflow_configuration_if_needed() -> AirflowConfigParser:
             )
             conf._default_values.set("core", "fernet_key", _SecretKeys.fernet_key)
 
-        _SecretKeys.jwt_secret_key = b64encode(os.urandom(16)).decode("utf-8")
+        _SecretKeys.jwt_secret_key = _generate_secret_key()
         conf._configuration_description["api_auth"]["options"]["jwt_secret"]["default"] = (
             _SecretKeys.jwt_secret_key
         )
@@ -817,7 +850,7 @@ if os.path.exists(_TEST_PLUGINS_FOLDER):
 else:
     TEST_PLUGINS_FOLDER = os.path.join(AIRFLOW_HOME, "plugins")
 
-SECRET_KEY = b64encode(os.urandom(16)).decode("utf-8")
+SECRET_KEY = _generate_secret_key()
 
 conf: AirflowConfigParser = initialize_config()
 secrets_backend_list = initialize_secrets_backends()

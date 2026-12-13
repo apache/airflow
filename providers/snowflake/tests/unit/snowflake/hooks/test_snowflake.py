@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import base64
+import importlib.metadata
 import json
 import sys
 from copy import deepcopy
@@ -31,17 +32,24 @@ import requests
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from packaging.version import Version
 from requests.exceptions import ConnectionError, HTTPError
+from snowflake.connector import SnowflakeConnection
 from snowflake.connector.cursor import SnowflakeCursor
 
 from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowOptionalProviderFeatureException, timezone
+from airflow.providers.common.sql.hooks.handlers import fetch_all_handler
 from airflow.providers.snowflake.hooks.snowflake import SnowflakeHook, _is_connector_5_or_later
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 _PASSWORD = "snowflake42"
+# snowflake-sqlalchemy 2.0.0 started percent-encoding "?" in the URL password (SNOW-828206).
+_URI_QUESTION_MARK = (
+    "%3F" if Version(importlib.metadata.version("snowflake-sqlalchemy")) >= Version("2.0.0") else "?"
+)
 
 BASE_CONNECTION_KWARGS: dict = {
     "login": "user",
@@ -311,7 +319,7 @@ class TestPytestSnowflakeHook:
                     "password": ";/?:@&=+$, ",
                 },
                 (
-                    "snowflake://user:;%2F?%3A%40&=+$, @airflow.af_region/db/public?"
+                    f"snowflake://user:;%2F{_URI_QUESTION_MARK}%3A%40&=+$, @airflow.af_region/db/public?"
                     "application=AIRFLOW&authenticator=snowflake&role=af_role&warehouse=af_wh"
                 ),
                 {
@@ -1166,6 +1174,31 @@ class TestPytestSnowflakeHook:
         assert hook.query_ids == expected_query_ids
         cur.close.assert_called()
 
+    @mock.patch(
+        "airflow.providers.snowflake.hooks.snowflake.SnowflakeHook._has_autocommit_session_parameter",
+        return_value=False,
+    )
+    @mock.patch("airflow.providers.snowflake.hooks.snowflake.SnowflakeHook.get_conn")
+    def test_run_resets_descriptions_between_calls(self, mock_conn, mock_has_autocommit):
+        hook = SnowflakeHook()
+        conn = mock_conn.return_value
+        cur = mock.MagicMock(rowcount=0)
+        conn.cursor.return_value = cur
+        cur.fetchall.return_value = [(1,)]
+
+        first_description = [("first_column", None, None, None, None, None, None)]
+        second_description = [("second_column", None, None, None, None, None, None)]
+
+        cur.description = first_description
+        hook.run(["SELECT 1 AS first_column"], handler=fetch_all_handler)
+
+        assert hook.descriptions == [first_description]
+
+        cur.description = second_description
+        hook.run(["SELECT 1 AS second_column"], handler=fetch_all_handler)
+
+        assert hook.descriptions == [second_description]
+
     @mock.patch("airflow.providers.common.sql.hooks.sql.DbApiHook.get_first")
     def test_connection_success(self, mock_get_first):
         with mock.patch.dict(
@@ -1343,12 +1376,14 @@ class TestPytestSnowflakeHook:
             pytest.param({}, {"session_parameters": {"QUERY_TAG": "airflow"}}, id="connection"),
         ],
     )
-    @mock.patch("snowflake.connector.SnowflakeConnection", autospec=True)
+    # No autospec: before connector 5, connect() is wrapped with SnowflakeConnection.__init__'s
+    # signature, so an autospec would demand a ``self`` argument.
+    @mock.patch("snowflake.connector.connect")
     def test_run_keeps_transaction_when_connect_merges_session_parameters(
-        self, mock_connection_class, hook_kwargs, extra
+        self, mock_connect, hook_kwargs, extra
     ):
         """The connector merges the server's AUTOCOMMIT into the session_parameters dict it receives."""
-        conn = mock_connection_class.return_value
+        conn = mock.MagicMock(spec=SnowflakeConnection)
         cur = mock.MagicMock(spec=SnowflakeCursor, rowcount=0)
         conn.cursor.return_value = cur
         type(cur).sfqid = mock.PropertyMock(return_value="qid")
@@ -1357,7 +1392,7 @@ class TestPytestSnowflakeHook:
             kwargs["session_parameters"].update({"AUTOCOMMIT": True})
             return conn
 
-        mock_connection_class.side_effect = connect
+        mock_connect.side_effect = connect
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
         connection_kwargs["extra"].update(extra)
         with mock.patch.dict(
@@ -2166,19 +2201,19 @@ class TestPytestSnowflakeHook:
 
     @pytest.mark.parametrize("provider", ["AWS", "AZURE", "GCP", "OIDC"])
     def test_get_conn_params_forwards_workload_identity_provider(self, provider):
-        """When authenticator is WORKLOAD_IDENTITY, workload_identity_provider must reach the connector.
+        """When authenticator is workload_identity, workload_identity_provider must reach the connector.
 
         The connector raises ``251017: workload_identity_provider must be set ...`` if the param is
         dropped, so the hook has to forward it for keyless Workload Identity Federation to work.
         """
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = provider
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
             conn_params = SnowflakeHook(snowflake_conn_id="test_conn")._get_conn_params()
 
-        assert conn_params["authenticator"] == "WORKLOAD_IDENTITY"
+        assert conn_params["authenticator"] == "workload_identity"
         assert conn_params["workload_identity_provider"] == provider
 
     def test_get_conn_params_omits_workload_identity_provider_when_unset(self):
@@ -2193,7 +2228,7 @@ class TestPytestSnowflakeHook:
     def test_get_conn_params_workload_identity_provider_backcompat_prefix(self):
         """The backcompat ``extra__snowflake__`` prefix is honored for workload_identity_provider."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["extra__snowflake__workload_identity_provider"] = "GCP"
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
@@ -2204,7 +2239,7 @@ class TestPytestSnowflakeHook:
     def test_get_conn_passes_workload_identity_provider_to_connect(self):
         """The forwarded param has to land in the actual ``snowflake.connector.connect()`` call."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "GCP"
 
         with (
@@ -2214,7 +2249,7 @@ class TestPytestSnowflakeHook:
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
         call_kwargs = mock_connect.call_args[1]
-        assert call_kwargs["authenticator"] == "WORKLOAD_IDENTITY"
+        assert call_kwargs["authenticator"] == "workload_identity"
         assert call_kwargs["workload_identity_provider"] == "GCP"
 
     def test_get_connection_form_widgets_exposes_workload_identity_provider(self):
@@ -2227,6 +2262,60 @@ class TestPytestSnowflakeHook:
         assert "workload_identity_provider" in widgets
 
     @pytest.mark.parametrize(
+        ("extra", "expected"),
+        [
+            pytest.param({"authenticator": ""}, "snowflake", id="blank-form-field-uses-default"),
+            pytest.param(
+                {"extra__snowflake__authenticator": "programmatic_access_token"},
+                "programmatic_access_token",
+                id="backcompat-prefix",
+            ),
+            pytest.param({"authenticator": "OAUTH"}, "oauth", id="oauth-uppercase"),
+            pytest.param(
+                {"authenticator": " Programmatic_Access_Token "},
+                "programmatic_access_token",
+                id="pat-mixed-case-whitespace",
+            ),
+            pytest.param({"authenticator": "WORKLOAD_IDENTITY"}, "workload_identity", id="wif-uppercase"),
+            pytest.param({"authenticator": "   "}, "snowflake", id="whitespace-uses-default"),
+        ],
+    )
+    def test_get_conn_params_authenticator_from_extra(self, extra, expected):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
+            conn_params = SnowflakeHook(snowflake_conn_id="test_conn")._get_static_conn_params
+
+        assert conn_params["authenticator"] == expected
+
+    @pytest.mark.parametrize(
+        ("argument", "extra", "expected"),
+        [
+            pytest.param("OAUTH", {}, "oauth", id="oauth-uppercase"),
+            pytest.param(
+                " Programmatic_Access_Token ", {}, "programmatic_access_token", id="pat-mixed-case-whitespace"
+            ),
+            pytest.param(
+                "WORKLOAD_IDENTITY",
+                {"authenticator": "OAuth"},
+                "workload_identity",
+                id="overrides-extra-with-different-casing",
+            ),
+        ],
+    )
+    def test_get_conn_params_authenticator_from_argument(self, argument, extra, expected):
+        connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
+        connection_kwargs["extra"].update(extra)
+
+        with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):
+            conn_params = SnowflakeHook(
+                snowflake_conn_id="test_conn", authenticator=argument
+            )._get_static_conn_params
+
+        assert conn_params["authenticator"] == expected
+
+    @pytest.mark.parametrize(
         ("field", "value"),
         [("token", "an-oidc-jwt"), ("token_file_path", "/var/run/secrets/oidc/token")],
     )
@@ -2237,7 +2326,7 @@ class TestPytestSnowflakeHook:
         ``token`` or ``token_file_path`` to be forwarded.
         """
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "OIDC"
         connection_kwargs["extra"][field] = value
 
@@ -2250,7 +2339,7 @@ class TestPytestSnowflakeHook:
     def test_get_conn_params_omits_oidc_token_when_unset(self):
         """token/token_file_path must not appear unless explicitly configured."""
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
-        connection_kwargs["extra"]["authenticator"] = "WORKLOAD_IDENTITY"
+        connection_kwargs["extra"]["authenticator"] = "workload_identity"
         connection_kwargs["extra"]["workload_identity_provider"] = "GCP"
 
         with mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()):

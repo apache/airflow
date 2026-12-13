@@ -144,32 +144,15 @@ class LogType(str, Enum):
     WORKER = "worker"
 
 
-def _set_task_deferred_context_var():
-    """
-    Tell task log handler that task exited with deferral.
-
-    This exists for the sole purpose of telling elasticsearch handler not to
-    emit end_of_log mark after task deferral.
-
-    Depending on how the task is run, we may need to set this in task command or in local task job.
-    Kubernetes executor requires the local task job invocation; local executor requires the task
-    command invocation.
-
-    :meta private:
-    """
-    logger = logging.getLogger()
-    with suppress(StopIteration):
-        h = next(h for h in logger.handlers if hasattr(h, "ctx_task_deferred"))
-        h.ctx_task_deferred = True
-
-
-def _fetch_logs_from_service(url: str, log_relative_path: str) -> Response:
+def fetch_logs_from_service(
+    url: str, log_relative_path: str, headers: dict[str, str] | None = None, timeout: float | None = None
+) -> Response:
     # Import occurs in function scope for perf. Ref: https://github.com/apache/airflow/pull/21438
     import requests
 
     from airflow.api_fastapi.auth.tokens import JWTGenerator, get_signing_key
 
-    timeout = conf.getint("api", "log_fetch_timeout_sec", fallback=None)
+    timeout = timeout or conf.getint("api", "log_fetch_timeout_sec", fallback=None)
     generator = JWTGenerator(
         secret_key=get_signing_key("api", "secret_key"),
         # Since we are using a secret key, we need to be explicit about the algorithm here too
@@ -184,7 +167,7 @@ def _fetch_logs_from_service(url: str, log_relative_path: str) -> Response:
     response = requests.get(
         url,
         timeout=timeout,
-        headers={"Authorization": generator.generate({"filename": log_relative_path})},
+        headers={**(headers or {}), "Authorization": generator.generate({"filename": log_relative_path})},
         stream=True,
     )
     response.encoding = "utf-8"
@@ -198,6 +181,31 @@ if not _parse_timestamp:
     def _parse_timestamp(line: str):
         timestamp_str, _ = line.split(" ", 1)
         return pendulum.parse(timestamp_str.strip("[]"))
+
+
+def get_log_server_url(hostname: str, log_relative_path: str, log_type: LogType | None = None) -> str:
+    """Return the URL of a log on a triggerer's log server, or a worker's for any other ``log_type``."""
+    if log_type == LogType.TRIGGER:
+        config_key = "trigger_log_server_port"
+        deprecated_config_key = "triggerer_log_server_port"
+        if (
+            conf.get("logging", config_key, fallback=None) is None
+            and conf.get("logging", deprecated_config_key, fallback=None) is not None
+        ):
+            logger.warning(
+                "The [logging] %s option is deprecated. Please use [logging] %s instead.",
+                deprecated_config_key,
+                config_key,
+            )
+            config_key = deprecated_config_key
+        config_default = 8794
+    else:
+        config_key = "worker_log_server_port"
+        config_default = 8793
+    return urljoin(
+        f"http://{hostname}:{conf.get('logging', config_key, fallback=config_default)}/log/",
+        log_relative_path,
+    )
 
 
 def _stream_lines_by_chunk(
@@ -244,7 +252,7 @@ def _stream_lines_by_chunk(
         yield from buffer.split("\n")
 
 
-def _log_stream_to_parsed_log_stream(
+def log_stream_to_parsed_log_stream(
     log_stream: RawLogStream,
 ) -> ParsedLogStream:
     """
@@ -374,7 +382,7 @@ def _interleave_logs(*log_streams: RawLogStream) -> StructuredLogStream:
     heap: list[tuple[int, StructuredLogMessage]] = []
     # to allow removing empty streams while iterating, also turn the str stream into parsed log stream
     parsed_log_streams: dict[int, ParsedLogStream] = {
-        idx: _log_stream_to_parsed_log_stream(log_stream) for idx, log_stream in enumerate(log_streams)
+        idx: log_stream_to_parsed_log_stream(log_stream) for idx, log_stream in enumerate(log_streams)
     }
 
     # keep adding records from logs until all logs are empty
@@ -564,18 +572,16 @@ class FileTaskHandler(logging.Handler):
         :param ti: task instance record
         :param try_number: current try_number to read log from
         :param metadata: log metadata,
-                         can be used for steaming log reading and auto-tailing.
+                         can be used for streaming log reading and auto-tailing.
                          Following attributes are used:
-                         log_pos: (absolute) Char position to which the log
-                                  which was retrieved in previous calls, this
-                                  part will be skipped and only following test
-                                  returned to be added to tail.
-        :return: log message as a string and metadata.
+                         log_pos: Number of log records returned by previous calls.
+                                  These records are skipped and only the following ones are returned.
+        :return: log stream and metadata.
                  Following attributes are used in metadata:
                  end_of_log: Boolean, True if end of log is reached or False
                              if further calls might get more log text.
-                             This is determined by the status of the TaskInstance
-                 log_pos: (absolute) Char position to which the log is retrieved
+                             This is determined by the state and try number of the TaskInstance
+                 log_pos: Number of log records read so far. Only present when end_of_log is False.
         """
         # Task instance here might be different from task instance when
         # initializing the handler. Thus explicitly getting log location
@@ -658,21 +664,21 @@ class FileTaskHandler(logging.Handler):
             TaskInstanceState.DEFERRED,
         )
 
-        with LogStreamAccumulator(out_stream, HEAP_DUMP_SIZE) as stream_accumulator:
-            log_pos = stream_accumulator.total_lines
-            out_stream = stream_accumulator.stream
+        out_metadata: LogMetadata = {"end_of_log": end_of_log}
+        if not end_of_log:
+            # Counting lines for log_pos drains the stream; skip when no token is needed.
+            with LogStreamAccumulator(out_stream, HEAP_DUMP_SIZE) as stream_accumulator:
+                out_metadata["log_pos"] = stream_accumulator.total_lines
+                out_stream = stream_accumulator.stream
 
-            # skip log stream until the last position
-            if metadata and "log_pos" in metadata:
-                out_stream = islice(out_stream, metadata["log_pos"], None)
-            else:
-                # first time reading log, add messages before interleaved log stream
-                out_stream = chain(header, out_stream)
+        # skip log stream until the last position
+        if metadata and "log_pos" in metadata:
+            out_stream = islice(out_stream, metadata["log_pos"], None)
+        else:
+            # first time reading log, add messages before interleaved log stream
+            out_stream = chain(header, out_stream)
 
-            return out_stream, {
-                "end_of_log": end_of_log,
-                "log_pos": log_pos,
-            }
+        return out_stream, out_metadata
 
     @staticmethod
     def _get_pod_namespace(ti: TaskInstance):
@@ -693,36 +699,15 @@ class FileTaskHandler(logging.Handler):
         if log_type == LogType.TRIGGER:
             if not ti.triggerer_job:
                 raise RuntimeError("Could not build triggerer log URL; no triggerer job.")
-            config_key = "trigger_log_server_port"
-            deprecated_config_key = "triggerer_log_server_port"
-            if (
-                conf.get("logging", config_key, fallback=None) is None
-                and conf.get("logging", deprecated_config_key, fallback=None) is not None
-            ):
-                logger.warning(
-                    "The [logging] %s option is deprecated. Please use [logging] %s instead.",
-                    deprecated_config_key,
-                    config_key,
-                )
-                config_key = deprecated_config_key
-            config_default = 8794
             hostname = ti.triggerer_job.hostname
             log_relative_path = self.add_triggerer_suffix(log_relative_path, job_id=ti.triggerer_job.id)
         else:
             hostname = ti.hostname
-            config_key = "worker_log_server_port"
-            config_default = 8793
 
         if not hostname:
             return None, None
 
-        return (
-            urljoin(
-                f"http://{hostname}:{conf.get('logging', config_key, fallback=config_default)}/log/",
-                log_relative_path,
-            ),
-            log_relative_path,
-        )
+        return get_log_server_url(hostname, log_relative_path, log_type), log_relative_path
 
     def read(
         self,
@@ -773,12 +758,12 @@ class FileTaskHandler(logging.Handler):
         if isinstance(out_stream, list) and isinstance(out_stream[0], str):
             # If the out_stream is a list of strings, convert it to a generator
             raw_stream = _stream_lines_by_chunk(io.StringIO("".join(out_stream)))
-            out_stream = (log for _, _, log in _log_stream_to_parsed_log_stream(raw_stream))
+            out_stream = (log for _, _, log in log_stream_to_parsed_log_stream(raw_stream))
             return out_stream, metadata
         if isinstance(out_stream, str):
             # If the out_stream is a string, convert it to a generator
             raw_stream = _stream_lines_by_chunk(io.StringIO(out_stream))
-            out_stream = (log for _, _, log in _log_stream_to_parsed_log_stream(raw_stream))
+            out_stream = (log for _, _, log in log_stream_to_parsed_log_stream(raw_stream))
             return out_stream, metadata
         raise TypeError(
             "Invalid log stream type. Expected a generator of StructuredLogMessage, list of StructuredLogMessage, list of str or str."
@@ -904,7 +889,7 @@ class FileTaskHandler(logging.Handler):
                     f"Please check your `hostname_callable` configuration."
                 )
                 return sources, log_streams
-            response = _fetch_logs_from_service(url, rel_path)
+            response = fetch_logs_from_service(url, rel_path)
             if response.status_code == 403:
                 sources.append(
                     "!!!! Please make sure that all your Airflow components (e.g. "

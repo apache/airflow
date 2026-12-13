@@ -16,32 +16,39 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { useEffect, useRef, type PropsWithChildren } from "react";
+import { useCallback, useEffect, useRef, useState, type PropsWithChildren } from "react";
 
+import { useParams } from "react-router-dom";
 import { useDebouncedCallback } from "use-debounce";
 import { useLocalStorage } from "usehooks-ts";
 
 import { useStructureServiceStructureData } from "openapi/queries";
 
-import { flattenGraphNodes } from "src/layouts/Details/Grid/utils";
+import { findGroupAncestorIds, flattenGraphNodes } from "src/layouts/Details/Grid/utils";
 
 import { allGroupsKey, openGroupsKey } from "src/constants/localStorage";
 import useSelectedVersion from "src/hooks/useSelectedVersion";
 import { useDefaultTaskGroupsExpanded } from "src/hooks/useUserSettings";
 
 import { GroupsContext, type GroupsContextType } from "./Context";
+import { useExpandSelectedMappedTask } from "./useExpandSelectedMappedTask";
 
 type Props = {
   readonly dagId: string;
 } & PropsWithChildren;
 
 export const GroupsProvider = ({ children, dagId }: Props) => {
-  const [storedOpenGroupIds, setOpenGroupIds] = useLocalStorage<Array<string> | null>(
-    openGroupsKey(dagId),
-    null,
-  );
+  const [storedOpenGroupIds, setStoredOpenGroupIds, removeStoredOpenGroupIds] =
+    useLocalStorage<Array<string> | null>(openGroupsKey(dagId), null);
+  const [sessionOpenGroupIds, setSessionOpenGroupIds] = useState<{
+    dagId: string;
+    groupIds: Array<string>;
+  }>();
   const [defaultTaskGroupsExpanded] = useDefaultTaskGroupsExpanded();
-  const [allGroupIds, setAllGroupIds] = useLocalStorage<Array<string>>(allGroupsKey(dagId), []);
+  const [allGroupIds, setStoredAllGroupIds, removeStoredAllGroupIds] = useLocalStorage<Array<string>>(
+    allGroupsKey(dagId),
+    [],
+  );
 
   const allGroupIdsRef = useRef(allGroupIds);
 
@@ -60,8 +67,38 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
     { enabled: Boolean(dagId) && selectedVersion !== undefined },
   );
 
-  const { allGroupIds: observedGroupIds, allOperators } = flattenGraphNodes(structure.nodes);
-  const openGroupIds = storedOpenGroupIds ?? (defaultTaskGroupsExpanded ? observedGroupIds : []);
+  const {
+    allGroupIds: observedGroupIds,
+    allMappedTaskIds: mappedTaskIds,
+    allOperators,
+  } = flattenGraphNodes(structure.nodes);
+  const savedOpenGroupIds =
+    sessionOpenGroupIds?.dagId === dagId ? sessionOpenGroupIds.groupIds : storedOpenGroupIds;
+  const defaultOpenGroupIds = defaultTaskGroupsExpanded ? observedGroupIds : [];
+  const openGroupIds = savedOpenGroupIds ?? defaultOpenGroupIds;
+
+  const setOpenGroupIds = (groupIds: Array<string>) => {
+    setSessionOpenGroupIds({ dagId, groupIds });
+    if (
+      groupIds.length === defaultOpenGroupIds.length &&
+      groupIds.every((id) => defaultOpenGroupIds.includes(id))
+    ) {
+      removeStoredOpenGroupIds();
+    } else {
+      setStoredOpenGroupIds(groupIds);
+    }
+  };
+
+  const setAllGroupIds = useCallback(
+    (groupIds: Array<string>) => {
+      if (groupIds.length === 0) {
+        removeStoredAllGroupIds();
+      } else {
+        setStoredAllGroupIds(groupIds);
+      }
+    },
+    [removeStoredAllGroupIds, setStoredAllGroupIds],
+  );
 
   useEffect(() => {
     if (JSON.stringify(observedGroupIds) !== JSON.stringify(allGroupIdsRef.current)) {
@@ -86,11 +123,38 @@ export const GroupsProvider = ({ children, dagId }: Props) => {
     setOpenGroupIds(newGroupIds);
   };
 
+  const [mappedPages, setMappedPages] = useState<Record<string, number>>({});
+
+  // Pages are keyed by task id, which another Dag can reuse.
+  useEffect(() => {
+    setMappedPages({});
+  }, [dagId]);
+  const setMappedPage = useCallback(
+    (taskId: string, page: number) => setMappedPages((pages) => ({ ...pages, [taskId]: page })),
+    [],
+  );
+
+  const { mapIndex, taskId: selectedTaskId } = useParams();
+
+  useExpandSelectedMappedTask({
+    ancestorGroupIds:
+      selectedTaskId === undefined ? [] : findGroupAncestorIds(structure.nodes, selectedTaskId),
+    mapIndex,
+    mappedTaskIds,
+    openGroupIds,
+    setMappedPage,
+    setOpenGroupIds: setOpenGroupIdsImmediate,
+    taskId: selectedTaskId,
+  });
+
   const value: GroupsContextType = {
     allGroupIds,
     allOperators,
+    mappedPages,
+    mappedTaskIds,
     openGroupIds,
     setAllGroupIds,
+    setMappedPage,
     setOpenGroupIds: setOpenGroupIdsImmediate,
     toggleGroupId,
   };

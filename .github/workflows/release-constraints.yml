@@ -43,6 +43,14 @@ on:  # yamllint disable-line rule:truthy
         description: "Ref the constraints are resolved from, e.g. v3-3-stable or the release tag"
         required: true
         type: string
+      fail-on-pending-provider-candidates:
+        description: >-
+          Override the final-release guard. Empty derives it from the version (a final fails when a
+          provider's newest PyPI version is a pending rc; a pre-release does not). Set to 'false' to
+          pin the currently-released providers and proceed through an overlapping provider wave.
+        required: false
+        default: ""
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -52,7 +60,10 @@ jobs:
   build-info:
     timeout-minutes: 10
     name: "Build info"
-    runs-on: ["ubuntu-22.04"]
+    # Selective checks pick the runners of the later jobs, so this one names its RunsOn label itself
+    # (the family and image of RUNS_ON_AMD_RUNNER_TEMPLATE in breeze's global_constants.py).
+    runs-on: "runs-on=${{ github.run_id }}/env=flex/family=m8a+m8i+m7a+m7i+m6i\
+      /image=ubuntu22-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16"
     if: contains(fromJSON('[
       "ashb",
       "eladkal",
@@ -70,13 +81,29 @@ jobs:
       python-versions-list-as-string: ${{ steps.selective-checks.outputs.python-versions-list-as-string }}
       default-branch: ${{ steps.selective-checks.outputs.default-branch }}
       default-constraints-branch: ${{ steps.selective-checks.outputs.default-constraints-branch }}
+      runners: ${{ steps.self-hosted-runners.outputs.runners }}
       constraints-branch: ${{ steps.stage.outputs.constraints-branch }}
       target-branch: ${{ steps.stage.outputs.target-branch }}
       allow-pre-releases: ${{ steps.stage.outputs.allow-pre-releases }}
     steps:
-      - name: "Cleanup repo"
+      - name: "Input parameters summary"
         shell: bash
-        run: sudo rm -rf ${GITHUB_WORKSPACE}/*
+        env:
+          VERSION: ${{ inputs.version }}
+          REF: ${{ inputs.ref }}
+          FAIL_ON_PENDING: ${{ inputs.fail-on-pending-provider-candidates }}
+          WORKFLOW_REF: ${{ github.ref_name }}
+        run: |
+          {
+            echo "### Input parameters"
+            echo ""
+            echo "| Input | Value |"
+            echo "|---|---|"
+            echo "| Version | \`${VERSION}\` |"
+            echo "| Resolved from ref | \`${REF}\` |"
+            echo "| Fail on pending provider candidates | \`${FAIL_ON_PENDING:-(from the version)}\` |"
+            echo "| Workflow from | \`${WORKFLOW_REF}\` |"
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
       - name: "Checkout ${{ inputs.ref }}"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -85,6 +112,8 @@ jobs:
           persist-credentials: false
       - name: "Install Breeze"
         uses: ./.github/actions/breeze
+        with:
+          free-space: "false"
         id: breeze
       - name: "Save github context to file"
         # See ci-amd.yml for the full rationale: avoids ARG_MAX on big PRs by writing the
@@ -103,6 +132,20 @@ jobs:
           VERBOSE: "false"
           GITHUB_CONTEXT_INPUT: "${{ runner.temp }}/github_context.json"
         run: breeze ci selective-check 2>> ${GITHUB_OUTPUT}
+      # What a release ships is resolved and pushed only on the project's own self-hosted runners;
+      # rather than falling back to public runners (USE_PUBLIC_RUNNERS, an outage), the run stops.
+      - name: "Require self-hosted runners"
+        id: self-hosted-runners
+        shell: bash
+        env:
+          RUNNER_TYPE: ${{ steps.selective-checks.outputs.runner-type }}
+        run: |
+          if [[ "${RUNNER_TYPE}" != '["runs-on='* ]]; then
+            echo "Release constraints run only on self-hosted runners, but selective checks chose" \
+              "'${RUNNER_TYPE}'." >&2
+            exit 1
+          fi
+          echo "runners=${RUNNER_TYPE}" >> "${GITHUB_OUTPUT}"
       - name: "Derive the release stage from the version"
         id: stage
         shell: bash
@@ -156,7 +199,7 @@ jobs:
       contents: read
       packages: write
     with:
-      runners: '["ubuntu-22.04"]'
+      runners: ${{ needs.build-info.outputs.runners }}
       platform: "linux/amd64"
       push-image: "false"
       upload-image-artifact: "true"
@@ -175,7 +218,7 @@ jobs:
     needs: [build-info, build-ci-images]
     uses: ./.github/workflows/generate-constraints.yml
     with:
-      runners: '["ubuntu-22.04"]'
+      runners: ${{ needs.build-info.outputs.runners }}
       platform: "linux/amd64"
       python-versions-list-as-string: ${{ needs.build-info.outputs.python-versions-list-as-string }}
       python-versions: ${{ needs.build-info.outputs.python-versions }}
@@ -188,6 +231,13 @@ jobs:
       # the constraints, which is exactly the version the release needed pinned.
       pypi-providers-only: "true"
       allow-pre-releases: ${{ needs.build-info.outputs.allow-pre-releases }}
+      # A final must not be cut while a provider candidate is still neither released nor yanked -
+      # unless the release manager overrides it to pin the currently-released providers instead (for
+      # a final that deliberately ships past an overlapping, independent provider wave).
+      fail-on-pending-provider-candidates: >-
+        ${{ inputs.fail-on-pending-provider-candidates != ''
+        && inputs.fail-on-pending-provider-candidates
+        || (needs.build-info.outputs.allow-pre-releases == 'true' && 'false' || 'true') }}
       debug-resources: "false"
       checkout-ref: ${{ inputs.ref }}
       use-uv: "true"
@@ -195,10 +245,15 @@ jobs:
       SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
 
   publish-constraints:
-    runs-on: ["ubuntu-22.04"]
+    runs-on: ${{ format(fromJSON(needs.build-info.outputs.runners)[0], '4+8', '16+32') }}
     timeout-minutes: 20
     name: "Publish and tag constraints"
     needs: [build-info, generate-constraints]
+    # Shared with the publish jobs of update-constraints-on-push.yml and
+    # update-constraints-on-push-stable.yml, so they never push to the same constraints branch at once.
+    concurrency:
+      group: constraints-publish-${{ needs.build-info.outputs.target-branch }}
+      cancel-in-progress: false
     permissions:
       contents: write
       packages: read
