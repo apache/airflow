@@ -43,7 +43,7 @@ from airflow.providers.oras.validators import (
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-_MINIMUM_ORAS_VERSION = (1, 4, 0)
+_MINIMUM_ORAS_VERSION = (1, 3, 4)
 _VERSION_CHECK_TIMEOUT = 5
 DEFAULT_OPERATION_TIMEOUT = 60
 
