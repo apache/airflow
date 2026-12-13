@@ -19,12 +19,6 @@
 
 from __future__ import annotations
 
-from airflow.providers.common.compat.sdk import AirflowException
-
-
-class OrasDagBundleError(AirflowException):
-    """Raised when an ORAS Dag bundle cannot be initialized or refreshed."""
-
 
 class OrasTimeoutError(TimeoutError):
     """Raised when an ORAS CLI command exceeds its timeout."""

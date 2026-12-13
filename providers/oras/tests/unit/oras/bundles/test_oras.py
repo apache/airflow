@@ -31,9 +31,8 @@ from unittest import mock
 import pytest
 
 import airflow.providers.oras.bundles.oras as bundle_module
-from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.oras.bundles.oras import OrasDagBundle
-from airflow.providers.oras.exceptions import OrasDagBundleError, OrasTimeoutError
+from airflow.providers.oras.exceptions import OrasTimeoutError
 
 if TYPE_CHECKING:
     from airflow.providers.oras.hooks.oras import OrasHook
@@ -342,7 +341,7 @@ def test_cached_version_file_is_rejected(bundle_storage: Path) -> None:
     bundle.versions_dir.mkdir(parents=True)
     (bundle.versions_dir / DIGEST_A).write_text("not a directory")
 
-    with pytest.raises(OrasDagBundleError, match="not a directory"):
+    with pytest.raises(NotADirectoryError, match="not a directory"):
         bundle.initialize()
 
 
@@ -522,49 +521,11 @@ def test_failed_cli_operation_is_not_retried(
 
     monkeypatch.setattr(bundle_module.OrasHook, "_create_with_executable_resolver", build_hook)
 
-    with pytest.raises(OrasDagBundleError, match="unauthorized"):
+    with pytest.raises(RuntimeError, match="unauthorized"):
         bundle.initialize()
 
     assert factory_calls == 1
     assert hook.resolve_calls == 1
-
-
-@mock.patch.object(
-    OrasDagBundle,
-    "_get_hook",
-    autospec=True,
-    side_effect=AirflowException("Connection lookup failed"),
-)
-def test_connection_failure_is_translated_at_bundle_boundary(
-    get_hook: mock.Mock,
-    bundle_storage: Path,
-) -> None:
-    bundle = build_configured_bundle(bundle_storage, oras_conn_id="missing")
-
-    with pytest.raises(OrasDagBundleError, match="Connection lookup failed"):
-        bundle.initialize()
-
-    get_hook.assert_called_once_with(bundle)
-
-
-@pytest.mark.parametrize("operation", ["initialize", "refresh"])
-@mock.patch.object(
-    OrasDagBundle,
-    "lock",
-    autospec=True,
-    side_effect=OSError("Could not acquire bundle lock"),
-)
-def test_lock_failure_is_translated_at_bundle_boundary(
-    lock: mock.Mock,
-    bundle_storage: Path,
-    operation: str,
-) -> None:
-    bundle = build_configured_bundle(bundle_storage)
-
-    with pytest.raises(OrasDagBundleError, match="Could not acquire bundle lock"):
-        getattr(bundle, operation)()
-
-    lock.assert_called_once_with(bundle)
 
 
 def test_failed_refresh_preserves_previous_bundle(
@@ -581,9 +542,10 @@ def test_failed_refresh_preserves_previous_bundle(
     hook.current = DIGEST_B
     hook.fail_pull_for = DIGEST_B
 
-    with pytest.raises(OrasDagBundleError, match="simulated pull failure"):
+    with pytest.raises(RuntimeError, match="simulated pull failure") as exc:
         bundle.refresh()
 
+    assert type(exc.value) is RuntimeError
     assert get_current_version(bundle) == DIGEST_A
     assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
@@ -617,13 +579,15 @@ def test_refresh_timeout_preserves_previous_bundle_and_allows_retry(
         hook.pull_error = timeout
 
     with pytest.raises(
-        refresh_error if supports_refresh_error else OrasDagBundleError, match=str(timeout)
+        refresh_error if supports_refresh_error else OrasTimeoutError, match=str(timeout)
     ) as exc:
         bundle.refresh()
 
-    assert exc.value.__cause__ is timeout
     if supports_refresh_error:
+        assert exc.value.__cause__ is timeout
         assert exc.value.source_unchanged is True
+    else:
+        assert exc.value is timeout
     assert get_current_version(bundle) == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_bytes() == hook.artifacts[DIGEST_A]["project/dag.py"]
     assert not list(bundle.base_dir.glob(".tracking.*"))
@@ -644,7 +608,7 @@ def test_uninitialized_bundle_refresh_timeout_does_not_report_previous_source(
     bundle = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, hook)
 
-    with pytest.raises(OrasDagBundleError, match="simulated resolve timeout"):
+    with pytest.raises(OrasTimeoutError, match="simulated resolve timeout"):
         bundle.refresh()
 
 
@@ -675,7 +639,7 @@ def test_tracking_pointer_keeps_previous_content_visible_until_promotion(
     monkeypatch.setattr(bundle_module.os, "replace", replace)
 
     if fail_promotion:
-        with pytest.raises(OrasDagBundleError, match="simulated atomic replacement failure"):
+        with pytest.raises(OSError, match="simulated atomic replacement failure"):
             bundle.refresh()
         assert get_current_version(bundle) == DIGEST_A
         assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
@@ -783,7 +747,7 @@ def test_invalid_cached_version_path_is_rejected(bundle_storage: Path) -> None:
     outside.mkdir()
     (bundle.versions_dir / DIGEST_A).symlink_to(outside, target_is_directory=True)
 
-    with pytest.raises(OrasDagBundleError, match="symbolic link"):
+    with pytest.raises(ValueError, match="symbolic link"):
         bundle.initialize()
 
 
@@ -799,7 +763,7 @@ def test_tracking_path_symlink_is_rejected(
     bundle.base_dir.mkdir(parents=True)
     bundle.tracking_path.symlink_to(outside, target_is_directory=True)
 
-    with pytest.raises(OrasDagBundleError, match="symbolic link"):
+    with pytest.raises(ValueError, match="symbolic link"):
         bundle.initialize()
 
 
@@ -813,7 +777,7 @@ def test_tracking_path_file_is_rejected(
     bundle.base_dir.mkdir(parents=True)
     bundle.tracking_path.write_text("not a directory")
 
-    with pytest.raises(OrasDagBundleError, match="must be a symbolic link"):
+    with pytest.raises(ValueError, match="must be a symbolic link"):
         bundle.initialize()
 
 
@@ -846,7 +810,7 @@ def test_refresh_rebuilds_missing_revision_after_registry_timeout(
 
     with pytest.raises(FileNotFoundError, match="tracking revision is missing"):
         bundle.get_current_version()
-    with pytest.raises(OrasDagBundleError, match="simulated resolve timeout"):
+    with pytest.raises(OrasTimeoutError, match="simulated resolve timeout"):
         bundle.refresh()
 
     assert bundle.tracking_path.readlink() == previous_target
@@ -871,12 +835,12 @@ def test_invalid_tracking_revision_is_rejected(
         outside = bundle_storage / "outside-revision"
         outside.mkdir()
         revision.symlink_to(outside, target_is_directory=True)
-        message = "symbolic link"
+        error, message = ValueError, "symbolic link"
     else:
         revision.write_text("not a directory")
-        message = "not a directory"
+        error, message = NotADirectoryError, "not a directory"
 
-    with pytest.raises(OrasDagBundleError, match=message):
+    with pytest.raises(error, match=message):
         bundle.initialize()
 
 
@@ -1051,7 +1015,7 @@ def test_partial_work_directory_is_cleaned_after_failure(
     bundle = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, hook)
 
-    with pytest.raises(OrasDagBundleError, match="simulated pull failure"):
+    with pytest.raises(RuntimeError, match="simulated pull failure"):
         bundle.initialize()
 
     assert not list(bundle.base_dir.glob(".tracking.*"))

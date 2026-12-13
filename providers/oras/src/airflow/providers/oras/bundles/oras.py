@@ -31,9 +31,8 @@ import structlog
 
 from airflow.dag_processing.bundles import base as bundle_base
 from airflow.dag_processing.bundles.base import BaseDagBundle
-from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
-from airflow.providers.oras.exceptions import OrasDagBundleError, OrasTimeoutError
+from airflow.providers.oras.exceptions import OrasTimeoutError
 from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook, get_oras_executable
 from airflow.providers.oras.validators import is_digest, validate_reference, validate_repository
 
@@ -142,23 +141,17 @@ class OrasDagBundle(BaseDagBundle):
 
     def initialize(self) -> None:
         """Materialize the requested artifact version before Airflow uses it."""
-        self._initialize()
+        with self.lock():
+            if self.version is not None:
+                digest = self.version
+                self._materialize(digest, storage_dir=self.versions_dir)
+            else:
+                current = self._get_tracking_revision()
+                hook = self._get_hook()
+                digest = hook.resolve(self.tracking_ref)
+                self._materialize_tracking(digest, current=current, hook=hook)
+            self._log.debug("bundle initialized", resolved_version=digest)
         super().initialize()
-
-    def _initialize(self) -> None:
-        try:
-            with self.lock():
-                if self.version is not None:
-                    digest = self.version
-                    self._materialize_version(digest)
-                else:
-                    current = self._get_tracking_revision()
-                    hook = self._get_hook()
-                    digest = hook.resolve(self.tracking_ref)
-                    self._materialize_tracking(digest, current=current, hook=hook)
-                self._log.debug("bundle initialized", resolved_version=digest)
-        except (AirflowException, OSError, RuntimeError, TypeError, ValueError) as error:
-            raise OrasDagBundleError(f"Could not initialize ORAS Dag bundle: {error}") from error
 
     def get_current_version(self) -> str | BundleVersion:
         """Return the immutable manifest digest represented by this bundle."""
@@ -192,12 +185,7 @@ class OrasDagBundle(BaseDagBundle):
             # CLI commands complete before the staged revision replaces the live tracking path.
             if refresh_error is not None and self.is_initialized and current is not None:
                 raise refresh_error(message, source_unchanged=True) from error
-            raise OrasDagBundleError(message) from error
-        except (AirflowException, OSError, RuntimeError, TypeError, ValueError) as error:
-            raise OrasDagBundleError(f"Could not refresh ORAS Dag bundle: {error}") from error
-
-    def _materialize_version(self, digest: str) -> None:
-        self._materialize(digest, storage_dir=self.versions_dir)
+            raise
 
     @cached_property
     def _oras_executable(self) -> str:

@@ -31,7 +31,6 @@ import pytest
 
 from airflow.dag_processing.bundles.manager import DagBundlesManager
 from airflow.providers.oras.bundles.oras import OrasDagBundle
-from airflow.providers.oras.exceptions import OrasDagBundleError
 from airflow.providers.oras.hooks.oras import OrasHook, get_oras_executable
 from airflow.providers.oras.validators import is_digest
 
@@ -275,7 +274,7 @@ def test_private_digest_requires_valid_connection_credentials(
 
         configure_oras_connection(monkeypatch, password="wrong-fixture-password")
         denied = OrasDagBundle(name="rejected", **bundle_kwargs)
-        with pytest.raises(OrasDagBundleError, match=r"(?i)(401|unauthorized)"):
+        with pytest.raises(RuntimeError, match=r"(?i)(401|unauthorized)"):
             denied.initialize()
 
         assert not denied.path.parent.exists()
