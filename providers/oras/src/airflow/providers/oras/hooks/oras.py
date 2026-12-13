@@ -189,7 +189,7 @@ class OrasHook(BaseHook):
         """Pull an OCI artifact into *output_dir* using the ORAS CLI."""
         reference = validate_reference(reference)
         self._run_oras(
-            ["pull", "--no-tty", "--output", os.fspath(output_dir)],
+            ["pull", "--no-tty", "--allow-path-traversal=false", "--output", os.fspath(output_dir)],
             self._build_target(reference),
             operation="pull OCI artifact",
         )
