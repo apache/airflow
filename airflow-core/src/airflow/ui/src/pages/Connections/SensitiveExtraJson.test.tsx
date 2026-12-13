@@ -16,6 +16,8 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { useEffect, useRef, useState } from "react";
+
 import { Field } from "@chakra-ui/react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
@@ -28,25 +30,54 @@ import { Wrapper } from "src/utils/Wrapper";
 
 import { SensitiveExtraJson } from "./SensitiveExtraJson";
 
-// The editor is Monaco; what matters here is which document it is handed.
-const handed: Array<{ editable?: boolean; value?: string }> = [];
-
+// The editor is Monaco. Pushing a new `value` prop into its model fires a content change, which
+// JsonEditor reports through onChange — the swap is not a user edit, and that distinction is what
+// the corruption test below pins.
 vi.mock("src/components/JsonEditor", () => ({
-  JsonEditor: ({ editable, value }: { readonly editable?: boolean; readonly value?: string }) => {
-    handed.push({ editable, value });
+  JsonEditor: ({
+    editable,
+    onChange,
+    value,
+  }: {
+    readonly editable?: boolean;
+    readonly onChange?: (value: string) => void;
+    readonly value?: string;
+  }) => {
+    const [internal, setInternal] = useState(value);
+    const lastPushed = useRef(value);
 
-    return <textarea data-testid="json" readOnly={!editable} value={value} />;
+    useEffect(() => {
+      if (value !== lastPushed.current) {
+        lastPushed.current = value;
+        setInternal(value);
+
+        onChange?.(value ?? "");
+      }
+    }, [value, onChange]);
+
+    return (
+      <textarea
+        data-testid="json"
+        onChange={(event) => {
+          setInternal(event.target.value);
+
+          onChange?.(event.target.value);
+        }}
+        readOnly={!editable}
+        value={internal}
+      />
+    );
   },
 }));
 
 const EXTRA = JSON.stringify({ api_token: "s3cret", host: "db.example.com" }, undefined, 2);
 
-const renderEditor = (value: string) =>
+const renderEditor = (value: string, onChange: (value: string) => void = () => undefined) =>
   render(
     <SensitiveFieldsProvider>
       {/* The editor is used inside a Field.Root by ConnectionForm; its helper text needs one. */}
       <Field.Root>
-        <SensitiveExtraJson onBlur={() => undefined} onChange={() => undefined} value={value} />
+        <SensitiveExtraJson onBlur={() => undefined} onChange={onChange} value={value} />
       </Field.Root>
     </SensitiveFieldsProvider>,
     { wrapper: Wrapper },
@@ -73,8 +104,23 @@ describe("SensitiveExtraJson", () => {
     expect(editor().readOnly).toBe(true);
   });
 
+  it("does not write the swapped document back into the form", async () => {
+    const received: Array<string> = [];
+
+    renderEditor(EXTRA, (value) => received.push(value));
+
+    await waitFor(() => expect(editor().value).toContain("***"));
+
+    // The empty placeholder while unresolved and the masked preview are this component's own
+    // document swaps. Reported as edits, they would overwrite the real value with the mask.
+    expect(received).toEqual([]);
+
+    fireEvent.click(screen.getByRole("button", { name: /reveal/iu }));
+
+    await waitFor(() => expect(editor()).toHaveValue(EXTRA));
+  });
+
   it("hides the values of sensitive keys and keeps the others readable", async () => {
-    handed.length = 0;
     renderEditor(EXTRA);
 
     await waitFor(() => expect(editor().value).toContain("***"));

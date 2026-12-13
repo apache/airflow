@@ -111,12 +111,24 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
 
   const isMasked = (sensitiveKeys.size > 0 || invalidJson) && !isRevealed;
 
+  // Swapping the editor's document (the empty placeholder while the verdict is pending, the
+  // masked preview while hidden) reaches Monaco as a content change, which JsonEditor reports
+  // through this handler. Those swaps are not edits: forwarded, they would write the mask
+  // itself into the form and destroy the value it hides.
+  const handleChange = (next: string) => {
+    if (isMasked || awaitingVerdict) {
+      return;
+    }
+
+    onChange(next);
+  };
+
   return (
     <>
       <JsonEditor
         editable={!awaitingVerdict && !isMasked}
         onBlur={onBlur}
-        onChange={onChange}
+        onChange={handleChange}
         value={awaitingVerdict || (invalidJson && isMasked) ? "" : isMasked ? preview : value}
       />
       {awaitingVerdict ? (
