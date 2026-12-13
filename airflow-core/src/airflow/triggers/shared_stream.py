@@ -534,7 +534,7 @@ class _SharedStreamGroup:
         self._cohort_grace_period = cohort_grace_period
         self._now = _now
         self._subscribers: dict[int, asyncio.Queue] = {}
-        self._subscriber_tasks: dict[int, asyncio.Task] = {}
+        self._timeout_handlers: dict[int, Callable[[AckTimeout], None]] = {}
         # Subscribers already force-failed (queue overflow or ack timeout);
         # excluded from subsequent broadcasts until they unsubscribe.
         self._failed_subscribers: set[int] = set()
@@ -993,10 +993,8 @@ class _SharedStreamGroup:
                         )
                         self._drain_and_offer_failure(queue, _PollFailure(error))
                         # A filter stuck processing an event will never read the queued failure.
-                        # Don't interrupt an existing cancellation (e.g. on_kill during shutdown).
-                        task = self._subscriber_tasks.get(trigger_id)
-                        if task is not None and not task.cancelling():
-                            task.cancel(error)
+                        if handler := self._timeout_handlers.get(trigger_id):
+                            handler(error)
                         self._failed_subscribers.add(trigger_id)
                     # Fail the subscriber out of every outstanding entry (not
                     # just this one); the resolution wakes the pump, which
@@ -1043,7 +1041,7 @@ class _SharedStreamGroup:
             self._close_binding_window(event_id=event_id, trigger_id=trigger_id)
 
     def subscribe(
-        self, trigger_id: int, *, subscriber_task: asyncio.Task | None = None
+        self, trigger_id: int, *, on_ack_timeout: Callable[[AckTimeout], None] | None = None
     ) -> AsyncIterator[Any]:
         """Register ``trigger_id`` as a subscriber and return its raw event stream."""
         if trigger_id in self._subscribers:
@@ -1051,8 +1049,8 @@ class _SharedStreamGroup:
         queue: asyncio.Queue = asyncio.Queue(maxsize=self._max_subscriber_queue)
         self._subscribers[trigger_id] = queue
         if self._ack_required:
-            if subscriber_task is not None:
-                self._subscriber_tasks[trigger_id] = subscriber_task
+            if on_ack_timeout is not None:
+                self._timeout_handlers[trigger_id] = on_ack_timeout
             return self._ack_drain(trigger_id, queue)
         return _drain(queue)
 
@@ -1060,7 +1058,7 @@ class _SharedStreamGroup:
         # Active subscribers exit through their consuming task being cancelled
         # (Airflow's standard idiom); dropping the queue is enough here.
         self._subscribers.pop(trigger_id, None)
-        self._subscriber_tasks.pop(trigger_id, None)
+        self._timeout_handlers.pop(trigger_id, None)
         self._failed_subscribers.discard(trigger_id)
         # Capture the event the subscriber is currently sitting on (if any)
         # before clearing it from the open-windows map.
@@ -1222,7 +1220,7 @@ class SharedStreamManager:
         trigger_id: int,
         trigger: BaseEventTrigger,
         key: Hashable,
-        subscriber_task: asyncio.Task | None = None,
+        on_ack_timeout: Callable[[AckTimeout], None] | None = None,
     ) -> AsyncIterator[Any]:
         """
         Subscribe a trigger to the shared stream identified by ``key``.
@@ -1230,7 +1228,7 @@ class SharedStreamManager:
         On first subscriber for a given key the group is created and the
         underlying poll loop is started. Returns an async iterator of raw
         events the trigger should feed into ``filter_shared_stream``. If supplied,
-        ``subscriber_task`` is cancelled with an ``AckTimeout`` on expiry.
+        ``on_ack_timeout`` receives the failure even when the filter is not reading.
         """
         if key is None:
             raise ValueError("shared stream key must not be None")
@@ -1250,7 +1248,7 @@ class SharedStreamManager:
             self._groups[key] = group
             group.start()
             self.log.debug("Shared stream group started", key=key)
-        return group.subscribe(trigger_id, subscriber_task=subscriber_task)
+        return group.subscribe(trigger_id, on_ack_timeout=on_ack_timeout)
 
     def bind_pending_event(self, *, trigger_id: int, key: Hashable) -> int | None:
         """

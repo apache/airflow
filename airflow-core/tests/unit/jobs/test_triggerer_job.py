@@ -6956,10 +6956,18 @@ async def test_run_trigger_sets_current_trigger_ti_only_for_task_instance_trigge
 
 
 @pytest.mark.asyncio
-async def test_shared_stream_ack_timeout_interrupts_stuck_filter():
+@pytest.mark.parametrize("threaded", [False, True])
+async def test_shared_stream_ack_timeout_interrupts_stuck_filter(threaded):
     """A blocked filter never asks its queue for the timeout. Its peer must keep running."""
     now = 0.0
     stuck = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def block_in_thread():
+        loop.call_soon_threadsafe(stuck.set)
+        release.wait(timeout=10)
+
     healthy = asyncio.Event()
     advanced = asyncio.Event()
     received_next = asyncio.Event()
@@ -6988,8 +6996,11 @@ async def test_shared_stream_ack_timeout_interrupts_stuck_filter():
         async def filter_shared_stream(self, shared_stream):
             async for raw in shared_stream:
                 if self is blocked:
-                    stuck.set()
-                    await asyncio.Event().wait()
+                    if threaded:
+                        await sync_to_async(block_in_thread, thread_sensitive=False)()
+                    else:
+                        stuck.set()
+                        await asyncio.Event().wait()
                 if raw == "first":
                     healthy.set()
                     continue
@@ -7023,6 +7034,7 @@ async def test_shared_stream_ack_timeout_interrupts_stuck_filter():
             await received_next.wait()
             assert not tasks[1].done()
     finally:
+        release.set()
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

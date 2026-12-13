@@ -2521,6 +2521,7 @@ class TriggerRunner:
         if isinstance(trigger, BaseEventTrigger):
             event_trigger = trigger
         shared_key: Hashable | None = None
+        ack_timeout: AckTimeout | None = None
 
         with _make_trigger_span(ti=trigger.task_instance, trigger_id=trigger_id, name=name) as span:
             try:
@@ -2540,6 +2541,16 @@ class TriggerRunner:
                 if shared_key is not None and event_trigger is not None:
                     # subscribe() may start the group's poll task, which copies the current context but
                     # serves several triggers.
+                    subscriber_task = asyncio.current_task()
+
+                    def on_ack_timeout(error: AckTimeout) -> None:
+                        nonlocal ack_timeout
+                        # sync_to_async can replace CancelledError and lose its message.
+                        # Keep the cause with this run, without overriding a prior cancellation.
+                        if subscriber_task is not None and not subscriber_task.cancelling():
+                            ack_timeout = error
+                            subscriber_task.cancel()
+
                     subscribe_ctx = contextvars.copy_context()
                     subscribe_ctx.run(_current_trigger_ti.set, None)
                     shared_stream = subscribe_ctx.run(
@@ -2547,7 +2558,7 @@ class TriggerRunner:
                         trigger_id=trigger_id,
                         trigger=event_trigger,
                         key=shared_key,
-                        subscriber_task=asyncio.current_task(),
+                        on_ack_timeout=on_ack_timeout,
                     )
                     event_stream = event_trigger.filter_shared_stream(shared_stream)
                 else:
@@ -2574,9 +2585,9 @@ class TriggerRunner:
             except asyncio.CancelledError as e:
                 # Normal cancellations are discarded by cleanup_finished_triggers. A stalled
                 # watcher must instead be recorded as failed so the supervisor can restart it.
-                if e.args and isinstance(e.args[0], AckTimeout):
-                    span.set_status(Status(StatusCode.ERROR), description=str(e.args[0]))
-                    raise e.args[0] from e
+                if ack_timeout is not None:
+                    span.set_status(Status(StatusCode.ERROR), description=str(ack_timeout))
+                    raise ack_timeout from e
 
                 # Other cancellations come from three sources:
                 #   - The user acted on the task (mark failed / clear / mark succeeded).
