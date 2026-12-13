@@ -20,6 +20,7 @@ from unittest import mock
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from airflow.api_fastapi.auth.tokens import JWTValidator
 from airflow.api_fastapi.execution_api.app import lifespan
@@ -418,8 +419,8 @@ def test_execution_scope_token_rejected(client, session):
 
 
 @pytest.mark.usefixtures("_clean_db")
-def test_connection_test_routes_run_no_sync_sql_on_event_loop(client, session, event_loop_queries):
-    """Both GET /connection and PATCH must execute zero sync SQL on the event loop."""
+def test_connection_test_routes_run_no_sync_sql_on_event_loop(client, session, event_loop_queries, mocker):
+    """Both GET /connection and PATCH must execute via AsyncSession with zero sync SQL on the event loop."""
     ct = ConnectionTestRequest(
         connection_id="async_loop_conn",
         conn_type="postgres",
@@ -429,9 +430,12 @@ def test_connection_test_routes_run_no_sync_sql_on_event_loop(client, session, e
     session.add(ct)
     session.commit()
 
+    mock_get = mocker.patch.object(AsyncSession, "get", autospec=True, wraps=AsyncSession.get)
+
     get_resp = client.get(f"/execution/connection-tests/{ct.id}/connection")
     assert get_resp.status_code == 200
     assert [query.site for query in event_loop_queries] == []
+    assert mock_get.await_count == 1
 
     patch_resp = client.patch(
         f"/execution/connection-tests/{ct.id}",
@@ -439,3 +443,4 @@ def test_connection_test_routes_run_no_sync_sql_on_event_loop(client, session, e
     )
     assert patch_resp.status_code == 204
     assert [query.site for query in event_loop_queries] == []
+    assert mock_get.await_count == 2
