@@ -767,6 +767,39 @@ def test_labels_and_quotes_are_compared_the_way_the_model_may_write_them():
     assert "- Services grew. [S1, S2]" in text
 
 
+def test_a_statement_with_a_figure_its_passages_do_not_hold_is_held_back():
+    _, rows = _format_report(
+        findings=[
+            _statement(
+                "AAPL",
+                "Services net sales rose 18% to $96 billion.",
+                ["S2"],
+                "Services net sales rose 14% to $96 billion.",
+            ),
+            _statement(
+                "AAPL",
+                "In fiscal 2025, its 10-K says Services net sales rose 14% to $96 billion and iPhone fell 2%.",
+                ["S1", "S2"],
+                "Services net sales rose 14% to $96 billion.",
+            ),
+        ]
+    )
+
+    assert [(row["status"], row["reason"]) for row in rows] == [
+        ("held_back", "states figures that are not in the passages it cites: 18"),
+        ("published", None),
+    ]
+
+
+def test_figures_match_however_they_are_written():
+    sources = {"S1": {"ticker": "AAPL", "text": "Total net sales were $1,234.0 million. Margin was 46.2%."}}
+    statement = _statement(
+        "AAPL", "Net sales were $1234 million and margin 46.2% in 2024.", ["S1"], "Margin was 46.2%."
+    )
+
+    assert filings_10k.unsupported_reason(statement, sources) is None
+
+
 def test_the_summary_and_recommendations_are_marked_as_not_checked():
     text, _ = _format_report()
 

@@ -25,6 +25,7 @@ it without building the example's Dags.
 from __future__ import annotations
 
 import re
+from decimal import Decimal
 from typing import Any
 
 from airflow.providers.common.compat.sdk import BaseHook
@@ -39,7 +40,8 @@ EMBED_MODEL = "text-embedding-3-small"
 EMBED_DIM = 1536
 
 # A statement in the report is published only when it cites at least this many retrieved
-# passages, all from the company it is about, and quotes one of them. Raise it to ask for more.
+# passages, all from the company it is about, quotes one of them, and states no figure they don't
+# hold. Raise it to ask for more passages.
 MIN_SOURCES_PER_FINDING = 1
 
 
@@ -112,6 +114,28 @@ def _comparable(text: str) -> str:
     return " ".join(text.translate(_PLAIN_PUNCTUATION).split()).casefold()
 
 
+# A figure in a statement or a passage, such as 14, 1,234 or 96.2 (in "14%", "$1,234" or "96.2
+# billion"). Not a number inside a word or a form name, such as the 3 in "S3" or the 10 in "10-K".
+_FIGURE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?(?![\w-])")
+
+
+def _figures(text: str) -> dict[str, str]:
+    """
+    The figures in a text, each as a plain number mapped to how the text writes it.
+
+    ``1,234.0`` and ``1234`` are the same figure. Years, such as 2025, are left out: a statement
+    names the fiscal year its passages are from, which a passage need not repeat.
+    """
+    figures: dict[str, str] = {}
+    for match in _FIGURE.finditer(text):
+        written = match.group().rstrip(",")
+        number = Decimal(written.replace(",", ""))
+        if number == number.to_integral_value() and 1900 <= number <= 2100 and "," not in written:
+            continue
+        figures.setdefault(format(number.normalize(), "f"), written)
+    return figures
+
+
 def unsupported_reason(statement: dict, sources: dict[str, dict]) -> str | None:
     """
     Say why the retrieved passages don't support a statement, or return None when they do.
@@ -120,7 +144,9 @@ def unsupported_reason(statement: dict, sources: dict[str, dict]) -> str | None:
     passages it cites in ``sources``, and a ``quote`` copied from one of them. ``sources`` maps
     each label the model saw, such as ``S3``, to that passage's text, filing and item. A
     statement is supported when it cites at least ``MIN_SOURCES_PER_FINDING`` passages, each one
-    retrieved and from the statement's company, and its quote is in one of them.
+    retrieved and from the statement's company, its quote is in one of them, and every figure it
+    states, apart from years, is in one of them too: a statement that quotes "net sales rose 15%"
+    but says 18% is held back.
     """
     cited = [source_label(label) for label in statement.get("sources") or []]
     if not cited:
@@ -140,6 +166,12 @@ def unsupported_reason(statement: dict, sources: dict[str, dict]) -> str | None:
         return "gives no quote from the passages it cites"
     if not any(quote in _comparable(sources[label]["text"]) for label in cited):
         return "its quote is not in the passages it cites"
+    in_passages = {number for label in cited for number in _figures(sources[label]["text"])}
+    missing = [
+        written for number, written in _figures(statement["finding"]).items() if number not in in_passages
+    ]
+    if missing:
+        return f"states figures that are not in the passages it cites: {', '.join(missing)}"
     return None
 
 

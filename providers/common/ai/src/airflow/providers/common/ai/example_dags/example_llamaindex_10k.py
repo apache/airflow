@@ -66,7 +66,7 @@ is supported -- configure via the ``tickers`` Dag parameter.
 * The report's findings and key risks are checked against the filings: each
   cites the passages it rests on and quotes one of them word for word, and is
   published only when the passages were retrieved, are from its company, and
-  hold the quote. The others are held back and listed for the reviewer with
+  hold the quote and every figure it states, apart from years. The others are held back and listed for the reviewer with
   the reason, and every row is in ``format_report``'s ``checked_findings``
   XCom. The executive summary and the recommendations are not checked, and
   the report says so.
@@ -220,7 +220,8 @@ finding and key risk on the passages and cite specific data points from them. \
 For each, list in ``sources`` the labels of the passages it rests on, such as S3, \
 and copy into ``quote`` one sentence from those passages, word for word, that \
 supports it. A finding or risk about a company must cite that company's passages. \
-Leave out what the passages don't say."""
+Use figures exactly as the passages write them; don't round them or change their \
+units. Leave out what the passages don't say."""
 
 DEFAULT_QUESTION = (
     "Compare the risk factors and revenue trends across these companies. "
