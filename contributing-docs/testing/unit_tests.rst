@@ -1615,9 +1615,6 @@ This parameter is also available in Breeze.
 Code Coverage
 -------------
 
-Airflow's CI process automatically uploads the code coverage report to codecov.io.
-For the most recent coverage report of the main branch, visit: https://codecov.io/gh/apache/airflow.
-
 Generating Local Coverage Reports:
 ..................................
 

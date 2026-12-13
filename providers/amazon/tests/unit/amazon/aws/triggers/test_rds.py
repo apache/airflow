@@ -20,6 +20,7 @@ from airflow.providers.amazon.aws.triggers.rds import (
     RdsDbAvailableTrigger,
     RdsDbDeletedTrigger,
     RdsDbStoppedTrigger,
+    RdsIntegrationResyncedTrigger,
 )
 
 
@@ -118,4 +119,29 @@ class TestRdsDbStoppedTrigger:
             "waiter_max_attempts": 60,
             "aws_conn_id": "aws_default",
             "region_name": "us-west-2",
+        }
+
+
+class TestRdsIntegrationResyncedTrigger:
+    def test_serialization(self):
+        trigger = RdsIntegrationResyncedTrigger(
+            integration_arn="integration-arn",
+            waiter_delay=7,
+            waiter_max_attempts=9,
+            aws_conn_id="reporting",
+            region_name="us-west-2",
+            verify="ca.pem",
+            botocore_config={"read_timeout": 15},
+        )
+
+        classpath, kwargs = trigger.serialize()
+        assert classpath == "airflow.providers.amazon.aws.triggers.rds.RdsIntegrationResyncedTrigger"
+        assert kwargs == {
+            "integration_arn": "integration-arn",
+            "waiter_delay": 7,
+            "waiter_max_attempts": 9,
+            "aws_conn_id": "reporting",
+            "region_name": "us-west-2",
+            "verify": "ca.pem",
+            "botocore_config": {"read_timeout": 15},
         }

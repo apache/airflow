@@ -30,7 +30,6 @@ import { ClearTaskInstanceButton } from "src/components/Clear";
 import ClearTaskInstanceDialog from "src/components/Clear/TaskInstance/ClearTaskInstanceDialog";
 import { DagVersion } from "src/components/DagVersion";
 import { HeaderCard } from "src/components/HeaderCard";
-import type { SkeletonStat } from "src/components/HeaderCardSkeleton";
 import { LoopDecisionReason } from "src/components/LoopDecisionReason";
 import { MarkTaskInstanceAsButton } from "src/components/MarkAs";
 import { NotePreview } from "src/components/NotePreview";
@@ -48,15 +47,6 @@ import { useTaskInstanceNote } from "src/queries/useTaskInstanceNote";
 import { useDurationFormat } from "src/utils";
 
 import { stateReasonDisplay } from "./stateReason";
-
-/** Widths for the loading card, mirroring the stats the live header below builds. */
-export const TASK_INSTANCE_STAT_SKELETON: ReadonlyArray<SkeletonStat> = [
-  { labelWidth: 48, valueWidth: 64 },
-  { labelWidth: 48, valueWidth: 130 },
-  { labelWidth: 44, valueWidth: 130 },
-  { labelWidth: 56, valueWidth: 56 },
-  { labelWidth: 80, valueWidth: 40 },
-];
 
 /**
  * The card when the task instance itself could not be loaded.

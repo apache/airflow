@@ -276,6 +276,23 @@ concurrently or the performance of the scheduler.
 -  `default_pool_task_slot_count <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html#default-pool-task-slot-count>`__
 -  `scheduler_health_check_threshold <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html#scheduler-health-check-threshold>`__
 
+Connection testing
+~~~~~~~~~~~~~~~~~~
+
+With Airflow 3.3 and later this executor can run
+`asynchronous connection tests <https://airflow.apache.org/docs/apache-airflow/stable/howto/connection.html#asynchronous-worker-dispatched-connection-testing>`__.
+Each test starts its own ECS task, so the result is only available after the task has been
+provisioned and its image pulled.
+
+The scheduler fails a connection test that no worker has picked up within
+``[connection_test] timeout`` plus a grace period of half that value (at least 30 seconds),
+which is 90 seconds with the default configuration. A test that is still waiting for its
+container at that point is reported as failed with the message ``Connection test was queued
+but never started before timeout``, even if the connection itself is fine.
+
+If you see that message, raise ``[connection_test] timeout`` so that the window covers your
+slowest start. The same option also bounds how long the test itself may run.
+
 .. _setup_guide:
 
 

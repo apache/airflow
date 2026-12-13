@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+from unittest import mock
 from uuid import uuid4
 
 import pytest
@@ -29,6 +30,7 @@ from airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types impor
     POD_REVOKED_KEY,
     FailureDetails,
     KubernetesJob,
+    get_callback_id,
     task_instance_id_from_pod,
 )
 from airflow.providers.common.compat.sdk import TaskInstanceKey
@@ -120,3 +122,25 @@ def test_kubernetes_job_defaults_to_no_image_override():
 def test_failure_details_fields_are_all_optional():
     assert FailureDetails.__total__ is False
     assert FailureDetails(exit_code=1) == {"exit_code": 1}
+
+
+TYPES_MODULE = "airflow.providers.cncf.kubernetes.executors.kubernetes_executor_types"
+
+
+@mock.patch(f"{TYPES_MODULE}.AIRFLOW_V_3_3_PLUS", True)
+@pytest.mark.parametrize(
+    ("annotations", "expected"),
+    [
+        pytest.param({"callback_id": "abc"}, "abc", id="callback-pod"),
+        pytest.param({"dag_id": "d"}, None, id="task-pod"),
+        pytest.param({}, None, id="no-annotations"),
+        pytest.param(None, None, id="annotations-unset"),
+    ],
+)
+def test_get_callback_id(annotations, expected):
+    assert get_callback_id(annotations) == expected
+
+
+@mock.patch(f"{TYPES_MODULE}.AIRFLOW_V_3_3_PLUS", False)
+def test_get_callback_id_is_none_before_airflow_3_3():
+    assert get_callback_id({"callback_id": "abc"}) is None

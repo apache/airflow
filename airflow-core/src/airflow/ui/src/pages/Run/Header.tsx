@@ -31,7 +31,6 @@ import DeleteRunButton from "src/pages/DagRuns/DeleteRunButton";
 import { ClearRunButton } from "src/components/Clear";
 import { DagVersion } from "src/components/DagVersion";
 import { HeaderCard } from "src/components/HeaderCard";
-import type { SkeletonStat } from "src/components/HeaderCardSkeleton";
 import { LimitedItemsList } from "src/components/LimitedItemsList";
 import { MarkRunAsButton } from "src/components/MarkAs";
 import { NeedsReviewButtonWithModal } from "src/components/NeedsReviewButton";
@@ -50,21 +49,6 @@ import { useDagRunNote } from "src/queries/useDagRunNote";
 import { hasDagRunConfig, useDurationFormat } from "src/utils";
 
 import { DeadlineStatus } from "./DeadlineStatus";
-
-/**
- * Widths for the loading card, mirroring the stats below.
- *
- * Several of those are conditional, so this is the common set rather than an exact count; keep it
- * in step when one is added or removed, since nothing enforces it.
- */
-export const RUN_STAT_SKELETON: ReadonlyArray<SkeletonStat> = [
-  { labelWidth: 72, valueWidth: 130 },
-  { labelWidth: 56, valueWidth: 60 },
-  { labelWidth: 48, valueWidth: 130 },
-  { labelWidth: 44, valueWidth: 130 },
-  { labelWidth: 56, valueWidth: 56 },
-  { labelWidth: 80, valueWidth: 40 },
-];
 
 /**
  * The card when the run itself could not be loaded.
