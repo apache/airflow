@@ -17,7 +17,9 @@
 # under the License.
 from __future__ import annotations
 
+from functools import cached_property
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from airflow.utils.log.file_task_handler import FileTaskHandler, fetch_logs_from_service
@@ -304,3 +306,233 @@ def test_fetch_logs_from_service_sends_extra_headers_with_its_timeout(requests_g
     headers = requests_get.call_args.kwargs["headers"]
     assert headers["Range"] == "bytes=-100"
     assert headers["Authorization"]
+
+
+class TestFileTaskHandlerKeptLocalLogs:
+    """Tests for reading kept local logs on finished tasks after failed remote uploads (#78875)."""
+
+    @staticmethod
+    def _finished_ti(state=TaskInstanceState.SUCCESS):
+        return SimpleNamespace(
+            state=state,
+            try_number=1,
+            hostname="worker-1",
+            executor=None,
+            dag_id="test_dag",
+            task_id="test_task",
+            run_id="manual__2026-01-01T00:00:00+00:00",
+        )
+
+    def test_reads_kept_local_log_when_handler_clears_local_copy(self, tmp_path):
+        """Finished task with pre-deferral remote log + kept post-resume local log shows both."""
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text(
+            '{"timestamp":"2026-01-01T00:02:00Z","event":"after resume"}\n',
+            encoding="utf-8",
+        )
+        remote_line = '{"timestamp":"2026-01-01T00:01:00Z","event":"before defer"}\n'
+        remote_io = SimpleNamespace(clears_local_copy=True, delete_local_copy=False, processors=())
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["s3://bucket/" + log_rel], [convert_list_to_stream([remote_line])]),
+            ),
+            patch("airflow.logging_config.get_remote_task_log", autospec=True, return_value=remote_io),
+        ):
+            logs, metadata = handler._read(ti=ti, try_number=1)
+
+        assert extract_events(logs, skip_source_info=False) == [
+            "::group::Log message source details",
+            "s3://bucket/" + log_rel,
+            str(local_file),
+            "::endgroup::",
+            "before defer",
+            "after resume",
+        ]
+        assert metadata == {"end_of_log": True}
+
+    def test_reads_kept_local_log_when_delete_local_copy_enabled(self, tmp_path):
+        """Handlers without clears_local_copy still merge kept local logs when delete_local_copy=True."""
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text(
+            '{"timestamp":"2026-01-01T00:02:00Z","event":"kept after failed upload"}\n',
+            encoding="utf-8",
+        )
+        remote_line = '{"timestamp":"2026-01-01T00:01:00Z","event":"stored earlier"}\n'
+        remote_io = SimpleNamespace(delete_local_copy=True, processors=())
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["remote://log"], [convert_list_to_stream([remote_line])]),
+            ),
+            patch("airflow.logging_config.get_remote_task_log", autospec=True, return_value=remote_io),
+        ):
+            logs, _ = handler._read(ti=ti, try_number=1)
+
+        assert extract_events(logs, skip_source_info=True) == [
+            "stored earlier",
+            "kept after failed upload",
+        ]
+
+    def test_skips_empty_truncated_local_file_after_successful_upload(self, tmp_path):
+        """0-byte truncated local file must not appear in Log message source details."""
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text("", encoding="utf-8")
+        remote_line = '{"timestamp":"2026-01-01T00:01:00Z","event":"stored log"}\n'
+        remote_io = SimpleNamespace(clears_local_copy=True, delete_local_copy=False, processors=())
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["s3://bucket/" + log_rel], [convert_list_to_stream([remote_line])]),
+            ),
+            patch("airflow.logging_config.get_remote_task_log", autospec=True, return_value=remote_io),
+        ):
+            logs, _ = handler._read(ti=ti, try_number=1)
+
+        assert extract_events(logs, skip_source_info=False) == [
+            "::group::Log message source details",
+            "s3://bucket/" + log_rel,
+            "::endgroup::",
+            "stored log",
+        ]
+
+    def test_skips_local_log_for_non_truncating_handler_with_delete_local_copy_false(self, tmp_path):
+        """Non-truncating handlers with delete_local_copy=False keep full local logs; skip to avoid dupes."""
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text("plain untimestamped line\n", encoding="utf-8")
+        remote_io = SimpleNamespace(delete_local_copy=False, processors=())
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["hdfs://log"], [convert_list_to_stream(["plain untimestamped line"])]),
+            ),
+            patch("airflow.logging_config.get_remote_task_log", autospec=True, return_value=remote_io),
+        ):
+            logs, _ = handler._read(ti=ti, try_number=1)
+
+        assert extract_events(logs, skip_source_info=False) == [
+            "::group::Log message source details",
+            "hdfs://log",
+            "::endgroup::",
+            "plain untimestamped line",
+        ]
+
+    def test_skips_local_log_for_streaming_handler_without_evaluating_processors(self, tmp_path):
+        """Streaming handlers define processors as a cached_property; must not evaluate it on read."""
+        accessed = False
+
+        class StreamingRemoteIO:
+            delete_local_copy = True
+
+            @cached_property
+            def processors(self):
+                nonlocal accessed
+                accessed = True
+                return (object(),)
+
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text("local line\n", encoding="utf-8")
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["cloudwatch://log"], [convert_list_to_stream(["remote line"])]),
+            ),
+            patch(
+                "airflow.logging_config.get_remote_task_log", autospec=True, return_value=StreamingRemoteIO()
+            ),
+        ):
+            logs, _ = handler._read(ti=ti, try_number=1)
+
+        assert accessed is False
+        assert extract_events(logs, skip_source_info=True) == ["remote line"]
+
+    def test_skips_local_log_for_log_id_template_handler(self, tmp_path):
+        """ES/OpenSearch handlers with log_id_template may ship via stdout without clearing local files."""
+        log_rel = "dag/run/task/attempt=1.log"
+        local_file = tmp_path / log_rel
+        local_file.parent.mkdir(parents=True)
+        local_file.write_text("local line\n", encoding="utf-8")
+        remote_io = SimpleNamespace(
+            delete_local_copy=True,
+            processors=(),
+            log_id_template="{dag_id}-{task_id}",
+        )
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+        ti = self._finished_ti()
+
+        with (
+            patch.object(handler, "_render_filename", autospec=True, return_value=log_rel),
+            patch.object(
+                handler,
+                "_read_remote_logs",
+                autospec=True,
+                return_value=(["es://log"], [convert_list_to_stream(["remote line"])]),
+            ),
+            patch("airflow.logging_config.get_remote_task_log", autospec=True, return_value=remote_io),
+        ):
+            logs, _ = handler._read(ti=ti, try_number=1)
+
+        assert extract_events(logs, skip_source_info=True) == ["remote line"]
+
+    def test_read_from_local_skip_empty(self, tmp_path):
+        """_read_from_local(skip_empty=True) skips 0-byte files while keeping non-empty files."""
+        empty_file = tmp_path / "attempt=1.log"
+        non_empty_file = tmp_path / "attempt=1.log.trigger.1.log"
+        empty_file.write_text("", encoding="utf-8")
+        non_empty_file.write_text("trigger line\n", encoding="utf-8")
+
+        handler = FileTaskHandler(base_log_folder=str(tmp_path))
+
+        sources_default, streams_default = handler._read_from_local(empty_file)
+        assert sources_default == [str(empty_file), str(non_empty_file)]
+        assert [list(s) for s in streams_default] == [[], ["trigger line"]]
+
+        sources_skipped, streams_skipped = handler._read_from_local(empty_file, skip_empty=True)
+        assert sources_skipped == [str(non_empty_file)]
+        assert [list(s) for s in streams_skipped] == [["trigger line"]]
