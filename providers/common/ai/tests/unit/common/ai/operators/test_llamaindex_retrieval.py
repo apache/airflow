@@ -21,12 +21,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core import MockEmbedding
-from llama_index.core.vector_stores.types import FilterOperator
+from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.core.vector_stores.types import FilterOperator, VectorStoreQueryMode
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import (
     LlamaIndexRetrievalOperator,
     _filter_mismatch,
+    _fuse_by_rank,
 )
 from airflow.providers.common.compat.sdk import AirflowFailException
 
@@ -518,3 +520,142 @@ class TestRetrievalOperatorFilters:
         with pytest.raises(AirflowFailException, match=message):
             op.execute(context={})
         assert opened == []
+
+
+# Vector search, which only knows the words "revenue", "risk" and "cloud", ranks the iPhone chunk
+# low for a question about iPhone net sales; keyword search ranks it first.
+_SALES = [
+    {"text": "Revenue grew in every segment.", "metadata": {"document_id": "aapl-1", "ticker": "AAPL"}},
+    {
+        "text": "iPhone net sales were 201 billion dollars.",
+        "metadata": {"document_id": "aapl-2", "ticker": "AAPL"},
+    },
+    {"text": "Risk factors include supply.", "metadata": {"document_id": "aapl-3", "ticker": "AAPL"}},
+    {"text": "Cloud revenue doubled.", "metadata": {"document_id": "msft-1", "ticker": "MSFT"}},
+]
+_SALES_QUESTION = "How much revenue came from iPhone net sales?"
+
+
+class _NoFullTextStore(MemoryVectorStore):
+    """Like a PGVectorStore created without hybrid_search: no full-text column to search."""
+
+    hybrid_search: bool = False
+
+
+def _sales_store(store=None):
+    store = store if store is not None else MemoryVectorStore()
+    LlamaIndexEmbeddingOperator(
+        task_id="embed",
+        documents=_SALES,
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        vector_store=lambda: store,
+    ).execute(context={})
+    store.queries.clear()
+    return store
+
+
+def _search(store, **kwargs):
+    kwargs.setdefault("top_k", 2)
+    return LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        query=_SALES_QUESTION,
+        embed_model=_WordCountEmbedding(embed_dim=3),
+        vector_store=lambda: store,
+        **kwargs,
+    ).execute(context={})["chunks"]
+
+
+class TestRetrievalOperatorHybridSearch:
+    def test_finds_a_chunk_with_the_exact_words_that_vector_search_ranks_low(self, caplog):
+        store = _sales_store()
+
+        vector_only = _search(store)
+        hybrid = _search(store, hybrid_search=True)
+
+        assert [c["metadata"]["document_id"] for c in vector_only] == ["aapl-1", "msft-1"]
+        assert [c["metadata"]["document_id"] for c in hybrid] == ["aapl-1", "aapl-2"]
+        # Fusion scores: first in vector search and second in keyword search, then first in
+        # keyword search only.
+        assert [c["score"] for c in hybrid] == pytest.approx([1 / 61 + 1 / 62, 1 / 61])
+        assert "Vector search found 2 chunks and keyword search 2; 1 found by both, 1 only by keyword" in (
+            caplog.text
+        )
+
+    def test_embeds_the_query_once_and_sends_each_search_its_own_size(self):
+        store = _sales_store()
+
+        with patch.object(
+            _WordCountEmbedding,
+            "_get_query_embedding",
+            autospec=True,
+            side_effect=lambda embedding, query: embedding._vector(query),
+        ) as embed_query:
+            _search(store, top_k=3, hybrid_search=True, sparse_top_k=1)
+
+        embed_query.assert_called_once()
+        vector_query, keyword_query = store.queries
+        assert (vector_query.mode, vector_query.similarity_top_k) == (VectorStoreQueryMode.DEFAULT, 3)
+        assert (keyword_query.mode, keyword_query.sparse_top_k) == (VectorStoreQueryMode.TEXT_SEARCH, 1)
+        assert keyword_query.query_str == _SALES_QUESTION
+
+    def test_filters_apply_to_both_searches(self):
+        store = _sales_store()
+
+        chunks = _search(store, top_k=5, hybrid_search=True, filters={"ticker": "MSFT"})
+
+        assert [c["metadata"]["document_id"] for c in chunks] == ["msft-1"]
+        assert all(query.filters is not None for query in store.queries)
+
+    def test_a_store_without_keyword_search_fails_without_retrying(self):
+        store = _sales_store(MemoryVectorStore(keyword_search=False))
+
+        with pytest.raises(AirflowFailException, match="can search by keyword: Invalid query mode"):
+            _search(store, hybrid_search=True)
+
+    def test_a_pgvector_store_created_without_hybrid_search_fails_before_searching(self):
+        store = _sales_store(_NoFullTextStore())
+
+        with pytest.raises(
+            AirflowFailException, match="_NoFullTextStore was created with hybrid_search=False"
+        ):
+            _search(store, hybrid_search=True)
+        assert store.queries == []
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            pytest.param(
+                {"index_persist_dir": "/tmp/index", "hybrid_search": True},
+                "a persisted index can't",
+                id="persisted-index",
+            ),
+            pytest.param(
+                {"vector_store": MemoryVectorStore, "sparse_top_k": 10},
+                "only with hybrid_search",
+                id="sparse-top-k-alone",
+            ),
+        ],
+    )
+    def test_settings_hybrid_search_cannot_use_are_refused(self, kwargs, message):
+        with pytest.raises(ValueError, match=message):
+            LlamaIndexRetrievalOperator(task_id="retrieve", query="q", **kwargs)
+
+
+def _ranked(*node_ids):
+    return [NodeWithScore(node=TextNode(id_=node_id, text=node_id), score=0.0) for node_id in node_ids]
+
+
+class TestFuseByRank:
+    def test_a_chunk_both_lists_rank_well_comes_first(self):
+        fused = _fuse_by_rank([_ranked("a", "b", "c"), _ranked("c", "d")], top_k=10)
+
+        assert [result.node.node_id for result in fused] == ["c", "a", "b", "d"]
+        assert [result.score for result in fused] == pytest.approx([1 / 63 + 1 / 61, 1 / 61, 1 / 62, 1 / 62])
+
+    def test_keeps_top_k(self):
+        fused = _fuse_by_rank([_ranked("a", "b", "c"), _ranked("c", "d")], top_k=2)
+
+        assert [result.node.node_id for result in fused] == ["c", "a"]
+
+    def test_empty_lists_give_nothing(self):
+        assert _fuse_by_rank([[], []], top_k=5) == []
