@@ -115,9 +115,7 @@ def build_configured_bundle(
 
 
 def attach_hook(monkeypatch: pytest.MonkeyPatch, hook: FakeOrasHook) -> None:
-    monkeypatch.setattr(
-        bundle_module.OrasHook, "_create_with_executable_resolver", lambda **_: cast("OrasHook", hook)
-    )
+    monkeypatch.setattr(bundle_module, "OrasHook", lambda **_: cast("OrasHook", hook))
 
 
 def get_current_version(bundle: OrasDagBundle) -> str:
@@ -297,8 +295,8 @@ def test_valid_cached_fixed_version_does_not_construct_hook(
     bundle.initialize()
     assert (bundle.path.parent / "manifest-digest").read_text() == DIGEST_A
     monkeypatch.setattr(
-        bundle_module.OrasHook,
-        "_create_with_executable_resolver",
+        bundle_module,
+        "OrasHook",
         lambda **_: pytest.fail("hook should not be constructed"),
     )
 
@@ -451,7 +449,7 @@ def test_each_operation_constructs_a_fresh_hook(
         factory_calls.append(kwargs)
         return cast("OrasHook", next(hooks))
 
-    monkeypatch.setattr(bundle_module.OrasHook, "_create_with_executable_resolver", build_hook)
+    monkeypatch.setattr(bundle_module, "OrasHook", build_hook)
     bundle.initialize()
     bundle.refresh()
 
@@ -464,7 +462,6 @@ def test_each_operation_constructs_a_fresh_hook(
         "cert_file": "/cert.pem",
         "key_file": "/key.pem",
         "operation_timeout": 12.5,
-        "resolve_executable": mock.ANY,
     }
     assert factory_calls == [expected, expected]
     assert get_current_version(bundle) == DIGEST_B
@@ -519,7 +516,7 @@ def test_failed_cli_operation_is_not_retried(
         factory_calls += 1
         return cast("OrasHook", hook)
 
-    monkeypatch.setattr(bundle_module.OrasHook, "_create_with_executable_resolver", build_hook)
+    monkeypatch.setattr(bundle_module, "OrasHook", build_hook)
 
     with pytest.raises(RuntimeError, match="unauthorized"):
         bundle.initialize()

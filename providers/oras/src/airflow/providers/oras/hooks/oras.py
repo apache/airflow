@@ -26,9 +26,9 @@ import re
 import shutil
 import subprocess
 import tempfile
-from functools import cached_property
+from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from airflow.providers.common.compat.sdk import BaseHook, redact
 from airflow.providers.oras.exceptions import OrasTimeoutError
@@ -40,14 +40,12 @@ from airflow.providers.oras.validators import (
     validate_repository,
 )
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
 _MINIMUM_ORAS_VERSION = (1, 3, 4)
 _VERSION_CHECK_TIMEOUT = 5
 DEFAULT_OPERATION_TIMEOUT = 60
 
 
+@cache
 def get_oras_executable() -> str:
     """Find a supported ORAS CLI on PATH."""
     minimum = ".".join(map(str, _MINIMUM_ORAS_VERSION))
@@ -102,14 +100,6 @@ class OrasHook(BaseHook):
     hook_name = "ORAS"
 
     @classmethod
-    def _create_with_executable_resolver(
-        cls, *, resolve_executable: Callable[[], str], **kwargs: Any
-    ) -> OrasHook:
-        hook = cls(**kwargs)
-        hook._get_executable = resolve_executable
-        return hook
-
-    @classmethod
     def get_ui_field_behaviour(cls) -> dict[str, Any]:
         """Describe the ORAS Connection fields shown by Airflow."""
         return {
@@ -140,7 +130,6 @@ class OrasHook(BaseHook):
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
-        self._get_executable: Callable[[], str] = get_oras_executable
         self.oras_conn_id = oras_conn_id
         self.repository, self.registry = validate_repository(repository)
         if isinstance(operation_timeout, bool) or not isinstance(operation_timeout, (int, float)):
@@ -234,12 +223,8 @@ class OrasHook(BaseHook):
         separator = "@" if is_digest(reference) else ":"
         return f"{self.repository}{separator}{reference}"
 
-    @cached_property
-    def _oras_executable(self) -> str:
-        return self._get_executable()
-
     def _run_oras(self, args: list[str], target: str, *, operation: str) -> str:
-        executable = self._oras_executable
+        executable = get_oras_executable()
         with tempfile.TemporaryDirectory(prefix="airflow-oras-") as temporary_directory:
             registry_config = Path(temporary_directory, "config.json")
             descriptor = os.open(registry_config, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

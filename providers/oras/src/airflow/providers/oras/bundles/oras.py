@@ -23,7 +23,6 @@ import os
 import shutil
 import stat
 import tempfile
-from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +32,7 @@ from airflow.dag_processing.bundles import base as bundle_base
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
 from airflow.providers.oras.exceptions import OrasTimeoutError
-from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook, get_oras_executable
+from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook
 from airflow.providers.oras.validators import is_digest, validate_reference, validate_repository
 
 if AIRFLOW_V_3_3_PLUS:
@@ -187,13 +186,8 @@ class OrasDagBundle(BaseDagBundle):
                 raise refresh_error(message, source_unchanged=True) from error
             raise
 
-    @cached_property
-    def _oras_executable(self) -> str:
-        return get_oras_executable()
-
     def _get_hook(self) -> OrasHook:
-        return OrasHook._create_with_executable_resolver(
-            resolve_executable=lambda: self._oras_executable,
+        return OrasHook(
             repository=self.repository,
             oras_conn_id=self.oras_conn_id,
             plain_http=self.plain_http,
