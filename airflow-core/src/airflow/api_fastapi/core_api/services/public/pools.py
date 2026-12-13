@@ -113,6 +113,17 @@ def update_orm_from_pydantic(
     )
 
 
+def has_restricted_default_pool_change(default_pool: Pool, body: PoolBody) -> bool:
+    """
+    Tell whether an overwrite would change a field of ``default_pool`` other than slots and include_deferred.
+
+    A field sent with its stored value is not a change, so a body that carries every field of the
+    pool, such as one built from an exported pool list, is still accepted.
+    """
+    restricted_fields = body.model_dump(exclude_unset=True, exclude={"slots", "include_deferred"})
+    return any(getattr(default_pool, key) != val for key, val in restricted_fields.items())
+
+
 class BulkPoolService(BulkService[PoolBody]):
     """Service for handling bulk operations on pools."""
 
@@ -147,6 +158,16 @@ class BulkPoolService(BulkService[PoolBody]):
                 create_pool_names = not_found_pool_names
             else:
                 create_pool_names = to_create_pool_names
+                default_pool = existing_pools_dict.get(Pool.DEFAULT_POOL_NAME)
+                if default_pool is not None and any(
+                    pool.pool == Pool.DEFAULT_POOL_NAME
+                    and has_restricted_default_pool_change(default_pool, pool)
+                    for pool in action.entities
+                ):
+                    raise HTTPException(
+                        status.HTTP_400_BAD_REQUEST,
+                        "Only slots and included_deferred can be modified on Default Pool",
+                    )
 
             for pool in action.entities:
                 if pool.pool in create_pool_names:
