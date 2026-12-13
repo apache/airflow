@@ -82,7 +82,7 @@ class LLMSQLQueryOperator(LLMOperator):
     :param db_conn_id: Connection ID for database schema introspection.
         The connection must resolve to a ``DbApiHook``.
     :param table_names: Tables to include in the LLM's schema context.
-        Used with ``db_conn_id`` for automatic introspection.
+        Requires ``db_conn_id`` for automatic introspection unless ``schema_context`` is provided.
     :param schema_context: Manual schema context string. When provided,
         this is used instead of ``db_conn_id`` introspection.
     :param validate_sql: Whether to validate generated SQL via AST parsing.
@@ -232,6 +232,11 @@ class LLMSQLQueryOperator(LLMOperator):
         """Return schema context from manual override or database introspection."""
         if self.schema_context:
             return self.schema_context
+        if self.table_names and not self.db_conn_id:
+            raise ValueError(
+                "'db_conn_id' is required when using 'table_names'; "
+                "alternatively, provide 'schema_context' to supply the schema manually."
+            )
         if (self.db_hook and self.table_names) or self.datasource_config:
             return self._introspect_schemas()
 
