@@ -93,11 +93,15 @@ class DBDagBag:
         self,
         serdag: SerializedDagModel,
         *,
-        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+        deserialize: Callable[[UUID, str, Callable[[], SerializedDAG]], SerializedDAG] | None = None,
     ) -> SerializedDAG | None:
         """Read and cache a SerializedDAG (with its ``dag_hash`` for staleness detection)."""
         serdag.load_op_links = self.load_op_links
-        dag = serdag.dag if deserialize is None else deserialize(serdag.get_dag_deserializer())
+        dag = (
+            serdag.dag
+            if deserialize is None
+            else deserialize(serdag.dag_version_id, serdag.dag_hash, serdag.get_dag_deserializer())
+        )
         if not dag:
             return None
         with self._lock:
@@ -119,7 +123,7 @@ class DBDagBag:
         version_id: UUID | str,
         session: Session,
         *,
-        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+        deserialize: Callable[[UUID, str, Callable[[], SerializedDAG]], SerializedDAG] | None = None,
     ) -> SerializedDAG | None:
         with self._lock:
             cached = self._dags.get(version_id)
@@ -170,7 +174,7 @@ class DBDagBag:
         version_id: UUID | str,
         session: Session,
         *,
-        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+        deserialize: Callable[[UUID, str, Callable[[], SerializedDAG]], SerializedDAG] | None = None,
     ) -> SerializedDAG | None:
         """Get a dag by its version id, using cache if enabled."""
         return self._get_dag(version_id=version_id, session=session, deserialize=deserialize)

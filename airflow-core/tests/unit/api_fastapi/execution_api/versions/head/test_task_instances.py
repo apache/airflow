@@ -71,6 +71,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
 from airflow.models.log import Log
+from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance, clear_loop_task_instances, clear_task_instances
@@ -963,6 +964,61 @@ class TestTIRunState:
         assert response.status_code == 200
         assert [query.site for query in event_loop_queries] == []
         assert lock_query_used_async == [True]
+
+    def test_ti_run_shares_in_flight_cold_dag_deserialization(self, client, dag_maker, mocker):
+        """Concurrent cold-cache starts for the same Dag version must deserialize it only once."""
+        with dag_maker("test_shared_cold_dag_deserialization", serialized=True):
+
+            @task.stub
+            def first_stub(): ...
+
+            @task.stub
+            def second_stub(): ...
+
+            first_stub()
+            second_stub()
+
+        dr = dag_maker.create_dagrun()
+        tis = {ti.task_id: ti for ti in dr.get_task_instances()}
+        for ti in tis.values():
+            ti.set_state(State.QUEUED)
+        dag_maker.session.commit()
+        exec_app = next(r.app for r in client.app.routes if getattr(r, "path", None) == "/execution")
+
+        orig_deserialize = SerializedDagModel._deserialize_dag
+        deserialize_calls = 0
+        first_started = Event()
+        release_first = Event()
+
+        def slow_deserialize(data, dag_version_id, load_op_links):
+            nonlocal deserialize_calls
+            deserialize_calls += 1
+            if deserialize_calls == 1:
+                first_started.set()
+                assert release_first.wait(timeout=10)
+            return orig_deserialize(data, dag_version_id, load_op_links)
+
+        mocker.patch.object(SerializedDagModel, "_deserialize_dag", side_effect=slow_deserialize)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            fut1 = pool.submit(
+                client.patch, f"/execution/task-instances/{tis['first_stub'].id}/run", json=self.RUN_PAYLOAD
+            )
+            assert first_started.wait(timeout=10)
+            fut2 = pool.submit(
+                client.patch, f"/execution/task-instances/{tis['second_stub'].id}/run", json=self.RUN_PAYLOAD
+            )
+            for _ in range(100):
+                if len(exec_app.state.task_start_dag_reads) == 1:
+                    break
+                Event().wait(0.01)
+            release_first.set()
+            resp1 = fut1.result(timeout=15)
+            resp2 = fut2.result(timeout=15)
+
+        assert resp1.status_code == 200
+        assert resp2.status_code == 200
+        assert deserialize_calls == 1
 
     @pytest.mark.parametrize(
         ("max_tries", "should_retry"),
