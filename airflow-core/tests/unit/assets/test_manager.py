@@ -786,7 +786,8 @@ class TestAssetManager:
                 for _ in range(2)
             ]
 
-        assert len(lookups) == (2 if allow_reuse else 0)
+        # Two lookups, and the lock of the pending row the second one finds.
+        assert len(lookups) == (3 if allow_reuse else 0)
         expected_count = 1 if allow_reuse else 2
         assert len({apdr.id for apdr in apdrs}) == expected_count
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == expected_count
@@ -863,6 +864,7 @@ class TestAssetManager:
         """Two writers that lock one pending APDR and then both update it must not deadlock.
 
         Shared locks on MySQL would: each writer's update waits for the other's shared lock.
+        This guards the lock mode of ``_get_latest_pending_apdr``; an unlocked lookup passes too.
         """
         _clear_partition_db()
         try:

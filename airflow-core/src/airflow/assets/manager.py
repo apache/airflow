@@ -811,11 +811,14 @@ class AssetManager(LoggingMixin):
 
         On PostgreSQL the lock is ``FOR KEY SHARE``: it conflicts with neither another
         producer's lock nor the ``FOR NO KEY UPDATE`` of ``_reconcile_partition_date``, so
-        producers do not wait on each other. MySQL has no such mode, and two producers
+        it adds no wait between producers. MySQL has no such mode, and two producers
         holding a shared lock would deadlock once both update the row, so there the lock is
-        ``FOR UPDATE`` and producers of one pending row wait on each other. Without row-level
-        locks (``[scheduler] use_row_level_locking = False``, or MariaDB) the race with the
-        scheduler remains. SQLite has a single writer, so the race cannot happen there.
+        ``FOR UPDATE`` and producers of one pending row wait on each other. Two producers
+        that lock several pending rows in different orders, for example by emitting the
+        same assets in a different order, can then deadlock; MySQL aborts one of them.
+        Without row-level locks (``[scheduler] use_row_level_locking = False``, or MariaDB)
+        the race with the scheduler remains. SQLite has a single writer, which the caller
+        already holds once it has written its asset event, so the race cannot happen there.
         """
         pending_apdr_id = session.scalar(
             select(AssetPartitionDagRun.id)
