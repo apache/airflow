@@ -160,6 +160,35 @@ describe("TriggerDAGForm", () => {
     },
   );
 
+  it("keeps a pause-locked Dag paused instead of unpausing it", async () => {
+    const onSubmitTrigger = vi.fn();
+
+    render(
+      <TriggerDAGForm
+        dagId="paused_dag"
+        error={undefined}
+        hasSchedule={false}
+        isPartitioned={false}
+        isPaused
+        isPauseLocked
+        isPending={false}
+        onSubmitTrigger={onSubmitTrigger}
+        open
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(screen.getByRole("radio", { name: "pausedDag.unpause" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "pausedDag.keepPaused" })).toBeChecked();
+    expect(screen.getByText("dags:pauseLock.locked")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("trigger-dag-submit"));
+
+    await waitFor(() =>
+      expect(onSubmitTrigger).toHaveBeenCalledWith(expect.objectContaining({ drainDag: false })),
+    );
+    expect(togglePauseMock).not.toHaveBeenCalled();
+  });
+
   it("does not offer the paused Dag choices for an active Dag", () => {
     render(
       <TriggerDAGForm

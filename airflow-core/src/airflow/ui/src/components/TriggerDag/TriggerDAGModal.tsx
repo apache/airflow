@@ -146,6 +146,7 @@ const TriggerDAGModal = ({ dagDisplayName, dagId, onClose, open, prefillConfig }
               hasSchedule={hasSchedule}
               isPartitioned={isPartitioned}
               isPaused={isPaused}
+              isPauseLocked={dag?.is_pause_locked}
               isPending={isPending}
               onPausedDagActionChange={Boolean(error) ? resetError : undefined}
               onSubmitTrigger={triggerDagRun}

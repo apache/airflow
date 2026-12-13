@@ -54,6 +54,7 @@ type TriggerDAGFormProps = {
   readonly hasSchedule: boolean;
   readonly isPartitioned: boolean;
   readonly isPaused: boolean;
+  readonly isPauseLocked?: boolean;
   readonly isPending?: boolean;
   readonly onPausedDagActionChange?: () => void;
   readonly onSubmitTrigger?: (params: DagRunTriggerParams) => void;
@@ -76,6 +77,7 @@ const TriggerDAGForm = ({
   hasSchedule,
   isPartitioned,
   isPaused,
+  isPauseLocked = false,
   isPending = false,
   onPausedDagActionChange,
   onSubmitTrigger,
@@ -89,7 +91,10 @@ const TriggerDAGForm = ({
   const { data: dagDetails } = useDagServiceGetDagDetails({ dagId }, undefined, { enabled: open });
   const { selectedTimezone } = useTimezone();
   const { conf, initialParamDict, setConf, setInitialParamDict } = useParamStore();
-  const [pausedDagAction, setPausedDagAction] = useState<PausedDagAction>("unpause");
+  const [selectedPausedDagAction, setSelectedPausedDagAction] = useState<PausedDagAction>("unpause");
+  // A pause-locked Dag cannot be unpaused, so keep it paused instead.
+  const pausedDagAction =
+    isPauseLocked && selectedPausedDagAction === "unpause" ? "keepPaused" : selectedPausedDagAction;
   const [hasAppliedPrefill, setHasAppliedPrefill] = useState(false);
   const { mutate: togglePause } = useTogglePause({ dagId });
 
@@ -310,8 +315,9 @@ const TriggerDAGForm = ({
           <>
             <PausedDagOptions
               dagId={dagId}
+              isPauseLocked={isPauseLocked}
               onChange={(action) => {
-                setPausedDagAction(action);
+                setSelectedPausedDagAction(action);
                 onPausedDagActionChange?.();
               }}
               value={pausedDagAction}

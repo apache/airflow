@@ -177,6 +177,32 @@ describe("RunBackfillForm", () => {
     },
   );
 
+  it("keeps a pause-locked Dag paused instead of unpausing it", async () => {
+    const lockedDag = { ...baseDag, is_pause_locked: true, is_paused: true };
+
+    vi.mocked(useCreateBackfillDryRun).mockReturnValue({
+      data: {
+        backfills: [{ logical_date: "2024-01-01T00:00:00Z", partition_date: null, partition_key: null }],
+        total_entries: 1,
+      },
+      error: undefined,
+      isPending: false,
+    } as ReturnType<typeof useCreateBackfillDryRun>);
+
+    render(<RunBackfillForm dag={lockedDag as never} onClose={vi.fn()} />, { wrapper: Wrapper });
+
+    expect(screen.getByRole("radio", { name: "pausedDag.unpause" })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: "pausedDag.keepPaused" })).toBeChecked();
+    fireEvent.click(screen.getByText("Run Backfill"));
+
+    await waitFor(() =>
+      expect(createBackfillMock).toHaveBeenCalledWith({
+        requestBody: expect.objectContaining({ drain_dag: false }) as unknown,
+      }),
+    );
+    expect(togglePauseMock).not.toHaveBeenCalled();
+  });
+
   it("clears a failed backfill request when the paused Dag choice changes", async () => {
     vi.mocked(useCreateBackfill).mockReturnValue({
       createBackfill: createBackfillMock,

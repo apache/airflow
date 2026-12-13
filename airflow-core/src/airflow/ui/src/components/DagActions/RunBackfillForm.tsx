@@ -54,7 +54,10 @@ type BackfillFormProps = DagRunTriggerParams & Omit<BackfillPostBody, "dag_run_c
 const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProps) => {
   const { t: translate } = useTranslation(["components", "common"]);
   const [errors, setErrors] = useState<{ conf?: string; date?: unknown }>({});
-  const [pausedDagAction, setPausedDagAction] = useState<PausedDagAction>("unpause");
+  const [selectedPausedDagAction, setSelectedPausedDagAction] = useState<PausedDagAction>("unpause");
+  // A pause-locked Dag cannot be unpaused, so keep it paused instead.
+  const pausedDagAction =
+    dag.is_pause_locked && selectedPausedDagAction === "unpause" ? "keepPaused" : selectedPausedDagAction;
   const [overrideParams, setOverrideParams] = useState(false);
   const [formError, setFormError] = useState(false);
   const initialParamsDict = useDagParams(dag.dag_id, true);
@@ -271,8 +274,9 @@ const RunBackfillForm = ({ dag, disabled = false, onClose }: RunBackfillFormProp
           <>
             <PausedDagOptions
               dagId={dag.dag_id}
+              isPauseLocked={dag.is_pause_locked}
               onChange={(action) => {
-                setPausedDagAction(action);
+                setSelectedPausedDagAction(action);
                 if (Boolean(error)) {
                   resetError();
                 }
