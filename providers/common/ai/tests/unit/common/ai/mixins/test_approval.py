@@ -37,7 +37,7 @@ from airflow.providers.common.ai.mixins.approval import (
     LLMApprovalMixin,
 )
 from airflow.providers.common.compat.notifier import BaseNotifier
-from airflow.providers.common.compat.sdk import DAG
+from airflow.providers.common.compat.sdk import DAG, BaseOperator
 from airflow.providers.standard.exceptions import HITLRejectException, HITLTriggerEventError
 
 if AIRFLOW_V_3_3_PLUS:
@@ -99,7 +99,7 @@ class MinimalOperator(LLMApprovalMixin):
         self.task_id = "test_task"
         self.approval_timeout = None
         self.allow_modifications = False
-        self.defer = MagicMock()
+        self.defer = MagicMock(spec=BaseOperator.defer)
 
 
 @pytest.fixture
@@ -330,7 +330,7 @@ class TestDeferForApproval:
         assert mock_upsert.call_args[1]["assigned_users"] == []
 
     @patch(HITL_TRIGGER_PATH, autospec=True)
-    @patch(UPSERT_HITL_PATH)
+    @patch(UPSERT_HITL_PATH, autospec=True)
     def test_operator_without_the_optional_attributes_defers(self, mock_upsert, mock_trigger_cls, context):
         op = MinimalOperator()
 
