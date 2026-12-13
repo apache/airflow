@@ -2379,6 +2379,39 @@ class TestWatchedSubprocessKill:
         assert timeout_arg >= 0.01, f"Expected timeout >= 0.01, got {timeout_arg}"
 
     @pytest.mark.parametrize(
+        "terminal_state",
+        [
+            pytest.param(TaskInstanceState.DEFERRED, id="reported_state_delivered"),
+            pytest.param(SERVER_TERMINATED, id="server_terminated"),
+        ],
+    )
+    def test_monitor_loop_blocks_once_heartbeats_have_stopped(
+        self, watched_subprocess, mocker, monkeypatch, terminal_state
+    ):
+        """With heartbeats over, the age of the last one must not drive the wait to 0 and spin the loop."""
+        monkeypatch.setattr(supervisor, "HEARTBEAT_TIMEOUT", 1)
+        monkeypatch.setattr(supervisor, "MIN_HEARTBEAT_INTERVAL", 5)
+        watched_subprocess._terminal_state = terminal_state
+        watched_subprocess._last_successful_heartbeat = time.monotonic() - 100
+        wait_times = []
+
+        def service_once_then_exit(proc, max_wait_time, **kwargs):
+            wait_times.append(max_wait_time)
+            if len(wait_times) == 1:
+                return None
+            proc._exit_code = 0
+            return 0
+
+        mocker.patch.object(
+            ActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service_once_then_exit
+        )
+
+        watched_subprocess._monitor_subprocess()
+
+        assert wait_times == [5, 5]
+        watched_subprocess.client.task_instances.heartbeat.assert_not_called()
+
+    @pytest.mark.parametrize(
         ("heartbeat_timeout", "min_interval", "heartbeat_ago", "expected_min_timeout"),
         [
             # Normal case: heartbeat is recent, should use calculated value

@@ -1971,21 +1971,9 @@ class ActivitySubprocess(WatchedSubprocess):
         - Sends heartbeats to ensure the process is alive and checks if the subprocess has exited.
         """
         while self._exit_code is None or self._open_sockets:
-            last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
-            # Monitor the task to see if it's done. Wait in a syscall (`select`) for as long as possible
-            # so we notice the subprocess finishing as quick as we can.
-            max_wait_time = max(
-                0,  # Make sure this value is never negative,
-                min(
-                    # Ensure we heartbeat _at most_ 75% through the task instance heartbeat timeout time
-                    HEARTBEAT_TIMEOUT - last_heartbeat_ago * 0.75,
-                    MIN_HEARTBEAT_INTERVAL,
-                    self._execution_timeout_due_in(),
-                ),
-            )
             # Block until events are ready or the timeout is reached
             # This listens for activity (e.g., subprocess output) on registered file objects
-            alive = self._service_subprocess(max_wait_time=max_wait_time) is None
+            alive = self._service_subprocess(max_wait_time=self._compute_monitor_wait_time()) is None
 
             if self._exit_code is not None and self._open_sockets:
                 if (
@@ -2009,6 +1997,28 @@ class ActivitySubprocess(WatchedSubprocess):
 
                 self._handle_process_overtime_if_needed()
                 self._handle_execution_timeout_if_needed()
+
+    def _compute_monitor_wait_time(self) -> float:
+        """
+        Seconds the monitor loop may block in ``select`` before it has work to do.
+
+        Wait in a syscall (``select``) for as long as possible so we notice the subprocess finishing
+        as quick as we can.
+        """
+        wait_time = min(MIN_HEARTBEAT_INTERVAL, self._execution_timeout_due_in())
+        if self._is_heartbeat_owed:
+            # Heartbeat _at most_ 75% through the task instance heartbeat timeout time. Once heartbeats
+            # stop, the last successful one only ages, and this would drive the wait to 0 and spin the loop.
+            last_heartbeat_ago = time.monotonic() - self._last_successful_heartbeat
+            wait_time = min(wait_time, HEARTBEAT_TIMEOUT - last_heartbeat_ago * 0.75)
+        return max(0, wait_time)
+
+    @property
+    def _is_heartbeat_owed(self) -> bool:
+        """Whether the server still expects heartbeats: not once a reported state has been delivered."""
+        if self._terminal_state == SERVER_TERMINATED:
+            return False
+        return not (self._terminal_state and self._pending_terminal_state_msg is None)
 
     def _handle_process_overtime_if_needed(self):
         """Handle termination of auxiliary processes if the task exceeds the configured overtime."""
@@ -2080,9 +2090,7 @@ class ActivitySubprocess(WatchedSubprocess):
         if (time.monotonic() - self._last_heartbeat_attempt) < MIN_HEARTBEAT_INTERVAL:
             return
 
-        if self._terminal_state == SERVER_TERMINATED:
-            return
-        if self._terminal_state and self._pending_terminal_state_msg is None:
+        if not self._is_heartbeat_owed:
             return
 
         self._last_heartbeat_attempt = time.monotonic()
