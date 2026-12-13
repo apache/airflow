@@ -406,6 +406,28 @@ class TestInMemoryBatchRoundTrip:
         assert second_info.model_settings["max_tokens"] == 9
         assert second_info.model_settings["top_p"] == 0.5
 
+    @pytest.mark.parametrize(
+        ("request_system_prompt", "expected_system_prompts"),
+        [
+            ("", []),
+            (None, ["batch-wide"]),
+        ],
+    )
+    def test_request_system_prompt_overrides_batch_system_prompt(
+        self, request_system_prompt, expected_system_prompts
+    ):
+        recorder = _Recorder()
+        _submit(
+            _adapter(recorder.model),
+            [{"prompt": "a", "system_prompt": request_system_prompt}],
+            system_prompt="batch-wide",
+        )
+
+        messages, _ = recorder.calls[0]
+        assert [
+            part.content for part in messages[0].parts if isinstance(part, SystemPromptPart)
+        ] == expected_system_prompts
+
     def test_structured_output_is_requested_natively_when_the_model_supports_json_schema(self):
         recorder = _Recorder()
         recorder.model._profile = ModelProfile(supports_json_schema_output=True)

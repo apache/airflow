@@ -1359,6 +1359,46 @@ class TestWatchedSubprocess:
         assert reports == [msg.state, SERVER_TERMINATED]
         upload_logs.assert_called_once_with(proc)
 
+    def test_a_listener_that_hangs_after_a_park_is_stopped_and_the_task_stays_parked(
+        self, test_dags_dir, mocker, monkeypatch, tmp_path, make_ti_context, captured_logs
+    ):
+        """A parked task's process gets the overtime limit; stopping it neither fails the task nor runs on_kill()."""
+        on_kill_marker = tmp_path / "on_kill_ran"
+        monkeypatch.setenv("ON_KILL_MARKER", str(on_kill_marker))
+        mocker.patch.object(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.1)
+        mocker.patch.object(supervisor, "TASK_OVERTIME_THRESHOLD", 0.3)
+        ti = TaskInstance(
+            id=uuid7(),
+            task_id="park",
+            dag_id="awaiting_input_hanging_listener",
+            run_id="r",
+            try_number=1,
+            dag_version_id=uuid7(),
+            queue="default",
+        )
+        mock_client = mocker.Mock(spec=sdk_client.Client)
+        mock_client.task_instances.start.return_value = make_ti_context()
+        bundle_info = BundleInfo(name="my-bundle", version=None)
+
+        with patch.dict(os.environ, local_dag_bundle_cfg(test_dags_dir, bundle_info.name)):
+            exit_code = supervise_task(
+                ti=ti,
+                dag_rel_path="awaiting_input_hanging_listener.py",
+                token="",
+                client=mock_client,
+                bundle_info=bundle_info,
+            )
+
+        # The listener in the Dag file sleeps for 30 seconds; the supervisor ends the process.
+        (finished,) = [entry for entry in captured_logs if entry["event"] == "Workload finished"]
+        assert finished["exit_code"] == -signal.SIGKILL
+        mock_client.task_instances.await_input.assert_called_once()
+        # The park the server accepted stands: nothing reports the stopped process as a failure,
+        # to the server or through the exit code an executor reads.
+        mock_client.task_instances.finish.assert_not_called()
+        assert exit_code == 0
+        assert not on_kill_marker.exists()
+
     @pytest.mark.parametrize("ack_status", [204, 404, 409])
     def test_restarting_start_reports_stop_after_reaping(self, mocker, ack_status, captured_logs):
         ti_id = uuid7()
@@ -4342,6 +4382,79 @@ class TestHandleRequest:
         process._handle_process_overtime_if_needed()
 
         kill.assert_called_once_with(process, signal.SIGTERM, force=True)
+
+    @pytest.mark.parametrize(
+        ("msg", "api_method", "report_error", "kill_signals"),
+        [
+            pytest.param(
+                AwaitInputTask(next_method="execute_complete"),
+                "await_input",
+                None,
+                [signal.SIGKILL],
+                id="park_the_server_accepted",
+            ),
+            pytest.param(
+                AwaitInputTask(next_method="execute_complete"),
+                "await_input",
+                httpx2.ConnectError("connection refused"),
+                [],
+                id="park_the_server_never_got",
+            ),
+            pytest.param(
+                DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}),
+                "defer",
+                None,
+                [],
+                id="deferral",
+            ),
+        ],
+    )
+    def test_only_a_park_the_server_accepted_is_bounded_by_overtime(
+        self, watched_subprocess, mocker, msg, api_method, report_error, kill_signals
+    ):
+        """An accepted park is stopped with SIGKILL, which cannot run on_kill(); nothing else is stopped."""
+        process, _ = watched_subprocess
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+        setattr(
+            process.client.task_instances,
+            api_method,
+            mocker.Mock(
+                spec=getattr(sdk_client.TaskInstanceOperations, api_method), side_effect=report_error
+            ),
+        )
+        with pytest.raises(httpx2.ConnectError) if report_error else nullcontext():
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+
+        assert [call.args[1:] for call in kill.call_args_list] == [(sig,) for sig in kill_signals]
+        assert process._overtime_killed is bool(kill_signals)
+
+    def test_the_overtime_clock_starts_once_the_server_has_accepted_the_park(
+        self, watched_subprocess, mocker
+    ):
+        process, _ = watched_subprocess
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+        monotonic = mocker.patch("time.monotonic", autospec=True, return_value=1.0)
+
+        def accept_slowly(*args, **kwargs):
+            monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+
+        process.client.task_instances.await_input = mocker.Mock(
+            spec=sdk_client.TaskInstanceOperations.await_input, side_effect=accept_slowly
+        )
+        process._handle_request(
+            AwaitInputTask(next_method="execute_complete"), structlog.get_logger(), req_id=1
+        )
+
+        process._handle_process_overtime_if_needed()
+
+        kill.assert_not_called()
+        monotonic.return_value += supervisor.TASK_OVERTIME_THRESHOLD + 1
+        process._handle_process_overtime_if_needed()
+        kill.assert_called_once_with(process, signal.SIGKILL)
 
     @pytest.mark.parametrize("should_retry", [False, True])
     @pytest.mark.parametrize(
