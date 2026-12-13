@@ -81,8 +81,10 @@ To return something other than the full result set, pass a custom ``handler``. F
 Multi-statement SQL and sessions
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-All statements of one ``SQLExecuteQueryOperator`` task run in the same ClickHouse session, so temporary tables
-and ``SET`` statements carry over to the statements after them:
+All statements passed to one ``run()`` call of the hook run in the same ClickHouse session, so temporary tables
+and ``SET`` statements carry over to the statements after them. ``SQLExecuteQueryOperator`` makes a single
+``run()`` call per task, so this applies to it as is. Code that calls ``hook.run()`` (for example from a
+``PythonOperator``) gets one session per call, and each connection from ``hook.get_conn()`` is a session of its own:
 
 .. code-block:: python
 
@@ -109,8 +111,13 @@ and ``SET`` statements carry over to the statements after them:
       ],
   )
 
-Each task run, including a retry, gets a fresh session. Sessions live on a single ClickHouse
-server, so if a load balancer can route one task's statements to different servers, set
+Each ``run()`` call, and so each task run including a retry, gets a fresh session. Sessions live on a single
+ClickHouse server, so if a load balancer can route one task's statements to different servers, set
 ``"client_kwargs": {"autogenerate_session_id": false}`` in the connection's ``extra``. Temporary
 tables and ``SET`` then no longer carry over between statements; use ``session_settings`` instead
 of ``SET``.
+
+.. warning::
+  On ClickHouse Cloud, and behind any load balancer without sticky routing, temporary tables are unreliable:
+  consecutive statements can reach different replicas, and a temporary table exists only on the replica that
+  created it, which fails with ``UNKNOWN_TABLE``. Use regular tables, or route all statements to one replica.

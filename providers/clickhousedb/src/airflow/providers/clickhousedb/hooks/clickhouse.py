@@ -18,9 +18,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import uuid
-from typing import TYPE_CHECKING, Any, cast
+from functools import cache
+from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
 from airflow.providers.common.sql.hooks.sql import DbApiHook
@@ -100,32 +102,33 @@ def _uses_session_per_connection(client_kwargs: dict[str, Any]) -> bool:
     return bool(common.get_setting("autogenerate_session_id"))
 
 
-class _SessionBoundClient:
-    """
-    Proxy over the shared client that runs every call in one ClickHouse session.
+@cache
+def _session_cursor_class() -> type[ClickHouseDbApiCursor]:
+    """Build the session-aware cursor class on first use, so ``clickhouse_connect`` is imported lazily."""
+    from clickhouse_connect.dbapi.cursor import Cursor
 
-    ``session_id`` is added to each call's ``settings`` (passed by keyword, as the DB-API
-    cursor does), so the shared client itself is never modified.
-    """
+    class _SessionCursor(Cursor):
+        """
+        DB-API cursor that runs every statement in one ClickHouse session.
 
-    def __init__(self, client: clickhouse_connect.driver.client.Client, session_id: str) -> None:
-        self._client = client
-        self._session_id = session_id
+        ``session_id`` is added to the ``settings`` of ``execute()`` and ``executemany()``, so the
+        shared client itself is never modified. Settings passed by the caller take precedence.
+        """
 
-    def _with_session(self, kwargs: dict[str, Any]) -> dict[str, Any]:
-        return {**kwargs, "settings": {"session_id": self._session_id, **(kwargs.get("settings") or {})}}
+        def __init__(self, client: clickhouse_connect.driver.client.Client, session_id: str) -> None:
+            super().__init__(client)
+            self._session_id = session_id
 
-    def query(self, *args: Any, **kwargs: Any) -> Any:
-        return self._client.query(*args, **self._with_session(kwargs))
+        def _with_session(self, settings: dict[str, Any] | None) -> dict[str, Any]:
+            return {"session_id": self._session_id, **(settings or {})}
 
-    def command(self, *args: Any, **kwargs: Any) -> Any:
-        return self._client.command(*args, **self._with_session(kwargs))
+        def execute(self, operation, parameters=None, settings=None, *args, **kwargs) -> None:
+            super().execute(operation, parameters, self._with_session(settings), *args, **kwargs)
 
-    def insert(self, *args: Any, **kwargs: Any) -> Any:
-        return self._client.insert(*args, **self._with_session(kwargs))
+        def executemany(self, operation, parameters, settings=None, *args, **kwargs) -> None:
+            super().executemany(operation, parameters, self._with_session(settings), *args, **kwargs)
 
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._client, name)
+    return _SessionCursor
 
 
 class ClickHouseConnection:
@@ -162,8 +165,7 @@ class ClickHouseConnection:
 
         if self._session_id is None:
             return Cursor(self._client)
-        session_client = _SessionBoundClient(self._client, self._session_id)
-        return Cursor(cast("clickhouse_connect.driver.client.Client", session_client))
+        return _session_cursor_class()(self._client, self._session_id)
 
     def close(self) -> None:
         """No-op: the wrapped client is owned/reused by ClickHouseHook; use ClickHouseHook.close()."""
@@ -250,7 +252,8 @@ class ClickHouseHook(DbApiHook):
         self.session_settings: dict[str, Any] = session_settings or {}
         self.client_kwargs: dict[str, Any] = client_kwargs or {}
         self._client: clickhouse_connect.driver.client.Client | None = None
-        self._session_per_connection: bool = True
+        # Whether get_conn() opens a session per connection; None until computed from the client kwargs.
+        self._session_per_connection: bool | None = None
 
     def _get_client_kwargs(self) -> dict[str, Any]:
         """
@@ -278,7 +281,8 @@ class ClickHouseHook(DbApiHook):
         argument are **merged**, with the constructor argument taking precedence on
         conflicting keys.
 
-        ``autogenerate_session_id`` defaults to ``False`` unless overridden via ``client_kwargs``.
+        This method has no side effects; the ``autogenerate_session_id`` default is applied in
+        :meth:`get_client`.
         """
         conn = self.get_connection(self.get_conn_id())
         extra: dict[str, Any] = conn.extra_dejson
@@ -335,25 +339,39 @@ class ClickHouseHook(DbApiHook):
         if merged:
             kwargs["settings"] = merged
 
-        # One session cannot run concurrent queries, so the shared client gets none unless
-        # the caller opts in; get_conn() opens a session per connection instead.
-        self._session_per_connection = _uses_session_per_connection(kwargs)
-        kwargs.setdefault("autogenerate_session_id", False)
-
         return kwargs
 
     def get_conn(self) -> ClickHouseConnection:
         """Return a DB-API 2.0 connection on the shared client, in a new ClickHouse session by default."""
         client = self.get_client()
+        if self._session_per_connection is None:
+            # The client did not come from get_client() (e.g. a subclass or test set it directly).
+            self._session_per_connection = _uses_session_per_connection(self._get_client_kwargs())
         session_id = str(uuid.uuid4()) if self._session_per_connection else None
         return ClickHouseConnection(client, session_id=session_id)
 
     def get_client(self) -> clickhouse_connect.driver.client.Client:
-        """Return the shared ``clickhouse_connect`` Client, creating it lazily on first use."""
+        """
+        Return the shared ``clickhouse_connect`` Client, creating it lazily on first use.
+
+        The client is owned by the hook: do not close it yourself (earlier versions told callers to),
+        call :meth:`close` or use the hook as a context manager instead.
+
+        The shared client has no ClickHouse session, because one session cannot serve concurrent
+        queries. Statements run through :meth:`get_conn` get a session per connection, but calls made
+        directly on this client, including :meth:`bulk_insert_rows`, run without one.
+        Sessions only work when all statements reach the same server, so they are unreliable behind a
+        load balancer and on ClickHouse Cloud; see "Multi-statement SQL and sessions" in the operator docs.
+        """
         if self._client is None:
             import clickhouse_connect
 
-            self._client = clickhouse_connect.get_client(**self._get_client_kwargs())
+            kwargs = self._get_client_kwargs()
+            # One session cannot run concurrent queries, so the shared client gets none unless the
+            # caller opts in; get_conn() opens a session per connection instead.
+            self._session_per_connection = _uses_session_per_connection(kwargs)
+            kwargs.setdefault("autogenerate_session_id", False)
+            self._client = clickhouse_connect.get_client(**kwargs)
         return self._client
 
     def close(self) -> None:
@@ -361,6 +379,19 @@ class ClickHouseHook(DbApiHook):
         if self._client is not None:
             self._client.close()
             self._client = None
+        self._session_per_connection = None
+
+    def __del__(self) -> None:
+        # Safety net for callers that never call close(); the client's pool would otherwise stay open.
+        with contextlib.suppress(Exception):
+            self.close()
+
+    def test_connection(self):
+        """Test the connection, then release the client so repeated tests do not leak connection pools."""
+        try:
+            return super().test_connection()
+        finally:
+            self.close()
 
     def __enter__(self) -> ClickHouseHook:
         return self
@@ -386,7 +417,10 @@ class ClickHouseHook(DbApiHook):
         insert context is created once and reused across chunks to avoid a
         repeated ``DESCRIBE TABLE`` round-trip per batch.
 
-        Uses the hook's shared client (see :meth:`get_client`); not closed here.
+        Uses the hook's shared client (see :meth:`get_client`); not closed here. That client has no
+        ClickHouse session, so the insert does not share a session with :meth:`get_conn` statements.
+        Sessions are also unreliable behind a load balancer and on ClickHouse Cloud; see
+        "Multi-statement SQL and sessions" in the operator docs.
 
         :param table: Target table name.
         :param rows: List of row tuples to insert.

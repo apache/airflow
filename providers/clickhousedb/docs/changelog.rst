@@ -34,6 +34,8 @@ Changelog
   ``client_kwargs={"autogenerate_session_id": True}`` to share one session across all calls
   (not thread-safe). Closing a connection returned by ``get_conn()`` no longer closes the client;
   call ``ClickHouseHook.close()`` or use the hook as a context manager to release it.
+  ``ClickHouseHook.test_connection()`` closes the client when it finishes. Sessions are unreliable behind a
+  load balancer and on ClickHouse Cloud; see the operator documentation.
 
 1.0.1
 .....
