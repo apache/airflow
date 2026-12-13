@@ -29,6 +29,10 @@ There are three different places where callbacks can be defined.
 - Using ``default_args``, callbacks can be set for each task in a Dag.
 - Individual callbacks can be set for a task by setting that callback within the task definition itself.
 
+Each callback argument also accepts a list of callback functions, allowing you to specify multiple functions to be executed on the desired event.
+Simply pass a list of callback functions to the callback argument when defining your Dag or task callbacks,
+e.g. ``on_failure_callback=[callback_func_1, callback_func_2]``.
+
 .. note::
 
     Callback functions are only invoked when the Dag or task state changes due to execution by a worker.
@@ -41,11 +45,6 @@ There are three different places where callbacks can be defined.
     Errors in callback functions will show up in dag processor logs rather than task logs.
     By default, dag processor logs do not show up in the UI and instead can be found in
     ``$AIRFLOW_HOME/logs/dag_processor/latest/dags-folder/<the_path_for_your_dag>/DAG_FILE.py.log``
-
-.. note::
-    As of Airflow 2.6.0, callbacks now supports a list of callback functions, allowing users to specify multiple functions
-    to be executed in the desired event. Simply pass a list of callback functions to the callback args when defining your Dag/task
-    callbacks: e.g ``on_failure_callback=[callback_func_1, callback_func_2]``
 
 
 Callback Types

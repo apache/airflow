@@ -228,6 +228,28 @@ def test_partial_on_class_invalid_ctor_args() -> None:
         MockOperator.partial(task_id="a", foo="bar", bar=2)
 
 
+class _RefusesDeepcopy(str):
+    """A JSON-serializable param value, as every param value must be, that ``copy.deepcopy`` refuses."""
+
+    def __deepcopy__(self, memo):
+        raise TypeError("cannot be deep-copied")
+
+
+def test_unmap_shares_the_partial_params_values() -> None:
+    """
+    A mapped task instance is the only operator built in its process, so unmapping copies the params
+    shallowly: a param value that refuses ``copy.deepcopy`` still unmaps. ``.iterate()``, which builds
+    every indexed task in one process, gives each its own deep copy itself.
+    """
+    value = _RefusesDeepcopy("shared")
+    with DAG("test_dag", schedule=None, start_date=DEFAULT_DATE):
+        mapped = MockOperator.partial(task_id="a", params={"client": value}).expand(arg1=["x", "y"])
+
+    unmapped = mapped.unmap({"arg1": "x"})
+
+    assert unmapped.params["client"] is value
+
+
 def test_partial_on_invalid_pool_slots_raises() -> None:
     """Test that when we pass an invalid value to pool_slots in partial(),
 
@@ -1077,3 +1099,20 @@ def test_mapped_operator_in_task_group_no_duplicate_prefix():
 
     # The unmapped operator should have the same task_id, not a duplicate prefix
     assert unmapped.task_id == "tg1.mapped_task", f"Expected 'tg1.mapped_task' but got '{unmapped.task_id}'"
+
+
+def test_deserialization_allowed_values_are_read_from_the_partial_kwargs():
+    """Not expanded yet, the operator class's __init__ has not set the declared fields."""
+
+    class DeclaringOperator(BaseOperator):
+        deserialization_allowed_class_fields = ("output_type",)
+
+        def __init__(self, *, output_type=None, value=None, **kwargs):
+            super().__init__(**kwargs)
+            self.output_type = output_type
+            self.value = value
+
+    with DAG("declaring_dag"):
+        mapped = DeclaringOperator.partial(task_id="mapped", output_type=int).expand(value=[1, 2])
+
+    assert mapped.deserialization_allowed_values() == [int]

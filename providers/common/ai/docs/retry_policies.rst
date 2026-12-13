@@ -91,9 +91,11 @@ Usage
 
 .. code-block:: python
 
-    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
-    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
     from datetime import timedelta
+
+    from airflow.providers.common.ai.policies.retry import LLMRetryPolicy
+    from airflow.sdk import task
+    from airflow.sdk.definitions.retry_policy import RetryAction, RetryRule
 
     llm_policy = LLMRetryPolicy(
         llm_conn_id="pydanticai_default",

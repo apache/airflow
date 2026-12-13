@@ -22,17 +22,19 @@ import logging
 import multiprocessing
 import operator
 import os
+import random
 import signal
 import sys
 import threading
 import time
+from bisect import bisect_right, insort
 from collections import Counter, defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from datetime import datetime, timedelta
 from functools import lru_cache, partial
 from itertools import groupby
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from uuid import UUID
 
 from sqlalchemy import (
@@ -79,6 +81,7 @@ from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, 
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
+from airflow.jobs.asset_partition_warnings import AssetPartitionWaitMonitor
 from airflow.jobs.base_job_runner import BaseJobRunner
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, HealthCheckResult, Job, JobState, perform_heartbeat
 from airflow.models import Deadline, Log
@@ -116,6 +119,7 @@ from airflow.models.dagbag import CachedDBDagBag, DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
+from airflow.models.deadline import DAGRUN_EXECUTION_STARTED_TIMING
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
@@ -152,7 +156,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 if TYPE_CHECKING:
     from types import FrameType
 
-    from sqlalchemy.engine import CursorResult
+    from sqlalchemy.engine import CursorResult, Row
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
@@ -182,10 +186,30 @@ TI_METRIC_STATES = frozenset(
 
 # Per-tick cap on pending AssetPartitionDagRun rows the scheduler evaluates.
 # Bounds the per-tick transaction so executor heartbeats and regular scheduling
-# aren't starved; remaining APDRs drain across subsequent ticks.
+# aren't starved; remaining APDRs are evaluated in subsequent ticks, in rotation.
 # Internal constant rather than a user setting — this is a performance
 # safety bound, not a behavioural knob operators need to tune.
 MAX_PARTITION_DAG_RUNS_PER_LOOP = 500
+
+MAX_PARTITION_CLAIM_REFILLS_PER_LOOP = 3
+"""
+Max extra lock queries per tick when picked AssetPartitionDagRun rows are held by HA peers or no longer pending.
+
+:meta private:
+"""
+
+# Seconds between full reads of the pending AssetPartitionDagRun ids on PostgreSQL and MySQL. Between
+# them each tick reads only the rows inserted since the previous read, so a row whose transaction
+# commits after a higher id was read is found up to this long, plus one tick, later, and is then
+# claimed like any other new row.
+_PARTITION_SNAPSHOT_REFRESH_SECONDS = 30.0
+
+# Max number of Dag ids per eligibility query; SQLite before 3.32 allows only 999 bind parameters.
+_PARTITION_ELIGIBILITY_CHUNK_SIZE = 500
+
+# A pass over the pending AssetPartitionDagRun rows takes several ticks for as long as a backlog
+# lasts, which can be days for rollups; log that at most this often.
+_PARTITION_PASS_LOG_INTERVAL_SECONDS = 600.0
 
 # Max number of ADRQ rows deleted per statement, to keep the bind parameter count bounded.
 _ADRQ_DELETE_CHUNK_SIZE = 500
@@ -212,6 +236,16 @@ still selects at least one runnable task instance queued behind blocked ones.
 
 :meta private:
 """
+
+_EXTERNAL_EXECUTOR_ID_EVENT_STATES = (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING)
+"""Executor event states that carry the external executor id of a task instance."""
+
+_UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT = (
+    TaskInstanceState.SCHEDULED,
+    TaskInstanceState.QUEUED,
+    TaskInstanceState.RUNNING,
+)
+"""Task instance states for which an executor event saying the workload finished may fail the task instance."""
 
 CANDIDATE_BATCHES = 4
 """
@@ -473,20 +507,24 @@ def _select_current_dr_task_concurrency() -> Select[str, str, int]:
     )
 
 
-def _build_pending_partitioned_apdr_filters() -> tuple[ColumnElement[bool], ...]:
-    """
-    Build the predicates selecting the pending APDRs the scheduler can act on.
-
-    Callers join ``DagModel`` on ``target_dag_id``. The per-tick fetch and the periodic cap
-    backlog count share these predicates: counting rows the fetch can never select produces a
-    false cap warning.
-    """
+def _build_partition_eligible_dag_filters() -> tuple[ColumnElement[bool], ...]:
+    """Build the ``DagModel`` predicates selecting the Dags whose pending APDRs the scheduler can act on."""
     return (
-        AssetPartitionDagRun.created_dag_run_id.is_(None),
         DagModel.is_paused.is_(False),
         DagModel.is_draining.is_(False),
         DagModel.is_stale.is_(False),
     )
+
+
+def _build_pending_partitioned_apdr_filters() -> tuple[ColumnElement[bool], ...]:
+    """
+    Build the predicates selecting the pending APDRs the scheduler can act on.
+
+    Callers join ``DagModel`` on ``target_dag_id``. The per-tick claim and the periodic cap
+    backlog count share these predicates: counting rows the claim can never select produces a
+    false cap warning.
+    """
+    return (AssetPartitionDagRun.created_dag_run_id.is_(None), *_build_partition_eligible_dag_filters())
 
 
 def _executor_health_key(executor: BaseExecutor) -> str | None:
@@ -499,6 +537,314 @@ def _executor_health_key(executor: BaseExecutor) -> str | None:
     an executor constructed without one gets no row.
     """
     return repr(executor.name) if executor.name is not None else None
+
+
+class _PartitionPass(NamedTuple):
+    """A completed pass of a :class:`_PartitionRing` over the pending rows of eligible Dags."""
+
+    loops: int
+    seconds: float
+    oldest_created_at: datetime | None
+
+
+class _RingProgress(NamedTuple):
+    """The part of a :class:`_PartitionRing` that a rolled-back tick must undo."""
+
+    cursor: int | None
+    pass_end: int | None
+    fresh: list[int]
+    gone: set[int]
+    pass_started_at: float | None
+    pass_loops: int
+    pass_oldest: datetime | None
+
+
+class _Pick(NamedTuple):
+    """What :meth:`_PartitionRing.advance` needs to know about the last :meth:`_PartitionRing.pick`."""
+
+    fresh: list[int]
+    rotation: list[int]
+    end_at: int | None
+    next_end: int | None
+
+
+class _PartitionRing:
+    """
+    Order in which one scheduler visits pending :class:`AssetPartitionDagRun` rows: a rotation by id.
+
+    Pending rows that stay unsatisfied for long are normal (a rollup waiting for its window, an AND
+    condition missing an input). Taking the oldest rows up to the per-tick cap would re-evaluate the
+    same unsatisfied rows on every tick and never reach newer ones, in any Dag. The ring visits every
+    pending row of an eligible Dag once per pass instead. Rows it has not seen before, up to a limit
+    the caller sets, are claimed ahead of the rotation in the tick that finds them. A pass ends at the
+    highest id it started with, and the rows added since then wait for the next pass: new rows that
+    keep arriving at the end of the rotation cannot keep a pass from ending.
+
+    The pending ids are read in full every ``refresh_interval`` seconds and, in between, only the rows
+    inserted since the last read. The state is in memory only. Progress made in a tick is kept by
+    :meth:`commit` and undone by :meth:`rewind`, so a tick retried after a database error skips no row
+    that the rolled-back attempt claimed.
+    """
+
+    def __init__(self, rng: random.Random | None = None) -> None:
+        self._rng = rng or random.Random()
+        # Set on the first claim, from the database dialect.
+        self.refresh_interval: float | None = None
+        self._refreshed_at: float | None = None
+        # Highest id of the table read so far; the tail read returns the rows above it.
+        self.max_seen = 0
+        self._dag_by_id: dict[int, str] = {}
+        self._ids_by_dag: dict[str, list[int]] = {}
+        self._ring: list[int] = []
+        # The Dags whose rows _ring holds; None after a full read, so that pick() rebuilds it.
+        self._ring_dags: frozenset[str] | None = None
+        self._last_pick = _Pick([], [], None, None)
+        self._fresh_added: list[int] = []
+        self._ended: _PartitionPass | None = None
+        # Progress, saved by commit() and restored by rewind().
+        # Rows with a greater id come next; None until the rotation starts.
+        self.cursor: int | None = None
+        # The highest id of the rotation when the pass in progress started, where the pass ends.
+        self.pass_end: int | None = None
+        # Pending rows not seen before, claimed ahead of the rotation.
+        self.fresh: list[int] = []
+        # Rows fired or deleted since the last full read.
+        self.gone: set[int] = set()
+        # None while the pass in progress is partial: the first one of this process, or one interrupted
+        # by a tick with nothing to rotate over.
+        self._pass_started_at: float | None = None
+        self._pass_loops = 0
+        self._pass_oldest: datetime | None = None
+        self._committed = self._capture_progress()
+
+    def _capture_progress(self) -> _RingProgress:
+        return _RingProgress(
+            self.cursor,
+            self.pass_end,
+            list(self.fresh),
+            set(self.gone),
+            self._pass_started_at,
+            self._pass_loops,
+            self._pass_oldest,
+        )
+
+    def commit(self) -> _PartitionPass | None:
+        """
+        Keep the progress made since the last commit, once its transaction is committed.
+
+        :return: the pass that ended in the committed tick, unless it is partial.
+        """
+        ended, self._ended = self._ended, None
+        self._committed = self._capture_progress()
+        self._fresh_added = []
+        return ended
+
+    def rewind(self) -> None:
+        """Undo the progress made since the last commit, so a retried tick skips no row."""
+        (
+            self.cursor,
+            self.pass_end,
+            fresh,
+            gone,
+            self._pass_started_at,
+            self._pass_loops,
+            self._pass_oldest,
+        ) = self._committed
+        # Reading new rows is not undone by a rollback, so they stay new.
+        self.fresh = sorted(
+            apdr_id for apdr_id in set(fresh).union(self._fresh_added) if apdr_id in self._dag_by_id
+        )
+        self.gone = set(gone)
+        self._ended = None
+
+    def needs_refresh(self, now: float) -> bool:
+        return self._refreshed_at is None or now - self._refreshed_at >= (self.refresh_interval or 0.0)
+
+    def refresh(self, rows: Iterable[tuple[int, str]], *, max_id: int | None, now: float) -> None:
+        """
+        Replace the pending ids with a full read of *rows*.
+
+        :param max_id: the highest id in the table, read before *rows*, so that the rows committed in
+            between are returned by both reads rather than by neither.
+        """
+        # One string per Dag rather than one per row.
+        shared: dict[str, str] = {}
+        dag_by_id: dict[int, str] = {}
+        ids_by_dag: dict[str, list[int]] = {}
+        for apdr_id, dag_id in rows:
+            shared_dag_id = shared.setdefault(dag_id, dag_id)
+            dag_by_id[apdr_id] = shared_dag_id
+            ids_by_dag.setdefault(shared_dag_id, []).append(apdr_id)
+        for ids in ids_by_dag.values():
+            ids.sort()
+        # Swapped in once every row is read: the rows are streamed, and a read that fails part way must
+        # leave the previous full read, or the retry would take every row it had not read as new.
+        known, self._dag_by_id, self._ids_by_dag = self._dag_by_id, dag_by_id, ids_by_dag
+        new = [] if self._refreshed_at is None else sorted(self._dag_by_id.keys() - known.keys())
+        self.fresh = sorted(set(self.fresh).intersection(self._dag_by_id).union(new))
+        self._fresh_added.extend(new)
+        self.gone = set()
+        self.max_seen = max_id or 0
+        self._refreshed_at = now
+        self._ring_dags = None
+
+    def add_tail(self, rows: Iterable[tuple[int, str, int | None]]) -> None:
+        """Add the pending rows among *rows*, the rows inserted since the last read."""
+        ring_dags = self._ring_dags or frozenset()
+        for apdr_id, dag_id, created_dag_run_id in rows:
+            self.max_seen = max(self.max_seen, apdr_id)
+            if created_dag_run_id is not None or apdr_id in self._dag_by_id:
+                continue
+            self._dag_by_id[apdr_id] = dag_id
+            # Insert in order: a full read can return rows committed after it read max_id, so a row of
+            # the tail read is not always the highest id.
+            insort(self._ids_by_dag.setdefault(dag_id, []), apdr_id)
+            insort(self.fresh, apdr_id)
+            self._fresh_added.append(apdr_id)
+            if dag_id in ring_dags:
+                insort(self._ring, apdr_id)
+
+    def get_dag_ids(self) -> list[str]:
+        return list(self._ids_by_dag)
+
+    def discard(self, apdr_ids: Iterable[int]) -> None:
+        """Skip rows fired or deleted in this tick until the next full read."""
+        self.gone.update(apdr_ids)
+
+    def interrupt(self) -> None:
+        """Make the pass in progress partial: a tick with nothing to rotate over is not part of a pass."""
+        self._pass_started_at = None
+        # A rollback does not undo the read that found nothing to rotate over, so it keeps this too.
+        self._committed = self._committed._replace(pass_started_at=None)
+
+    def pick(self, eligible: Collection[str], *, limit: int, fresh_limit: int) -> list[int]:
+        """
+        Return up to *limit* distinct ids to claim: up to *fresh_limit* rows not seen before, then the rotation.
+
+        Rows of Dags that are not *eligible* are skipped without counting towards *limit*.
+        """
+        dags = frozenset(eligible)
+        if dags != self._ring_dags:
+            self._update_ring(dags)
+        ring = self._ring
+        fresh: list[int] = []
+        kept: list[int] = []
+        for apdr_id in self.fresh:
+            # Rows of an ineligible Dag leave the fresh lane; the rotation reaches them once eligible.
+            if apdr_id in self.gone or self._dag_by_id.get(apdr_id) not in dags:
+                continue
+            kept.append(apdr_id)
+            if len(fresh) < min(fresh_limit, limit):
+                fresh.append(apdr_id)
+        self.fresh = kept
+        if self.cursor is None and ring:
+            # Start at a random row, so HA schedulers do not move in lockstep and a scheduler that
+            # restarts often does not keep re-evaluating the same rows first.
+            self.cursor = ring[self._rng.randrange(len(ring))] - 1
+            self.pass_end = ring[-1]
+        picked = list(fresh)
+        taken = set(fresh)
+        rotation: list[int] = []
+        # How many rows of the rotation come before the end of the pass in progress, if this pick
+        # reaches it, and where the next pass ends: the highest id at that point.
+        end_at: int | None = None
+        next_end: int | None = None
+        end = bisect_right(ring, self.pass_end) if self.pass_end is not None else len(ring)
+        position = bisect_right(ring, self.cursor) if self.cursor is not None else 0
+        wrapped = False
+        while True:
+            if position >= end:
+                if wrapped:
+                    # The next pass fits in this pick too: the next pick ends it.
+                    break
+                wrapped = True
+                position = 0
+                end_at = len(rotation)
+                end = len(ring)
+                next_end = ring[-1] if ring else None
+                continue
+            if len(picked) == limit:
+                # Rows fired or deleted since the last full read are not visited: if only they come
+                # before the end, this pick reaches it.
+                while not wrapped and position < end and ring[position] in self.gone:
+                    position += 1
+                break
+            apdr_id = ring[position]
+            position += 1
+            # The next pass skips the rows this pick took before the end: they were just evaluated.
+            if apdr_id in self.gone or apdr_id in taken:
+                continue
+            picked.append(apdr_id)
+            rotation.append(apdr_id)
+            taken.add(apdr_id)
+        if not wrapped and position >= end:
+            end_at = len(rotation)
+            next_end = ring[-1]
+        self._last_pick = _Pick(fresh, rotation, end_at, next_end)
+        return picked
+
+    @property
+    def rotated(self) -> bool:
+        """Whether the last :meth:`pick` found rows to rotate over, besides the rows not seen before."""
+        return bool(self._last_pick.rotation)
+
+    def _update_ring(self, dags: frozenset[str]) -> None:
+        if self._ring_dags is not None and dags > self._ring_dags:
+            # Usually the first pending row of a Dag, read by the tail read: merge rather than rebuild.
+            added = itertools.chain.from_iterable(
+                self._ids_by_dag.get(dag_id, ()) for dag_id in dags - self._ring_dags
+            )
+            # Sorting two sorted runs merges them in linear time.
+            self._ring.extend(sorted(added))
+            self._ring.sort()
+        else:
+            self._ring = sorted(
+                itertools.chain.from_iterable(self._ids_by_dag.get(dag_id, ()) for dag_id in dags)
+            )
+        self._ring_dags = dags
+
+    def advance(self, tried: int, claimed: Iterable[AssetPartitionDagRun], *, now: float) -> None:
+        """
+        Move past the first *tried* ids of the last :meth:`pick`, which were locked or found taken.
+
+        A pass ends in the tick whose tried rows reach its end, the highest id when it started; the rows
+        it tries after the end belong to the next pass.
+        """
+        last = self._last_pick
+        fresh, end_at = last.fresh, last.end_at
+        rotation = last.rotation[: max(0, tried - len(fresh))]
+        if done := set(fresh[:tried]).union(rotation):
+            self.fresh = [apdr_id for apdr_id in self.fresh if apdr_id not in done]
+        if not rotation:
+            # Nothing eligible to rotate over, for instance while every Dag with pending rows is paused.
+            self.interrupt()
+            return
+        next_pass = set(rotation[end_at:]) if end_at is not None and len(rotation) >= end_at else None
+        next_oldest: datetime | None = None
+        # The rotation after the end skips the rows this tick took before it: the ones it went past
+        # belong to the next pass too, which does not visit them again.
+        passed = rotation[-1] if next_pass else None
+        for apdr in claimed:
+            if next_pass and (apdr.id in next_pass or (passed is not None and apdr.id < passed)):
+                if next_oldest is None or apdr.created_at < next_oldest:
+                    next_oldest = apdr.created_at
+            if (not next_pass or apdr.id not in next_pass) and (
+                self._pass_oldest is None or apdr.created_at < self._pass_oldest
+            ):
+                self._pass_oldest = apdr.created_at
+        self._pass_loops += 1
+        if next_pass is None:
+            self.cursor = rotation[-1]
+            return
+        if self._pass_started_at is not None:
+            self._ended = _PartitionPass(self._pass_loops, now - self._pass_started_at, self._pass_oldest)
+        # With no row tried after the end, the next tick starts from the lowest id: starting from the
+        # highest would end this pass again.
+        self.cursor = rotation[-1] if next_pass else 0
+        self.pass_end = last.next_end
+        self._pass_started_at = now
+        self._pass_loops = 0
+        self._pass_oldest = next_oldest
 
 
 class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
@@ -566,6 +912,10 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # Process-local and deliberately not de-duplicated across schedulers: in an HA deployment
         # each scheduler writes its own row, so a Dag gets one row per scheduler per episode.
         self._partition_cap_reported_dag_ids: set[str] = set()
+        self._partition_ring = _PartitionRing()
+        self._partition_pass_logged_at: float | None = None
+        # A gauge keeps the value a previous process reported, so report 0 once if nothing is left.
+        self._partition_age_reported = True
         self._dag_id_to_team_name: dict[str, str | None] = {}
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
@@ -613,6 +963,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # unreachable APDR is visible in scheduler logs without spamming every
         # tick.
         self._partition_unreachable_seen: set[tuple[str, str, str]] = set()
+        self._asset_partition_wait_monitor = AssetPartitionWaitMonitor()
 
     @provide_session
     def heartbeat_callback(self, *, session: Session = NEW_SESSION) -> None:
@@ -1099,7 +1450,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         # Get the pool settings. We get a lock on the pool rows, treating this as a "critical section"
         # Throws an exception if lock cannot be obtained, rather than blocking
-        pools = Pool.slots_stats(lock_rows=True, session=session)
+        pools = Pool.slots_stats(lock_rows=True, include_scheduled=False, session=session)
 
         # If the pools are full, there is no point doing anything!
         # If _somehow_ the pool is overfull, don't let the limit go negative - it breaks SQL
@@ -1220,9 +1571,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 self.log.debug("No tasks to consider for execution.")
                 break
 
-            # Put one task instance on each line
-            task_instance_str = "\n".join(f"\t{x!r}" for x in task_instances_to_examine)
-            self.log.info("%s tasks up for execution:\n%s", len(task_instances_to_examine), task_instance_str)
+            self.log.info("%s tasks up for execution", len(task_instances_to_examine))
+            if self.log.isEnabledFor(logging.DEBUG):
+                self.log.debug(
+                    "Tasks up for execution:\n%s", "\n".join(f"\t{x!r}" for x in task_instances_to_examine)
+                )
 
             dag_id_to_team_name: dict[str, str | None] = {}
             if self._multi_team:
@@ -1322,7 +1675,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 dag_run_key = (dag_id, task_instance.run_id)
                 current_active_tasks_per_dag_run = concurrency_map.dag_run_active_tasks_map[dag_run_key]
                 dag_max_active_tasks = task_instance.dag_model.max_active_tasks
-                self.log.info(
+                self.log.debug(
                     "Dag run %s of Dag %s has %s/%s running and queued tasks",
                     task_instance.run_id,
                     dag_id,
@@ -1672,9 +2025,6 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             else:
                 session.execute(queued_update)
 
-            for ti in executable_tis:
-                ti.emit_state_change_metric(TaskInstanceState.QUEUED)
-
         for ti in executable_tis:
             make_transient(ti)
         return executable_tis
@@ -1812,8 +2162,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """
         Build the workloads of TaskInstances already committed as QUEUED and enqueue them in their executors.
 
+        Emits the batch's ``scheduled_duration`` metrics first: here they do not hold the critical-section lock,
+        and ``_enqueue_workloads_or_reset`` resets the batch to SCHEDULED if sending them fails.
+
         :return: How many workloads were enqueued.
         """
+        for ti in queued_tis:
+            ti.emit_state_change_metric(TaskInstanceState.QUEUED)
         # Committing the QUEUED state released the row locks the selection took, so another transaction may
         # have changed or deleted some of these task instances since. Building the workloads does not lock
         # them again: it only builds workloads for the ones still queued by this scheduler.
@@ -2211,14 +2566,48 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             cls._emit_executor_events_batch_metrics(num_events)
             return len(event_buffer)
 
-        # Check state of finished tasks
+        # Check state of finished tasks. For most events the worker already recorded a state that the handling
+        # below does not act on: these columns are enough to log them, so only the others are loaded and locked.
         candidates = session.execute(
-            select(TI.id, TI.dag_id, TI.run_id, regional_expression(TI)).where(
-                TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state])
-            )
+            select(
+                TI.id,
+                TI.dag_id,
+                TI.run_id,
+                regional_expression(TI).label("regional"),
+                TI.task_id,
+                TI.region_id,
+                TI.region_index,
+                TI.start_date,
+                TI.end_date,
+                TI.duration,
+                TI.state,
+                TI.try_number,
+                TI.max_tries,
+                TI.pool,
+                TI.queue,
+                TI.priority_weight,
+                TI.operator,
+                TI.queued_dttm,
+                TI.scheduled_dttm,
+                TI.queued_by_job_id,
+                TI.pid,
+            ).where(TI.working_set.is_(True), TI.id.in_([key.id for key in tis_with_right_state]))
         ).all()
+        rows_to_load = []
+        for row in candidates:
+            key = TaskInstanceUuid(row.id)
+            if cls._is_event_only_logged(event_buffer[key][0], row):
+                state, _ = event_buffer.pop(key)
+                cls._log_finished_task_instance(
+                    row,
+                    display_coordinates=f"map_index={row.region_index}",
+                    executor=executor,
+                    event_state=state,
+                )
+            else:
+                rows_to_load.append(row)
         locked_runs: set[tuple[str, str]] = set()
-        if regional_runs := {(dag_id, run_id) for _, dag_id, run_id, regional in candidates if regional}:
+        if regional_runs := {(row.dag_id, row.run_id) for row in rows_to_load if row.regional}:
             run_query = (
                 select(DagRun.dag_id, DagRun.run_id)
                 .where(tuple_(DagRun.dag_id, DagRun.run_id).in_(regional_runs))
@@ -2230,19 +2619,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     with_row_locks(run_query, of=DagRun, session=session, skip_locked=True)
                 )
             }
-        available_ids = []
+        ids_to_load = []
         num_requeued = 0
-        for ti_id, dag_id, run_id, regional in candidates:
-            if not regional or (dag_id, run_id) in locked_runs:
-                available_ids.append(ti_id)
+        for row in rows_to_load:
+            if not row.regional or (row.dag_id, row.run_id) in locked_runs:
+                ids_to_load.append(row.id)
             else:
-                key = TaskInstanceUuid(ti_id)
+                key = TaskInstanceUuid(row.id)
                 executor.event_buffer.setdefault(key, event_buffer.pop(key))
                 num_requeued += 1
         asset_loader, alias_loader = _eager_load_dag_run_for_validation()
         query = (
             select(TI)
-            .where(TI.id.in_(available_ids))
+            .where(TI.id.in_(ids_to_load))
             .options(selectinload(TI.dag_model))
             .options(asset_loader)
             .options(alias_loader)
@@ -2258,52 +2647,28 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # row lock this entire set of taskinstances to make sure the scheduler doesn't fail when we have
         # multi-schedulers
         locked_query = with_row_locks(query, of=TI, session=session, skip_locked=True)
-        tis: Iterator[TI] = session.scalars(locked_query.execution_options(populate_existing=True))
+        tis: Iterable[TI] = (
+            session.scalars(locked_query.execution_options(populate_existing=True)) if ids_to_load else ()
+        )
         for ti in tis:
             buffer_key = TaskInstanceUuid(ti.id)
-            try_number = ti.try_number
             state, info = event_buffer.pop(buffer_key)
 
-            if state in (TaskInstanceState.QUEUED, TaskInstanceState.RUNNING):
+            if state in _EXTERNAL_EXECUTOR_ID_EVENT_STATES:
                 ti.external_executor_id = info
                 cls.logger().info("Setting external_executor_id for %s to %s", ti, info)
                 continue
 
-            msg = (
-                "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
-                "run_start_date=%s, run_end_date=%s, "
-                "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
-                "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
-                "queued_by_job_id=%s, pid=%s"
-            )
-            cls.logger().info(
-                msg,
-                ti.dag_id,
-                ti.task_id,
-                ti.run_id,
-                ", ".join(
+            cls._log_finished_task_instance(
+                ti,
+                display_coordinates=", ".join(
                     f"{name}={value}"
                     for name, value in ti.get_display_coordinates(
                         include_unmapped=True, task=cls._find_task_to_display(coordinates, ti)
                     ).items()
                 ),
-                ti.id,
-                ti.start_date,
-                ti.end_date,
-                ti.duration,
-                ti.state,
-                executor,
-                state,
-                try_number,
-                ti.max_tries,
-                ti.pool,
-                ti.queue,
-                ti.priority_weight,
-                ti.operator,
-                ti.queued_dttm,
-                ti.scheduled_dttm,
-                ti.queued_by_job_id,
-                ti.pid,
+                executor=executor,
+                event_state=state,
             )
 
             if ti.state == TaskInstanceState.RESTARTING:
@@ -2330,11 +2695,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             # All of this could also happen if the state is "running",
             # but that is handled by the scheduler detecting task instances without heartbeats.
 
-            ti_queued = ti.state in (
-                TaskInstanceState.SCHEDULED,
-                TaskInstanceState.QUEUED,
-                TaskInstanceState.RUNNING,
-            )
+            ti_queued = ti.state in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
             ti_requeued = (
                 ti.queued_by_job_id != job_id  # Another scheduler has queued this task again
                 or executor.has_task(ti)  # This scheduler has this task already
@@ -2353,6 +2714,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if conf.getboolean("core", "multi_team")
                     else None
                 )
+                if team_name:
+                    ti.dag_run._team_name = team_name
                 stats.incr(
                     "scheduler.tasks.killed_externally",
                     tags=prune_dict({"dag_id": ti.dag_id, "task_id": ti.task_id, "team_name": team_name}),
@@ -2479,6 +2842,63 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         cls._emit_executor_events_batch_metrics(num_events - num_requeued)
         return len(event_buffer)
 
+    @staticmethod
+    def _is_event_only_logged(event_state: str | None, row: Row) -> bool:
+        """
+        Whether the executor event of the task instance read as ``row`` only needs its log line.
+
+        It mirrors how ``process_executor_events`` handles a loaded task instance, through the same state
+        constants: an event changes nothing unless it carries an external executor id, or the task instance
+        is restarting or not finished. Such an event writes nothing, so it needs neither the task instance
+        lock nor the Dag run lock. An instance outside the sentinel region is loaded too, because its log
+        line names it from its task definition; in the sentinel region the line shows ``map_index``, as
+        ``get_display_coordinates`` does.
+        """
+        return (
+            event_state not in _EXTERNAL_EXECUTOR_ID_EVENT_STATES
+            and row.state not in _UNFINISHED_TI_STATES_ON_EXECUTOR_EVENT
+            and row.state != TaskInstanceState.RESTARTING
+            and row.region_id == SENTINEL_REGION_ID
+        )
+
+    @classmethod
+    def _log_finished_task_instance(
+        cls,
+        ti: TI | Row,
+        *,
+        display_coordinates: str,
+        executor: BaseExecutor,
+        event_state: str | None,
+    ) -> None:
+        cls.logger().info(
+            "TaskInstance Finished: dag_id=%s, task_id=%s, run_id=%s, %s, ti_id=%s, "
+            "run_start_date=%s, run_end_date=%s, "
+            "run_duration=%s, state=%s, executor=%s, executor_state=%s, try_number=%s, max_tries=%s, "
+            "pool=%s, queue=%s, priority_weight=%d, operator=%s, queued_dttm=%s, scheduled_dttm=%s,"
+            "queued_by_job_id=%s, pid=%s",
+            ti.dag_id,
+            ti.task_id,
+            ti.run_id,
+            display_coordinates,
+            ti.id,
+            ti.start_date,
+            ti.end_date,
+            ti.duration,
+            ti.state,
+            executor,
+            event_state,
+            ti.try_number,
+            ti.max_tries,
+            ti.pool,
+            ti.queue,
+            ti.priority_weight,
+            ti.operator,
+            ti.queued_dttm,
+            ti.scheduled_dttm,
+            ti.queued_by_job_id,
+            ti.pid,
+        )
+
     def _execute(self) -> int | None:
         import os
 
@@ -2585,6 +3005,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     if callback_to_run:
                         self._send_dag_callbacks_to_processor(dag, callback_to_run)
         except Exception as e:  # should not fail the scheduler
+            # A failed flush leaves the session unusable, and the commit @provide_session runs on return
+            # would raise PendingRollbackError.
+            session.rollback()
             self.log.exception("Failed to update dag run state for paused dags due to %s", e)
 
     @provide_session
@@ -2689,8 +3112,11 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._find_and_purge_task_instances_without_heartbeats,
         )
 
-        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags)
+        # DagRun.update_state does not flush the run itself, so a run deleted mid-sweep fails the
+        # commit that @provide_session runs after the sweep's own exception handler.
+        timers.call_regular_interval(60.0, self._update_dag_run_state_for_paused_dags, non_fatal=True)
         timers.call_regular_interval(5.0, self._finalize_draining_dags)
+        timers.call_regular_interval(60.0, self._asset_partition_wait_monitor.check, non_fatal=True)
         timers.call_regular_interval(60.0, self._report_partition_cap_backlog, non_fatal=True)
         timers.call_regular_interval(
             conf.getfloat("scheduler", "parsing_cleanup_interval"), cleanup_processor_metadata, non_fatal=True
@@ -3105,6 +3531,132 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             return None
         return anchors.pop()
 
+    def _claim_pending_partition_dag_runs(self, *, session: Session) -> list[AssetPartitionDagRun]:
+        """
+        Lock the pending :class:`AssetPartitionDagRun` rows this tick evaluates, oldest first.
+
+        The rows come from the scheduler's rotation (:class:`_PartitionRing`), read without locks,
+        and are then locked by primary key with SKIP LOCKED up to the per-tick cap. The lock
+        footprint therefore does not depend on the query plan, and when an HA peer holds some of
+        the rows this scheduler claims the next ones instead of none. Without the lock, two HA
+        schedulers could both fire the same satisfied APDR and race the ``created_dag_run_id``
+        update, orphaning whichever Dag run loses. SQLite is single-writer and drops ``FOR UPDATE``.
+        """
+        ring = self._partition_ring
+        cap = self._max_partition_dag_runs_per_loop
+        limit = cap * (1 + MAX_PARTITION_CLAIM_REFILLS_PER_LOOP)
+        if ring.refresh_interval is None:
+            # SQLite reuses the id of a deleted row, which the tail read below would miss, and at
+            # the scale SQLite is used at a full read costs little.
+            ring.refresh_interval = (
+                0.0 if get_dialect_name(session) == "sqlite" else _PARTITION_SNAPSHOT_REFRESH_SECONDS
+            )
+        now = time.monotonic()
+        if ring.needs_refresh(now):
+            max_id = session.scalar(select(func.max(AssetPartitionDagRun.id)))
+            ring.refresh(
+                session.execute(
+                    select(AssetPartitionDagRun.id, AssetPartitionDagRun.target_dag_id)
+                    .where(AssetPartitionDagRun.created_dag_run_id.is_(None))
+                    # Stream the rows rather than buffer all of them before the ring copies them. On
+                    # PostgreSQL a streamed read never gets a parallel plan.
+                    .execution_options(yield_per=10_000)
+                ).tuples(),
+                max_id=max_id,
+                now=now,
+            )
+        else:
+            ring.add_tail(
+                session.execute(
+                    select(
+                        AssetPartitionDagRun.id,
+                        AssetPartitionDagRun.target_dag_id,
+                        AssetPartitionDagRun.created_dag_run_id,
+                    )
+                    .where(AssetPartitionDagRun.id > ring.max_seen)
+                    .order_by(AssetPartitionDagRun.id)
+                    .limit(limit)
+                ).tuples()
+            )
+        if not (dag_ids := ring.get_dag_ids()):
+            ring.interrupt()
+            self._reset_partition_age_gauge()
+            return []
+        eligible: set[str] = set()
+        for batch in chunks(dag_ids, _PARTITION_ELIGIBILITY_CHUNK_SIZE):
+            eligible.update(
+                session.scalars(
+                    select(DagModel.dag_id).where(
+                        DagModel.dag_id.in_(batch), *_build_partition_eligible_dag_filters()
+                    )
+                )
+            )
+        # New rows take at most half the cap, so that the rotation keeps at least half of each tick.
+        candidates = ring.pick(eligible, limit=limit, fresh_limit=cap // 2)
+        if not ring.rotated:
+            # With no row to rotate over, no pass goes on to report the age again. Rows not seen
+            # before, if any, are evaluated in this loop.
+            self._reset_partition_age_gauge()
+        claimed: dict[int, AssetPartitionDagRun] = {}
+        tried = 0
+        for _ in range(1 + MAX_PARTITION_CLAIM_REFILLS_PER_LOOP):
+            if not (chunk := candidates[tried : tried + cap - len(claimed)]):
+                break
+            tried += len(chunk)
+            for apdr in session.scalars(
+                with_row_locks(
+                    select(AssetPartitionDagRun).where(
+                        AssetPartitionDagRun.id.in_(chunk),
+                        AssetPartitionDagRun.created_dag_run_id.is_(None),
+                        # Eligibility is checked again on the locked row: a Dag paused, draining or
+                        # stale since the eligibility read keeps its runs pending, and on SQLite the
+                        # id may have been reused by a row of another Dag since the ring read it.
+                        select(DagModel.dag_id)
+                        .where(
+                            DagModel.dag_id == AssetPartitionDagRun.target_dag_id,
+                            *_build_partition_eligible_dag_filters(),
+                        )
+                        .exists(),
+                    ),
+                    of=AssetPartitionDagRun,
+                    skip_locked=True,
+                    key_share=False,
+                    session=session,
+                )
+            ):
+                claimed[apdr.id] = apdr
+        ring.advance(tried, claimed.values(), now=now)
+        return sorted(claimed.values(), key=lambda apdr: (apdr.created_at, apdr.id))
+
+    def _reset_partition_age_gauge(self) -> None:
+        """Report an oldest pending age of 0 once nothing is left to rotate over; gauges keep their last value."""
+        if self._partition_age_reported:
+            stats.gauge("scheduler.asset_partitions.oldest_pending_age", 0)
+            self._partition_age_reported = False
+
+    def _report_partition_pass(self, completed: _PartitionPass) -> None:
+        """Report a pass of the partition rotation, once the tick that ended it is committed."""
+        stats.gauge("scheduler.asset_partitions.pass_loops", completed.loops)
+        stats.timing("scheduler.asset_partitions.pass_duration", timedelta(seconds=completed.seconds))
+        if completed.oldest_created_at is not None:
+            stats.gauge(
+                "scheduler.asset_partitions.oldest_pending_age",
+                (timezone.utcnow() - completed.oldest_created_at).total_seconds(),
+            )
+            self._partition_age_reported = True
+        now = time.monotonic()
+        if completed.loops > 1 and (
+            self._partition_pass_logged_at is None
+            or now - self._partition_pass_logged_at >= _PARTITION_PASS_LOG_INTERVAL_SECONDS
+        ):
+            self._partition_pass_logged_at = now
+            self.log.info(
+                "Evaluating every pending partition-driven Dag run once took several scheduler "
+                "loops, because more are pending than one loop evaluates",
+                loops=completed.loops,
+                per_loop=self._max_partition_dag_runs_per_loop,
+            )
+
     def _create_dagruns_for_partitioned_asset_dags(self, session: Session) -> set[str]:
         """
         Create Dag runs for pending :class:`AssetPartitionDagRun` rows whose partition is satisfied.
@@ -3127,7 +3679,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         ``is_draining`` half of :meth:`~airflow.models.dag.DagModel.dags_needing_dagruns`.
         ``has_import_errors`` needs no predicate of its own: it is only ever set together
         with ``is_stale`` (``_update_import_errors``) and cleared together with it
-        (``DagModelOperation.update_dags``), so the ``is_stale`` filter above already
+        (``DagModelOperation.update_dags``), so the ``is_stale`` check already
         excludes those Dags. ``exceeds_max_non_backfill`` is the one genuine divergence --
         an APDR for a Dag already at ``max_active_runs`` still creates its run, which then
         waits at the QUEUED->RUNNING gate rather than being held back here.
@@ -3139,33 +3691,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         keys logged before it went inactive, unless the rollup definition changed in the
         meantime, in which case the stale-fingerprint cleanup below drops it instead.
         """
-        # Cap per-tick work so the scheduler transaction stays bounded and other
-        # scheduling work isn't starved. Remaining APDRs drain across subsequent ticks.
-        # FIFO is intentional: the oldest pending APDR fires first. A persistently
-        # unsatisfiable APDR at the head (e.g. broken mapper, upstream that will
-        # never arrive, a stored Dag whose Param default fails validation until a
-        # re-parse marks the Dag stale) blocks newer ones until an operator removes
-        # it or fixes the underlying mapper. We surface the stuck state rather than
-        # silently rotating past it.
-        # `with_row_locks(skip_locked=True)` mirrors the sibling ADRQ claim path:
-        # in HA two schedulers can otherwise both grab the same satisfied APDR
-        # and race the `created_dag_run_id` UPDATE, orphaning whichever DagRun
-        # loses. The `id` tiebreaker on `order_by` keeps LIMIT deterministic when
-        # two APDRs share a `created_at` under bulk asset-event ingestion.
-        # SQLite is single-writer and silently drops `FOR UPDATE`, which is fine.
-        pending_apdrs = session.scalars(
-            with_row_locks(
-                select(AssetPartitionDagRun)
-                .join(DagModel, DagModel.dag_id == AssetPartitionDagRun.target_dag_id)
-                .where(*_build_pending_partitioned_apdr_filters())
-                .order_by(AssetPartitionDagRun.created_at, AssetPartitionDagRun.id)
-                .limit(self._max_partition_dag_runs_per_loop),
-                of=AssetPartitionDagRun,
-                skip_locked=True,
-                key_share=False,
-                session=session,
-            )
-        ).all()
+        pending_apdrs = self._claim_pending_partition_dag_runs(session=session)
         if not pending_apdrs:
             return set()
 
@@ -3229,6 +3755,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
             )
             session.execute(delete(AssetPartitionDagRun).where(AssetPartitionDagRun.id.in_(stale_apdr_ids)))
+            self._partition_ring.discard(stale_apdr_ids)
             stale_apdr_id_set = set(stale_apdr_ids)
             pending_apdrs = [apdr for apdr in pending_apdrs if apdr.id not in stale_apdr_id_set]
             if not pending_apdrs:
@@ -3341,12 +3868,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             session.flush()
             apdr.created_dag_run_id = dag_run.id
             session.flush()
+            self._partition_ring.discard((apdr.id,))
 
         return partition_dag_ids
 
     @retry_db_transaction
     def _create_dagruns_for_dags(self, guard: CommitProhibitorGuard, session: Session) -> None:
         """Find Dag Models needing DagRuns and Create Dag Runs with retries in case of OperationalError."""
+        self._partition_ring.rewind()
         partition_dag_ids: set[str] = self._create_dagruns_for_partitioned_asset_dags(session)
 
         query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
@@ -3368,6 +3897,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         # commit the session - Release the write lock on DagModel table.
         guard.commit()
+        if completed := self._partition_ring.commit():
+            self._report_partition_pass(completed)
         # END: create dagruns
 
     @provide_session
@@ -3955,6 +4486,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         def _update_state(dag: SerializedDAG, dag_run: DagRun):
             dag_run.state = DagRunState.RUNNING
             dag_run.start_date = timezone.utcnow()
+            if dag.deadline:
+                dag._process_dagrun_deadline_alerts(
+                    dag_run,
+                    session,
+                    evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                )
             if (
                 dag.timetable.periodic
                 and dag_run.run_type != DagRunType.MANUAL
@@ -4046,9 +4583,35 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
     ) -> list[tuple[DagRun, DagCallbackRequest]]:
         """Make scheduling decisions for all `dag_runs` and return the callbacks to send."""
         callback_tuples: list[tuple[DagRun, DagCallbackRequest]] = []
+        dag_runs = list(dag_runs)
+        # Each examination needs the Dag model, the latest version of the Dag and whether the run already has
+        # a task instance on that version: read them once for all the runs.
+        dag_ids = {run.dag_id for run in dag_runs}
+        dag_models = (
+            {dm.dag_id: dm for dm in session.scalars(select(DM).where(DM.dag_id.in_(dag_ids)))}
+            if dag_ids
+            else {}
+        )
+        # Only runs that DBDagBag._version_from_dag_run resolves to the latest version use it. This includes
+        # the runs with no bundle version, the only ones _verify_integrity_if_dag_changed checks.
+        latest_versions = self._get_latest_dag_versions(
+            {run.dag_id for run in dag_runs if not run.bundle_version or not run.created_dag_version_id},
+            session=session,
+        )
+        runs_on_latest = self._find_runs_on_dag_versions(
+            [run.id for run in dag_runs if not run.bundle_version],
+            latest_versions,
+            session=session,
+        )
         for run in dag_runs:
             try:
-                callback = self._schedule_dag_run(run, session=session)
+                callback = self._schedule_dag_run(
+                    run,
+                    session=session,
+                    dag_model=dag_models.get(run.dag_id),
+                    latest_versions=latest_versions,
+                    runs_on_latest=runs_on_latest,
+                )
                 if callback is not None:
                     callback_tuples.append((run, callback))
             except DBAPIError:
@@ -4058,21 +4621,86 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         guard.commit()
         return callback_tuples
 
+    @staticmethod
+    def _get_latest_dag_versions(dag_ids: Collection[str], *, session: Session) -> dict[str, UUID]:
+        """Return the latest version id of each Dag of ``dag_ids``, as ``DagVersion.get_latest_version``."""
+        if not dag_ids:
+            return {}
+        latest = (
+            select(DagVersion.dag_id, func.max(DagVersion.version_number).label("version_number"))
+            .where(DagVersion.dag_id.in_(dag_ids))
+            .group_by(DagVersion.dag_id)
+            .subquery()
+        )
+        return {
+            dag_id: version_id
+            for dag_id, version_id in session.execute(
+                select(DagVersion.dag_id, DagVersion.id).join(
+                    latest,
+                    and_(
+                        DagVersion.dag_id == latest.c.dag_id,
+                        DagVersion.version_number == latest.c.version_number,
+                    ),
+                )
+            )
+        }
+
+    @staticmethod
+    def _find_runs_on_dag_versions(
+        run_ids: Collection[int], version_ids: Mapping[str, UUID], *, session: Session
+    ) -> set[int]:
+        """
+        Return the Dag runs of ``run_ids`` with a task instance on their Dag's version in ``version_ids``.
+
+        This is ``DagRun.check_version_id_exists_in_dr`` for several runs in one query. Like the ``LIMIT 1``
+        there, the ``EXISTS`` stops at the first such task instance of each run.
+        """
+        if not run_ids or not version_ids:
+            return set()
+        has_ti_on_version = (
+            select(TI.id)
+            .where(
+                TI.dag_id == DagRun.dag_id,
+                TI.run_id == DagRun.run_id,
+                tuple_(TI.dag_id, TI.dag_version_id).in_(list(version_ids.items())),
+            )
+            .exists()
+        )
+        return set(
+            session.scalars(
+                select(DagRun.id)
+                .where(DagRun.id.in_(run_ids), has_ti_on_version)
+                .execution_options(include_all_attempts=True)
+            )
+        )
+
     def _schedule_dag_run(
         self,
         dag_run: DagRun,
         session: Session,
+        *,
+        dag_model: DagModel | None = None,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
     ) -> DagCallbackRequest | None:
         """
         Make scheduling decisions about an individual dag run.
 
         :param dag_run: The DagRun to schedule
+        :param dag_model: The model of the run's Dag, when read in advance for several runs.
+        :param latest_versions: The latest version id of each Dag, when read in advance for several runs.
+        :param runs_on_latest: The ids of the runs with a task instance on their Dag's latest version, read
+            along with ``latest_versions``.
         :return: Callback that needs to be executed
         """
         callback: DagCallbackRequest | None = None
 
-        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
-        dag_model = DM.get_dagmodel(dag_run.dag_id, session=session)
+        dag = dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run,
+            session=session,
+            latest_version_id=latest_versions.get(dag_run.dag_id) if latest_versions is not None else None,
+        )
+        dag_model = dag_model or DM.get_dagmodel(dag_run.dag_id, session=session)
         if not dag_model:
             self.log.error("Couldn't find DAG model %s in database!", dag_run.dag_id)
             return callback
@@ -4157,7 +4785,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             return callback
 
         if not dag_run.bundle_version and not self._verify_integrity_if_dag_changed(
-            dag_run=dag_run, session=session
+            dag_run=dag_run, session=session, latest_versions=latest_versions, runs_on_latest=runs_on_latest
         ):
             self.log.warning("The DAG disappeared before verifying integrity: %s. Skipping.", dag_run.dag_id)
             return callback
@@ -4189,23 +4817,42 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
         return callback_to_run
 
-    def _verify_integrity_if_dag_changed(self, dag_run: DagRun, session: Session) -> bool:
+    def _verify_integrity_if_dag_changed(
+        self,
+        dag_run: DagRun,
+        session: Session,
+        *,
+        latest_versions: Mapping[str, UUID] | None = None,
+        runs_on_latest: set[int] | None = None,
+    ) -> bool:
         """
         Only run DagRun.verify integrity if Serialized DAG has changed since it is slow.
 
         Return True if we determine that DAG still exists.
-        """
-        latest_dag_version = DagVersion.get_latest_version(dag_run.dag_id, session=session)
-        if latest_dag_version is None:
-            return False
-        if TYPE_CHECKING:
-            assert latest_dag_version
 
-        if dag_run.check_version_id_exists_in_dr(latest_dag_version.id, session=session):
+        :param latest_versions: See ``_schedule_dag_run``; read from the database when not given.
+        :param runs_on_latest: See ``_schedule_dag_run``; read from the database when not given.
+        """
+        if latest_versions is not None:
+            latest_version_id = latest_versions.get(dag_run.dag_id)
+        elif latest_dag_version := DagVersion.get_latest_version(dag_run.dag_id, session=session):
+            latest_version_id = latest_dag_version.id
+        else:
+            latest_version_id = None
+        if latest_version_id is None:
+            return False
+
+        if (
+            dag_run.id in runs_on_latest
+            if runs_on_latest is not None
+            else dag_run.check_version_id_exists_in_dr(latest_version_id, session=session)
+        ):
             self.log.debug("DAG %s not changed structure, skipping dagrun.verify_integrity", dag_run.dag_id)
             return True
-        # Refresh the DAG
-        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(dag_run=dag_run, session=session)
+        # Refresh the DAG from the version compared above, so it matches the version given to the TIs.
+        dag_run.dag = self.scheduler_dag_bag.get_dag_for_run(
+            dag_run=dag_run, session=session, latest_version_id=latest_version_id
+        )
         if not dag_run.dag:
             return False
         # Bulk update dag_version_id for unfinished TIs instead of loading all TIs into memory.
@@ -4217,13 +4864,13 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 TI.run_id == dag_run.run_id,
                 or_(TI.state.in_(State.unfinished), TI.state.is_(None)),
             )
-            .values(dag_version_id=latest_dag_version.id),
+            .values(dag_version_id=latest_version_id),
             execution_options={"synchronize_session": False},
         )
         # Expire task_instances relationship so next access fetches fresh data from DB
         session.expire(dag_run, ["task_instances"])
         # Verify integrity also takes care of session.flush
-        dag_run.verify_integrity(dag_version_id=latest_dag_version.id, session=session)
+        dag_run.verify_integrity(dag_version_id=latest_version_id, session=session)
 
         return True
 
@@ -4890,6 +5537,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 )
                 continue
 
+            if team_name := dag_id_to_team_name.get(ti.dag_id):
+                ti.dag_run._team_name = team_name
+
             task_instance_heartbeat_timeout_message_details = (
                 self._generate_task_instance_heartbeat_timeout_message_details(
                     ti, task=self._find_task_to_display(coordinates, ti)
@@ -5092,8 +5742,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             log_cap_reached = self.log.warning if new_dag_ids else self.log.debug
             log_cap_reached(
                 (
-                    "Pending partitioned Dag runs exceed the per-tick cap; only the oldest pending "
-                    "runs up to the cap are evaluated per tick, newer ones wait behind them"
+                    "Pending partitioned Dag runs exceed the per-tick cap; they are evaluated in "
+                    "rotation, up to the cap per tick, so a satisfied one can wait several ticks"
                 ),
                 cap=self._max_partition_dag_runs_per_loop,
                 backlog_total=backlog_total,
@@ -5109,8 +5759,9 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         f"This Dag has {backlogs_per_dag[dag_id]} pending partitioned Dag runs and "
                         f"{backlog_total} are pending across all Dags, above the internal per-tick cap "
                         f"of {self._max_partition_dag_runs_per_loop}; pending runs are counted whether "
-                        f"or not their partitions are satisfied yet. Only the oldest pending runs up "
-                        f"to the cap are evaluated per tick, and newer ones wait behind them."
+                        f"or not their partitions are satisfied yet. They are evaluated in rotation, "
+                        f"up to the cap per tick, so a run whose partitions are satisfied can wait "
+                        f"several ticks before its Dag run is created."
                     ),
                 )
                 for dag_id in new_dag_ids

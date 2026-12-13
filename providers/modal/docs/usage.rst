@@ -153,7 +153,8 @@ What this provider does not do yet
 * No operators or sensors for deployed functions; blocking calls in a ``@task`` are the
   pattern. ``@task.modal`` (:ref:`howto/decorator:modal`) is the one deferrable path.
 * No executor. Tasks run on Airflow workers and call out to Modal; they do not run inside Modal.
-* Token authentication only. Modal's OAuth client credentials are not modeled on the
-  connection.
-* *Test connection* on the connection form checks that the token authenticates against the
-  Modal API. It does not check that the ``environment`` exists or that any app is deployed.
+* No OAuth clients that authenticate with a JWT key (``oauth_jwt_key``). The connection takes
+  an API token or OAuth client credentials with a client secret, see
+  :ref:`howto/connection:modal:oauth`.
+* *Test connection* on the connection form checks that the credentials authenticate against
+  the Modal API. It does not check that the ``environment`` exists or that any app is deployed.

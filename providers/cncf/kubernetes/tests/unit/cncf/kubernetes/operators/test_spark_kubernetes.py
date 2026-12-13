@@ -1528,6 +1528,22 @@ class TestSparkKubernetesLifecycle:
 
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
+    def test_on_kill_keeps_spark_job_when_pod_kept_after_timeout(self, mock_hook, mock_launcher_cls):
+        op = SparkKubernetesOperator(
+            task_id="test_task",
+            namespace="default",
+            application_file="example.yaml",
+            name="test-job",
+            on_kill_action="keep_pod",
+        )
+        op._keep_pod_after_timeout = True
+
+        op.on_kill()
+
+        mock_launcher_cls.return_value.delete_spark_job.assert_not_called()
+
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.CustomObjectLauncher")
+    @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesHook")
     @mock.patch("airflow.providers.cncf.kubernetes.operators.spark_kubernetes.KubernetesPodOperator.execute")
     def test_reattach_skips_launcher_creation_in_execute(
         self, mock_super_execute, mock_hook, mock_launcher_cls

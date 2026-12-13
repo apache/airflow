@@ -40,6 +40,7 @@ Use these rules when reviewing pull requests to the Apache Airflow repository.
 - **Flag any `unittest.TestCase` subclass.** Use pytest patterns instead.
 - **Flag any `mock.Mock()` or `mock.MagicMock()` without `spec` or `autospec`.** Unspec'd mocks silently accept any attribute access, hiding real bugs.
 - **Flag any `time.sleep` or `datetime.now()` in tests.** Use `time_machine` for time-dependent tests.
+- **Flag tests that race the code under test.** A `threading.Timer` that releases the code, or a tight bound like `time.monotonic() - start < 1`, flakes on loaded CI runners; use `threading.Event` and assert order. Watchdog timers that only stop a hung test, and coarse bounds far from the expected time, are fine. Also flag `mock.patch("time.monotonic")` and `mock.patch("pkg.module.time.monotonic")`: both patch the global `time` module. Patch `pkg.module.time` with `autospec=True` instead.
 - **Flag any issue number in test docstrings** (e.g., `"""Fix for #12345"""`) — test names should describe behavior, not track tickets.
 
 ## API Correctness
