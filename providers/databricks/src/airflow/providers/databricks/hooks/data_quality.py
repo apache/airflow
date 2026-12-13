@@ -157,3 +157,26 @@ class DatabricksDataQualityHook(BaseDatabricksHook):
             raise DatabricksDataQualityTimeout(
                 f"Data quality refresh {refresh_id} did not complete within {timeout}s."
             ) from err
+
+
+def _get_anomaly_status(table_name: str, databricks_conn_id: str) -> str | None:
+    """Return the latest reported status, or None while waiting for a result."""
+    # Keep the SQL connector out of Dag parsing and the refresh-only trigger.
+    from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
+
+    parts = table_name.lower().split(".")
+    if len(parts) != 3 or not all(parts) or "`" in table_name:
+        raise ValueError("table_name must be an unquoted three-level name: catalog.schema.table")
+    row = DatabricksSqlHook(databricks_conn_id=databricks_conn_id).get_first(
+        """
+        SELECT status FROM system.data_quality_monitoring.table_results
+        WHERE catalog_name = ? AND schema_name = ? AND table_name = ?
+        ORDER BY event_time DESC LIMIT 1
+        """,
+        parameters=parts,
+    )
+    if row is None or row[0] == "Unknown":
+        return None
+    if not isinstance(row[0], str):
+        raise DatabricksDataQualityError(f"Missing anomaly detection status for {table_name}.")
+    return row[0]

@@ -18,7 +18,7 @@
 Data Quality Monitoring system test
 ===================================
 
-The example refreshes an existing data profiling monitor. It does not create or delete the monitor,
+``example_databricks_data_quality.py`` refreshes an existing data profiling monitor. It does not create or delete the monitor,
 its source table, metric tables or dashboard.
 
 Before running it:
@@ -39,3 +39,16 @@ the metric tables were updated.
 After testing, delete any monitor created for the test and its generated metric tables and dashboard,
 then delete the test source table and schema. Deleting a monitor does not delete its metric tables
 or dashboard. Keep pre-existing resources and configuration intact.
+
+Anomaly detection system test
+-----------------------------
+
+For ``example_databricks_anomaly_detection.py``, set ``DATA_QUALITY_TABLE_NAME`` to the three-level
+name of an existing table in a schema with anomaly detection enabled. Configure the SQL warehouse
+``http_path`` in the connection extras. Set ``DATABRICKS_CONN_ID`` to a dedicated connection ID and use a
+secrets backend since the test fixtures reset environment-based connections. The identity must be able to use the
+warehouse and read ``system.data_quality_monitoring.table_results``. Use a test table whose latest
+result is ``Healthy`` or ``Training``. The latter logs a warning and succeeds by default.
+
+Run the example with ``breeze testing system-tests``. Each poll runs a billable SQL query.
+The example leaves the monitor and table unchanged. Stop the warehouse if it was stopped before the test.
