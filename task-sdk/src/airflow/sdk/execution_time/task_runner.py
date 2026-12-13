@@ -2513,15 +2513,31 @@ def _run_task_and_map_outcome(
         assert isinstance(ti.task, BaseOperator)
 
     parent_pid = os.getpid()
+    on_kill_requested = threading.Event()
 
     def _on_term(signum, frame):
         pid = os.getpid()
         if pid != parent_pid:
             return
 
-        ti.task.on_kill()
+        # Only record the signal: running on_kill here would execute it on the main
+        # thread inside the signal handler, where a log line from on_kill deadlocks on
+        # the structlog write lock the interrupted code may hold.
+        on_kill_requested.set()
+
+    def _run_on_kill_when_requested():
+        while True:
+            on_kill_requested.wait()
+            on_kill_requested.clear()
+            try:
+                ti.task.on_kill()
+            except Exception:
+                log.exception("Task on_kill raised")
 
     signal.signal(signal.SIGTERM, _on_term)
+    # Run on_kill off the main thread, so it can log and make supervisor calls without
+    # re-entering whatever the signal interrupted.
+    threading.Thread(target=_run_on_kill_when_requested, name="on-kill-watcher", daemon=True).start()
 
     msg: ToSupervisor | None = None
     state: TaskInstanceState | None = None

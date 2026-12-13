@@ -1750,6 +1750,69 @@ def test_retry_policy_decision_logged_outside_post_execute_group(create_runtime_
     ]
 
 
+def test_sigterm_runs_on_kill_off_the_main_thread(create_runtime_ti, mock_supervisor_comms):
+    """A SIGTERM during the run must not run on_kill() on the main thread's signal handler.
+
+    An on_kill that logs deadlocks when it runs inside the handler while the main
+    thread holds the structlog write lock, so the handler only records the signal and
+    a watcher thread runs on_kill instead.
+    """
+    import signal
+
+    main_thread = threading.current_thread()
+    on_kill_ran = threading.Event()
+    on_kill_thread: list[threading.Thread] = []
+
+    class SigtermTask(BaseOperator):
+        def execute(self, context):
+            os.kill(os.getpid(), signal.SIGTERM)
+            # The handler records the signal; the watcher thread runs on_kill.
+            assert on_kill_ran.wait(timeout=10)
+            return "ok"
+
+        def on_kill(self):
+            on_kill_thread.append(threading.current_thread())
+            on_kill_ran.set()
+
+    task = SigtermTask(task_id="sigterm_on_kill")
+    ti = create_runtime_ti(task=task)
+
+    state, _, _ = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert state == TaskInstanceState.SUCCESS
+    assert on_kill_thread
+    assert on_kill_thread[0] is not main_thread
+
+
+def test_sigterm_on_kill_failure_is_logged_not_raised(create_runtime_ti, mock_supervisor_comms):
+    """An on_kill() that raises must not take the task run down from the watcher thread."""
+    import signal
+
+    on_kill_attempted = threading.Event()
+
+    class FailingOnKillTask(BaseOperator):
+        def execute(self, context):
+            os.kill(os.getpid(), signal.SIGTERM)
+            assert on_kill_attempted.wait(timeout=10)
+            return "ok"
+
+        def on_kill(self):
+            on_kill_attempted.set()
+            raise RuntimeError("on_kill boom")
+
+    task = FailingOnKillTask(task_id="sigterm_on_kill_failure")
+    ti = create_runtime_ti(task=task)
+    log = mock.MagicMock()
+
+    state, _, _ = run(ti, context=ti.get_template_context(), log=log)
+
+    assert state == TaskInstanceState.SUCCESS
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not log.exception.called:
+        time.sleep(0.01)
+    log.exception.assert_called_once_with("Task on_kill raised")
+
+
 def test_exhausted_logs_about_retry_policy_decision(create_runtime_ti, mock_supervisor_comms):
     class _AlwaysFails(BaseOperator):
         def execute(self, context):

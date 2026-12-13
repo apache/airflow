@@ -749,6 +749,24 @@ class TestWarmShutdownSignals:
         # And the default disposition is put back afterwards.
         assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
+    def test_handler_records_signals_without_logging(self, monkeypatch):
+        """
+        The handler only records received signals; the logging happens off it.
+
+        Logging inside the handler deadlocks whenever the signal lands while the
+        supervisor's main thread holds the structlog write lock relaying a task
+        log line, so the handler must stay async-signal-safe.
+        """
+        mock_log = mock.MagicMock()
+        monkeypatch.setattr("airflow.sdk.coordinators.python.log", mock_log)
+
+        with _warm_shutdown_signals() as received:
+            os.kill(os.getpid(), signal.SIGTERM)
+            os.kill(os.getpid(), signal.SIGINT)
+
+        assert received == [signal.SIGTERM, signal.SIGINT]
+        mock_log.info.assert_not_called()
+
 
 class TestPythonCoordinatorWarmShutdown:
     """The Python coordinator must wrap start() and wait() in the warm-shutdown handlers."""
@@ -797,3 +815,42 @@ class TestPythonCoordinatorWarmShutdown:
         assert captured["start"] is captured["wait"]
         # ...and the original disposition is restored once execute_task returns.
         assert signal.getsignal(signal.SIGTERM) is original_term
+
+    def test_execute_task_logs_recorded_signals_after_wait(self, monkeypatch):
+        """
+        A signal received while supervising is logged once wait() is over, not in the handler.
+
+        Repeated deliveries of the same signal collapse into a single log line.
+        """
+        mock_log = mock.MagicMock()
+        monkeypatch.setattr("airflow.sdk.coordinators.python.log", mock_log)
+
+        class _FakeProcess:
+            final_state = "success"
+
+            def wait(self_inner):
+                os.kill(os.getpid(), signal.SIGTERM)
+                os.kill(os.getpid(), signal.SIGTERM)
+                return 0
+
+        import airflow.sdk.execution_time.supervisor as supervisor_mod
+
+        monkeypatch.setattr(
+            supervisor_mod.ActivitySubprocess, "start", staticmethod(lambda *args, **kwargs: _FakeProcess())
+        )
+
+        coordinator = PythonCoordinator()
+        result = coordinator.execute_task(
+            what=mock.MagicMock(),
+            dag_rel_path="some_dag.py",
+            bundle_info=mock.MagicMock(),
+            client=mock.MagicMock(),
+            subprocess_logs_to_stdout=False,
+        )
+
+        assert result.exit_code == 0
+        mock_log.info.assert_called_once_with(
+            "Received signal while supervising; waited for the running task to complete before shutting down.",
+            signal="SIGTERM",
+            pid=os.getpid(),
+        )
