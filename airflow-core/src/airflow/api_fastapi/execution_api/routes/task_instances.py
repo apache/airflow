@@ -19,6 +19,7 @@
 # See https://github.com/zmievsa/cadwyn/pull/413
 # ruff: noqa: I002
 
+import asyncio
 import contextlib
 import itertools
 import json
@@ -32,7 +33,7 @@ from uuid import UUID
 import attrs
 import structlog
 from cadwyn import VersionedAPIRouter
-from fastapi import Body, HTTPException, Query, Response, Security, status
+from fastapi import Body, HTTPException, Query, Request, Response, Security, status
 from fastapi.concurrency import run_in_threadpool
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
@@ -249,6 +250,7 @@ async def ti_run(
     task_instance_id: UUID,
     ti_run_payload: Annotated[TIEnterRunningPayload, Body()],
     response: Response,
+    request: Request,
     session: AsyncSessionDep,
     dag_bag: DagBagDep,
     services=DepContainer,
@@ -490,9 +492,20 @@ async def ti_run(
             multi_team=conf.getboolean("core", "multi_team"),
         )
 
-        def _deserialize_off_loop(read_dag: Callable[[], SerializedDAG]) -> SerializedDAG:
+        async def _read_dag_once(
+            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
+        ) -> SerializedDAG:
+            reads = request.app.state.task_start_dag_reads
+            key = (asyncio.get_running_loop(), version_id, dag_hash)
+            if (read := reads.get(key)) is None:
+                reads[key] = read = asyncio.create_task(run_in_threadpool(read_dag))
+            return await asyncio.shield(read)
+
+        def _deserialize_off_loop(
+            version_id: UUID, dag_hash: str, read_dag: Callable[[], SerializedDAG]
+        ) -> SerializedDAG:
             # Called inside run_sync. The worker receives only the loaded Dag payload.
-            return await_only(run_in_threadpool(read_dag))
+            return await_only(_read_dag_once(version_id, dag_hash, read_dag))
 
         def _load_dag(version_id: UUID, *, session: Session) -> SerializedDAG | None:
             return dag_bag.get_dag(version_id, session=session, deserialize=_deserialize_off_loop)

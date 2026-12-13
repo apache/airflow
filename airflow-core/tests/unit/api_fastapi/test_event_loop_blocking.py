@@ -47,7 +47,7 @@ MODES = ("default", "multi_team")
 # The auth manager interface is sync, so these calls cannot be awaited directly.
 ALLOWED_OFFLOADS = frozenset(
     {
-        "airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py::ti_run._deserialize_off_loop",
+        "airflow-core/src/airflow/api_fastapi/execution_api/routes/task_instances.py::ti_run._read_dag_once",
         "airflow-core/src/airflow/api_fastapi/auth/middlewares/refresh_token.py::JWTRefreshMiddleware.refresh_user",
         "airflow-core/src/airflow/api_fastapi/auth/middlewares/team_authorization.py::TeamAuthorizationMiddleware.dispatch",
         "airflow-core/src/airflow/api_fastapi/core_api/security.py::_run_auth_check",
