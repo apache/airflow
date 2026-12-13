@@ -243,7 +243,7 @@ class TestPythonPackages:
             "google.cloud.videointelligence",
             "google.cloud.vision",
         ],
-        "grpc": ["grpc", "google.auth", "google_auth_httplib2"],
+        "grpc": ["grpc", "google.auth"],
         "hashicorp": ["hvac"],
         "ldap": ["ldap"],
         "mysql": ["MySQLdb", *(["mysql"] if bool(find_spec("mysql")) else [])],
