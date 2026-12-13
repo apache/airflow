@@ -50,7 +50,6 @@ def get_provider_info():
                     },
                     "placeholders": {
                         "host": "ghcr.io",
-                        "port": "443",
                         "login": "registry-user",
                         "password": "registry password or identity token",
                     },
