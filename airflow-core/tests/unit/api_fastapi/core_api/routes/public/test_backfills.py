@@ -30,6 +30,7 @@ from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.models.resource_details import DagDetails
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.dag_processing.dagbag import DagBag
+from airflow.exceptions import DagPauseLockedError
 from airflow.models import DagModel, DagRun, TaskInstance
 from airflow.models.backfill import (
     Backfill,
@@ -493,6 +494,51 @@ class TestCreateBackfill(TestBackfillEndpoint):
         assert session.scalar(
             select(func.count()).select_from(DagRun).where(DagRun.backfill_id == response.json()["id"])
         )
+
+    @pytest.mark.parametrize(
+        "locked_during_request",
+        [
+            pytest.param(False, id="locked-before-request"),
+            pytest.param(True, id="locked-during-request"),
+        ],
+    )
+    def test_create_backfill_with_drain_dag_on_pause_locked_dag_leaves_nothing_behind(
+        self, session, dag_maker, test_client, locked_during_request
+    ):
+        with dag_maker(session=session, dag_id="TEST_DAG_1", schedule="@daily") as dag:
+            EmptyOperator(task_id="mytask")
+        session.execute(
+            update(DagModel)
+            .where(DagModel.dag_id == dag.dag_id)
+            .values(is_paused=False, is_pause_locked=not locked_during_request)
+        )
+        session.commit()
+        body = {
+            "dag_id": dag.dag_id,
+            "from_date": to_iso(pendulum.parse("2024-01-01")),
+            "to_date": to_iso(pendulum.parse("2024-01-03")),
+            "drain_dag": True,
+        }
+
+        # start_drain runs after the backfill is committed; raising from it stands in for a lock set
+        # mid-request. A Dag locked before the request must be refused before start_drain is reached.
+        with mock.patch.object(
+            DagModel, "start_drain", side_effect=DagPauseLockedError("locked")
+        ) as start_drain:
+            # A retry gets the same 409, not "There is already a running backfill".
+            for _ in range(2):
+                response = test_client.post(url="/backfills", json=body)
+                assert response.status_code == 409
+                assert "already a running backfill" not in response.json()["detail"]
+        assert start_drain.called == locked_during_request
+
+        session.expire_all()
+        assert session.scalar(select(func.count()).select_from(Backfill)) == 0
+        assert session.scalar(select(func.count()).select_from(BackfillDagRun)) == 0
+        assert (
+            session.scalar(select(func.count()).select_from(DagRun).where(DagRun.dag_id == dag.dag_id)) == 0
+        )
+        assert session.get(DagModel, dag.dag_id).scheduling_state == DagSchedulingState.ACTIVE
 
     @pytest.mark.parametrize(
         ("request_fields", "expected_status"),

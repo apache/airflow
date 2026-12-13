@@ -539,11 +539,15 @@ class DagModel(Base):
                 select(cls).where(cls.dag_id == dag_id), of=cls, session=session
             ).execution_options(populate_existing=True)
         ).one()
-        if dag_model.is_pause_locked and dag_model.scheduling_state == DagSchedulingState.ACTIVE:
-            raise DagPauseLockedError(
-                f"Dag {dag_id} is pause-locked; unlock it before draining would change its pause state"
-            )
+        dag_model.check_drain_allowed_by_pause_lock()
         dag_model.set_scheduling_state(DagSchedulingState.DRAINING)
+
+    def check_drain_allowed_by_pause_lock(self) -> None:
+        """Raise ``DagPauseLockedError`` if draining would change the pause state of this locked Dag."""
+        if self.is_pause_locked and self.scheduling_state == DagSchedulingState.ACTIVE:
+            raise DagPauseLockedError(
+                f"Dag {self.dag_id} is pause-locked; unlock it before draining would change its pause state"
+            )
 
     def is_rollup_asset(self, *, name: str, uri: str) -> bool:
         """

@@ -4410,6 +4410,8 @@ class TestTriggerDagRun:
             .values(is_paused=is_paused, is_pause_locked=True)
         )
         session.commit()
+        count_runs = select(func.count()).select_from(DagRun).where(DagRun.dag_id == DAG1_ID)
+        runs_before = session.scalar(count_runs)
 
         response = test_client.post(
             f"/dags/{DAG1_ID}/dagRuns", json={"logical_date": None, "drain_dag": True}
@@ -4419,6 +4421,9 @@ class TestTriggerDagRun:
         session.expire_all()
         expected_state = DagSchedulingState.DRAINING if expected_status == 200 else DagSchedulingState.ACTIVE
         assert session.get(DagModel, DAG1_ID).scheduling_state == expected_state
+        # A refused trigger creates no Dag run.
+        expected_runs = runs_before + 1 if expected_status == 200 else runs_before
+        assert session.scalar(count_runs) == expected_runs
 
     def test_trigger_rejects_null_drain_dag(self, test_client):
         response = test_client.post(

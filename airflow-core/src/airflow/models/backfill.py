@@ -48,7 +48,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from airflow._shared.timezones import timezone
-from airflow.exceptions import AirflowException, DagNotFound, DagRunTypeNotAllowed
+from airflow.exceptions import AirflowException, DagNotFound, DagPauseLockedError, DagRunTypeNotAllowed
 from airflow.models.base import Base, StringID
 from airflow.utils.db import get_dialect_name
 from airflow.utils.session import NEW_SESSION, create_session, provide_session
@@ -688,6 +688,9 @@ def _create_backfill(
                 and DagRunType.BACKFILL_JOB not in dag_model.allowed_run_types
             ):
                 raise DagRunTypeNotAllowed(f"Dag with dag_id: '{dag_id}' does not allow backfill runs")
+            if drain_dag:
+                # Check before the backfill is committed below, so a rejected request leaves nothing behind.
+                dag_model.check_drain_allowed_by_pause_lock()
 
         dag = serdag.dag
         if not dag.timetable.periodic:
@@ -773,11 +776,15 @@ def _create_backfill(
                 # surfaces and the route returns 503.
                 _cleanup_partial_backfill(backfill, session)
             raise
+        except DagPauseLockedError:
+            # The Dag was locked after the check above; remove the backfill so a retry is not blocked.
+            _cleanup_partial_backfill(backfill, session)
+            raise
     return backfill
 
 
 def _cleanup_partial_backfill(backfill: Backfill, session: Session) -> None:
-    """Best-effort removal of a partially-created backfill after a lock error."""
+    """Best-effort removal of a partially-created backfill after a failure past its commit."""
     from airflow.models.dagrun import DagRun
 
     try:
