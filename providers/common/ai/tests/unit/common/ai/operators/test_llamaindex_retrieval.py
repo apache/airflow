@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from llama_index.core import MockEmbedding
+from llama_index.core.vector_stores.types import FilterOperator
 
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
@@ -369,6 +370,24 @@ class TestRetrievalOperatorFilters:
     def test_filters_limit_the_search_in_a_vector_store(self, store, filters, expected):
         assert _retrieve(filters, vector_store=lambda: store) == expected
 
+    def test_a_string_is_compared_as_text_and_a_number_as_a_number(self):
+        # PGVectorStore compares an EQ value as a number whenever it reads as one, so a ticker
+        # such as "7203" (Toyota in Tokyo) would fail on a table that also holds "AAPL". It
+        # compares an IN list as text.
+        op = LlamaIndexRetrievalOperator(
+            task_id="retrieve",
+            query="How did revenue change?",
+            vector_store=MemoryVectorStore,
+            filters={"ticker": "7203", "fiscal_year": 2025},
+        )
+
+        conditions = {f.key: (f.operator, f.value) for f in op._metadata_filters().filters}
+
+        assert conditions == {
+            "ticker": (FilterOperator.IN, ["7203"]),
+            "fiscal_year": (FilterOperator.EQ, 2025),
+        }
+
     def test_filters_work_on_a_persisted_index(self, tmp_path):
         LlamaIndexEmbeddingOperator(
             task_id="embed",
@@ -407,6 +426,7 @@ class TestRetrievalOperatorFilters:
             pytest.param({"ticker": "AAPL' OR '1'='1"}, "a quote or a backslash", id="quote-in-value"),
             pytest.param({"ticker": "AAPL\\"}, "a quote or a backslash", id="backslash-in-value"),
             pytest.param({"ticker": ["AAPL", "MSFT'"]}, "a quote or a backslash", id="quote-in-list"),
+            pytest.param({"ticker": "AAPL :x"}, "a colon that starts a word", id="colon-in-value"),
             pytest.param({"ticker": []}, "an empty list", id="empty-list"),
             pytest.param({"ticker": None}, "takes strings and numbers, got NoneType", id="none"),
             pytest.param({"audited": True}, "takes strings and numbers, got bool", id="bool"),

@@ -100,10 +100,11 @@ its values. A chunk must match every key. Filters work with ``vector_store`` and
 - Give each value the type the metadata holds: a year stored as a number is filtered with a
   number. Jinja renders a templated value as a string, so pass numbers from a task's output, or
   set ``render_template_as_native_obj=True`` on the Dag.
-- A key must be letters, digits and underscores, and a string value can't contain a quote or a
-  backslash. Filters reach the store's own query language, and some stores write them into
-  their query text as they are, so the task fails without retrying on anything else. This
-  matters when a value comes from a user or a model, such as a ticker read from a question.
+- A key must be letters, digits and underscores, and a string value can't contain a quote, a
+  backslash, or a colon that starts a word (as in ``doc :1``; ``s3://`` is fine). Filters reach
+  the store's own query language, and some stores write them into their query text as they
+  are, so the task fails without retrying on anything else. This matters when a value comes
+  from a user or a model, such as a ticker read from a question.
 - When no chunk matches, the output has no chunks and the task log has a warning.
 
 Bring-your-own embedding model
