@@ -131,6 +131,7 @@ class BulkVariableService(BulkService[VariableBody]):
                         key=variable.key,
                         value=variable.value,
                         description=variable.description,
+                        team_name=variable.team_name,
                         session=self.session,
                     )
                     results.success.append(variable.key)

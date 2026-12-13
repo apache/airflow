@@ -1794,3 +1794,38 @@ class TestBulkVariables(TestVariableEndpoint):
         session.commit()
         updated_variables = session.scalars(select(Variable).where(Variable.key.in_(keys))).all()
         assert {variable.val for variable in updated_variables} == {"new_value"}
+
+    def test_bulk_create_preserves_team_name(self, session):
+        """Bulk create persists team_name from each VariableBody entity."""
+        team = session.scalar(select(Team).limit(1))
+        assert team is not None
+
+        request = BulkBody[VariableBody].model_validate(
+            {
+                "actions": [
+                    {
+                        "action": "create",
+                        "entities": [
+                            {
+                                "key": "bulk_team_var",
+                                "value": "team_value",
+                                "description": "Team scoped variable",
+                                "team_name": team.name,
+                            }
+                        ],
+                        "action_on_existence": "fail",
+                    }
+                ]
+            }
+        )
+        service = BulkVariableService(session=session, request=request)
+        response = service.handle_request()
+        session.commit()
+
+        assert response.create is not None
+        assert response.create.success == ["bulk_team_var"]
+        assert response.create.errors == []
+
+        created = session.scalar(select(Variable).where(Variable.key == "bulk_team_var"))
+        assert created is not None
+        assert created.team_name == team.name
