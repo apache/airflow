@@ -545,9 +545,14 @@ class TestGetDagRuns:
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_get_dag_runs_does_not_load_dag_without_partition_filter(self, test_client):
         with (
-            mock.patch.object(DBDagBag, "get_latest_version_of_dag") as get_latest,
-            mock.patch.object(SerializedDagModel, "get") as serdag_get,
-            mock.patch.object(SerializedDagModel, "dag", new_callable=mock.PropertyMock) as dag_prop,
+            mock.patch.object(DBDagBag, "get_latest_version_of_dag", autospec=True) as get_latest,
+            mock.patch.object(SerializedDagModel, "get", autospec=True) as serdag_get,
+            mock.patch.object(
+                SerializedDagModel,
+                "dag",
+                new_callable=mock.PropertyMock,
+                spec=SerializedDagModel.dag,
+            ) as dag_prop,
         ):
             response = test_client.get(f"/dags/{DAG1_ID}/dagRuns")
         assert response.status_code == 200
@@ -558,7 +563,7 @@ class TestGetDagRuns:
 
     @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
     def test_get_dag_runs_not_found_does_not_load_dag(self, test_client):
-        with mock.patch.object(DBDagBag, "get_latest_version_of_dag") as get_latest:
+        with mock.patch.object(DBDagBag, "get_latest_version_of_dag", autospec=True) as get_latest:
             response = test_client.get("/dags/invalid/dagRuns")
         assert response.status_code == 404
         assert response.json()["detail"] == "The Dag with ID: `invalid` was not found"
