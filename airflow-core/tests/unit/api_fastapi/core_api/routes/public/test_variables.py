@@ -1797,8 +1797,9 @@ class TestBulkVariables(TestVariableEndpoint):
 
     def test_bulk_create_preserves_team_name(self, session):
         """Bulk create persists team_name from each VariableBody entity."""
-        team = session.scalar(select(Team).limit(1))
-        assert team is not None
+        team = Team(name="bulk_test_team")
+        session.add(team)
+        session.flush()
 
         request = BulkBody[VariableBody].model_validate(
             {
