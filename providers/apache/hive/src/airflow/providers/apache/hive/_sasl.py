@@ -27,6 +27,8 @@ from pyhive.hive import get_sasl_client as get_native_sasl_client
 from pyhive.sasl_compat import PureSASLClient
 
 
+# Track removal of this PyHive compatibility workaround:
+# https://github.com/apache/airflow/issues/78910
 class _PureSASLClient(PureSASLClient):
     """
     Adapt pure-sasl's security layer to thrift-sasl's framed interface.
