@@ -28,19 +28,21 @@ import run_generate_constraints as m
 from packaging.requirements import Requirement
 
 
+@pytest.mark.parametrize(
+    ("python_version", "hdfs_requirements"),
+    [("3.12", ["apache-airflow-providers-apache-hdfs"]), ("3.15", [])],
+)
 @mock.patch.object(m, "download_latest_constraint_file", autospec=True)
 @mock.patch.object(m, "find_pre_release_provider_pins", autospec=True, return_value={})
-@mock.patch.object(
-    m,
-    "build_pinned_provider_requirements",
-    autospec=True,
-    return_value=["apache-airflow-providers-amazon==9.10.0"],
-)
+@mock.patch.object(m, "build_pinned_provider_requirements", autospec=True)
 @mock.patch.object(m, "run_command", autospec=True, side_effect=RuntimeError("installation captured"))
-def test_pypi_install_keeps_only_extras_compatible_with_pinned_providers(
-    mock_run, mock_requirements, mock_candidates, mock_download, tmp_path
+def test_pypi_install_preserves_extras_for_selected_providers(
+    mock_run, mock_requirements, mock_candidates, mock_download, tmp_path, python_version, hdfs_requirements
 ):
+    selected_providers = ["apache-airflow-providers-amazon==9.10.0", *hdfs_requirements]
+    mock_requirements.return_value = selected_providers
     config = _config(tmp_path / "latest.txt", tmp_path / "current.txt")
+    config.python = python_version
     config.fail_on_pending_provider_candidates = False
     config.github_actions = False
 
@@ -48,13 +50,16 @@ def test_pypi_install_keeps_only_extras_compatible_with_pinned_providers(
         m.generate_constraints_pypi_providers(config)
 
     command = mock_run.call_args.kwargs["cmd"]
-    root = Requirement(next(arg for arg in command if arg.startswith("apache-airflow[")))
+    root = Requirement(
+        next(arg for arg in command if arg.startswith(("apache-airflow[", "apache-airflow==")))
+    )
     assert str(root.specifier) == f"=={m.AIRFLOW_VERSION}"
-    assert {"sentry", "aiobotocore"} <= root.extras
-    assert "pandas" not in root.extras
+    assert {"apache-atlas", "async", "ldap", "memray", "sentry"} <= root.extras
+    assert {"aiobotocore", "amazon-aws-auth", "s3fs"} <= root.extras
+    assert ("apache-webhdfs" in root.extras) == bool(hdfs_requirements)
+    assert root.extras.isdisjoint({"all", "google-auth", "pandas"})
     assert f"apache-airflow-core[all]=={m.AIRFLOW_CORE_VERSION}" in command
-    assert "apache-airflow-providers-amazon==9.10.0" in command
-    assert not any(arg.startswith("apache-airflow[all]") for arg in command)
+    assert set(selected_providers) <= set(command)
 
 
 def _config(
