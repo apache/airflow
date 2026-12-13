@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-13T15:08:51.105989
+# This constraints file was automatically generated on 2026-12-13T16:51:45.837164
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -740,7 +740,7 @@ yandex-query-client==0.1.4
 yandexcloud==0.419.0
 yarl==1.25.1
 ydb-dbapi==0.1.24
-ydb==3.38.1
+ydb==3.39.0
 zeep==4.3.3
 zenpy==2.0.57
 zipp==4.1.2
