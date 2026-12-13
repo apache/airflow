@@ -236,7 +236,9 @@ class XComObjectStorageBackend(BaseXCom):
         :param map_index: The map index of the task instance that pushed it; *None* (default) for a
             non-mapped task.
         :return: The path, or *None* when there is no such XCom or its value is stored in the database
-            (smaller than ``xcom_objectstorage_threshold``).
+            (smaller than ``xcom_objectstorage_threshold``). The path keeps the connection id of
+            ``xcom_objectstorage_path`` (``s3://conn_id@bucket/...``), which Airflow needs to open it; a tool
+            outside Airflow needs the URL without it, as the ``xcom_path`` macro renders it.
         :raises TypeError: if the configured XCom backend is not this one, so no value has a path.
         """
         if not AIRFLOW_V_3_0_PLUS:

@@ -121,6 +121,11 @@ a threshold of ``0`` writes every value to object storage. ``protocol=False`` re
 scheme (``bucket/key/...`` instead of ``s3://bucket/key/...``), for a tool that is given the file system
 separately.
 
+The macro leaves out the connection id of ``xcom_objectstorage_path``: with
+``s3://conn_id@mybucket/key`` it renders ``s3://mybucket/key/...``, since a tool outside Airflow would read
+``conn_id@mybucket`` as the bucket name. ``get_path`` keeps it, so the returned path opens with that
+connection in Airflow.
+
 ``get_path`` returns ``None`` when there is no such XCom or when its value is stored in the database. The macro
 raises instead, since a ``None`` rendered into a query fails later with a less helpful error:
 

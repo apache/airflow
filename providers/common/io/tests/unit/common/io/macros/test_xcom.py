@@ -64,6 +64,19 @@ def test_the_path_without_its_protocol(object_storage_backend, mock_supervisor_c
     assert xcom_path(TI, "extract", protocol=False) == stored.removeprefix("file://")
 
 
+def test_the_url_leaves_out_the_connection_id(mock_supervisor_comms):
+    base = "s3://aws_default@bucket/xcom"
+    stored = f"{base}/test-dag-id/test-run/extract/value.json"
+    mock_supervisor_comms.send.return_value = XComResult(key=XCOM_RETURN_KEY, value=stored)
+    xcom_backend._get_base_path.cache_clear()
+
+    with conf_vars({("common.io", "xcom_objectstorage_path"): base}):
+        assert xcom_path(TI, "extract") == "s3://bucket/xcom/test-dag-id/test-run/extract/value.json"
+        assert (
+            xcom_path(TI, "extract", protocol=False) == "bucket/xcom/test-dag-id/test-run/extract/value.json"
+        )
+
+
 def test_another_dag_run_and_map_index(object_storage_backend, mock_supervisor_comms):
     stored = f"{object_storage_backend}/other/run/extract/value.json"
     mock_supervisor_comms.send.return_value = XComResult(key="rows", value=stored)

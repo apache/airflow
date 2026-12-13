@@ -51,7 +51,9 @@ def xcom_path(
     :param map_index: The map index of the task instance that pushed it; *None* (default) for a non-mapped
         task.
     :param protocol: Whether to return the full URL (``s3://bucket/...``, the default) or only the path
-        (``bucket/...``, for a tool given the file system separately).
+        (``bucket/...``, for a tool given the file system separately). Neither carries the connection id of
+        ``[common.io] xcom_objectstorage_path`` (``s3://conn_id@bucket/...``): a tool outside Airflow would
+        read ``conn_id@bucket`` as the bucket name.
     :raises TypeError: if the configured XCom backend is not ``XComObjectStorageBackend``.
     :raises ValueError: if the XCom has no path: it does not exist, or its value is stored in the database
         (smaller than ``[common.io] xcom_objectstorage_threshold``). A *None* rendered into a query would
@@ -69,4 +71,4 @@ def xcom_path(
             f"The XCom {key!r} from task {task_id!r} has no path: it does not exist, or it is stored in the "
             "database (smaller than [common.io] xcom_objectstorage_threshold)"
         )
-    return str(path) if protocol else path.path
+    return f"{path.protocol}://{path.path}" if protocol else path.path
