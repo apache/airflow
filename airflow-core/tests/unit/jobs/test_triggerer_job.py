@@ -6956,7 +6956,7 @@ async def test_run_trigger_sets_current_trigger_ti_only_for_task_instance_trigge
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["async", "threaded", "return", "late_event"])
+@pytest.mark.parametrize("mode", ["async", "threaded", "return", "late_event", "prior_cancel"])
 async def test_shared_stream_ack_timeout_interrupts_stuck_filter(mode):
     """A blocked filter never asks its queue for the timeout. Its peer must keep running."""
     now = 0.0
@@ -6999,6 +6999,13 @@ async def test_shared_stream_ack_timeout_interrupts_stuck_filter(mode):
                     if mode == "threaded":
                         await sync_to_async(block_in_thread, thread_sensitive=False)()
                     else:
+                        if mode == "prior_cancel":
+                            # A filter can suppress a cancellation without clearing the task's counter.
+                            task = asyncio.current_task()
+                            assert task is not None
+                            task.cancel()
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await asyncio.sleep(0)
                         stuck.set()
                         try:
                             await asyncio.Event().wait()

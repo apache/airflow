@@ -2545,11 +2545,13 @@ class TriggerRunner:
 
                     def on_ack_timeout(error: AckTimeout) -> None:
                         nonlocal ack_timeout
+                        # Task.cancelling() can stay positive after a filter suppresses cancellation.
+                        # Respect the runner's own cancel/release grace period and shutdown instead.
+                        if subscriber_task is None or self.stop or trigger_id in self._cancel_delivered_at:
+                            return
                         # sync_to_async can replace CancelledError and lose its message.
-                        # Keep the cause with this run, without overriding a prior cancellation.
-                        if subscriber_task is not None and not subscriber_task.cancelling():
-                            ack_timeout = error
-                            subscriber_task.cancel()
+                        ack_timeout = error
+                        subscriber_task.cancel()
 
                     subscribe_ctx = contextvars.copy_context()
                     subscribe_ctx.run(_current_trigger_ti.set, None)
