@@ -234,7 +234,8 @@ holds.
 The identity attributes go on spans of the tracer provider that is installed when the block
 starts, so set up the framework's own telemetry, such as ``StrandsTelemetry``, before
 entering it. They follow the task through ``asyncio``; ADK's synchronous ``Runner.run``
-runs the agent on a thread of its own that they do not reach, so use ``run_async``.
+runs the agent on a thread of its own, which they do not reach on ADK 2.9.1, so use
+``run_async``.
 
 The OpenAI Agents SDK traces runs with a system of its own, not OpenTelemetry. Register
 :class:`~airflow.providers.common.ai.tools.openai_agents.AirflowTraceProcessor` with it,

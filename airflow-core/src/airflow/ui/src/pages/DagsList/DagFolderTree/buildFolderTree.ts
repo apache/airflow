@@ -146,7 +146,7 @@ export const buildFolderTreeNodes = (
 
   return bundles.map(({ bundleName, tree }) => ({
     bundleName,
-    children: toTreeNodes(bundleName, tree),
+    ...(tree.length > 0 ? { children: toTreeNodes(bundleName, tree) } : {}),
     label: bundleName,
     value: bundleNodeValue(bundleName),
   }));
