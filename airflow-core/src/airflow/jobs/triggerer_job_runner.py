@@ -2565,6 +2565,9 @@ class TriggerRunner:
                     event_stream = trigger.run()
 
                 async for event in event_stream:
+                    # A filter can catch cancellation and yield one last event or return.
+                    if ack_timeout is not None:
+                        raise ack_timeout
                     # Avoid logging the full payload at INFO — it may contain sensitive data and
                     # inflate log storage on every execution. DEBUG is used instead so developers
                     # can still inspect the payload when needed without cluttering production logs.
@@ -2581,6 +2584,8 @@ class TriggerRunner:
                         # event bound but not yet queued (or vice versa).
                         seq = self._shared_streams.bind_pending_event(trigger_id=trigger_id, key=shared_key)
                     self.events.append(TriggerEventEntry(trigger_id=trigger_id, event=event, persist_seq=seq))
+                if ack_timeout is not None:
+                    raise ack_timeout
                 span.set_status(Status(StatusCode.OK))
             except asyncio.CancelledError as e:
                 # Normal cancellations are discarded by cleanup_finished_triggers. A stalled

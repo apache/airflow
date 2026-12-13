@@ -6956,8 +6956,8 @@ async def test_run_trigger_sets_current_trigger_ti_only_for_task_instance_trigge
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("threaded", [False, True])
-async def test_shared_stream_ack_timeout_interrupts_stuck_filter(threaded):
+@pytest.mark.parametrize("mode", ["async", "threaded", "return", "late_event"])
+async def test_shared_stream_ack_timeout_interrupts_stuck_filter(mode):
     """A blocked filter never asks its queue for the timeout. Its peer must keep running."""
     now = 0.0
     stuck = asyncio.Event()
@@ -6996,11 +6996,18 @@ async def test_shared_stream_ack_timeout_interrupts_stuck_filter(threaded):
         async def filter_shared_stream(self, shared_stream):
             async for raw in shared_stream:
                 if self is blocked:
-                    if threaded:
+                    if mode == "threaded":
                         await sync_to_async(block_in_thread, thread_sensitive=False)()
                     else:
                         stuck.set()
-                        await asyncio.Event().wait()
+                        try:
+                            await asyncio.Event().wait()
+                        except asyncio.CancelledError:
+                            if mode == "late_event":
+                                yield TriggerEvent(raw)
+                            if mode in ("return", "late_event"):
+                                return
+                            raise
                 if raw == "first":
                     healthy.set()
                     continue
@@ -7027,6 +7034,7 @@ async def test_shared_stream_ack_timeout_interrupts_stuck_filter(threaded):
             now = 1.0
             with pytest.raises(AckTimeout, match="trigger 1"):
                 await tasks[0]
+            assert runner.triggers[1]["events"] == 0
             assert await runner.cleanup_finished_triggers() == [1]
             trigger_id, failure = runner.failed_triggers.popleft()
             assert trigger_id == 1

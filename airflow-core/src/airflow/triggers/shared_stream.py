@@ -472,6 +472,7 @@ class _SubscriberBinding:
 
     window_closed: bool = False
     unconfirmed_seqs: set[int] = field(default_factory=set)
+    detached: bool = False  # Unsubscribed, but still awaiting persistence.
 
 
 @dataclass
@@ -958,7 +959,10 @@ class _SharedStreamGroup:
         timeout. This is the retroactive counterpart of excluding the
         subscriber from future broadcasts via ``_failed_subscribers``.
         """
-        for event_id in list(self._outstanding):
+        for event_id, entry in list(self._outstanding.items()):
+            binding = entry.bindings.get(trigger_id)
+            if binding is not None and binding.detached:
+                continue
             self._resolve_subscriber(event_id=event_id, trigger_id=trigger_id, resolution="failed")
 
     async def _run_ack_timeout_loop(self) -> None:
@@ -977,6 +981,13 @@ class _SharedStreamGroup:
                     continue
                 timed_out = set(entry.pending)
                 for trigger_id in timed_out:
+                    # An earlier subscription may still be waiting for persistence after
+                    # the runner has reused its trigger id. Fail only that binding.
+                    if entry.bindings[trigger_id].detached:
+                        self._resolve_subscriber(
+                            event_id=event_id, trigger_id=trigger_id, resolution="failed"
+                        )
+                        continue
                     queue = self._subscribers.get(trigger_id)
                     if queue is not None:
                         self.log.warning(
@@ -1092,6 +1103,7 @@ class _SharedStreamGroup:
                 # Subscriber pulled this event — either already moved past it
                 # (window_closed=True, persist confirmations may still be draining) or
                 # is currently sitting on it (open window). Resolve via the acknowledged path.
+                binding.detached = True
                 binding.window_closed = True
                 self._maybe_complete(event_id=event_id, trigger_id=trigger_id)
             else:

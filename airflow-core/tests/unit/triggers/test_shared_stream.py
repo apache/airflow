@@ -3023,6 +3023,67 @@ async def test_unconfirmed_persist_confirm_timing_around_timeout(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("overflow", [False, True])
+async def test_pending_confirmation_is_isolated_from_replacement_subscriber(overflow):
+    """An old persist confirmation can outlive the subscription that requested it."""
+    now = 0.0
+    send_next = asyncio.Event()
+    advanced = asyncio.Event()
+    outcomes = []
+
+    class Producer(SharedStreamProducer):
+        async def open_stream(self):
+            yield "old", 1
+            await send_next.wait()
+            yield "new", 2
+            if overflow:
+                yield "overflow", 3
+            await asyncio.Event().wait()
+
+        async def advance(self, batch):
+            outcomes.extend(item.outcome for item in batch)
+            advanced.set()
+
+    class Watcher(_ProgrammableSharedStreamTrigger):
+        @classmethod
+        def create_shared_stream_producer(cls, kwargs):
+            return Producer()
+
+    manager = SharedStreamManager(max_subscriber_queue=1, ack_timeout=0.1, _now=lambda: now)
+    key = Watcher().shared_stream_key()
+    try:
+        old = manager.subscribe(trigger_id=1, trigger=Watcher(), key=key)
+        peer = manager.subscribe(trigger_id=2, trigger=Watcher(), key=key)
+        await _pull_raw(old)
+        await _pull_raw(peer)
+        seq = manager.bind_pending_event(trigger_id=1, key=key)
+        assert seq is not None
+        await manager.unsubscribe(1, key)
+        timeout = MagicMock()
+        replacement = manager.subscribe(trigger_id=1, trigger=Watcher(), key=key, on_ack_timeout=timeout)
+        await manager.unsubscribe(2, key)
+
+        if overflow:
+            # Overflow the replacement before the old confirmation arrives.
+            send_next.set()
+            with pytest.raises(_SubscriberOverflow):
+                await _pull_raw(replacement)
+            manager.confirm_persisted([seq])
+            await asyncio.wait_for(advanced.wait(), timeout=2)
+            assert outcomes[0] == AdvanceOutcome(acked=2, failed=0)
+            return
+
+        now = 1.0
+        await asyncio.wait_for(advanced.wait(), timeout=2)
+        assert outcomes == [AdvanceOutcome(acked=1, failed=1)]
+        timeout.assert_not_called()
+        send_next.set()
+        assert await _pull_raw(replacement) == "new"
+    finally:
+        await manager.stop_all()
+
+
+@pytest.mark.asyncio
 async def test_unconfirmed_persist_at_timeout_fails_subscriber():
     """A confirmation that never arrives fails the event at the ack timeout (elapsed >= timeout)."""
     cls = _make_ack_required_trigger_class([({"n": 1}, "p1")])
