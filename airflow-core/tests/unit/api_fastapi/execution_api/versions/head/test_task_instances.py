@@ -5244,7 +5244,10 @@ class TestTIUpdateState:
             return [lambda: callback_threads.append(get_ident())]
 
         mocker.patch.object(
-            TaskInstance, "register_asset_changes_in_db", side_effect=fake_register_asset_changes
+            TaskInstance,
+            "register_asset_changes_in_db",
+            side_effect=fake_register_asset_changes,
+            autospec=True,
         )
         event.listen(Engine, "before_cursor_execute", record_prefix_select)
         try:
