@@ -60,6 +60,7 @@ from unit.api_fastapi.execution_api.test_dag_processor_client import (
     api_url as api_url,
     clean_db as clean_db,
     freeze_time as freeze_time,
+    frozen_heap as frozen_heap,
     provision_token as provision_token,
 )
 
