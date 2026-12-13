@@ -998,7 +998,9 @@ class TestTIRunState:
                 assert release_first.wait(timeout=10)
             return orig_deserialize(data, dag_version_id, load_op_links)
 
-        mocker.patch.object(SerializedDagModel, "_deserialize_dag", side_effect=slow_deserialize)
+        mocker.patch.object(
+            SerializedDagModel, "_deserialize_dag", side_effect=slow_deserialize, autospec=True
+        )
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             fut1 = pool.submit(
