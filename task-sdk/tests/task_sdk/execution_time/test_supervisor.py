@@ -29,7 +29,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from operator import attrgetter
@@ -4215,6 +4215,95 @@ class TestHandleRequest:
         process.client.task_instances.finish.assert_called_once()
         assert process.client.task_instances.finish.call_args.kwargs["state"] == SERVER_TERMINATED
         assert process.client.task_instances.finish.call_args.kwargs["pid"] == process.pid
+
+    @staticmethod
+    def _heartbeat_conflict(detail) -> ServerResponseError:
+        error = ServerResponseError.from_response(
+            httpx2.Response(
+                409,
+                request=httpx2.Request("PUT", "http://server/heartbeat"),
+                json={"detail": detail},
+            )
+        )
+        assert error is not None
+        return error
+
+    @pytest.mark.parametrize(
+        ("msg", "api_method"),
+        [
+            (SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")), "succeed"),
+            (DeferTask(next_method="execute_complete", classpath="test.Trigger", trigger_kwargs={}), "defer"),
+            (
+                RescheduleTask(
+                    end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                    reschedule_date=timezone.parse("2024-10-31T12:01:00Z"),
+                ),
+                "reschedule",
+            ),
+        ],
+    )
+    def test_heartbeat_conflict_with_reported_state_after_lost_response(
+        self, watched_subprocess, mocker, msg, api_method
+    ):
+        """A lost response to a committed report must not get the task killed on the next heartbeat."""
+        process, _ = watched_subprocess
+        getattr(process.client.task_instances, api_method).side_effect = httpx2.ReadTimeout("response lost")
+        with pytest.raises(httpx2.ReadTimeout):
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+        assert process._pending_terminal_state_msg is msg
+
+        process.client.task_instances.heartbeat.side_effect = self._heartbeat_conflict(
+            {"reason": "not_running", "message": "not running", "current_state": msg.state}
+        )
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+
+        process._send_heartbeat_if_needed()
+        process._exit_code = 0
+        process.update_task_state_if_needed()
+
+        kill.assert_not_called()
+        assert process.final_state == msg.state
+        assert process._pending_terminal_state_msg is None
+        getattr(process.client.task_instances, api_method).assert_called_once()
+        process.client.task_instances.finish.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("msg", "detail"),
+        [
+            pytest.param(
+                SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")),
+                {"reason": "not_running", "current_state": "failed"},
+                id="different-state",
+            ),
+            pytest.param(
+                SucceedTask(end_date=timezone.parse("2024-10-31T12:00:00Z")),
+                {"reason": "running_elsewhere", "current_state": "success"},
+                id="running-elsewhere",
+            ),
+            pytest.param(
+                TaskState(state=TaskInstanceState.FAILED),
+                {"reason": "not_running", "current_state": "failed"},
+                id="report-not-sent-yet",
+            ),
+        ],
+    )
+    def test_heartbeat_conflict_still_terminates_when_not_our_report(
+        self, watched_subprocess, mocker, msg, detail
+    ):
+        process, _ = watched_subprocess
+        process.client.task_instances.succeed.side_effect = httpx2.ReadTimeout("response lost")
+        with suppress(httpx2.ReadTimeout):
+            process._handle_request(msg, structlog.get_logger(), req_id=1)
+        process.client.task_instances.heartbeat.side_effect = self._heartbeat_conflict(detail)
+        kill = mocker.patch.object(ActivitySubprocess, "kill", autospec=True)
+
+        process._send_heartbeat_if_needed()
+
+        kill.assert_called_once_with(
+            process, signal.SIGTERM, force=True, escalation_delay=supervisor.KILLED_TASK_CLEANUP_TIME
+        )
+        assert process._terminal_state == SERVER_TERMINATED
+        assert process._pending_terminal_state_msg is None
 
     @pytest.mark.parametrize("arrival", ["during_kill", "after_kill"])
     @pytest.mark.parametrize(

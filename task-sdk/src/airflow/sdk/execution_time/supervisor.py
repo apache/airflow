@@ -2094,7 +2094,15 @@ class ActivitySubprocess(WatchedSubprocess):
             # Reset the counter on success
             self.failed_heartbeats = 0
         except ServerResponseError as e:
-            if e.response.status_code in {HTTPStatus.NOT_FOUND, HTTPStatus.GONE, HTTPStatus.CONFLICT}:
+            if self._server_already_has_reported_state(e):
+                # The server committed the outcome we sent, but its response never reached us. The task
+                # is only finishing up (callbacks, listeners), so let it, and don't send the report again.
+                self.process_log.info(
+                    "Server already has the state this task reported; the response to that report was lost",
+                    reported_state=self._terminal_state,
+                )
+                self._pending_terminal_state_msg = None
+            elif e.response.status_code in {HTTPStatus.NOT_FOUND, HTTPStatus.GONE, HTTPStatus.CONFLICT}:
                 log.error(
                     "Server indicated the task shouldn't be running anymore",
                     detail=e.detail,
@@ -2115,6 +2123,26 @@ class ActivitySubprocess(WatchedSubprocess):
                 self._handle_heartbeat_failures(e)
         except Exception as e:
             self._handle_heartbeat_failures(e)
+
+    def _server_already_has_reported_state(self, error: ServerResponseError) -> bool:
+        """
+        Whether a heartbeat conflict only says the server already has the outcome this supervisor sent.
+
+        When the server commits a terminal-state report but the response is lost, the report stays
+        pending and the next heartbeat gets a 409 carrying that same state. That is not the server
+        stopping the task, so it must not be treated as one.
+        """
+        msg = self._pending_terminal_state_msg
+        # TaskState and RetryTask are held back until the process exits, so the server can't have them yet.
+        if msg is None or isinstance(msg, (TaskState, RetryTask)):
+            return False
+        detail = error.detail
+        return (
+            error.response.status_code == HTTPStatus.CONFLICT
+            and isinstance(detail, dict)
+            and detail.get("reason") == "not_running"
+            and detail.get("current_state") == msg.state
+        )
 
     def _handle_heartbeat_failures(self, exc: Exception):
         """Increment the failed heartbeats counter and kill the process if too many failures."""
