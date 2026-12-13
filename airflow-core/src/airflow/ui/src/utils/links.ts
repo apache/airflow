@@ -31,15 +31,23 @@ import { routerConfig, taskInstanceRoutes } from "src/router";
 // Links address the current execution at these coordinates; a try_number would pin the page to one attempt.
 export const getTaskInstanceLink = (
   tiOrParams:
-    | Pick<
-        TaskInstanceResponse,
-        "dag_id" | "dag_run_id" | "map_index" | "region_id" | "region_index" | "task_id"
-      >
+    | TaskInstanceResponse
     | {
         dagId: string;
         dagRunId: string;
         mapIndex?: number;
         taskId: string;
+      }
+    | {
+        readonly dag_id: string;
+        readonly dag_run_id: string;
+        readonly map_index: number;
+        // Required when the task instance is described by hand: one inside a task loop can only be
+        // addressed with its region, so the caller passes undefined deliberately when there is none.
+        // A TaskInstanceResponse already carries its region, omitted only when it has none.
+        readonly region_id: string | undefined;
+        readonly region_index: number | undefined;
+        readonly task_id: string;
       },
   tab?: TaskInstanceTabValue,
 ): string => {
@@ -262,6 +270,12 @@ const mergeSearch = (
   return merged.toString() === "" ? "" : `?${merged}`;
 };
 
+const matchesRoute = (candidate: string) => {
+  const matched = matchRoutes(routerConfig, candidate, uiBasePath || "/");
+
+  return matched !== null && matched.at(-1)?.route.path !== "*";
+};
+
 /**
  * Resolve `url` to a path this app's router owns, or `undefined` if it is not one.
  *
@@ -321,26 +335,20 @@ export const getInternalRouteTo = (
     return undefined;
   }
 
-  const matches = (candidate: string) => {
-    const matched = matchRoutes(routerConfig, candidate, uiBasePath || "/");
-
-    return matched !== null && matched.at(-1)?.route.path !== "*";
-  };
-
   // A root-absolute href is written without knowing the deployment's base path, so try it under
   // the base path before giving up. Otherwise `/dags/x/runs` on a `/airflow` deployment would
   // open `host/dags/x/runs` in a new tab -- a blank page, not the Dag it names.
   let absolute = parsed.pathname;
 
-  if (!matches(absolute) && uiBasePath !== "" && !absolute.startsWith(`${uiBasePath}/`)) {
+  if (!matchesRoute(absolute) && uiBasePath !== "" && !absolute.startsWith(`${uiBasePath}/`)) {
     const underBase = `${uiBasePath}${absolute}`;
 
-    if (matches(underBase)) {
+    if (matchesRoute(underBase)) {
       absolute = underBase;
     }
   }
 
-  if (!matches(absolute)) {
+  if (!matchesRoute(absolute)) {
     return undefined;
   }
 

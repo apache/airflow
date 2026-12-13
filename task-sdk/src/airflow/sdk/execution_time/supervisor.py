@@ -22,6 +22,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import functools
+import importlib.util
 import io
 import logging
 import math
@@ -36,6 +37,7 @@ import weakref
 from collections import deque
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, nullcontext, suppress
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from enum import Enum, auto
 from http import HTTPStatus
@@ -63,10 +65,13 @@ import structlog
 from pydantic import BaseModel, TypeAdapter
 
 from airflow.sdk._shared.logging.structlog import reconfigure_logger
+from airflow.sdk._shared.secrets_masker import redact
 from airflow.sdk.api.client import Client, ServerResponseError
 from airflow.sdk.api.datamodels._generated import (
+    API_VERSION,
     AssetResponse,
     ConnectionResponse,
+    LoopDecisionPayload,
     TaskInstance,
     TaskInstanceState,
     TerminalStateNonSuccess,
@@ -105,6 +110,7 @@ from airflow.sdk.execution_time.comms import (
     GetDagRun,
     GetDagRunState,
     GetDRCount,
+    GetHITLDetailResponse,
     GetPreviousDagRun,
     GetPreviousTI,
     GetPrevSuccessfulDagRun,
@@ -130,12 +136,12 @@ from airflow.sdk.execution_time.comms import (
     SentFDs,
     SetAssetStateStoreByName,
     SetAssetStateStoreByUri,
+    SetExecutionTimeout,
     SetRenderedFields,
     SetRenderedMapIndex,
     SetTaskStateStore,
     SetXCom,
     SkipDownstreamTasks,
-    StartExecutionTimeout,
     StartupDetails,
     SucceedTask,
     TaskBreadcrumbsResult,
@@ -155,6 +161,7 @@ from airflow.sdk.execution_time.request_handlers import (
     handle_get_connection,
     handle_get_dag_run_state,
     handle_get_dr_count,
+    handle_get_hitl_detail_response,
     handle_get_prev_successful_dag_run,
     handle_get_previous_dag_run,
     handle_get_previous_ti,
@@ -644,7 +651,7 @@ def _should_use_exec() -> bool:
     return sys.platform in _FORK_EXEC_PLATFORMS
 
 
-def _task_process_uses_exec() -> bool:
+def task_process_uses_exec() -> bool:
     """
     Whether the task process should ``exec`` a fresh interpreter after the fork.
 
@@ -783,6 +790,27 @@ class PsutilTracker(ProcessTracker):
         return self._impl.wait(timeout)
 
 
+def signal_process_tree(pid: int, sig: signal.Signals, *, fallback: Callable[[signal.Signals], None]) -> None:
+    """
+    Deliver ``sig`` to *pid*'s process group, so every process it spawned is reached too.
+
+    Calls *fallback* instead when the group cannot be resolved or signalled, and -- critically --
+    when *pid* is still in the caller's own process group, because ``killpg`` on our own group
+    would signal the caller itself and its siblings.
+    """
+    try:
+        pgid = os.getpgid(pid)
+    except (ProcessLookupError, PermissionError):
+        pgid = None
+    if pgid is not None and pgid != os.getpgid(0):
+        try:
+            os.killpg(pgid, sig)
+            return
+        except (ProcessLookupError, PermissionError):
+            pass
+    fallback(sig)
+
+
 def _validate_schema_version(instance, _, value) -> str | None:
     if value is None:
         return None
@@ -806,6 +834,7 @@ class WatchedSubprocess:
             _register_client_handler(GetConnection, handle_get_connection),
             _register_client_handler(GetDagRunState, handle_get_dag_run_state),
             _register_client_handler(GetDRCount, handle_get_dr_count),
+            _register_client_handler(GetHITLDetailResponse, handle_get_hitl_detail_response),
             _register_client_handler(GetPreviousDagRun, handle_get_previous_dag_run),
             _register_client_handler(GetPreviousTI, handle_get_previous_ti),
             _register_client_handler(GetTaskStates, handle_get_task_states),
@@ -1069,12 +1098,21 @@ class WatchedSubprocess:
             length_prefixed_frame_reader(self.handle_requests(log), on_close=self._on_socket_closed),
         )
 
+    @staticmethod
+    def _default_target_loggers(
+        process_log: FilteringBoundLogger, subprocess_logs_to_stdout: bool
+    ) -> tuple[FilteringBoundLogger, ...]:
+        """
+        Return the loggers child process output is forwarded to, before any subclass has its say.
+
+        Call this only where there is no instance yet. Everything else goes through
+        :meth:`_get_target_loggers`, which a subclass can override.
+        """
+        return (process_log, log) if subprocess_logs_to_stdout else (process_log,)
+
     def _get_target_loggers(self) -> tuple[FilteringBoundLogger, ...]:
         """Return the loggers that child process output should be forwarded to."""
-        target_loggers: tuple[FilteringBoundLogger, ...] = (self.process_log,)
-        if self.subprocess_logs_to_stdout:
-            target_loggers += (log,)
-        return target_loggers
+        return self._default_target_loggers(self.process_log, self.subprocess_logs_to_stdout)
 
     def _create_log_forwarder(
         self,
@@ -1129,7 +1167,10 @@ class WatchedSubprocess:
         else:
             err_resp = self._serialize_response(error) if error else None
             frame = _ResponseFrame(id=request_id, error=err_resp)
-        self.stdin.sendall(frame.as_bytes())
+        self._send_frame(frame.as_bytes())
+
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        self.stdin.sendall(data)
 
     def _deserialize_request(self, body: dict[str, Any] | None) -> dict[str, Any] | None:
         if self._subprocess_schema_version is None or body is None:
@@ -1145,8 +1186,21 @@ class WatchedSubprocess:
 
             try:
                 msg = self.decoder.validate_python(self._deserialize_request(request.body))
-            except Exception:
+            except Exception as e:
                 log.exception("Unable to decode message", body=request.body)
+                with suppress(Exception):
+                    self.send_msg(
+                        msg=None,
+                        error=ErrorResponse(
+                            error=ErrorType.GENERIC_ERROR,
+                            detail={
+                                "status_code": None,
+                                "message": f"Unable to decode message: {e}",
+                                "exception_type": type(e).__name__,
+                            },
+                        ),
+                        request_id=request.id,
+                    )
                 continue
 
             # Restore the task runner's trace context so that any outbound HTTP calls made while
@@ -1159,27 +1213,11 @@ class WatchedSubprocess:
                 with self._request_scope(request):
                     self._handle_request(msg, log, request.id)
             except ServerResponseError as e:
-                error_details = e.response.json() if e.response else None
-                log.error(
-                    "API server error",
-                    status_code=e.response.status_code,
-                    detail=error_details,
-                    message=str(e),
-                )
+                error = ErrorResponse.from_server_error(e)
+                log.error("API server error", **(error.detail or {}))
 
                 # Send error response back to task so that the error appears in the task logs
-                self.send_msg(
-                    msg=None,
-                    error=ErrorResponse(
-                        error=ErrorType.API_SERVER_ERROR,
-                        detail={
-                            "status_code": e.response.status_code,
-                            "message": str(e),
-                            "detail": error_details,
-                        },
-                    ),
-                    request_id=request.id,
-                )
+                self.send_msg(msg=None, error=error, request_id=request.id)
             except Exception as e:
                 # Generic exception handling so a transient network error (httpx2.ConnectError /
                 # httpx2.TimeoutException) or any other exception
@@ -1264,25 +1302,13 @@ class WatchedSubprocess:
         """
         Deliver ``sig`` to the child process, or to its whole process group when it has its own.
 
-        When ``new_process_group`` was set at ``start()`` time, the signal is sent with
-        ``os.killpg`` so subprocesses spawned by the child (venv children, bash shells, etc.)
-        are reached too (see issue #65505). Falls back to signalling the child PID alone when
-        the group cannot be resolved or signalled -- and, critically, when the child still
-        shares the supervisor's own process group (``setpgid`` failed), because ``killpg`` on
-        our own group would signal the supervisor itself and its siblings.
+        When ``new_process_group`` was set at ``start()`` time, the signal reaches the subprocesses
+        the child spawned too (venv children, bash shells, etc.); see issue #65505.
         """
         if self._new_process_group:
-            try:
-                pgid = os.getpgid(self._process.pid)
-            except (ProcessLookupError, PermissionError):
-                pgid = None
-            if pgid is not None and pgid != os.getpgid(0):
-                try:
-                    os.killpg(pgid, sig)
-                    return
-                except (ProcessLookupError, PermissionError):
-                    pass
-        self._process.send_signal(sig)
+            signal_process_tree(self._process.pid, sig, fallback=self._process.send_signal)
+        else:
+            self._process.send_signal(sig)
 
     def cleanup_sockets_after_kill(self) -> None:
         """Drain log-bearing sockets, then close every remaining socket after a forced kill."""
@@ -1433,6 +1459,8 @@ class WatchedSubprocess:
             # to EOF case
             try:
                 need_more = socket_handler(key.fileobj)
+            except BlockingIOError:
+                need_more = True
             except (BrokenPipeError, ConnectionResetError):
                 need_more = False
 
@@ -1662,6 +1690,7 @@ class ActivitySubprocess(WatchedSubprocess):
     failed_heartbeats: int = attrs.field(default=0, init=False)
 
     _task_end_time_monotonic: float | None = attrs.field(default=None, init=False)
+    _overtime_killed: bool = attrs.field(default=False, init=False)
     _rendered_map_index: str | None = attrs.field(default=None, init=False)
 
     _execution_timeout_seconds: float | None = attrs.field(default=None, init=False)
@@ -1689,7 +1718,7 @@ class ActivitySubprocess(WatchedSubprocess):
         # fork+exec where the platform needs it (macOS) or the deployment opted in.
         # Tests override `target` with a local stub to exercise the base
         # infrastructure; keep bare fork for those.
-        use_exec = target is _subprocess_main and _task_process_uses_exec()
+        use_exec = target is _subprocess_main and task_process_uses_exec()
         if target is _subprocess_main and not use_exec:
             _import_task_runner_before_fork()
         proc: Self = super().start(
@@ -1726,7 +1755,6 @@ class ActivitySubprocess(WatchedSubprocess):
             # tell us "no, stop!" for any reason)
             ti_context = self.client.task_instances.start(ti.id, self.pid, datetime.now(tz=UTC))
             self._should_retry = ti_context.should_retry
-            self._execution_timeout_seconds = ti_context.execution_timeout
             self._last_successful_heartbeat = time.monotonic()
         except Exception as e:
             # On any error kill that subprocess!
@@ -1788,6 +1816,13 @@ class ActivitySubprocess(WatchedSubprocess):
         # self._monitor_subprocess() will set the exit code when the process has finished
         # If it hasn't, assume it's failed
         self._exit_code = self._exit_code if self._exit_code is not None else 1
+        if self._exit_code != 0 and self._has_reported_state and not self._overtime_killed:
+            self.process_log.warning(
+                "Task process exited with a non-zero code after reporting its state; "
+                "the exit code does not change the reported state",
+                exit_code=self._exit_code,
+                reported_state=self._terminal_state,
+            )
 
         try:
             self.update_task_state_if_needed()
@@ -1857,7 +1892,7 @@ class ActivitySubprocess(WatchedSubprocess):
                     when=msg.end_date or datetime.now(tz=UTC),
                     rendered_map_index=self._rendered_map_index,
                     retry_reason=msg.retry_reason,
-                    loop_decision=msg.loop_decision,
+                    loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
                 )
             elif isinstance(msg, SucceedTask):
                 self.client.task_instances.succeed(
@@ -1866,7 +1901,8 @@ class ActivitySubprocess(WatchedSubprocess):
                     task_outlets=msg.task_outlets,
                     outlet_events=msg.outlet_events,
                     rendered_map_index=self._rendered_map_index,
-                    loop_decision=msg.loop_decision,
+                    loop_decision=_redact_loop_decision(msg.loop_decision, self.process_log),
+                    external_clear_target=msg.external_clear_target,
                 )
             elif isinstance(msg, RetryTask):
                 self.client.task_instances.retry(
@@ -1978,14 +2014,35 @@ class ActivitySubprocess(WatchedSubprocess):
         """Handle termination of auxiliary processes if the task exceeds the configured overtime."""
         if self._task_end_time_monotonic is None:
             return
-        if (time.monotonic() - self._task_end_time_monotonic) > TASK_OVERTIME_THRESHOLD:
-            log.warning(
-                "Task success overtime reached; terminating process. "
+        if (time.monotonic() - self._task_end_time_monotonic) <= TASK_OVERTIME_THRESHOLD:
+            return
+        self._overtime_killed = True
+        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
+            self.process_log.warning(
+                "Task process was still running after the task stopped to wait for input; ending it. "
+                "The task is not affected and resumes once it is answered. "
                 "Modify `task_success_overtime` setting in [core] section of "
                 "Airflow configuration to change this limit.",
+                overtime_seconds=TASK_OVERTIME_THRESHOLD,
+            )
+            # Not SIGTERM: the task runner answers it by calling the task's on_kill(), which
+            # cancels what the task started before it parked, and then carries on running.
+            self.kill(signal.SIGKILL)
+        else:
+            reported = self._has_reported_state
+            self.process_log.warning(
+                "Task success overtime reached; terminating process. "
+                + ("The exit code from this kill does not change the reported state. " if reported else "")
+                + "Modify `task_success_overtime` setting in [core] section of "
+                "Airflow configuration to change this limit.",
                 ti_id=self.id,
+                reported_state=self._terminal_state if reported else None,
             )
             self.kill(signal.SIGTERM, force=True)
+
+    @property
+    def _has_reported_state(self) -> bool:
+        return self._terminal_state not in (None, SERVER_TERMINATED)
 
     def _execution_timeout_due_in(self) -> float:
         """Seconds until the supervisor must stop an overrunning task, or infinity if there is nothing to enforce."""
@@ -2002,10 +2059,10 @@ class ActivitySubprocess(WatchedSubprocess):
         can still run Python signal handlers; one that has not reported a terminal state within the grace
         period is stuck (native code, SIGSEGV) and is sent SIGTERM, then SIGKILL.
 
-        For a Python task, ``StartExecutionTimeout`` arms the deadline right before ``execute()``, so bundle
-        loading and Dag parsing are not covered; Dag parsing has its own ``dagbag_import_timeout``. For a
-        task a language SDK runs, it is armed once the runtime has been sent ``StartupDetails``. Either
-        way, the process is sent SIGTERM ``killed_task_cleanup_time`` after the timeout elapses.
+        ``SetExecutionTimeout`` arms the deadline right before ``execute()`` with the timeout the task
+        process enforces itself, so both use the same value; bundle loading and Dag parsing are not covered,
+        as Dag parsing has its own ``dagbag_import_timeout``. The process is sent SIGTERM
+        ``killed_task_cleanup_time`` after the timeout elapses.
         """
         if self._execution_timeout_due_in() > 0:
             return
@@ -2081,19 +2138,17 @@ class ActivitySubprocess(WatchedSubprocess):
         """
         The final state of the TaskInstance.
 
-        By default, this will be derived from the exit code of the task
-        (0=success, failed otherwise) but can be changed by the subprocess
-        sending a TaskState message, as long as the process exits with 0.
-
-        A nonzero exit code can override the worker outcome here. Deliver reports
-        using the message state, not this inferred state.
+        If the task reported a state, or the server stopped the task, that state is
+        returned whatever the exit code, even if its delivery to the server failed.
+        Otherwise it is derived from the exit code: 0 is success, anything else is
+        failed or up for retry.
 
         Not valid before the process has finished.
         """
-        if self._terminal_state in (SERVER_TERMINATED, TaskInstanceState.UP_FOR_RETRY):
+        if self._terminal_state is not None:
             return self._terminal_state
         if self._exit_code == 0:
-            return self._terminal_state or TaskInstanceState.SUCCESS
+            return TaskInstanceState.SUCCESS
 
         # Any non zero exit code indicates a failure
         # If retries are configured, mark as UP_FOR_RETRY
@@ -2135,6 +2190,11 @@ class ActivitySubprocess(WatchedSubprocess):
     ) -> RequestResult:
         self._rendered_map_index = msg.rendered_map_index
         self._send_terminal_state_msg(msg)
+        if self._terminal_state == TaskInstanceState.AWAITING_INPUT:
+            # The server accepted the park. What still runs in the task process (listeners, extra
+            # links) gets the same overtime limit as after success, so a listener that hangs
+            # cannot hold the worker slot.
+            self._task_end_time_monotonic = time.monotonic()
         return None, {}
 
     def _handle_reschedule_task(
@@ -2149,17 +2209,20 @@ class ActivitySubprocess(WatchedSubprocess):
         self.client.task_instances.skip_downstream_tasks(self.id, msg)
         return None, {}
 
-    def _handle_start_execution_timeout(
-        self, msg: StartExecutionTimeout, log: FilteringBoundLogger, req_id: int
+    def _handle_set_execution_timeout(
+        self, msg: SetExecutionTimeout, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
+        self._execution_timeout_seconds = msg.timeout_seconds
         self._arm_execution_timeout()
         return None, {}
 
     def _arm_execution_timeout(self) -> None:
-        if self._execution_timeout_seconds is None:
+        # Zero means no timeout, as a zero timedelta does for a Python task.
+        if not self._execution_timeout_seconds:
             return
+        # A negative timeout has already elapsed, so the task gets only the grace period.
         self._execution_timeout_enforce_at = (
-            time.monotonic() + self._execution_timeout_seconds + KILLED_TASK_CLEANUP_TIME
+            time.monotonic() + max(self._execution_timeout_seconds, 0.0) + KILLED_TASK_CLEANUP_TIME
         )
 
     def _handle_set_rendered_fields(
@@ -2411,6 +2474,7 @@ class ActivitySubprocess(WatchedSubprocess):
             GetConnection,
             GetDRCount,
             GetDagRunState,
+            GetHITLDetailResponse,
             GetPrevSuccessfulDagRun,
             GetPreviousDagRun,
             GetPreviousTI,
@@ -2460,7 +2524,7 @@ class ActivitySubprocess(WatchedSubprocess):
                 register_request_method(SetRenderedMapIndex, _handle_set_rendered_map_index),
                 register_request_method(SetTaskStateStore, _handle_set_task_state_store),
                 register_request_method(SkipDownstreamTasks, _handle_skip_downstream_tasks),
-                register_request_method(StartExecutionTimeout, _handle_start_execution_timeout),
+                register_request_method(SetExecutionTimeout, _handle_set_execution_timeout),
                 register_request_method(SucceedTask, _handle_finished_task),
                 register_request_method(TaskState, _handle_task_state),
                 register_request_method(TriggerDagRun, _handle_trigger_dag_run),
@@ -2500,30 +2564,81 @@ class ActivitySubprocess(WatchedSubprocess):
 def in_process_api_server():
     from airflow.api_fastapi.execution_api.app import InProcessExecutionAPI
 
-    api = InProcessExecutionAPI()
-    return api
+    # Its only caller is this process's own client, so it never needs older API versions.
+    return InProcessExecutionAPI(only_version=API_VERSION, serve_while_debugger_paused=True)
+
+
+_IN_PROCESS_RESPONSE_SINK: ContextVar[deque[BaseModel | None] | None] = ContextVar(
+    "in_process_response_sink", default=None
+)
+"""Where :meth:`InProcessTestSupervisor.send_msg` must deliver the response it is about to send.
+
+Only :meth:`InProcessSupervisorComms.send` sets it, and it gets a fresh sink per call, so a response
+can never reach a caller other than the one that is waiting for it. When no sink is set, the request
+came over the socket from a child process (read by the thread started in
+``_setup_subprocess_socket``) and is answered on the socket instead.
+
+Whether a sink is set depends on the call, not the thread, so the sink must not be replaced with a
+thread-identity check: handling a child's ``GetVariable``/``GetConnection`` on the socket thread calls
+``mask_secret``, which re-enters :meth:`InProcessSupervisorComms.send` on that same thread. The nested
+``MaskSecret`` response lands in the nested sink, which is reset before the outer response is written
+to the socket.
+"""
+
+
+@functools.cache
+def _has_per_request_server_context() -> bool:
+    """
+    Whether the installed airflow-core has ``airflow.process_context``.
+
+    An older core decides from the presence of ``task_runner.SUPERVISOR_COMMS`` alone, so the
+    attribute has to go while a request is served there.
+    """
+    return importlib.util.find_spec("airflow.process_context") is not None
 
 
 @attrs.define(kw_only=True)
 class InProcessSupervisorComms:
-    """In-process communication handler that uses deques instead of sockets."""
+    """In-process communication handler that returns each response directly to its caller."""
 
     log: FilteringBoundLogger = attrs.field(repr=False, factory=structlog.get_logger)
     supervisor: InProcessTestSupervisor
-    messages: deque[BaseModel | None] = attrs.field(factory=deque)
 
-    def _get_response(self) -> BaseModel | None:
-        """Get a message from the supervisor. Blocks until a message is available."""
-        return self.messages.popleft()
+    def send(self, msg: BaseModel) -> BaseModel | None:
+        """
+        Send a request to the supervisor and return its response.
 
-    def send(self, msg: BaseModel):
-        """Send a request to the supervisor."""
+        Safe to call from several threads: each call gets its own response sink, and the comms are
+        hidden from the code serving the request only (``task_runner.hide_supervisor_comms``). With an
+        airflow-core from before ``airflow.process_context`` they are removed for the whole process
+        instead, as before, so there only one thread of a task may make SDK calls at a time.
+        """
+        from airflow.sdk.execution_time.task_runner import hide_supervisor_comms
+
         self.log.debug("Sending request", msg=msg)
+        hidden_comms = (
+            hide_supervisor_comms() if _has_per_request_server_context() else set_supervisor_comms(None)
+        )
 
-        with set_supervisor_comms(None):
-            self.supervisor._handle_request(msg, log, 0)  # type: ignore[arg-type]
+        responses: deque[BaseModel | None] = deque()
+        token = _IN_PROCESS_RESPONSE_SINK.set(responses)
+        try:
+            with hidden_comms:
+                self.supervisor._handle_request(msg, log, 0)  # type: ignore[arg-type]
+        finally:
+            _IN_PROCESS_RESPONSE_SINK.reset(token)
 
-        return self._get_response()
+        return responses.popleft() if responses else None
+
+    async def asend(self, msg: BaseModel):
+        """
+        Send a request to the supervisor without blocking the event loop.
+
+        ``_handle_request`` is synchronous and in-process (no actual socket I/O), so this simply
+        mirrors :meth:`send` under an ``async def`` for callers (e.g. IterableOperator's checkpoint
+        reads/writes via the Task State Store) that require an awaitable ``asend``.
+        """
+        return self.send(msg)
 
 
 @attrs.define
@@ -2698,8 +2813,15 @@ class InProcessTestSupervisor(ActivitySubprocess):
     def send_msg(
         self, msg: BaseModel | None, request_id: int, error: ErrorResponse | None = None, **dump_opts
     ):
-        """Override to use in-process comms."""
-        self.comms.messages.append(msg)
+        """Deliver the response in-process, or over the socket when the request came from there."""
+        sink = _IN_PROCESS_RESPONSE_SINK.get()
+        if sink is None:
+            # A real child process (a virtualenv operator's, say) sent this request over the socket
+            # set up by `_setup_subprocess_socket`. It is blocked reading a response frame, so
+            # anything queued in-process would never reach it.
+            super().send_msg(msg, request_id, error=error, **dump_opts)
+            return
+        sink.append(msg)
 
     @classmethod
     def run_trigger_in_process(cls, *, trigger, ti):
@@ -2747,9 +2869,10 @@ def set_supervisor_comms(temp_comms):
     by injecting a test Comms implementation (e.g. `InProcessSupervisorComms`)
     in place of the real inter-process communication layer.
 
-    Some parts of the code (e.g. models.Variable.get) check for the presence
-    of `task_runner.SUPERVISOR_COMMS` to determine if the code is running in a Task SDK execution context.
-    This override ensures those code paths behave correctly during in-process tests.
+    Some parts of the code (e.g. models.Variable.get) ask `task_runner.get_supervisor_comms()`, in
+    airflow-core through `airflow.process_context.should_use_task_sdk_api_path()`, to determine if the code
+    is running in a Task SDK execution context. That reads the comms set here, so this override ensures
+    those code paths behave correctly during in-process tests.
     """
     from airflow.sdk.execution_time import task_runner
 
@@ -2822,6 +2945,8 @@ def make_buffered_socket_reader(
             if len(buffer):
                 with suppress(StopIteration):
                     gen.send(buffer)
+                # EOF can be seen again (e.g. by a select taken before the socket was drained).
+                buffer = bytearray()
             return False
 
         buffer.extend(read_buffer[:n_received])
@@ -3025,6 +3150,37 @@ def _configure_logging(log_path: str, client: Client) -> tuple[FilteringBoundLog
     return logger, log_file_descriptor
 
 
+def _redact_loop_decision(
+    decision: LoopDecisionPayload | None, log: FilteringBoundLogger
+) -> LoopDecisionPayload | None:
+    """
+    Mask a loop gate's reason, then cut it to the byte limit, before it is stored and shown in the UI.
+
+    The supervisor holds every value the task registered with ``MaskSecret``, so it masks the reason
+    of a gate written in any language. Masking runs first, so a secret that crosses the limit is masked
+    whole and no fragment of it survives the cut.
+    """
+    if decision is None or decision.reason is None:
+        return decision
+    reason = str(redact(decision.reason))
+    # Imported here: the module loads the authoring classes, which the supervisor otherwise never needs.
+    from airflow.sdk.definitions._internal.loop import LOOP_DECISION_REASON_MAX_BYTES
+
+    # A language SDK runtime is not told the limit, and a mask longer than the secret it hides can push
+    # a reason past it. Cutting here keeps the API server from rejecting the gate.
+    encoded = reason.encode()
+    if len(encoded) > LOOP_DECISION_REASON_MAX_BYTES:
+        log.warning(
+            "Loop decision reason exceeds the byte limit and is cut to it",
+            reason_bytes=len(encoded),
+            max_reason_bytes=LOOP_DECISION_REASON_MAX_BYTES,
+        )
+        reason = encoded[:LOOP_DECISION_REASON_MAX_BYTES].decode(errors="ignore")
+    if reason == decision.reason:
+        return decision
+    return decision.model_copy(update={"reason": reason})
+
+
 def _fail_task_before_runtime(
     *, ti: TaskInstance, client: Client, logger: FilteringBoundLogger, error: TaskLaunchError
 ) -> int:
@@ -3036,7 +3192,6 @@ def _fail_task_before_runtime(
     retryable *error* puts the task up for retry while it has retries left. Returns the process exit
     code, 1.
     """
-    from airflow.sdk._shared.secrets_masker import redact
     from airflow.sdk.log import upload_to_remote
 
     try:
@@ -3109,7 +3264,8 @@ def supervise_task(
     :param client: Optional preconfigured client for communication with the server (Mostly for tests).
     :param sentry_integration: If the executor has a Sentry integration, import
         path to a callable to initialize it (empty means no integration).
-    :return: Exit code of the process.
+    :return: Exit code of the process, or 0 for a task that stopped to wait for input, whose
+        process may have been ended in overtime.
     :raises ValueError: If server URL is empty or invalid.
     :raises InvalidCoordinatorError: If the coordinator for the task is not
         configured correctly.
@@ -3117,6 +3273,7 @@ def supervise_task(
     _make_process_nondumpable()
 
     from airflow.sdk._shared.secrets_masker import reset_secrets_masker
+    from airflow.sdk.definitions._internal.abstractoperator import DEFAULT_QUEUE
 
     if not client:
         if dry_run and server:
@@ -3154,7 +3311,7 @@ def supervise_task(
         raise ValueError("dag_path is required")
 
     try:
-        coordinator = get_coordinator_manager().for_queue(ti.queue or "default")
+        coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
     except:
         log.exception(
             "Failed to initialize coordinator for task",
@@ -3202,6 +3359,10 @@ def supervise_task(
                 duration=end - start,
                 final_state=result.final_state,
             )
+            if result.final_state == TaskInstanceState.AWAITING_INPUT:
+                # A parked task did not fail, even when its process was stopped in overtime.
+                # Executors that read this exit code must not report the task as failed.
+                return 0
             return result.exit_code
         except TaskLaunchError as e:
             return _fail_task_before_runtime(

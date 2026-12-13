@@ -18,7 +18,7 @@
 # /// script
 # requires-python = ">=3.11,<3.12"
 # dependencies = [
-#   "pyyaml>=6.0.3",
+#   "pyyaml>=6.0.4",
 # ]
 # ///
 """Check that the ``CI passed`` gate job in ``ci-amd.yml`` needs every other job.
@@ -26,6 +26,9 @@
 ``CI passed`` is the check main's ruleset requires, and auto-merge waits for it. It only fails
 when a job it needs failed, so a job missing from its ``needs`` could fail and the PR would still
 auto-merge. Reporting-only jobs that cannot make a PR wrong are exempt.
+
+``Check for timed-out CI jobs`` fails the gate when a job hit its timeout. It must need the same jobs
+as the gate, or a timeout in a job it misses would pass.
 """
 
 from __future__ import annotations
@@ -38,7 +41,10 @@ import yaml
 AIRFLOW_ROOT = Path(__file__).parents[3]
 CI_WORKFLOW = AIRFLOW_ROOT / ".github/workflows/ci-amd.yml"
 GATE_JOB = "ci-passed"
-EXEMPT_JOBS = {"notify-slack", "summarize-warnings"}
+TIMEOUT_JOB = "check-timed-out-jobs"
+# `providers-branch-tip` tests the tip of a release branch, which a PR can neither break nor fix;
+# `notify-slack` waits for it, so the canary runs still report its failures.
+EXEMPT_JOBS = {"notify-slack", "providers-branch-tip", "summarize-warnings"}
 
 
 def find_problems(jobs: dict) -> list[str]:
@@ -47,6 +53,8 @@ def find_problems(jobs: dict) -> list[str]:
     needs = jobs[GATE_JOB].get("needs") or []
     needs = {needs} if isinstance(needs, str) else set(needs)
     expected = set(jobs) - EXEMPT_JOBS - {GATE_JOB}
+    timeout_needs = jobs.get(TIMEOUT_JOB, {}).get("needs") or []
+    timeout_needs = {timeout_needs} if isinstance(timeout_needs, str) else set(timeout_needs)
     problems = [
         f"job {job!r} is not in {GATE_JOB}.needs, so its failure would not stop auto-merge"
         for job in sorted(expected - needs)
@@ -55,6 +63,15 @@ def find_problems(jobs: dict) -> list[str]:
     problems += [
         f"{GATE_JOB}.needs lists exempt reporting job {job!r}" for job in sorted(needs & EXEMPT_JOBS)
     ]
+    if TIMEOUT_JOB in jobs:
+        problems += [
+            f"{TIMEOUT_JOB}.needs is missing {job!r}, which {GATE_JOB} needs"
+            for job in sorted(needs - {TIMEOUT_JOB} - timeout_needs)
+        ]
+        problems += [
+            f"{TIMEOUT_JOB}.needs lists {job!r}, which {GATE_JOB} does not need"
+            for job in sorted(timeout_needs - needs)
+        ]
     return problems
 
 

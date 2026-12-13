@@ -37,7 +37,7 @@ from airflow.providers.common.ai.operators.llm import DecisionPolicy
 from airflow.providers.common.ai.operators.llm_sql import LLMSQLQueryOperator
 from airflow.providers.common.ai.utils.sql_validation import SQLSafetyError
 from airflow.providers.common.ai.utils.usage_budget import USAGE_BUDGET_KEY
-from airflow.providers.common.compat.sdk import TaskDeferred
+from airflow.providers.common.compat.sdk import DAG, TaskDeferred
 from airflow.providers.common.sql.config import DataSourceConfig
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
@@ -53,7 +53,7 @@ else:
 
 def _make_mock_agent(output: str, make_mock_run_result):
     """Create a mock agent that returns the given output string."""
-    mock_agent = MagicMock(spec=["run_sync"])
+    mock_agent = MagicMock(spec=["run_sync", "instrument"])
     mock_agent.run_sync.return_value = make_mock_run_result(output)
     return mock_agent
 
@@ -116,7 +116,7 @@ operator = LLMSQLQueryOperator(
 )
 
 try:
-    operator._introspect_object_storage_schema()
+    operator._introspect_object_storage_schema(operator.datasource_config)
 except AirflowOptionalProviderFeatureException as error:
     expected = 'pip install "apache-airflow-providers-common-sql[datafusion]"'
     if expected not in str(error):
@@ -202,6 +202,111 @@ class TestLLMSQLQueryOperator:
         with pytest.raises(TypeError, match="LLMSQLQueryOperator does not accept 'output_type'"):
             LLMSQLQueryOperator(task_id="test", prompt="get users", llm_conn_id="my_llm", output_type=int)
 
+    @pytest.mark.parametrize(
+        "extra_kwargs",
+        [
+            pytest.param({}, id="table_names_only"),
+            pytest.param(
+                {
+                    "datasource_config": DataSourceConfig(
+                        conn_id="aws_default",
+                        table_name="events",
+                        uri="s3://bucket/events/",
+                        format="parquet",
+                    )
+                },
+                id="with_datasource_config",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize("db_conn_id", [None, "{{ params.db_conn_id }}"])
+    @pytest.mark.parametrize("schema_context", [None, "{{ params.schema_context }}"])
+    @patch.object(LLMSQLQueryOperator, "_create_agent", autospec=True)
+    @patch.object(LLMSQLQueryOperator, "_introspect_schemas", autospec=True)
+    def test_table_names_without_db_conn_id_fails_before_introspection(
+        self, mock_introspect, mock_create_agent, schema_context, db_conn_id, extra_kwargs
+    ):
+        op = LLMSQLQueryOperator(
+            task_id="test",
+            prompt="get users",
+            llm_conn_id="my_llm",
+            db_conn_id=db_conn_id,
+            table_names=["users"],
+            schema_context=schema_context,
+            **extra_kwargs,
+        )
+        op.render_template_fields({"params": {"db_conn_id": "", "schema_context": ""}})
+
+        with pytest.raises(ValueError, match="'db_conn_id' is required when using 'table_names'"):
+            op.execute(context={})
+
+        mock_introspect.assert_not_called()
+        mock_create_agent.assert_not_called()
+
+    @pytest.mark.parametrize("use_default_args", [False, True], ids=["explicit", "dag_default_args"])
+    @pytest.mark.parametrize(
+        "schema_context",
+        ["Table: users\nColumns: id INTEGER", "{{ params.schema_context }}"],
+        ids=["literal_schema", "templated_schema"],
+    )
+    @patch.object(LLMSQLQueryOperator, "_introspect_schemas", autospec=True)
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_manual_schema_overrides_table_names_without_db_conn_id(
+        self, mock_hook_cls, mock_introspect, make_mock_run_result, schema_context, use_default_args
+    ):
+        schema = "Table: users\nColumns: id INTEGER"
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = _make_mock_agent(
+            "SELECT id FROM users", make_mock_run_result
+        )
+        table_kwargs = {"table_names": ["users"]}
+        with DAG(dag_id="manual_schema", default_args=table_kwargs if use_default_args else {}):
+            op = LLMSQLQueryOperator(
+                task_id="test",
+                prompt="get users",
+                llm_conn_id="my_llm",
+                schema_context=schema_context,
+                **({} if use_default_args else table_kwargs),
+            )
+        op.render_template_fields({"params": {"schema_context": schema}})
+
+        assert op.table_names == ["users"]
+        assert op._get_schema_context() == schema
+        assert op.execute(context={}) == "SELECT id FROM users"
+        instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["instructions"]
+        assert schema in instructions
+        mock_introspect.assert_not_called()
+
+    @patch.object(LLMSQLQueryOperator, "_introspect_schemas", autospec=True)
+    def test_empty_rendered_table_names_do_not_require_db_conn_id(self, mock_introspect):
+        with DAG(dag_id="empty_tables", render_template_as_native_obj=True):
+            op = LLMSQLQueryOperator(
+                task_id="test",
+                prompt="get users",
+                llm_conn_id="my_llm",
+                table_names="{{ params.table_names }}",
+            )
+        op.render_template_fields({"params": {"table_names": []}})
+
+        assert op.table_names == []
+        assert op._get_schema_context() == ""
+        mock_introspect.assert_not_called()
+
+    @patch.object(LLMSQLQueryOperator, "_introspect_schemas", autospec=True)
+    def test_stringified_empty_table_names_require_db_conn_id(self, mock_introspect):
+        with DAG(dag_id="stringified_empty_tables"):
+            op = LLMSQLQueryOperator(
+                task_id="test",
+                prompt="get users",
+                llm_conn_id="my_llm",
+                table_names="{{ params.table_names }}",
+            )
+        op.render_template_fields({"params": {"table_names": []}})
+
+        assert op.table_names == "[]"
+        with pytest.raises(ValueError, match="'db_conn_id' is required when using 'table_names'"):
+            op._get_schema_context()
+        mock_introspect.assert_not_called()
+
     def test_template_fields_include_parent_and_sql_specific(self):
         expected = {
             "prompt",
@@ -252,8 +357,22 @@ class TestLLMSQLQueryOperator:
 
         assert result == "SELECT id, name FROM users WHERE active = true"
         mock_agent.run_sync.assert_called_once_with(
-            "Get active users", usage_limits=None, cancellation_token=ANY
+            "Get active users", usage=ANY, usage_limits=None, run_id=ANY, cancellation_token=ANY
         )
+
+    @pytest.mark.parametrize("model_name", ["gpt-5", None])
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_run_usage_run_id_and_model_name_pushed_to_xcom(
+        self, mock_hook_cls, make_reporting_agent, reporting_task_instance, model_name
+    ):
+        mock_agent, expected_pushes = make_reporting_agent("SELECT 1", model_name=model_name)
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+        op = LLMSQLQueryOperator(task_id="test", prompt="Get one", llm_conn_id="my_llm")
+        ti = reporting_task_instance
+
+        op.execute(context={"task_instance": ti})
+
+        assert {c.kwargs["key"]: c.kwargs["value"] for c in ti.xcom_push.call_args_list} == expected_pushes
 
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_coerces_usage_limits_dict_before_run_sync(
@@ -540,8 +659,12 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
     def test_introspect_object_storage_schema(self, mock_engine_cls):
         """_introspect_object_storage_schema registers datasource and returns schema."""
         mock_engine = mock_engine_cls.return_value
-        schema_text = "cust_id: int64\nname: string\namount: float64"
-        mock_engine.get_schema.return_value = schema_text
+        mock_schema = [
+            {"name": "cust_id", "type": "int64"},
+            {"name": "name", "type": "string"},
+            {"name": "amount", "type": "float64"},
+        ]
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -555,11 +678,11 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             llm_conn_id="my_llm",
             datasource_config=ds_config,
         )
-        result = op._introspect_object_storage_schema()
+        result = op._introspect_object_storage_schema(ds_config)
 
         mock_engine.register_datasource.assert_called_once_with(ds_config)
-        mock_engine.get_schema.assert_called_once_with("sales")
-        assert result == schema_text
+        mock_engine.get_table_schema.assert_called_once_with("sales")
+        assert result == mock_schema
 
     @patch(
         "airflow.providers.common.sql.datafusion.engine.DataFusionEngine",
@@ -568,8 +691,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
     def test_introspect_schemas_with_db_and_datasource_config(self, mock_engine_cls):
         """_introspect_schemas includes both db table and object storage schema."""
         mock_engine = mock_engine_cls.return_value
-        object_schema = "col_a: int64\ncol_b: string"
-        mock_engine.get_schema.return_value = object_schema
+        mock_schema = [{"name": "col_a", "type": "int64"}, {"name": "col_b", "type": "string"}]
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -597,16 +720,17 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         assert "Table: local_table" in result
         assert "id INTEGER" in result
         assert "Table: remote_table" in result
-        assert object_schema in result
+        assert "col_a int64, col_b string" in result
 
     @patch(
         "airflow.providers.common.sql.datafusion.engine.DataFusionEngine",
         autospec=True,
     )
     def test_introspect_schemas_datasource_config_without_db_tables(self, mock_engine_cls):
-        """_introspect_schemas works when only datasource_config is provided (no db tables)."""
+        """Object-storage schema context does not require a database connection."""
         mock_engine = mock_engine_cls.return_value
-        mock_engine.get_schema.return_value = "ts: TIMESTAMP\nvalue: DOUBLE"
+        mock_schema = [{"name": "ts", "type": "TIMESTAMP"}, {"name": "value", "type": "DOUBLE"}]
+        mock_engine.get_table_schema.return_value = mock_schema
 
         ds_config = DataSourceConfig(
             conn_id="aws_default",
@@ -618,18 +742,13 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
             task_id="test",
             prompt="test",
             llm_conn_id="my_llm",
-            db_conn_id="pg_default",
             table_names=[],
             datasource_config=ds_config,
         )
-        mock_db_hook = MagicMock(spec=["get_table_schema", "dialect_name"])
-        mock_db_hook.get_table_schema.return_value = []
-
-        with patch.object(type(op), "db_hook", new_callable=PropertyMock, return_value=mock_db_hook):
-            result = op._introspect_schemas()
+        result = op._get_schema_context()
 
         assert "Table: s3_data" in result
-        assert "ts: TIMESTAMP\nvalue: DOUBLE" in result
+        assert "ts TIMESTAMP, value DOUBLE" in result
 
     def test_introspect_schemas_raises_when_no_tables_and_no_datasource(self):
         """ValueError is raised when no db tables return schema and no datasource_config is set."""
@@ -658,7 +777,8 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
     ):
         """Full execute flow with both db tables and object storage datasource."""
         mock_engine = mock_engine_cls.return_value
-        mock_engine.get_schema.return_value = "event: TEXT\nts: TIMESTAMP"
+        mock_schema = [{"name": "event", "type": "TEXT"}, {"name": "ts", "type": "TIMESTAMP"}]
+        mock_engine.get_table_schema.return_value = mock_schema
 
         mock_agent = _make_mock_agent(
             "SELECT u.id, e.event FROM users u JOIN events e ON u.id = e.user_id", make_mock_run_result
@@ -694,7 +814,7 @@ class TestLLMSQLQueryOperatorSchemaIntrospection:
         instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args[1]["instructions"]
         assert "users" in instructions
         assert "events" in instructions
-        assert "event: TEXT\nts: TIMESTAMP" in instructions
+        assert "event TEXT, ts TIMESTAMP" in instructions
 
 
 class TestLLMSQLQueryOperatorDialect:
@@ -975,32 +1095,6 @@ class TestLLMSQLQueryOperatorApproval:
         result = op.execute_complete({}, generated_output="SELECT 1", event=event)
 
         assert result == "SELECT 1"
-
-
-@pytest.mark.skipif(
-    not AIRFLOW_V_3_1_PLUS, reason="Human in the loop is only compatible with Airflow >= 3.1.0"
-)
-class TestLLMSQLQueryOperatorMultimodalPromptGuard:
-    """LLMSQLQueryOperator.execute raises before agent.run_sync when require_approval=True
-    and self.prompt is not a string."""
-
-    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
-    def test_execute_rejects_sequence_prompt_with_require_approval(self, mock_hook_cls):
-        mock_agent = MagicMock(spec=["run_sync"])
-        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
-
-        op = LLMSQLQueryOperator(
-            task_id="t",
-            prompt="placeholder",
-            llm_conn_id="c",
-            require_approval=True,
-        )
-        op.prompt = ["x", object()]
-
-        with pytest.raises(TypeError, match="require_approval=True"):
-            op.execute(context=_make_context())
-
-        mock_agent.run_sync.assert_not_called()
 
 
 def test_decision_policy_with_a_bar_is_rejected_at_construction():

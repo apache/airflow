@@ -36,15 +36,16 @@ from typing import Literal
 from uuid import UUID
 
 import pytest
-from cadwyn import (
+from cadwyn_core import (
     HeadVersion,
     Version,
     VersionBundle,
     VersionChange,
     convert_request_to_next_version_for,
+    generate_versioned_models,
     schema,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from task_sdk.execution_time.schema._mock_version_bundle import (
     MOCK_REGISTRY,
     _LangSdkRequest,
@@ -62,14 +63,19 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstance,
     TIRunContext,
 )
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    DeferTask,
+    ErrorResponse,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
     GetXComSequenceSlice,
     PreviousTIResult,
+    PutVariable,
     StartupDetails,
     TaskState,
+    VariableResult,
 )
 from airflow.sdk.execution_time.schema import (
     SchemaVersionMigrator,
@@ -125,6 +131,101 @@ def test_loop_selectors_follow_supervisor_version(model, extra, field):
 
     assert field not in migrator.downgrade(message, "2026-06-16").model_dump()
     assert migrator.downgrade(message, "2026-10-30").model_dump()[field] is True
+
+
+def test_xcom_region_follows_supervisor_version():
+    message = GetXCom(
+        dag_id="dag", run_id="run", task_id="task", key="key", region_id=UUID(int=1), region_index=3
+    )
+    migrator = get_schema_version_migrator()
+
+    released = migrator.downgrade(message, "2026-10-30").model_dump()
+    assert "region_id" not in released
+    assert "region_index" not in released
+    current = migrator.downgrade(message, "2027-02-28").model_dump()
+    assert current["region_id"] == UUID(int=1)
+    assert current["region_index"] == 3
+
+
+def test_put_variable_null_from_older_runtime_is_stored_as_none_string():
+    body = {"type": "PutVariable", "key": "key", "value": None, "description": None}
+
+    upgraded = get_schema_version_migrator().upgrade(body, PutVariable, "2026-10-30")
+
+    assert upgraded["value"] == "None"
+
+
+def test_put_variable_without_value_from_older_runtime_is_rejected():
+    body = {"type": "PutVariable", "key": "key", "description": None}
+
+    with pytest.raises(ValidationError):
+        get_schema_version_migrator().upgrade(body, PutVariable, "2026-10-30")
+
+
+def test_put_variable_null_from_current_runtime_is_rejected():
+    body = {"type": "PutVariable", "key": "key", "value": None, "description": None}
+
+    with pytest.raises(ValidationError):
+        get_schema_version_migrator().upgrade(body, PutVariable, "2027-02-28")
+
+
+def test_put_variable_value_from_older_runtime_is_kept():
+    body = {"type": "PutVariable", "key": "key", "value": "x", "description": None}
+
+    upgraded = get_schema_version_migrator().upgrade(body, PutVariable, "2026-10-30")
+
+    assert upgraded["value"] == "x"
+
+
+@pytest.mark.parametrize(
+    ("trigger_kwargs", "accepted"),
+    [
+        pytest.param({"key": "value"}, True, id="dict"),
+        pytest.param('{"key": "value"}', False, id="string"),
+    ],
+)
+def test_defer_task_trigger_kwargs_from_older_runtime(trigger_kwargs, accepted):
+    body = {
+        "type": "DeferTask",
+        "classpath": "my-classpath",
+        "trigger_kwargs": trigger_kwargs,
+        "next_method": "execute_callback",
+    }
+
+    if accepted:
+        upgraded = get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+        assert upgraded["trigger_kwargs"] == trigger_kwargs
+    else:
+        with pytest.raises(ValidationError):
+            get_schema_version_migrator().upgrade(body, DeferTask, "2026-10-30")
+
+
+def test_defer_task_trigger_kwargs_is_string_only_before_2026_12_01():
+    from airflow.sdk.execution_time.schema.versions import bundle
+
+    versioned = generate_versioned_models(bundle)
+    fields = {"classpath": "my-classpath", "trigger_kwargs": "{}", "next_method": "execute_callback"}
+
+    assert versioned["2026-10-30"][DeferTask](**fields).trigger_kwargs == "{}"
+    with pytest.raises(ValidationError):
+        versioned["2026-12-01"][DeferTask](**fields)
+
+
+@pytest.mark.parametrize(
+    ("model", "extra"),
+    [
+        pytest.param(PutVariable, {"description": None}, id="PutVariable"),
+        pytest.param(VariableResult, {}, id="VariableResult"),
+    ],
+)
+def test_variable_value_is_nullable_only_before_2027_02_28(model, extra):
+    from airflow.sdk.execution_time.schema.versions import bundle
+
+    versioned = generate_versioned_models(bundle)
+
+    assert versioned["2026-10-30"][model](key="key", value=None, **extra).value is None
+    with pytest.raises(ValidationError):
+        versioned["2027-02-28"][model](key="key", value=None, **extra)
 
 
 class _IntroduceQueueCapacity(VersionChange):
@@ -399,11 +500,11 @@ class TestResolveBodyClass:
 
 
 class TestLazyCadwynImport:
-    """``cadwyn`` (which imports FastAPI/Starlette/Jinja2) must stay off the worker import path.
+    """``cadwyn_core`` must stay off the worker import path, and ``cadwyn`` and FastAPI must never load.
 
-    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn`` is
-    only needed on the foreign-language-SDK migration path, so its import is deferred. Each check runs
-    in a fresh interpreter because ``sys.modules`` is process-global and other tests import cadwyn.
+    The Task SDK supervisor imports the schema package on every Celery pool worker, but ``cadwyn_core``
+    is only needed on the foreign-language-SDK migration path, so its import is deferred. Each check
+    runs in a fresh interpreter because ``sys.modules`` is process-global and other tests import Cadwyn.
     """
 
     @pytest.mark.parametrize(
@@ -416,17 +517,20 @@ class TestLazyCadwynImport:
     def test_importing_worker_path_does_not_load_cadwyn(self, module):
         code = (
             f"import sys; import {module}; "
-            "assert 'cadwyn' not in sys.modules, sorted(m for m in sys.modules if 'cadwyn' in m); "
+            "loaded = sorted(m for m in sys.modules if m.partition('.')[0] in ('cadwyn', 'cadwyn_core')); "
+            "assert not loaded, loaded; "
             "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
-    def test_accessing_bundle_loads_cadwyn(self):
-        # The foreign-SDK migration path does need cadwyn; accessing the bundle is where it loads.
+    def test_accessing_bundle_loads_cadwyn_core_only(self):
+        # The foreign-SDK migration path does need cadwyn_core; accessing the bundle is where it loads.
         code = (
             "import sys; from airflow.sdk.execution_time.schema import bundle; "
             "assert bundle.versions, 'bundle should be built'; "
-            "assert 'cadwyn' in sys.modules, 'cadwyn should load when the bundle is accessed'"
+            "assert 'cadwyn_core' in sys.modules, 'cadwyn_core should load when the bundle is accessed'; "
+            "assert 'cadwyn' not in sys.modules, 'cadwyn was imported'; "
+            "assert 'fastapi' not in sys.modules, 'fastapi was imported'"
         )
         subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
 
@@ -550,32 +654,31 @@ class TestRealBundleArgBindingsDowngrade:
             assert ti["region_id"] == startup_details.ti.region_id
             assert ti["region_index"] == 7
 
-    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30"])
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
     def test_execution_timeout_follows_supervisor_version(self, real_migrator, startup_details, version):
         startup_details.ti_context.execution_timeout = 90.0
         context = real_migrator.downgrade(startup_details, version).model_dump()["ti_context"]
 
-        if version == "2026-06-16":
-            assert "execution_timeout" not in context
-        else:
+        if version == "2027-02-28":
             assert context["execution_timeout"] == 90.0
+        else:
+            assert "execution_timeout" not in context
 
-    def test_head_version_keeps_arg_bindings(self, real_migrator, startup_details):
-        from airflow.sdk.api.datamodels._generated import LiteralArgBinding, XComArgBinding
-
-        out = real_migrator.downgrade(startup_details, "2026-10-30")
+    @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+    def test_arg_bindings_kept_from_version_that_added_them(self, real_migrator, startup_details, version):
+        out = real_migrator.downgrade(startup_details, version)
         assert out.ti_context.arg_bindings is not None
         literal, xcom, defaulted = (a.root for a in out.ti_context.arg_bindings)
-        assert isinstance(literal, LiteralArgBinding)
+        assert literal.kind == "literal"
         assert literal.value == "uk"
         assert literal.name == "country"
         assert literal.from_default is False
         assert literal.value_schema is None
-        assert isinstance(xcom, XComArgBinding)
+        assert xcom.kind == "xcom"
         assert xcom.task_id == "extract"
         assert xcom.name == "extracted"
         assert xcom.value_schema.root == {"type": "object"}
-        assert isinstance(defaulted, LiteralArgBinding)
+        assert defaulted.kind == "literal"
         assert defaulted.from_default is True
         assert defaulted.value_schema.root == {"type": "integer", "format": "int64"}
 
@@ -607,6 +710,30 @@ class TestRealBundleRetryReason:
         body = {"type": "TaskState", "state": "failed", "end_date": None, "rendered_map_index": None}
         out = real_migrator.upgrade(body, TaskState, "2026-06-16")
         assert out["retry_reason"] is None
+
+
+class TestRealBundleXComBackendError:
+    """A runtime whose version has no type for an XCom backend failure gets a generic one."""
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @pytest.mark.parametrize(
+        ("version", "expected"),
+        [
+            pytest.param("2027-02-28", ErrorType.XCOM_BACKEND_ERROR, id="head"),
+            pytest.param("2026-10-30", ErrorType.GENERIC_ERROR, id="3.4.0"),
+            pytest.param("2026-06-16", ErrorType.GENERIC_ERROR, id="oldest"),
+        ],
+    )
+    def test_downgrade_reports_the_error_the_version_knows(self, real_migrator, version, expected):
+        msg = ErrorResponse(error=ErrorType.XCOM_BACKEND_ERROR, detail={"message": "backend refused"})
+
+        out = real_migrator.downgrade(msg, version)
+
+        assert out.error.value == expected.value
+        assert out.detail == {"message": "backend refused"}
 
 
 class TestRealBundleFirstTaskRescheduleStartDate:

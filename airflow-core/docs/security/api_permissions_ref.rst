@@ -111,6 +111,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``Asset``
      - ``PUT``
    * - ``GET``
+     - ``/api/v2/auth/cli/metadata``
+     - ``Public``
+     - ``No Airflow permission required``
+   * - ``GET``
      - ``/api/v2/auth/login``
      - ``Public``
      - ``No Airflow permission required``
@@ -200,16 +204,16 @@ source code so it stays up to date as endpoints are added or changed.
      - ``PUT``
    * - ``GET``
      - ``/api/v2/dagBundles``
-     - ``DAG``
-     - ``GET``
+     - ``View.DAG_BUNDLES``
+     - ``DAG_BUNDLES``
    * - ``GET``
      - ``/api/v2/dagBundles/{bundle_name}``
-     - ``DAG``
-     - ``GET``
+     - ``View.DAG_BUNDLES``
+     - ``DAG_BUNDLES``
    * - ``GET``
      - ``/api/v2/dagBundles/{bundle_name}/files``
-     - ``DAG``
-     - ``GET``
+     - ``View.DAG_BUNDLES``
+     - ``DAG_BUNDLES``
    * - ``GET``
      - ``/api/v2/dagSources/{dag_id}``
      - ``DAG.CODE``
@@ -329,6 +333,10 @@ source code so it stays up to date as endpoints are added or changed.
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
      - ``DAG.HITL_DETAIL``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
+     - ``DAG.TASK_INSTANCE``
      - ``GET``
    * - ``PATCH``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskGroupInstances/{group_id}``
@@ -458,6 +466,10 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - ``DAG.HITL_DETAIL``
      - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
+     - ``DAG.TASK_INSTANCE``
+     - ``GET``
    * - ``PATCH``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - ``DAG.HITL_DETAIL``
@@ -465,6 +477,10 @@ source code so it stays up to date as endpoints are added or changed.
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
      - ``DAG.HITL_DETAIL``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
+     - ``DAG.TASK_INSTANCE``
      - ``GET``
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/tries``
@@ -582,6 +598,22 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/providers``
      - ``View.PROVIDERS``
      - ``PROVIDERS``
+   * - ``GET``
+     - ``/api/v2/providers/{provider_name}``
+     - ``View.PROVIDERS``
+     - ``PROVIDERS``
+   * - ``GET``
+     - ``/api/v2/triggers``
+     - ``DAG.TASK_INSTANCE or DAG.RUN or Asset``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/triggers/{trigger_id}``
+     - ``DAG.TASK_INSTANCE or DAG.RUN or Asset``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/triggers/{trigger_id}/logs``
+     - ``DAG.TASK_INSTANCE or DAG.RUN or Asset``, and ``DAG.TASK_LOGS`` on a Dag that uses the trigger
+     - ``GET``
    * - ``GET``
      - ``/api/v2/variables``
      - ``Variable``

@@ -19,11 +19,12 @@
 import type { PropsWithChildren } from "react";
 
 import { act, renderHook, waitFor } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { NodeResponse } from "openapi/requests/types.gen";
 
-import { DEFAULT_TASK_GROUPS_EXPANDED_KEY, openGroupsKey } from "src/constants/localStorage";
+import { allGroupsKey, DEFAULT_TASK_GROUPS_EXPANDED_KEY, openGroupsKey } from "src/constants/localStorage";
 
 import { GroupsProvider } from "./GroupsProvider";
 import { useGroups } from "./useGroups";
@@ -52,6 +53,7 @@ beforeEach(() => {
   structure.nodes = nodes;
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   localStorage.clear();
 });
 
@@ -108,5 +110,89 @@ describe("task group defaults", () => {
     const next = renderHook(useGroups, { wrapper });
 
     expect(next.result.current.openGroupIds).toEqual([]);
+  });
+  it.each([
+    { expanded: "false", selection: [] },
+    { expanded: "true", selection: ["group.nested", "group"] },
+  ])(
+    "removes the saved selection when it matches the default (expanded: $expanded)",
+    ({ expanded, selection }) => {
+      localStorage.setItem(DEFAULT_TASK_GROUPS_EXPANDED_KEY, expanded);
+      localStorage.setItem(openGroupsKey("example"), JSON.stringify(["group.nested"]));
+      const { result } = renderHook(useGroups, { wrapper });
+
+      act(() => result.current.setOpenGroupIds(selection));
+      expect(result.current.openGroupIds).toEqual(selection);
+      expect(localStorage.getItem(openGroupsKey("example"))).toBeNull();
+    },
+  );
+  it("removes the saved group list when the Dag has no groups", () => {
+    localStorage.setItem(allGroupsKey("example"), JSON.stringify(["group"]));
+    structure.nodes = [];
+    renderHook(useGroups, { wrapper });
+
+    expect(localStorage.getItem(allGroupsKey("example"))).toBeNull();
+  });
+  it("toggles a group when localStorage is full", async () => {
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("Quota exceeded", "QuotaExceededError");
+    });
+    const { result } = renderHook(useGroups, { wrapper });
+
+    act(() => result.current.toggleGroupId("group"));
+    await waitFor(() => expect(result.current.openGroupIds).toEqual(["group"]));
+  });
+});
+
+const routerWrapper =
+  (url: string) =>
+  ({ children }: PropsWithChildren) => (
+    <MemoryRouter initialEntries={[url]}>
+      <Routes>
+        <Route
+          element={<GroupsProvider dagId="example">{children}</GroupsProvider>}
+          path="/tasks/:taskId/mapped/:mapIndex"
+        />
+        <Route element={<GroupsProvider dagId="example">{children}</GroupsProvider>} path="*" />
+      </Routes>
+    </MemoryRouter>
+  );
+
+describe("mapped tasks", () => {
+  const mappedNodes: Array<NodeResponse> = [
+    { id: "load", is_mapped: true, label: "Load", type: "task" },
+    {
+      children: [{ id: "group.load", is_mapped: true, label: "Load", type: "task" }],
+      id: "group",
+      label: "Group",
+      type: "task",
+    },
+    { id: "plain", is_mapped: false, label: "Plain", type: "task" },
+  ];
+
+  it("lists the mapped tasks, and opens them with the groups", async () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper });
+
+    expect(result.current.mappedTaskIds).toEqual(["load", "group.load"]);
+    expect(result.current.allGroupIds).toEqual(["group"]);
+    act(() => result.current.toggleGroupId("load"));
+    await waitFor(() => expect(result.current.openGroupIds).toEqual(["load"]));
+  });
+
+  it("keeps a page per mapped task", () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper });
+
+    act(() => result.current.setMappedPage("load", 3));
+    expect(result.current.mappedPages).toEqual({ load: 3 });
+  });
+
+  it("expands the selected mapped instance's task and pages to it", async () => {
+    structure.nodes = mappedNodes;
+    const { result } = renderHook(useGroups, { wrapper: routerWrapper("/tasks/load/mapped/14") });
+
+    await waitFor(() => expect(result.current.openGroupIds).toEqual(["load"]));
+    expect(result.current.mappedPages).toEqual({ load: 1 });
   });
 });

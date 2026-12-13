@@ -19,7 +19,11 @@
 import type { Node as FlowNodeType, Edge as FlowEdgeType } from "@xyflow/react";
 import type { ElkExtendedEdge } from "elkjs";
 
-import type { LightGridTaskInstanceSummary, NodeResponse } from "openapi/requests/types.gen";
+import type {
+  LightGridTaskInstanceSummary,
+  NodeResponse,
+  TaskInstanceResponse,
+} from "openapi/requests/types.gen";
 
 import type { LayoutNode } from "./useGraphLayout";
 
@@ -37,11 +41,17 @@ export type CustomNodeProps = {
   isSelected?: boolean;
   label: string;
   loopMaxIterations?: number;
+  /** The page of map indexes an expanded mapped task lists in its node. */
+  mappedInstances?: Array<TaskInstanceResponse>;
+  /** How many map indexes the expanded mapped task has, which its pager pages through. */
+  mappedTotal?: number;
   operator?: string | null;
   setupTeardownType?: NodeResponse["setup_teardown_type"];
   taskInstance?: LightGridTaskInstanceSummary;
   team?: string | null;
   tooltip?: string | null;
+  triggerId?: number | null;
+  triggerStatus?: NodeResponse["trigger_status"];
   type: string;
   uiColor?: string | null;
   uiFgcolor?: string | null;

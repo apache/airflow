@@ -18,6 +18,23 @@
 ``apache-airflow-providers-apache-tinkerpop``
 
 
+1.3.0
+.....
+
+Features
+~~~~~~~~
+
+* ``Support Python 3.14 and require gremlinpython 3.8.3 or later (#77947)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``[main] Upgrade important CI environment (#76278)``
+
 1.2.2
 .....
 

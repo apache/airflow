@@ -21,13 +21,16 @@ import inspect
 import json
 from base64 import b64encode
 from contextlib import AbstractAsyncContextManager
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from json import JSONDecodeError
 from os.path import dirname
 from typing import cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from httpx import AsyncClient, Response
+import time_machine
+from httpx import AsyncClient, Headers, Response
 from httpx._utils import URLPattern
 from kiota_abstractions.method import Method
 from kiota_abstractions.request_information import RequestInformation
@@ -39,11 +42,13 @@ from opentelemetry.trace import Span
 
 from airflow.exceptions import AirflowBadRequest, AirflowConfigException, AirflowProviderDeprecationWarning
 from airflow.providers.common.compat.sdk import AirflowException, AirflowNotFoundException
+from airflow.providers.microsoft.azure.exceptions import ThrottledRequestError
 from airflow.providers.microsoft.azure.hooks.msgraph import (
     CachedAsyncTokenCredential,
     DefaultResponseHandler,
     KiotaRequestAdapterHook,
     MSGraphMailHook,
+    _parse_retry_after,
     execute_callable,
     send_email,
 )
@@ -123,6 +128,26 @@ class TestKiotaRequestAdapterHook:
 
             assert isinstance(actual, HttpxRequestAdapter)
             assert actual.base_url == "https://graph.microsoft.com/v1.0/"
+
+    @pytest.mark.asyncio
+    async def test_get_async_conn_builds_one_adapter_for_concurrent_callers(self):
+        """Hooks awaiting the same connection for the first time at once share a single request adapter."""
+        with (
+            patch_hook(),
+            patch.object(
+                KiotaRequestAdapterHook,
+                "_build_request_adapter",
+                autospec=True,
+                side_effect=KiotaRequestAdapterHook._build_request_adapter,
+            ) as mock_build_request_adapter,
+        ):
+            adapters = await asyncio.gather(
+                *(KiotaRequestAdapterHook(conn_id="msgraph_api").get_async_conn() for _ in range(5))
+            )
+
+        mock_build_request_adapter.assert_called_once()
+        assert all(adapter is adapters[0] for adapter in adapters)
+        assert KiotaRequestAdapterHook.cached_request_adapters["msgraph_api"][1] is adapters[0]
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_custom_base_url(self):
@@ -503,6 +528,154 @@ class TestKiotaRequestAdapterHook:
             # The off-host pagination link is refused before it is fetched, so the bearer
             # token is never sent to the attacker host.
             assert mock_get_http_response.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_paginated_run_hands_the_pages_collected_so_far_to_the_pagination_function(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        next_users = load_json_from_resources(dirname(__file__), "..", "resources", "next_users.json")
+        response = mock_json_response(200, users, next_users)
+        collected: list[list] = []
+
+        def pagination_function(response, responses):
+            collected.append(list(responses()))
+            return response.get("@odata.nextLink"), None
+
+        with patch_hook_and_request_adapter(response):
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            actual = await hook.paginated_run(url="users", pagination_function=pagination_function)
+
+        assert actual == [users, next_users]
+        assert collected == [[users], [users, next_users]]
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        next_users = load_json_from_resources(dirname(__file__), "..", "resources", "next_users.json")
+        response = mock_json_response(200, users, next_users)
+
+        with patch_hook_and_request_adapter(response):
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            actual = [page async for page in hook.iter_paginated_run(url="users")]
+
+            assert actual == [users, next_users]
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_requests_the_next_page_only_when_asked(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        next_users = load_json_from_resources(dirname(__file__), "..", "resources", "next_users.json")
+        response = mock_json_response(200, users, next_users)
+
+        with patch_hook_and_request_adapter(response) as mocks:
+            mock_get_http_response = mocks[-1]
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+            pages = hook.iter_paginated_run(url="users")
+
+            assert await anext(pages) == users
+            assert mock_get_http_response.call_count == 1
+
+            assert await anext(pages) == next_users
+            assert mock_get_http_response.call_count == 2
+
+            await pages.aclose()
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_stops_on_an_empty_response(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        response = mock_json_response(200, users, None)
+
+        with patch_hook_and_request_adapter(response) as mocks:
+            mock_get_http_response = mocks[-1]
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            actual = [page async for page in hook.iter_paginated_run(url="users")]
+
+            assert actual == [users]
+            assert mock_get_http_response.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_refuses_cross_host_next_link(self):
+        first_page = {
+            "@odata.nextLink": "https://attacker.example/v1.0/users?$skiptoken=steal",
+            "value": [{"id": "1"}],
+        }
+        response = mock_json_response(200, first_page)
+
+        with patch_hook_and_request_adapter(response) as mocks:
+            mock_get_http_response = mocks[-1]
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            with pytest.raises(ValueError, match="attacker.example"):
+                [page async for page in hook.iter_paginated_run(url="users")]
+
+            # The off-host pagination link is refused before it is fetched, so the bearer
+            # token is never sent to the attacker host.
+            assert mock_get_http_response.call_count == 1
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_does_not_read_a_yielded_page_again(self):
+        first_page = {"@odata.count": 4, "value": [{"id": "1"}, {"id": "2"}]}
+        second_page = {"@odata.count": 4, "value": [{"id": "3"}, {"id": "4"}]}
+        response = mock_json_response(200, first_page, second_page, None)
+
+        with patch_hook_and_request_adapter(response) as mocks:
+            mock_get_http_response = mocks[-1]
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+            ids = []
+
+            async for page in hook.iter_paginated_run(url="users", query_parameters={"$top": 2}):
+                # The consumer owns the page once it is yielded: emptying it must not end the pagination,
+                # which ``default_pagination`` decides from ``value`` and ``@odata.count``.
+                ids.extend(item["id"] for item in page.pop("value"))
+
+            assert ids == ["1", "2", "3", "4"]
+            assert mock_get_http_response.call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_with_a_custom_pagination_function(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+        response = mock_json_response(200, users, users)
+        seen: list[tuple[str, dict | None]] = []
+
+        def skip_once(response, url, query_parameters):
+            seen.append((url, query_parameters))
+            if query_parameters and query_parameters.get("$skip"):
+                return None, query_parameters
+            return url, {"$top": 1, "$skip": 1}
+
+        with patch_hook_and_request_adapter(response) as mocks:
+            mock_get_http_response = mocks[-1]
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            actual = [
+                page
+                async for page in hook.iter_paginated_run(
+                    url="users", query_parameters={"$top": 1}, pagination_function=skip_once
+                )
+            ]
+
+            assert actual == [users, users]
+            assert seen == [("users", {"$top": 1}), ("users", {"$top": 1, "$skip": 1})]
+            assert mock_get_http_response.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_iter_paginated_run_does_not_pass_responses_to_the_pagination_function(self):
+        users = load_json_from_resources(dirname(__file__), "..", "resources", "users.json")
+
+        def needs_responses(response, responses):
+            return None, None
+
+        with patch_hook_and_request_adapter(mock_json_response(200, users)):
+            hook = KiotaRequestAdapterHook(conn_id="msgraph_api")
+
+            with pytest.raises(TypeError, match="responses"):
+                [
+                    page
+                    async for page in hook.iter_paginated_run(
+                        url="users", pagination_function=needs_responses
+                    )
+                ]
 
     @pytest.mark.asyncio
     async def test_assert_allowed_host_refuses_another_host(self):
@@ -1032,8 +1205,32 @@ class TestResponseHandler:
     def test_handle_response_async_when_internal_server_error(self):
         response = mock_json_response(500, {})
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(AirflowException) as exc_info:
             asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert not isinstance(exc_info.value, ThrottledRequestError)
+
+    @pytest.mark.parametrize("status_code", [429, 503])
+    def test_handle_response_async_when_throttled(self, status_code):
+        body = {"error": {"code": "TooManyRequests"}}
+        response = mock_json_response(status_code, body)
+        response.headers = Headers({"Retry-After": "120"})
+
+        with pytest.raises(ThrottledRequestError) as exc_info:
+            asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert isinstance(exc_info.value, AirflowException)
+        assert exc_info.value.args == (body,)
+        assert exc_info.value.status_code == status_code
+        assert exc_info.value.retry_after == 120
+
+    def test_handle_response_async_when_throttled_without_retry_after(self):
+        response = mock_json_response(429, {})
+
+        with pytest.raises(ThrottledRequestError) as exc_info:
+            asyncio.run(DefaultResponseHandler().handle_response_async(response, None))
+
+        assert exc_info.value.retry_after is None
 
     # TODO: Elad: review this after merging the bump 2.10 PR
     # We should not have specific provider test block the release
@@ -1054,6 +1251,36 @@ class TestResponseHandler:
             raise AirflowProviderDeprecationWarning(
                 f"Check TODO's to remove obsolete code in get_proxies method:\n\r\n\r\t\t\t{method_source}"
             )
+
+
+class TestParseRetryAfter:
+    @pytest.mark.parametrize(
+        ("retry_after", "expected"),
+        [
+            pytest.param("120", 120, id="seconds"),
+            pytest.param("1.5", 1.5, id="fractional seconds"),
+            pytest.param("-5", 0, id="negative seconds"),
+            pytest.param(None, None, id="absent"),
+            pytest.param("", None, id="empty"),
+            pytest.param("soon", None, id="unreadable"),
+        ],
+    )
+    def test_parse_retry_after(self, retry_after, expected):
+        assert _parse_retry_after(retry_after) == expected
+
+    NOW = datetime(2026, 1, 1, 12, tzinfo=UTC)
+
+    @time_machine.travel(NOW, tick=False)
+    def test_parse_retry_after_when_http_date(self):
+        moment = self.NOW + timedelta(minutes=5)
+
+        assert _parse_retry_after(format_datetime(moment, usegmt=True)) == 300
+
+    @time_machine.travel(NOW, tick=False)
+    def test_parse_retry_after_when_http_date_has_passed(self):
+        moment = self.NOW - timedelta(minutes=5)
+
+        assert _parse_retry_after(format_datetime(moment, usegmt=True)) == 0
 
 
 class TestMSGraphMailHook:

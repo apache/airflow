@@ -21,6 +21,7 @@ from unittest import mock
 from uuid import UUID, uuid4
 
 import pytest
+from fsspec.implementations.local import LocalFileOpener
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
 
@@ -36,7 +37,7 @@ from airflow.providers.common.io.state_store.backend import (
     _write_to_object_storage,
 )
 from airflow.sdk import ObjectStoragePath
-from airflow.sdk.state import AssetScope, TaskScope
+from airflow.sdk.state import AssetScope, BaseStoreBackend, TaskScope
 
 from tests_common.test_utils.config import conf_vars
 
@@ -151,6 +152,33 @@ class TestIOPrimitives:
         path = ObjectStoragePath(f"{conf_overrides}/a/b/c/key")
         _write_to_object_storage(path, "hello")
         assert path.exists()
+
+    def test_write_passes_bounded_chunks_to_the_file(self, conf_overrides, monkeypatch):
+        monkeypatch.setattr(backend, "_WRITE_CHUNK_CHARS", 4)
+        path = ObjectStoragePath(f"{conf_overrides}/chunked")
+
+        with mock.patch.object(
+            LocalFileOpener, "write", autospec=True, side_effect=LocalFileOpener.write
+        ) as mock_write:
+            _write_to_object_storage(path, "0123456789")
+
+        assert [c.args[1] for c in mock_write.call_args_list] == [b"0123", b"4567", b"89"]
+        assert _read_from_object_storage(path) == "0123456789"
+
+    def test_chunked_write_roundtrips_through_gzip(self, base_path, monkeypatch):
+        monkeypatch.setattr(backend, "_WRITE_CHUNK_CHARS", 3)
+        text = '{"weights": [1, 2, 3, 4, 5]}'
+        with conf_vars(
+            {
+                ("common.io", "state_store_objectstorage_path"): base_path,
+                ("common.io", "state_store_objectstorage_compression"): "gzip",
+            }
+        ):
+            # Reads infer compression from the suffix, as the backend's own paths do.
+            path = ObjectStoragePath(f"{base_path}/chunked{backend._get_compression_suffix()}")
+            _write_to_object_storage(path, text)
+
+            assert _read_from_object_storage(path) == text
 
 
 class TestStateStoreObjectStorageBackend:
@@ -286,31 +314,102 @@ class TestStateStoreObjectStorageBackend:
             ref = store.serialize_asset_state_store_to_ref(value={"x": 1}, key="k", scope=asset_scope)
             assert ref.startswith("file://")
 
-    def test_task_serialize_to_db_when_below_threshold(self, task_scope, base_path):
+    @pytest.mark.parametrize(
+        ("scope_fixture", "serialize", "deserialize"),
+        [
+            pytest.param(
+                "task_scope",
+                "serialize_task_state_store_to_ref",
+                "deserialize_task_state_store_from_ref",
+                id="task",
+            ),
+            pytest.param(
+                "asset_scope",
+                "serialize_asset_state_store_to_ref",
+                "deserialize_asset_state_store_from_ref",
+                id="asset",
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("value", "stored_size"),
+        [
+            pytest.param("abcdefg", 9, id="ascii"),
+            # JSON escapes non-ASCII characters, so each one counts as six bytes.
+            pytest.param("é ü", 15, id="non-ascii"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("threshold_offset", "offloaded"),
+        [
+            pytest.param(1, False, id="below-threshold"),
+            pytest.param(0, True, id="at-threshold"),
+            pytest.param(-1, True, id="above-threshold"),
+        ],
+    )
+    def test_serialize_threshold_boundary(
+        self,
+        request,
+        base_path,
+        scope_fixture,
+        serialize,
+        deserialize,
+        value,
+        stored_size,
+        threshold_offset,
+        offloaded,
+    ):
         with conf_vars(
             {
                 ("common.io", "state_store_objectstorage_path"): base_path,
-                ("common.io", "state_store_objectstorage_threshold"): "10000",
+                ("common.io", "state_store_objectstorage_threshold"): str(stored_size + threshold_offset),
             }
         ):
-            backend._get_threshold.cache_clear()
             store = StateStoreObjectStorageBackend()
-            ref = store.serialize_task_state_store_to_ref(value={"x": 1}, key="k", scope=task_scope)
-            assert not ref.startswith("file://")
-            assert store.deserialize_task_state_store_from_ref(ref) == {"x": 1}
+            scope = request.getfixturevalue(scope_fixture)
+            ref = getattr(store, serialize)(value=value, key="k", scope=scope)
 
-    def test_asset_serialize_to_db_when_below_threshold(self, asset_scope, base_path):
+            if offloaded:
+                assert ref.startswith("file://")
+                assert len(ObjectStoragePath(ref).read_bytes()) == stored_size
+                assert getattr(store, deserialize)(ref) == value
+            else:
+                # Below the threshold the backend defers to the installed SDK's default.
+                assert ref == getattr(BaseStoreBackend, serialize)(store, value=value, key="k", scope=scope)
+
+    @pytest.mark.parametrize(
+        ("kind", "scope_fixture"),
+        [pytest.param("task", "task_scope", id="task"), pytest.param("asset", "asset_scope", id="asset")],
+    )
+    @pytest.mark.parametrize(
+        "base_default",
+        [pytest.param(None, id="sdk-keeps-inline"), pytest.param('{"x": 1}', id="sdk-wraps-every-return")],
+    )
+    def test_serialize_below_threshold_defers_to_base_class(
+        self, request, kind, scope_fixture, base_default, base_path
+    ):
+        """Below the threshold the backend defers to the installed SDK's default instead of offloading."""
+        scope = request.getfixturevalue(scope_fixture)
+        method = f"serialize_{kind}_state_store_to_ref"
         with conf_vars(
             {
                 ("common.io", "state_store_objectstorage_path"): base_path,
                 ("common.io", "state_store_objectstorage_threshold"): "10000",
             }
         ):
-            backend._get_threshold.cache_clear()
             store = StateStoreObjectStorageBackend()
-            ref = store.serialize_asset_state_store_to_ref(value={"x": 1}, key="k", scope=asset_scope)
-            assert not ref.startswith("file://")
-            assert store.deserialize_asset_state_store_from_ref(ref) == {"x": 1}
+            with mock.patch.object(
+                BaseStoreBackend, method, autospec=True, return_value=base_default
+            ) as base_method:
+                ref = getattr(store, method)(value={"x": 1}, key="k", scope=scope)
+
+        assert ref == base_default
+        base_method.assert_called_once_with(store, value={"x": 1}, key="k", scope=scope)
+
+    def test_deserialize_decodes_inline_json_from_older_versions(self, store):
+        """Rows written before inline storage hold the JSON-encoded value instead of a storage path."""
+        assert store.deserialize_task_state_store_from_ref('{"x": 1}') == {"x": 1}
+        assert store.deserialize_asset_state_store_from_ref('{"x": 1}') == {"x": 1}
 
     def test_negative_threshold_raises(self, base_path):
         with conf_vars(
@@ -322,6 +421,27 @@ class TestStateStoreObjectStorageBackend:
             backend._get_threshold.cache_clear()
             with pytest.raises(ValueError, match="must be non-negative"):
                 backend._get_threshold()
+
+    @pytest.mark.parametrize("path", ["", "relative/state", "/abs/state"])
+    def test_serialize_rejects_a_path_without_a_scheme(self, task_scope, path):
+        with conf_vars({("common.io", "state_store_objectstorage_path"): path}):
+            with pytest.raises(
+                ValueError, match="state_store_objectstorage_path must be a URL with a scheme"
+            ):
+                StateStoreObjectStorageBackend().serialize_task_state_store_to_ref(
+                    value={"k": "v"}, key="key", scope=task_scope
+                )
+
+    @pytest.mark.parametrize(
+        "method", ["deserialize_task_state_store_from_ref", "deserialize_asset_state_store_from_ref"]
+    )
+    @pytest.mark.parametrize("path", ["", "/abs/state"])
+    def test_deserialize_rejects_a_path_without_a_scheme(self, base_path, method, path):
+        with conf_vars({("common.io", "state_store_objectstorage_path"): path}):
+            with pytest.raises(
+                ValueError, match="state_store_objectstorage_path must be a URL with a scheme"
+            ):
+                getattr(StateStoreObjectStorageBackend(), method)(f"{base_path}/dag/run/task/-1/key")
 
     @pytest.mark.asyncio
     async def test_aset_and_aget_task(self, store, task_scope):

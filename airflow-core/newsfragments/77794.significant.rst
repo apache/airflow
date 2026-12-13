@@ -1,0 +1,13 @@
+HITL detail read endpoints now also require Task Instance read permission
+
+For security reasons, the permission model of the HITL detail read endpoints changed. Their
+responses include the task instance, so on top of HITL Detail read permission they now require
+read permission on ``DagAccessEntity.TASK_INSTANCE``, like the task instance endpoints:
+
+- ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
+- ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails/tries/{try_number}``
+- ``GET /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
+
+Users authorized to read HITL details but not ``DagAccessEntity.TASK_INSTANCE`` on a Dag now get a
+``403`` from these endpoints, including in the "Required Actions" page of the UI. Grant them read
+access on ``DagAccessEntity.TASK_INSTANCE`` for those Dags to keep their access.

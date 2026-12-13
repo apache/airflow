@@ -27,7 +27,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from uuid import UUID
 
 import uuid6
-from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, func, select, text
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, Uuid, and_, false, func, select, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from airflow._shared.observability.metrics import stats
@@ -43,7 +43,7 @@ from airflow.models.callback import (
 from airflow.utils.helpers import prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import provide_session
-from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
+from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name, with_row_locks
 from airflow.utils.state import CallbackState
 
 if TYPE_CHECKING:
@@ -58,6 +58,12 @@ logger = logging.getLogger(__name__)
 
 CALLBACK_METRICS_PREFIX = "deadline_alerts"
 
+# Must be in sync with the identically named constants in airflow.sdk.definitions.deadline
+EVALUATION_TIMING_FIELD = "evaluation_timing"
+DAGRUN_CREATED_TIMING = "DAGRUN_CREATED"
+DAGRUN_QUEUED_TIMING = "DAGRUN_QUEUED"
+DAGRUN_EXECUTION_STARTED_TIMING = "DAGRUN_EXECUTION_STARTED"
+
 
 class DeadlineDagRunProtocol(Protocol):
     """The Dag run interface deadline references are evaluated against."""
@@ -65,6 +71,7 @@ class DeadlineDagRunProtocol(Protocol):
     dag_id: str
     logical_date: datetime | None
     queued_at: datetime | None
+    start_date: datetime | None
 
 
 def _get_evaluation_kwargs(reference: Any, evaluator: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -262,6 +269,31 @@ class Deadline(Base):
 
         return deleted_count
 
+    @classmethod
+    def remove_pending_execution_started_deadlines(cls, dagrun_id: int, *, session: Session) -> None:
+        """Remove pending execution-start deadlines for a DagRun."""
+        from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
+
+        stmt = (
+            select(cls)
+            .join(DeadlineAlertModel, cls.deadline_alert_id == DeadlineAlertModel.id)
+            .where(
+                cls.dagrun_id == dagrun_id,
+                cls.missed == false(),
+                DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+                == DAGRUN_EXECUTION_STARTED_TIMING,
+            )
+        )
+        stmt = with_row_locks(
+            stmt,
+            session=session,
+            of=cls,
+            key_share=False,
+        )
+
+        for deadline in session.scalars(stmt).all():
+            session.delete(deadline)
+
     def handle_miss(self, session: Session):
         """Handle a missed deadline by queueing the callback."""
         from airflow.models.dag import DagModel  # Avoids circular import
@@ -386,6 +418,8 @@ class ReferenceModels:
     class BaseDeadlineReference(LoggingMixin, ABC):
         """Base class for all Deadline implementations."""
 
+        evaluation_timing: str = DAGRUN_CREATED_TIMING
+
         @classproperty
         def reference_name(cls: Any) -> str:
             return cls.__name__
@@ -453,8 +487,18 @@ class ReferenceModels:
     class DagRunQueuedAtDeadline(BaseDeadlineReference):
         """A deadline that returns when a DagRun was queued."""
 
+        evaluation_timing: str = DAGRUN_QUEUED_TIMING
+
         def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
             return dagrun.queued_at
+
+    class DagRunExecutionStartedDeadline(BaseDeadlineReference):
+        """A deadline reference based on when the DagRun enters the running state."""
+
+        evaluation_timing: str = DAGRUN_EXECUTION_STARTED_TIMING
+
+        def _evaluate_with(self, *, session: Session, dagrun: DeadlineDagRunProtocol) -> datetime | None:
+            return dagrun.start_date
 
     @dataclass
     class AverageRuntimeDeadline(BaseDeadlineReference):

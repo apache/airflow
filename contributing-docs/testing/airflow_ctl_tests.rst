@@ -46,6 +46,15 @@ Then, you can run the tests using the following command:
    The above command runs the integration tests for ``airflowctl`` in the Breeze environment.
    Ensure that the correct tag or branch is checked out before executing the tests.
 
+To check that the current ``airflowctl`` still works with an older Airflow server, add ``--airflow-version``.
+The tests then run against the released ``apache/airflow:<version>-python<python>`` image instead of the
+PROD image built locally, as CI does for the two newest Airflow minor versions in
+``PROVIDERS_COMPATIBILITY_TESTS_MATRIX``:
+
+.. code-block:: bash
+
+   breeze testing airflow-ctl-integration-tests --airflow-version 3.3.2
+
 Waiting for Dag Runs
 --------------------
 
