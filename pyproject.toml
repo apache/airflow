@@ -1090,33 +1090,12 @@ exclude_also = [
     "if (typing(_extensions)?\\.)?TYPE_CHECKING:"
 ]
 
-
 ## TY settings ##
 [tool.ty]
 baseline = "ty-baseline.json"
 
 [tool.ty.environment]
 python = ".venv"
-extra-paths = [
-    "./airflow-core/src",
-    "./devel-common/src",
-    "./task-sdk/src",
-    "./providers/common/compat/src",
-    "./providers/common/io/src",
-    "./providers/common/sql/src",
-    "./providers/standard/src",
-    "./providers/openlineage/src",
-    "./providers/postgres/src",
-    "./providers/snowflake/src",
-    "./providers/smtp/src",
-    "./providers/teradata/src",
-    "./providers/papermill/src",
-    "./providers/yandex/src",
-    "./providers/opsgenie/src",
-    "./dev/mypy/src",
-    "./task-sdk/tests",
-    "./scripts/ci/prek"
-]
 [tool.ty.src]
 include = [
     "providers/edge3/src",
