@@ -23,7 +23,11 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
+from airflow.providers.common.ai.utils.vector_store import (
+    check_vector_store_factory,
+    open_vector_store,
+    query_text_problem,
+)
 from airflow.providers.common.compat.sdk import (
     AirflowFailException,
     AirflowOptionalProviderFeatureException,
@@ -39,7 +43,7 @@ if TYPE_CHECKING:
 
 # Filter keys and values reach the vector store's own query language, and some stores write
 # them into their query text as they are. So a key must be a plain field name, and a value a
-# string or a number, with no quote or backslash in a string.
+# string or a number, with nothing in a string that such a store could misread.
 _FILTER_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
@@ -104,7 +108,8 @@ class LlamaIndexRetrievalOperator(BaseOperator):
         a single value must equal the field, and a list matches any of its values. A chunk
         must match every key. Values are strings or numbers, of the type the metadata holds:
         a year stored as a number is filtered with a number. A key must be letters, digits
-        and underscores, and a string can't contain a quote or a backslash. Works with
+        and underscores, and a string can't contain a quote, a backslash, or a colon that
+        starts a word (as in ``doc :1``). Works with
         ``vector_store`` and ``index_persist_dir``. Supports Jinja templating.
     """
 
@@ -221,7 +226,10 @@ class LlamaIndexRetrievalOperator(BaseOperator):
                 _check_filter_value(key, item)
             if len({type(item) for item in values}) > 1:
                 raise AirflowFailException(f"Filter {key!r} mixes types in its list: use one type.")
-            if isinstance(value, (list, tuple)):
+            # A single string goes in as a list of one too: PGVectorStore compares an EQ value
+            # as a number whenever it reads as one, so a ticker such as "7203" would fail on a
+            # table that also holds "AAPL". It compares an IN list as text.
+            if isinstance(value, (list, tuple, str)):
                 conditions.append(MetadataFilter(key=key, value=values, operator=FilterOperator.IN))
             else:
                 conditions.append(MetadataFilter(key=key, value=value, operator=FilterOperator.EQ))
@@ -302,8 +310,8 @@ def _check_filter_value(key: str, value: Any) -> None:
     # ``bool`` is an ``int``, but stores compare it in different ways, so it is refused too.
     if isinstance(value, bool) or not isinstance(value, (str, int, float)):
         raise AirflowFailException(f"Filter {key!r} takes strings and numbers, got {type(value).__name__}.")
-    if isinstance(value, str) and ("'" in value or "\\" in value):
+    if isinstance(value, str) and (problem := query_text_problem(value)):
         raise AirflowFailException(
-            f"Filter {key!r} has a value with a quote or a backslash, which some vector stores "
-            f"can't take safely: {value!r}."
+            f"Filter {key!r} has a value with {problem}, which some vector stores can't take "
+            f"safely: {value!r}."
         )
