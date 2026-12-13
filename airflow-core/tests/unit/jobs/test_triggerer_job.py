@@ -4694,6 +4694,43 @@ async def test_trigger_failure_after_event(is_asset_watcher, expected_failure):
     assert bool(runner.failed_triggers) is expected_failure
 
 
+_DEFERRED_TASK_NO_EVENT_MSG = "Trigger exited without sending an event. Dependent tasks will be failed."
+_WATCHER_NO_EVENT_MSG = "Watcher exited before sending an event."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("is_asset_watcher", "expected_msg", "unexpected_msg"),
+    [
+        pytest.param(False, _DEFERRED_TASK_NO_EVENT_MSG, _WATCHER_NO_EVENT_MSG, id="deferred_task"),
+        pytest.param(True, _WATCHER_NO_EVENT_MSG, _DEFERRED_TASK_NO_EVENT_MSG, id="asset_watcher"),
+    ],
+)
+async def test_trigger_failure_before_event_log_message(
+    is_asset_watcher, expected_msg, unexpected_msg, caplog
+):
+    """Only a deferred task's trigger says dependent tasks will be failed; a watcher has none."""
+
+    async def fail_before_event():
+        raise ValueError("Deliberate trigger failure")
+
+    runner = TriggerRunner()
+    task = asyncio.create_task(fail_before_event())
+    runner.triggers[1] = {
+        "task": task,
+        "is_watcher": is_asset_watcher,
+        "is_asset_watcher": is_asset_watcher,
+        "name": "test_trigger",
+        "events": 0,
+    }
+
+    await asyncio.sleep(0)
+    await runner.cleanup_finished_triggers()
+
+    assert {"event": expected_msg, "trigger_id": 1} in caplog
+    assert unexpected_msg not in caplog
+
+
 def test_failed_trigger(session, dag_maker, supervisor_builder):
     """
     Checks that the triggerer will correctly fail task instances that depend on
