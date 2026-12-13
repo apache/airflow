@@ -8803,3 +8803,230 @@ def test_report_project_ci_runs_started_rechecks_listed_head(client, jobs, concl
         client.get_run_jobs.assert_not_called()
     else:
         client.get_run_jobs.assert_called_once_with(REPO, 7)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "",
+        "{invalid",
+        "[]",
+        "null",
+        '{"invalid": {}}',
+        '{"77": []}',
+    ],
+)
+def test_read_retained_runs_ignores_invalid_state(tmp_path, content):
+    from airflow_breeze.utils.fork_ci_reconcile import read_retained_runs
+
+    path = tmp_path / "retained-runs.json"
+    if content is not None:
+        path.write_text(content)
+
+    assert read_retained_runs(path) == {}
+
+
+def test_retained_runs_state_round_trip(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    path = tmp_path / "monitor" / "retained-runs.json"
+    records = {
+        "77": {
+            "pr_number": 42,
+            "head_sha": "abc123",
+            "head_repo": "someone/airflow",
+            "head_branch": "my-change",
+            "base_ref": "main",
+        }
+    }
+
+    write_retained_runs(path, records, dry_run=False)
+
+    assert read_retained_runs(path) == records
+    assert not path.with_suffix(".tmp").exists()
+
+
+def test_retained_runs_dry_run_preserves_state(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    path = tmp_path / "retained-runs.json"
+    original = {"77": {"pr_number": 42}}
+
+    write_retained_runs(path, original, dry_run=False)
+    write_retained_runs(path, {}, dry_run=True)
+
+    assert read_retained_runs(path) == original
+
+
+def test_retained_runs_dry_run_does_not_create_state(tmp_path):
+    from airflow_breeze.utils.fork_ci_reconcile import write_retained_runs
+
+    path = tmp_path / "monitor" / "retained-runs.json"
+
+    write_retained_runs(path, {}, dry_run=True)
+
+    assert not path.exists()
+    assert not path.parent.exists()
+
+
+def test_retained_runs_without_state_file():
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        read_retained_runs,
+        write_retained_runs,
+    )
+
+    assert read_retained_runs(None) == {}
+    write_retained_runs(None, {}, dry_run=False)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "should_delete"),
+    [
+        ("closed", True),
+        ("new-head", True),
+        ("current-head", False),
+        ("rerun", False),
+        ("active", False),
+        ("held", False),
+        ("wrong-sha", False),
+        ("wrong-workflow", False),
+        ("wrong-repository", False),
+        ("wrong-branch", False),
+        ("ambiguous-owner", False),
+        ("workflow-changed", False),
+        ("workflow-unknown", False),
+        ("project-jobs", False),
+        ("empty-jobs", False),
+        ("live-rerun", False),
+        ("live-head-changed", False),
+        ("api-error", False),
+        ("dry-run", False),
+        ("unrelated-target", False),
+        ("zero-budget", False),
+        ("malformed-record", False),
+    ],
+)
+def test_cleanup_retained_runs_safety(client, scenario, should_delete):
+    from copy import deepcopy
+
+    from airflow_breeze.utils.fork_ci_reconcile import (
+        BypassFinder,
+        cleanup_retained_runs,
+        parse_workflow_run,
+    )
+
+    client.dry_run = scenario == "dry-run"
+
+    raw = _run(77, sha="abc123", minutes=1)
+    raw["conclusion"] = "success"
+    run = parse_workflow_run(raw)
+
+    records = {
+        "77": {
+            "pr_number": 42,
+            "head_sha": run.head_sha,
+            "head_repo": run.head_repo,
+            "head_branch": run.head_branch,
+            "base_ref": "main",
+            "created_at": run.created_at.isoformat(),
+        }
+    }
+
+    pr = {
+        "state": "closed",
+        "head": {
+            "sha": run.head_sha,
+            "ref": run.head_branch,
+            "repo": {"full_name": run.head_repo},
+        },
+        "base": {"ref": "main"},
+    }
+
+    if scenario == "new-head":
+        pr["state"] = "open"
+        pr["head"]["sha"] = "new-sha"
+    elif scenario == "current-head":
+        pr["state"] = "open"
+
+    live_pr = deepcopy(pr)
+    live_raw = deepcopy(raw)
+    pulls = [{"number": 42}]
+
+    if scenario == "rerun":
+        raw["run_attempt"] = 2
+    elif scenario == "active":
+        raw["status"] = "in_progress"
+    elif scenario == "held":
+        raw["conclusion"] = "action_required"
+    elif scenario == "wrong-sha":
+        raw["head_sha"] = "wrong-sha"
+    elif scenario == "wrong-workflow":
+        raw["path"] = ".github/workflows/other.yml"
+    elif scenario == "wrong-repository":
+        raw["head_repository"] = {"full_name": "other/airflow"}
+    elif scenario == "wrong-branch":
+        raw["head_branch"] = "other-branch"
+    elif scenario == "ambiguous-owner":
+        pulls.append({"number": 43})
+    elif scenario == "live-rerun":
+        live_raw["run_attempt"] = 2
+    elif scenario == "live-head-changed":
+        live_pr["head"]["sha"] = "changed-again"
+    elif scenario == "malformed-record":
+        records["77"].pop("head_sha")
+
+    pr_reads = iter([pr, live_pr])
+    run_reads = iter([raw, live_raw])
+
+    def rest_get(path, **kwargs):
+        if scenario == "api-error":
+            raise GitHubError("HTTP 503: Service unavailable")
+        if path.endswith("/pulls/42"):
+            return next(pr_reads)
+        if "/pulls?head=" in path:
+            return pulls
+        if path.endswith("/actions/runs/77"):
+            return next(run_reads)
+        raise AssertionError(path)
+
+    client.rest_get.side_effect = rest_get
+
+    finder = mock.create_autospec(BypassFinder, instance=True)
+    finder._commit_changes_workflows.return_value = {
+        "workflow-changed": True,
+        "workflow-unknown": None,
+    }.get(scenario, False)
+
+    client.get_run_jobs.return_value = (
+        [_job("Build info", "success")]
+        if scenario == "project-jobs"
+        else []
+        if scenario == "empty-jobs"
+        else GATED_JOBS
+    )
+
+    cleanup_retained_runs(
+        client,
+        finder,
+        records,
+        repo=REPO,
+        now=NOW,
+        pull_requests=(43,) if scenario == "unrelated-target" else (),
+        budget=0 if scenario == "zero-budget" else 20,
+    )
+
+    if should_delete:
+        client.delete_run.assert_called_once_with(42, 77)
+        assert "77" not in records
+    else:
+        client.delete_run.assert_not_called()
+
+    if scenario in ("dry-run", "unrelated-target", "zero-budget"):
+        client.rest_get.assert_not_called()

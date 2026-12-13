@@ -3027,8 +3027,10 @@ class BypassFinder:
             # The compare API returns `files` only on its first page; later pages list commits.
             files = self._client.rest_get(
                 f"repos/{self._repo}/compare/{base_ref}...{owner}:{run.head_sha}?per_page=1"
-            ).get("files", [])
-            if touches(changed_paths(files), (".github/workflows/",)):
+            ).get("files")
+            if not isinstance(files, list):
+                self._changes_workflows[key] = None
+            elif touches(changed_paths(files), (".github/workflows/",)):
                 self._changes_workflows[key] = True
             else:
                 # The compare API lists at most 300 files; a workflow change could be beyond them.
@@ -3937,6 +3939,174 @@ class ScheduledWork:
             self.notes.append(f"checking that pull requests tested a recent main failed: {describe_error(e)}")
 
 
+def read_retained_runs(path: Path | None) -> dict[str, dict[str, Any]]:
+    """Read the best-effort record of retained gate-only workflows."""
+    if path is None:
+        return {}
+    try:
+        records = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(records, dict):
+        return {}
+    return {
+        key: record
+        for key, record in records.items()
+        if isinstance(key, str) and key.isdecimal() and isinstance(record, dict)
+    }
+
+
+def write_retained_runs(
+    path: Path | None,
+    records: dict[str, dict[str, Any]],
+    *,
+    dry_run: bool,
+) -> None:
+    """Persist cleanup state independently of Slack delivery."""
+    if path is None or dry_run:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(records))
+    temporary.replace(path)
+
+
+def cleanup_retained_runs(
+    client: GitHubClient,
+    finder: BypassFinder,
+    records: dict[str, dict[str, Any]],
+    *,
+    repo: str,
+    now: datetime,
+    pull_requests: Sequence[int] = (),
+    budget: int = 20,
+) -> None:
+    """Clean up recorded gate-only runs whose original head is obsolete."""
+    if client.dry_run:
+        return
+
+    checked = 0
+
+    for key, record in list(records.items()):
+        number = record.get("pr_number")
+        if type(number) is not int or number <= 0:
+            records.pop(key, None)
+            continue
+
+        if pull_requests and number not in pull_requests:
+            continue
+
+        required = (
+            "head_sha",
+            "head_repo",
+            "head_branch",
+            "base_ref",
+            "created_at",
+        )
+        if not all(isinstance(record.get(field), str) and record[field] for field in required):
+            records.pop(key, None)
+            continue
+
+        if checked >= budget:
+            break
+
+        checked += 1
+
+        try:
+            pr = client.rest_get(f"repos/{repo}/pulls/{number}")
+
+            if pr["state"] == "open" and pr["head"]["sha"] == record["head_sha"]:
+                continue
+
+            if pr["state"] not in ("open", "closed"):
+                continue
+
+            if pr["base"]["ref"] != record["base_ref"]:
+                continue
+
+            if pr["head"]["ref"] != record["head_branch"]:
+                continue
+
+            head_repo = (pr["head"].get("repo") or {}).get("full_name")
+            if head_repo != record["head_repo"]:
+                continue
+
+            owner = record["head_repo"].split("/", 1)[0]
+            branch = record["head_branch"]
+
+            pulls = client.rest_get(
+                f"repos/{repo}/pulls?head={quote(owner, safe='')}:{quote(branch, safe='')}"
+                "&state=all&per_page=100",
+                paginate=True,
+            )
+
+            if not any(other["number"] == number for other in pulls):
+                continue
+
+            if any(other["number"] != number for other in pulls):
+                continue
+
+            path = f"repos/{repo}/actions/runs/{int(key)}"
+            raw = client.rest_get(path)
+
+            if raw.get("run_attempt") != 1:
+                records.pop(key, None)
+                continue
+
+            run = parse_workflow_run(raw)
+
+            if (
+                run.id != int(key)
+                or run.workflow_file != CI_WORKFLOW_FILE
+                or run.event != "pull_request"
+                or run.status != "completed"
+                or run.conclusion == "action_required"
+                or run.head_sha != record["head_sha"]
+                or run.head_repo != record["head_repo"]
+                or run.head_branch != record["head_branch"]
+                or run.created_at.isoformat() != record["created_at"]
+            ):
+                continue
+
+            if finder._commit_changes_workflows(run, record["base_ref"]) is not False:
+                continue
+
+            if not is_gated_skip_run(client.get_run_jobs(repo, run.id), now):
+                continue
+
+            # Recheck the PR and workflow immediately before deletion.
+            live_pr = client.rest_get(f"repos/{repo}/pulls/{number}")
+
+            if (
+                live_pr["state"] != pr["state"]
+                or live_pr["head"]["sha"] != pr["head"]["sha"]
+                or live_pr["base"]["ref"] != record["base_ref"]
+            ):
+                continue
+
+            live = client.rest_get(path)
+
+            if (
+                live.get("id") != run.id
+                or live.get("run_attempt") != 1
+                or live.get("status") != "completed"
+                or live.get("head_sha") != run.head_sha
+                or live.get("conclusion") != run.conclusion
+            ):
+                continue
+
+            client.delete_run(number, run.id)
+            records.pop(key, None)
+
+        except (GitHubError, KeyError, TypeError, ValueError) as error:
+            console_print(f"[warning]#{number}: retained workflow {key} cleanup deferred: {error}[/]")
+
+        finally:
+            # Rotate checked records so the budget does not starve later entries.
+            if key in records:
+                records[key] = records.pop(key)
+
+
 def run_reconcile(
     client: GitHubClient,
     config: GateConfig,
@@ -3946,6 +4116,7 @@ def run_reconcile(
     output_file: Path,
     workflows_dir: Path,
     reported_file: Path | None = None,
+    retained_runs_file: Path | None = None,
     draft_changes_file: Path | None = None,
     channel: str = "internal-airflow-ci-cd",
     default_branch: str = "main",
@@ -3961,6 +4132,7 @@ def run_reconcile(
         left out of the Slack message, so an item that persists is posted once. A dry run reads it
         but leaves it unchanged, and a targeted run, which sees only some pull requests, adds its new
         items to it.
+    :param retained_runs_file: persistent state for retained gate-only workflow runs.
     :param draft_changes_file: where the draft state changes for the draft-state job are written,
         as a JSON list; always written, empty when there are none.
     :param pull_requests: makes this a targeted run, which reconciles only these, see
@@ -3968,6 +4140,7 @@ def run_reconcile(
         scheduled run, which reconciles every gated pull request and also does ``ScheduledWork``.
     """
     repo = client.repo
+    retained_runs = read_retained_runs(retained_runs_file)
     unknown: list[tuple[int, str]] = []
     attention: list[tuple[int, str]] = []
     draft_changes: list[DraftChange] = []
@@ -4187,6 +4360,27 @@ def run_reconcile(
                     if plan.state != ForkState.RELEASED
                     else release_run
                 )
+                if (
+                    retained_runs_file is not None
+                    and retained is not None
+                    and plan.state != ForkState.RELEASED
+                    and retained.run_attempt == 1
+                    and retained.status == "completed"
+                    and retained.head_sha == pr.head_sha
+                    and retained.created_at >= pr.created_at
+                    and (pr.last_base_change_at is None or retained.created_at >= pr.last_base_change_at)
+                    and retained.conclusion != "action_required"
+                    and pr.head_repo
+                ):
+                    retained_runs[str(retained.id)] = {
+                        "pr_number": pr.number,
+                        "head_sha": retained.head_sha,
+                        "head_repo": retained.head_repo,
+                        "head_branch": retained.head_branch,
+                        "base_ref": pr.base_ref,
+                        "created_at": retained.created_at.isoformat(),
+                    }
+
                 for run in gated_runs:
                     if retained is not None and run.id == retained.id:
                         continue
@@ -4207,6 +4401,7 @@ def run_reconcile(
                         continue
 
                     client.delete_run(pr.number, run.id)
+                    retained_runs.pop(str(run.id), None)
             unknown.extend((pr.number, reason) for reason in plan.unknown)
             attention.extend((pr.number, item) for item in plan.attention)
         except PullRequestChangedError as e:
@@ -4229,6 +4424,21 @@ def run_reconcile(
     # The full list for the run log; Slack may show only part of a very long one.
     for number, reason in [*unknown, *attention]:
         console_print(f"[warning]#{number}: {reason}[/]")
+    if retained_runs_file is not None:
+        cleanup_retained_runs(
+            client,
+            bypass_finder,
+            retained_runs,
+            repo=repo,
+            now=now,
+            pull_requests=pull_requests,
+        )
+        write_retained_runs(
+            retained_runs_file,
+            retained_runs,
+            dry_run=client.dry_run,
+        )
+
     console_print(f"[info]Reconciled {len(prs)} pull requests; GitHub calls: {dict(client.calls)}[/]")
     log_rate_limits(client)
     previous_rate_limited_runs = read_run_count(reported_file, "rate_limited_runs")
