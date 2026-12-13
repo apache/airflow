@@ -1803,7 +1803,7 @@ class KubernetesPodOperator(BaseOperator):
                         env_from=env_from,
                         security_context=(
                             k8s.V1SecurityContext.model_validate(self.container_security_context)
-                            if self.container_security_context is not None
+                            if self.container_security_context
                             else None
                         ),
                         termination_message_policy=self.termination_message_policy,
