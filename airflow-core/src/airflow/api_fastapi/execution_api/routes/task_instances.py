@@ -25,6 +25,7 @@ import json
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterator, Sequence
 from datetime import datetime
+from functools import partial
 from typing import Annotated, Any, NoReturn, cast
 from uuid import UUID
 
@@ -32,6 +33,7 @@ import attrs
 import structlog
 from cadwyn import VersionedAPIRouter
 from fastapi import Body, HTTPException, Query, Response, Security, status
+from fastapi.concurrency import run_in_threadpool
 from opentelemetry import trace
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -39,9 +41,11 @@ from pydantic import JsonValue, ValidationError
 from sqlalchemy import and_, exists, func, or_, tuple_, union, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import DataError, NoResultFound, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session, contains_eager, joinedload
 from sqlalchemy.sql import select
 from sqlalchemy.sql.dml import Update
+from sqlalchemy.util.concurrency import await_only
 from structlog.contextvars import bind_contextvars
 
 from airflow._shared.observability.metrics import stats
@@ -57,6 +61,9 @@ from airflow.api_fastapi.core_api.openapi.exceptions import create_openapi_http_
 from airflow.api_fastapi.core_api.services.public.dag_run import patch_dag_run_note
 from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import get_arg_bindings_adapter
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    AssetAliasReferenceAssetEventDagRun,
+    AssetEventDagRunReference,
+    DagRun,
     DagRunNoteUpdatePayload,
     InactiveAssetsResponse,
     PreviousTIResponse,
@@ -98,7 +105,14 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 from airflow.configuration import conf
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
-from airflow.models.asset import AssetActive, AssetEvent
+from airflow.models.asset import (
+    AssetActive,
+    AssetAliasModel,
+    AssetEvent,
+    AssetModel,
+    asset_alias_asset_event_association_table,
+    association_table as dagrun_asset_events,
+)
 from airflow.models.base import ID_LEN
 from airflow.models.dag import DagModel
 from airflow.models.dagbag import DBDagBag
@@ -118,6 +132,7 @@ from airflow.models.taskreschedule import TaskReschedule
 from airflow.models.trigger import Trigger, handle_event_submit
 from airflow.models.xcom import EXTERNAL_CLEAR_TARGET_XCOM_KEY, XComModel, build_xcom_read_query, xcom_entity
 from airflow.serialization.definitions.assets import SerializedAsset, SerializedAssetUniqueKey
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.state import get_state_backend
 from airflow.triggers.base import TriggerEvent
 from airflow.utils.sqlalchemy import get_dialect_name, is_deadlock_error
@@ -135,6 +150,71 @@ ti_id_router = VersionedAPIRouter(
 
 log = structlog.get_logger(__name__)
 tracer = trace.get_tracer(__name__)
+
+
+async def _get_consumed_asset_events(
+    dag_run_id: int, *, session: AsyncSession
+) -> list[AssetEventDagRunReference]:
+    alias_links = asset_alias_asset_event_association_table
+    page_size = 250
+    query = (
+        select(
+            AssetEvent.id,
+            AssetEvent.extra,
+            AssetEvent.source_task_id,
+            AssetEvent.source_dag_id,
+            AssetEvent.source_run_id,
+            AssetEvent.source_map_index,
+            AssetEvent.timestamp,
+            AssetEvent.partition_key,
+            AssetModel.name.label("asset_name"),
+            AssetModel.uri.label("asset_uri"),
+            AssetModel.extra.label("asset_extra"),
+        )
+        .select_from(dagrun_asset_events)
+        .join(AssetEvent, dagrun_asset_events.c.event_id == AssetEvent.id)
+        .outerjoin(AssetModel, AssetEvent.asset_id == AssetModel.id)
+        .where(dagrun_asset_events.c.dag_run_id == dag_run_id)
+        .order_by(AssetEvent.id)
+        .limit(page_size)
+    )
+    events: list[AssetEventDagRunReference] = []
+    last_id: int | None = None
+    while True:
+        rows = (
+            (await session.execute(query if last_id is None else query.where(AssetEvent.id > last_id)))
+            .mappings()
+            .all()
+        )
+        if not rows:
+            return events
+
+        aliases: dict[int, list[AssetAliasReferenceAssetEventDagRun]] = defaultdict(list)
+        alias_rows = await session.execute(
+            select(alias_links.c.event_id, AssetAliasModel.name)
+            .select_from(alias_links)
+            .join(AssetAliasModel, alias_links.c.alias_id == AssetAliasModel.id)
+            .where(alias_links.c.event_id.in_([row["id"] for row in rows]))
+        )
+        for event_id, name in alias_rows:
+            aliases[event_id].append(AssetAliasReferenceAssetEventDagRun(name=name))
+
+        for row in rows:
+            fields = dict(row)
+            event_id = fields.pop("id")
+            asset = {
+                "name": fields.pop("asset_name"),
+                "uri": fields.pop("asset_uri"),
+                "extra": fields.pop("asset_extra"),
+            }
+            events.append(
+                AssetEventDagRunReference.model_validate(
+                    {**fields, "asset": asset, "source_aliases": aliases.get(event_id, [])}
+                )
+            )
+        if len(rows) < page_size:
+            return events
+        last_id = rows[-1]["id"]
 
 
 @ti_id_router.patch(
@@ -325,8 +405,6 @@ async def ti_run(
                     select(DR)
                     .filter_by(dag_id=ti.dag_id, run_id=ti.run_id)
                     .options(
-                        joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
-                        joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
                         *eager_load_teams(DR.dag_model),
                         *dag_tag_options,
                     )
@@ -366,8 +444,11 @@ async def ti_run(
             )
         ).one()
 
+        dag_run = DagRun.model_validate(dr).model_copy(
+            update={"consumed_asset_events": await _get_consumed_asset_events(dr.id, session=session)}
+        )
         context = TIRunContext(
-            dag_run=dr,
+            dag_run=dag_run,
             task_reschedule_count=task_reschedule_count,
             max_tries=ti.max_tries,
             # TODO: Add variables and connections that are needed (and has perms) for the task
@@ -377,10 +458,20 @@ async def ti_run(
             should_retry=_is_eligible_to_retry(previous_state, ti.try_number, ti.max_tries),
             multi_team=conf.getboolean("core", "multi_team"),
         )
+
+        def _deserialize_off_loop(read_dag: Callable[[], SerializedDAG]) -> SerializedDAG:
+            # Called inside run_sync. The worker receives only the loaded Dag payload.
+            return await_only(run_in_threadpool(read_dag))
+
+        def _load_dag(version_id: UUID, *, session: Session) -> SerializedDAG | None:
+            return dag_bag.get_dag(version_id, session=session, deserialize=_deserialize_off_loop)
+
         if ti.region_id != SENTINEL_REGION_ID:
 
             def _resolve_region_context(sync_session: Session):
-                resolver = TaskCoordinateResolver(dag_bag, sync_session)
+                resolver = TaskCoordinateResolver(
+                    dag_bag, sync_session, load_dag=partial(_load_dag, session=sync_session)
+                )
                 task = resolver.get_task(ti.dag_id, ti.run_id, ti.task_id, dag_version_id=ti.dag_version_id)
                 return (
                     resolver.get_expanded_ti_count(ti, task=task),
@@ -404,7 +495,9 @@ async def ti_run(
             and ti.is_stub
             and (
                 serialized_task := await session.run_sync(
-                    lambda sync_session: get_task(dag_bag, ti, session=sync_session)
+                    lambda sync_session: get_task(
+                        dag_bag, ti, session=sync_session, load_dag=partial(_load_dag, session=sync_session)
+                    )
                 )
             )
             is not None
