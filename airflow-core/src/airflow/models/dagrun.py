@@ -812,6 +812,12 @@ class DagRun(Base, LoggingMixin):
         self.id = dr.id
         self.state = dr.state
 
+    def requeue(self, *, session: Session) -> None:
+        """Requeue the run, removing pending execution-start deadlines."""
+        if self.state != DagRunState.QUEUED:
+            Deadline.remove_pending_execution_started_deadlines(self.id, session=session)
+        self.state = DagRunState.QUEUED
+
     @classmethod
     @provide_session
     def active_runs_of_dags(

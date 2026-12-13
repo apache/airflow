@@ -65,12 +65,14 @@ Hook-based tools
 ----------------
 
 Wrap any Airflow Hook's methods as agent tools using ``HookToolset``. Only
-methods you explicitly list are exposed; there is no auto-discovery.
+methods you explicitly list are exposed; there is no auto-discovery. This agent can
+list and read one S3 bucket and nothing else (it needs the Amazon provider). See :ref:`hook-toolset-restricted` for how
+to check that a method is safe to expose.
 
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_agent.py
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_hook_toolset.py
     :language: python
-    :start-after: [START howto_operator_agent_hook]
-    :end-before: [END howto_operator_agent_hook]
+    :start-after: [START howto_toolset_hook_restricted]
+    :end-before: [END howto_toolset_hook_restricted]
 
 TaskFlow decorator
 ------------------

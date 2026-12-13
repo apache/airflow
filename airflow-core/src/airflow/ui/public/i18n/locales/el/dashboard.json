@@ -54,6 +54,8 @@
   },
   "history": "Ιστορικό",
   "importErrors": {
+    "bundle": "Πακέτο",
+    "copyStackTrace": "Αντιγραφή ίχνους στοίβας",
     "dagImportError_one": "Σφάλμα Εισαγωγής Dag",
     "dagImportError_other": "Σφάλματα Εισαγωγής Dag",
     "searchByFile": "Αναζήτηση κατά αρχείο",
@@ -71,6 +73,7 @@
   "stats": {
     "activeDags": "Ενεργά Dag",
     "failedDags": "Αποτυχημένα Dag",
+    "failingTriggers": "Ενεργοποιήσεις που Αποτυγχάνουν",
     "queuedDags": "Dag σε Ουρά",
     "requiredActions": "Απαιτούμενες Ενέργειες",
     "runningDags": "Εκτελούμενα Dag",

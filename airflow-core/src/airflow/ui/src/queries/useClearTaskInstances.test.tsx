@@ -22,7 +22,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { useDagRunServiceGetExecutionKey } from "openapi/queries";
+import {
+  useDagRunServiceGetExecutionKey,
+  UseGanttServiceGetGanttDataKeyFn,
+  UseTaskInstanceServiceGetMappedTaskInstancesKeyFn,
+} from "openapi/queries";
 import { TaskInstanceService } from "openapi/requests";
 
 import { useClearTaskInstances } from "./useClearTaskInstances";
@@ -79,4 +83,43 @@ it("invalidates the Dag named in each request when one clear spans several Dags"
 
   expect(queryClient.getQueryState(secondDagRun)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(firstDagRun)?.isInvalidated).toBe(false);
+});
+
+it("invalidates the run's Gantt and map index pages while a mapped task is expanded", async () => {
+  vi.spyOn(TaskInstanceService, "postClearTaskInstances").mockResolvedValue({
+    task_instances: [],
+    total_entries: 0,
+  });
+  const queryClient = new QueryClient();
+  const gantt = UseGanttServiceGetGanttDataKeyFn({
+    dagId: "dag",
+    mapIndexGte: 0,
+    mapIndexLte: 24,
+    mappedTaskIds: ["mapped"],
+    runId: "run",
+  });
+  const mappedPage = UseTaskInstanceServiceGetMappedTaskInstancesKeyFn({
+    dagId: "dag",
+    dagRunId: "run",
+    limit: 25,
+    offset: 0,
+    orderBy: ["map_index"],
+    taskId: "mapped",
+  });
+
+  queryClient.setQueryData(gantt, {});
+  queryClient.setQueryData(mappedPage, {});
+  const wrapper = ({ children }: PropsWithChildren) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  );
+  const onSuccessConfirm = vi.fn();
+  const { result } = renderHook(() => useClearTaskInstances({ dagRunId: "run", onSuccessConfirm }), {
+    wrapper,
+  });
+
+  act(() => result.current.mutate({ dagId: "dag", requestBody: { dag_run_id: "run" } }));
+  await waitFor(() => expect(onSuccessConfirm).toHaveBeenCalled());
+
+  expect(queryClient.getQueryState(gantt)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(mappedPage)?.isInvalidated).toBe(true);
 });

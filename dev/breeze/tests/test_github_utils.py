@@ -319,6 +319,36 @@ def test_other_files_are_still_downloaded_from_apache_airflow(mock_get, monkeypa
 
 
 @pytest.mark.parametrize(
+    "error",
+    [requests.ConnectionError("Remote end closed connection"), requests.ReadTimeout("read timed out")],
+)
+@mock.patch("time.sleep", autospec=True)
+@mock.patch("requests.get", autospec=True)
+def test_download_file_from_github_retries_transient_errors(mock_get, mock_sleep, error, tmp_path):
+    mock_get.side_effect = [
+        error,
+        mock.Mock(spec=requests.Response, status_code=200, content=b"pkg-a==1.0.0\n"),
+    ]
+    output_file = tmp_path / "constraints.txt"
+
+    assert download_file_from_github(reference="constraints-3.4.0", path="c.txt", output_file=output_file)
+    assert output_file.read_bytes() == b"pkg-a==1.0.0\n"
+    assert mock_get.call_count == 2
+    assert mock_sleep.call_args_list == [mock.call(2)]
+
+
+@mock.patch("time.sleep", autospec=True)
+@mock.patch("requests.get", autospec=True)
+def test_download_file_from_github_raises_after_last_attempt(mock_get, mock_sleep, tmp_path):
+    mock_get.side_effect = requests.ConnectionError("Remote end closed connection")
+
+    with pytest.raises(requests.ConnectionError):
+        download_file_from_github(reference="constraints-3.4.0", path="c.txt", output_file=tmp_path / "c.txt")
+    assert mock_get.call_count == 3
+    assert mock_sleep.call_args_list == [mock.call(2), mock.call(4)]
+
+
+@pytest.mark.parametrize(
     "member",
     [
         pytest.param("ci-image-save-v3-linux_amd64-custom-3.11.tar", id="same-name-as-the-output-file"),

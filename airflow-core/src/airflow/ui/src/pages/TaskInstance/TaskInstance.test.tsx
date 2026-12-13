@@ -95,7 +95,6 @@ vi.mock("./Header", () => ({
       {error === null || error === undefined ? undefined : <div data-testid="header-error" />}
     </>
   ),
-  TASK_INSTANCE_STAT_SKELETON: [],
 }));
 
 const DAG_ID = "test_dag";
