@@ -213,6 +213,8 @@ type TaskRef struct {
 //   - an option is nil or is not one that package airflow defines
 //   - opts holds more than one TaskSpec or more than one Inputs
 //   - the TaskSpec sets TriggerRule to a value that is not a TriggerRule constant
+//   - the DagSpec sets FailFast and the TaskSpec sets a TriggerRule that Python's DAG.add_task
+//     rejects for such a Dag, such as TriggerRuleAllDone
 //   - the TaskSpec sets WeightRule to a value that is not a WeightRule constant
 //   - the year of the StartDate or the EndDate of the TaskSpec in UTC is not from 1 to 9999
 //   - the TaskSpec sets PriorityWeight outside the 32-bit range, from -2147483648 to 2147483647
@@ -336,6 +338,9 @@ func (d *DagRef) addTask(
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, triggerErr))
 	}
 	if err := checkTaskSpec(cfg.spec); err != nil {
+		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
+	}
+	if err := checkFailFastTriggerRule(d.spec.FailFast, cfg.spec.TriggerRule); err != nil {
 		panic(fmt.Sprintf("%s: task %q of Dag %q: %v", method, taskID, d.dagID, err))
 	}
 	if _, exists := d.tasksByID[taskID]; exists {

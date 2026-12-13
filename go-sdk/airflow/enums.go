@@ -171,6 +171,23 @@ func checkTaskSpec(spec TaskSpec) error {
 	return checkTime("airflow.TaskSpec.EndDate", spec.EndDate)
 }
 
+// checkFailFastTriggerRule mirrors FailFastDagInvalidTriggerRule in Python.
+func checkFailFastTriggerRule(failFast bool, rule TriggerRule) error {
+	if !failFast {
+		return nil
+	}
+	switch rule {
+	case "", TriggerRuleAllSuccess, TriggerRuleAllDoneSetupSuccess:
+		return nil
+	}
+	return fmt.Errorf(
+		"airflow.TaskSpec.TriggerRule is %q, but airflow.DagSpec.FailFast is true, and a failed "+
+			"task of such a Dag skips this task whatever its trigger rule is; "+
+			"leave TriggerRule unset, or set it to %q",
+		rule, TriggerRuleAllSuccess,
+	)
+}
+
 func checkRule[T ~string](field, kind string, value T, valid []T) error {
 	if value == "" || slices.Contains(valid, value) {
 		return nil
