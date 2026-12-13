@@ -48,9 +48,12 @@ What this demonstrates
 * Findings checked against the filings in plain Python: each retrieved passage gets a source
   label, and each finding and key risk in the report lists the labels it rests on and quotes
   one of those passages word for word. It is published only when the passages it cites were
-  retrieved, are from its company, and hold its quote; otherwise it is held back and listed for
-  the reviewer with the reason. ``MIN_SOURCES_PER_FINDING`` sets how many passages each needs.
-  The executive summary and the recommendations are not checked, and the report says so.
+  retrieved, are from its company, and hold its quote and every figure it states, apart from
+  years; otherwise it is held back and listed for the reviewer with the reason. A finding that
+  quotes "rose 14%" but says 18% is held back, and so is a rounded or converted figure, which is
+  why the synthesis prompt asks for figures exactly as the passages write them.
+  ``MIN_SOURCES_PER_FINDING`` sets how many passages each needs. The executive summary and the
+  recommendations are not checked, and the report says so.
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
   how many sub-questions there are; the Dag maps over them at runtime.
 * :doc:`apache-airflow-providers-standard:operators/hitl` -- ``HITLEntryOperator`` on the
