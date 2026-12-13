@@ -4841,6 +4841,16 @@ def test_testable_providers_integrations_excludes_arm_disabled_on_arm():
         pytest.param(
             "airflow-core/src/airflow/dag_processing/manager.py", "redis", id="dag-processing-source"
         ),
+        pytest.param(
+            "airflow-core/src/airflow/api_fastapi/execution_api/routes/jobs.py",
+            "redis",
+            id="dag-processor-job-routes",
+        ),
+        pytest.param(
+            "airflow-core/docs/security/dag-processor-api/docker-compose.yaml",
+            "redis",
+            id="dag-processor-isolation-compose-example",
+        ),
     ],
 )
 def test_testable_core_integrations_gated_by_source(changed_file, expected_integration):
@@ -4852,6 +4862,18 @@ def test_testable_core_integrations_gated_by_source(changed_file, expected_integ
         platform=CI_AMD_PLATFORM,
     )
     assert selective_checks.testable_core_integrations == [expected_integration]
+    assert selective_checks.ci_image_build
+
+
+def test_testable_core_integrations_empty_for_compose_example_on_component_branch():
+    selective_checks = SelectiveChecks(
+        files=("airflow-core/docs/security/dag-processor-api/docker-compose.yaml",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        github_context_dict={"base_ref": "chart/v1-2x-test"},
+        platform=CI_AMD_PLATFORM,
+    )
+    assert selective_checks.testable_core_integrations == []
 
 
 def test_testable_core_integrations_empty_when_unrelated_source():

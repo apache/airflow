@@ -726,7 +726,7 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^airflow-core/src/airflow/dag_processing/.*",
             r"^airflow-core/src/airflow/jobs/dag_processor_job_runner\.py$",
             r"^airflow-core/src/airflow/cli/commands/dag_processor_command\.py$",
-            r"^airflow-core/src/airflow/api_fastapi/execution_api/(routes|datamodels)/dag_parsing\.py$",
+            r"^airflow-core/src/airflow/api_fastapi/execution_api/(routes|datamodels)/(dag_parsing|jobs?)\.py$",
             r"^airflow-core/docs/security/dag-processor-api/.*",
             r"^scripts/docker/entrypoint_prod\.sh$",
         ],
@@ -2967,7 +2967,14 @@ class SelectiveChecks:
 
     @cached_property
     def testable_core_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # The Dag processor API isolation tests read the docs' compose example, and a change to it alone
+        # runs no unit tests.
+        if not self.run_unit_tests and (
+            self._component_branch is not None
+            or not self._matching_files(
+                FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES, CI_FILE_GROUP_MATCHES
+            )
+        ):
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every core integration.
