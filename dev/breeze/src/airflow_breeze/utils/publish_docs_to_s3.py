@@ -22,8 +22,11 @@ import pathlib
 import subprocess
 import sys
 from functools import cache, cached_property
+from urllib.request import urlopen
 
 import boto3
+from botocore.exceptions import ClientError
+from packaging.version import Version
 
 from airflow_breeze.global_constants import (
     PACKAGES_METADATA_EXCLUDE_NAMES,
@@ -150,18 +153,118 @@ class S3DocsPublish:
 
         return response["KeyCount"] > 0
 
+    def _can_update_stable(self, package: str, version: str) -> bool:
+        """Refuse to replace newer stable docs or docs whose version is unknown."""
+        destination = f"{self.destination_location.rstrip('/')}/{package}/"
+        bucket, prefix = self.get_bucket_key(destination)
+        try:
+            response = get_s3_client().get_object(Bucket=bucket, Key=prefix + "stable/version.txt")
+        except ClientError as error:
+            if error.response["Error"]["Code"] not in {"NoSuchKey", "404", "NotFound"}:
+                raise
+            if self.doc_exists(destination + "stable/"):
+                raise RuntimeError(
+                    f"Cannot determine the published stable version for {package}. "
+                    "Verify the deployed version and initialize stable/version.txt before publishing."
+                ) from error
+            return True
+        else:
+            body = response["Body"]
+            try:
+                published = body.read().decode("utf-8").strip()
+            finally:
+                body.close()
+
+        def comparable(value: str) -> Version:
+            if package == "java-sdk" and value.endswith("-SNAPSHOT"):
+                value = value.removesuffix("-SNAPSHOT") + ".dev0"
+            return Version(value)
+
+        if comparable(version) < comparable(published):
+            console_print(
+                f"[info]Keeping stable docs for {package} at {published}; "
+                f"publishing {version} only to its versioned directory.\n"
+            )
+            return False
+        return True
+
+    def _verify_markdown_index(self, source: str, destination: str) -> None:
+        """Check the uploaded index through an authenticated S3 HTTP GET."""
+        index = pathlib.Path(source) / "index.html.md"
+        if not index.is_file():
+            return
+        bucket, prefix = self.get_bucket_key(destination.rstrip("/") + "/")
+        url = get_s3_client().generate_presigned_url(
+            "get_object",
+            Params={"Bucket": bucket, "Key": prefix + "index.html.md"},
+            ExpiresIn=60,
+        )
+        # Check the origin directly: a CDN may still cache a previous 404 or old metadata.
+        with urlopen(url, timeout=30) as response:
+            if response.status != 200:
+                raise RuntimeError(f"Markdown index did not return HTTP 200: {destination}")
+            if (
+                response.headers.get_content_type() != "text/markdown"
+                or response.headers.get_content_charset() != "utf-8"
+            ):
+                raise RuntimeError(f"Incorrect Markdown content type at {destination}")
+            if response.read() != index.read_bytes():
+                raise RuntimeError(f"Published Markdown index differs from {index}")
+
     def sync_docs_to_s3(self, source: str, destination: str):
         if self.dry_run:
             console_print(f"Dry run enabled, skipping sync operation {source} to {destination}")
             return (0, "")
         console_print(f"[info]Syncing {source} to {destination}\n")
-        result = subprocess.run(
-            ["aws", "s3", "sync", "--delete", source, destination],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        return (result.returncode, result.stderr)
+        source_path = pathlib.Path(source)
+        # A source may be a package archive containing several versions.
+        has_markdown = next(source_path.rglob("*.md"), None) is not None
+        commands = [["aws", "s3", "sync", "--delete", source, destination]]
+        if has_markdown:
+            # Keep deletion in the ordinary sync. Re-upload Markdown even when its bytes
+            # are unchanged so existing objects also receive the corrected metadata.
+            commands.append(
+                [
+                    "aws",
+                    "s3",
+                    "cp",
+                    source,
+                    destination,
+                    "--recursive",
+                    "--exclude",
+                    "*",
+                    "--include",
+                    "*.md",
+                    "--content-type",
+                    "text/markdown; charset=utf-8",
+                ]
+            )
+        for command in commands:
+            result = subprocess.run(command, check=False, capture_output=True, text=True)
+            if result.returncode:
+                return (result.returncode, result.stderr)
+        try:
+            if has_markdown:
+                for index in source_path.rglob("index.html.md"):
+                    relative_parent = index.parent.relative_to(source_path).as_posix()
+                    target = destination.rstrip("/") + "/"
+                    if relative_parent != ".":
+                        target += relative_parent + "/"
+                    self._verify_markdown_index(str(index.parent), target)
+            if destination.endswith("/stable/"):
+                # Stable mappings use a versioned directory as their source. Write the
+                # marker only after the upload and its Markdown checks have succeeded.
+                version = source_path.name
+                bucket, prefix = self.get_bucket_key(destination)
+                get_s3_client().put_object(
+                    Bucket=bucket,
+                    Key=prefix + "version.txt",
+                    Body=(version + "\n").encode("utf-8"),
+                    ContentType="text/plain; charset=utf-8",
+                )
+        except Exception as error:
+            return (1, f"Post-publish verification failed for {destination}: {error}")
+        return (0, "")
 
     def publish_stable_version_docs(self):
         """
@@ -202,7 +305,7 @@ class S3DocsPublish:
 
                 self.source_dest_mapping.append((source_dir_doc_path, dest_doc_versioned_folder))
 
-                if not self.skip_write_to_stable_folder:
+                if not self.skip_write_to_stable_folder and self._can_update_stable(doc, stable_version):
                     self.source_dest_mapping.append((source_dir_doc_path, dest_doc_stable_folder))
             else:
                 source_dir_doc_path = f"{self.source_dir_path}/{doc}/"
@@ -223,6 +326,19 @@ class S3DocsPublish:
                     continue
 
             source_dir_doc_path = f"{self.source_dir_path}/{doc}/"
+            if doc not in PACKAGES_METADATA_EXCLUDE_NAMES:
+                source_path = pathlib.Path(source_dir_doc_path)
+                stable_dir = source_path / "stable"
+                if stable_dir.exists():
+                    raise RuntimeError(
+                        f"Archive-wide publishing of {doc} includes a stable directory. "
+                        "Use stable-version publishing so its version guard can run."
+                    )
+                if self.doc_exists(dest_doc_folder + "stable/"):
+                    raise RuntimeError(
+                        f"Archive-wide publishing would replace or delete stable docs for {doc}. "
+                        "Use stable-version publishing instead."
+                    )
             self.source_dest_mapping.append((source_dir_doc_path, dest_doc_folder))
 
         if self.source_dest_mapping:
@@ -258,12 +374,11 @@ class S3DocsPublish:
         if not self.skip_packages_metadata:
             self.generate_packages_metadata()
 
-        # Add redirects to package folders
-        [
-            self.add_redirect(destination)
-            for _, destination in self.source_dest_mapping
-            if destination.endswith("stable/")
-        ]
+        if not self.dry_run:
+            # Add redirects only for stable destinations selected by the version guard.
+            for _, destination in self.source_dest_mapping:
+                if destination.endswith("stable/"):
+                    self.add_redirect(destination)
 
     def list_s3_directories(self, s3_path: str) -> list[str]:
         """

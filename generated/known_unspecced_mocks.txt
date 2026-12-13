@@ -202,7 +202,6 @@ dev/breeze/tests/test_kubernetes_lang_sdk_commands.py::63
 dev/breeze/tests/test_packages.py::1
 dev/breeze/tests/test_provider_dependencies.py::6
 dev/breeze/tests/test_provider_documentation.py::17
-dev/breeze/tests/test_publish_docs_to_s3.py::18
 dev/breeze/tests/test_publish_registry_versions.py::15
 dev/breeze/tests/test_registry_backfill.py::17
 dev/breeze/tests/test_reinstall_if_setup_changed.py::6
