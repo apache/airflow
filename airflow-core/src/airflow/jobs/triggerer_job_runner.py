@@ -26,7 +26,6 @@ import math
 import os
 import selectors
 import signal
-import sys
 import threading
 import time
 from collections import Counter, deque
@@ -329,9 +328,15 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
             self.trigger_runner.request_stop()
         else:
             self.log.warning("Forcing exit due to second exit signal %s", signum)
-            if self.trigger_runner:
-                self.trigger_runner.kill(signal.SIGKILL)
-            sys.exit(os.EX_SOFTWARE)
+            try:
+                if self.trigger_runner:
+                    self.trigger_runner.kill(signal.SIGKILL)
+            finally:
+                # The runner may be handling a request while this signal arrives. In that case
+                # kill() can raise (for example, when it re-enters an executing generator),
+                # and the forced exit would never run. Bypass Python-level cleanup on a second
+                # signal, even if stopping the runner fails.
+                os._exit(os.EX_SOFTWARE)
 
     def _execute(self) -> int | None:
         # Mark as server context for secrets backend detection when handling GetConnection

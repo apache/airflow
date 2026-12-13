@@ -6243,6 +6243,31 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
 
 
 class TestTriggererJobRunner:
+    def test_first_exit_signal_stops_runner_gracefully(self):
+        runner = TriggererJobRunner(Job())
+        runner.trigger_runner = MagicMock()
+        runner.trigger_runner.stop = False
+
+        runner._exit_gracefully(signal.SIGTERM, None)
+
+        assert runner.trigger_runner.stop is True
+        runner.trigger_runner.kill.assert_not_called()
+
+    def test_second_exit_signal_exits_even_if_kill_raises(self):
+        runner = TriggererJobRunner(Job())
+        runner.trigger_runner = MagicMock()
+        runner.trigger_runner.stop = True
+        runner.trigger_runner.kill.side_effect = ValueError("generator already executing")
+
+        with (
+            patch("airflow.jobs.triggerer_job_runner.os._exit", side_effect=SystemExit) as hard_exit,
+            pytest.raises(SystemExit),
+        ):
+            runner._exit_gracefully(signal.SIGTERM, None)
+
+        runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
+        hard_exit.assert_called_once_with(os.EX_SOFTWARE)
+
     @patch("airflow.jobs.triggerer_job_runner.stats.initialize")
     @patch.object(TriggerRunnerSupervisor, "start")
     def test_stats_initialize_called_on_execute(self, mock_supervisor_start, stats_init_mock, session):
