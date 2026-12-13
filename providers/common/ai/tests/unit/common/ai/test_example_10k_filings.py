@@ -142,11 +142,14 @@ def _load(example, folder, html: str, spec: DocumentSpec = SPEC, name: str = EXA
     )
 
 
-@pytest.mark.parametrize("name", EXAMPLES)
-def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name):
+@pytest.mark.parametrize(
+    ("name", "download"),
+    [("example_llamaindex_10k", "download_recent_filings"), ("example_langchain_10k", "download_filing")],
+)
+def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name, download):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
 
-    assert module.download_filing is sec_edgar.download_filing
+    assert getattr(module, download) is getattr(sec_edgar, download)
     assert module.check_filing is sec_edgar.check_filing
     assert module.SPEC == SPEC
 
@@ -378,18 +381,102 @@ def test_download_filings_sends_the_dags_user_agent(name, example, tmp_path):
     module, dag = _index_dag(name)
     with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
         dag.get_task("download_filings").python_callable(
-            params={"tickers": "AAPL", "filings_path": str(tmp_path)}
+            params={"tickers": "AAPL", "filings_path": str(tmp_path), "filings_per_company": 1}
         )
 
     assert get_bytes.call_args.args[1] == module.EDGAR_USER_AGENT
 
 
+# Three 10-Ks among EDGAR's recent filings, newest first.
+THREE_10KS = copy.deepcopy(SUBMISSIONS)
+for _field, _value in {
+    "form": "10-K",
+    "accessionNumber": "0000320193-23-000106",
+    "primaryDocument": "aapl-20230930.htm",
+    "filingDate": "2023-11-03",
+    "reportDate": "2023-09-30",
+}.items():
+    THREE_10KS["filings"]["recent"][_field].append(_value)
+
+
+def test_the_latest_filings_are_each_saved_under_their_own_path(example, tmp_path):
+    example._edgar_get_json.return_value = THREE_10KS
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
+        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+
+    assert [
+        (
+            Path(filing["source_path"]).relative_to(tmp_path).parts,
+            filing["metadata_fields"]["fiscal_period_end"],
+        )
+        for filing in filings
+    ] == [
+        (("320193", "000032019325000079", "aapl-20250927.htm"), "2025-09-27"),
+        (("320193", "000032019324000123", "aapl-20240928.htm"), "2024-09-28"),
+        (("320193", "000032019323000106", "aapl-20230930.htm"), "2023-09-30"),
+    ]
+    assert get_bytes.call_count == 3
+    assert all(Path(filing["source_path"]).exists() for filing in filings)
+
+
+def test_a_company_with_fewer_filings_gets_the_ones_it_has(example, tmp_path, caplog):
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"):
+        filings = example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=3)
+
+    assert [filing["metadata_fields"]["fiscal_period_end"] for filing in filings] == [
+        "2025-09-27",
+        "2024-09-28",
+    ]
+    assert "Found 2 10-K or 10-KT filings for CIK 0000320193 in EDGAR's recent filings, fewer than the 3" in (
+        caplog.text
+    )
+
+
+def test_a_count_below_one_fails_without_retrying(example, tmp_path):
+    with pytest.raises(AirflowFailException, match="count must be at least 1, got 0"):
+        example.download_recent_filings("AAPL", str(tmp_path), SPEC, USER_AGENT, count=0)
+
+
+def test_the_index_dag_fetches_the_latest_filing_by_default():
+    _, dag = _index_dag(EXAMPLES[0])
+
+    assert dag.params["filings_per_company"] == 1
+
+
+def test_each_of_a_companys_filings_is_indexed_under_its_own_id_and_year(example, tmp_path):
+    _, dag = _index_dag(EXAMPLES[0])
+    example._edgar_get_json.return_value = THREE_10KS
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=_filing_html().encode()):
+        filings = dag.get_task("download_filings").python_callable(
+            params={"tickers": "AAPL", "filings_path": str(tmp_path), "filings_per_company": 3}
+        )
+    loaded = [
+        DocumentLoaderOperator(task_id="load_filings", **_loader_settings(EXAMPLES[0]), **kwargs).execute(
+            context={}
+        )
+        for kwargs in filings
+    ]
+
+    result = dag.get_task("check_filings").python_callable(loaded=loaded, ti=MagicMock(spec=["xcom_push"]))
+
+    assert [
+        {(doc["metadata"]["document_id"], doc["metadata"]["fiscal_year"]) for doc in kwargs["documents"]}
+        for kwargs in result
+    ] == [
+        {("0000320193/10-K/2025-09-27", 2025)},
+        {("0000320193/10-K/2024-09-28", 2024)},
+        {("0000320193/10-K/2023-09-30", 2023)},
+    ]
+
+
 def _fake_download(ciks: dict[str, str]):
-    def download(ticker, folder, spec, user_agent):
-        return {
-            "source_path": f"{folder}/{ticker}.htm",
-            "metadata_fields": {"cik": ciks[ticker], "ticker": ticker},
-        }
+    def download(ticker, folder, spec, user_agent, count):
+        return [
+            {
+                "source_path": f"{folder}/{ticker}.htm",
+                "metadata_fields": {"cik": ciks[ticker], "ticker": ticker},
+            }
+        ]
 
     return download
 
@@ -398,9 +485,9 @@ def test_a_ticker_listed_twice_is_fetched_once():
     module, dag = _index_dag(EXAMPLES[0])
     fake = _fake_download({"AAPL": "0000320193", "MSFT": "0000789019"})
 
-    with patch.object(module, "download_filing", autospec=True, side_effect=fake) as download:
+    with patch.object(module, "download_recent_filings", autospec=True, side_effect=fake) as download:
         filings = dag.get_task("download_filings").python_callable(
-            params={"tickers": "AAPL, msft,aapl", "filings_path": "/filings"}
+            params={"tickers": "AAPL, msft,aapl", "filings_path": "/filings", "filings_per_company": 1}
         )
 
     assert [call.args[0] for call in download.call_args_list] == ["AAPL", "MSFT"]
@@ -412,11 +499,11 @@ def test_two_tickers_of_one_company_fail_without_retrying():
     fake = _fake_download({"GOOG": "0001652044", "GOOGL": "0001652044", "AAPL": "0000320193"})
 
     with (
-        patch.object(module, "download_filing", autospec=True, side_effect=fake),
+        patch.object(module, "download_recent_filings", autospec=True, side_effect=fake),
         pytest.raises(AirflowFailException, match=r"GOOG and GOOGL are one company .*CIK 0001652044"),
     ):
         dag.get_task("download_filings").python_callable(
-            params={"tickers": "GOOG,AAPL,GOOGL", "filings_path": "/filings"}
+            params={"tickers": "GOOG,AAPL,GOOGL", "filings_path": "/filings", "filings_per_company": 1}
         )
 
 
