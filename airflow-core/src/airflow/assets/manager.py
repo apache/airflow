@@ -47,7 +47,7 @@ from airflow.models.log import Log
 from airflow.timetables.base import compute_rollup_fingerprint
 from airflow.utils.helpers import is_container, prune_dict
 from airflow.utils.log.logging_mixin import LoggingMixin
-from airflow.utils.sqlalchemy import with_row_locks
+from airflow.utils.sqlalchemy import get_dialect_name, with_row_locks
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -801,28 +801,42 @@ class AssetManager(LoggingMixin):
         ``pending_partition_key``, so a Dag that turns batching on keeps accumulating onto
         its most recent pending row.
 
-        The row stays share-locked until the caller's transaction ends, so the scheduler,
-        which claims rows with ``FOR UPDATE SKIP LOCKED``, cannot turn it into a Dag run
-        before the caller links its event to it. If the scheduler holds the row already,
-        this read waits for its commit, and the database re-checks ``created_dag_run_id``
-        on the committed row, so the caller starts a new pending row instead of linking
-        its event to a consumed one. Producers' shared locks do not conflict with each
-        other, unlike ``FOR UPDATE``, so producers that read the same keys in different
-        orders do not wait on each other here.
+        The row found is then locked by primary key until the caller's transaction ends, so
+        the scheduler, which claims rows with ``FOR UPDATE SKIP LOCKED``, cannot turn it into
+        a Dag run before the caller links its event to it. If the scheduler holds the row
+        already, the lock waits for its commit and the re-checked ``created_dag_run_id``
+        filter then drops the row, so the caller starts a new pending row instead of linking
+        its event to a consumed one. Locking by primary key, rather than in the lookup,
+        keeps a producer from waiting on another producer's uncommitted pending row.
+
+        On PostgreSQL the lock is ``FOR KEY SHARE``: it conflicts with neither another
+        producer's lock nor the ``FOR NO KEY UPDATE`` of ``_reconcile_partition_date``, so
+        producers do not wait on each other. MySQL has no such mode, and two producers
+        holding a shared lock would deadlock once both update the row, so there the lock is
+        ``FOR UPDATE`` and producers of one pending row wait on each other. Without row-level
+        locks (``[scheduler] use_row_level_locking = False``, or MariaDB) the race with the
+        scheduler remains. SQLite has a single writer, so the race cannot happen there.
         """
+        pending_apdr_id = session.scalar(
+            select(AssetPartitionDagRun.id)
+            .where(
+                AssetPartitionDagRun.partition_key == target_key,
+                AssetPartitionDagRun.target_dag_id == target_dag_id,
+                AssetPartitionDagRun.created_dag_run_id.is_(None),
+            )
+            .order_by(AssetPartitionDagRun.id.desc())
+            .limit(1)
+        )
+        if pending_apdr_id is None:
+            return None
         return session.scalar(
             with_row_locks(
-                select(AssetPartitionDagRun)
-                .where(
-                    AssetPartitionDagRun.partition_key == target_key,
-                    AssetPartitionDagRun.target_dag_id == target_dag_id,
+                select(AssetPartitionDagRun).where(
+                    AssetPartitionDagRun.id == pending_apdr_id,
                     AssetPartitionDagRun.created_dag_run_id.is_(None),
-                )
-                .order_by(AssetPartitionDagRun.id.desc())
-                .limit(1),
+                ),
                 session=session,
-                read=True,
-                key_share=True,
+                read=get_dialect_name(session) != "mysql",
             ).execution_options(populate_existing=True)
         )
 
