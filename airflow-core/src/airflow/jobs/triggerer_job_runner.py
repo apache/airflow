@@ -1494,13 +1494,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             trigger.dag_id, trigger.used_by_ref = dag_id, used_by_ref
 
     @staticmethod
-    def _encrypt_plaintext_kwargs(trigger: Trigger, session: Session | None = None) -> None:
+    def _encrypt_plaintext_kwargs(trigger: Trigger, session: Session | None = None) -> str:
         """
         Encrypt plaintext trigger kwargs when picked up by the triggerer.
 
         Uses a Core ``UPDATE`` when ``session`` is provided so legacy unencrypted rows are persisted
         encrypted at rest without risking SQLAlchemy ``StaleDataError`` if the trigger row is
-        concurrently deleted before commit.
+        concurrently deleted before commit. Returns the resulting encrypted kwargs string for the
+        workload without dirtying the ORM instance.
         """
         if trigger.encrypted_kwargs.startswith("{"):
             encrypted = Trigger._encrypt_serialized_kwargs(json.loads(trigger.encrypted_kwargs))
@@ -1514,6 +1515,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     )
                 else:
                     trigger.encrypted_kwargs = encrypted
+                return encrypted
+        return trigger.encrypted_kwargs
 
     def _create_workload(
         self,
@@ -1524,7 +1527,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         log_context: TaskLogContext | None = None,
     ) -> workloads.RunTrigger | None:
         self._record_missing_used_by(trigger, session=session)
-        self._encrypt_plaintext_kwargs(trigger, session=session)
+        encrypted_kwargs = self._encrypt_plaintext_kwargs(trigger, session=session)
         self.trigger_kinds[trigger.id] = (
             TriggerKind.TASK
             if trigger.task_instance is not None
@@ -1598,7 +1601,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return workloads.RunTrigger(
                 id=trigger.id,
                 classpath=trigger.classpath,
-                encrypted_kwargs=trigger.encrypted_kwargs,
+                encrypted_kwargs=encrypted_kwargs,
                 watched_assets=watched_assets,
                 dag_data=dag_data,
                 dag_run_data=dag_run_data,
@@ -1669,7 +1672,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 return workloads.RunTrigger(
                     id=trigger.id,
                     classpath=trigger.classpath,
-                    encrypted_kwargs=trigger.encrypted_kwargs,
+                    encrypted_kwargs=encrypted_kwargs,
                     ti=ser_ti,
                     timeout_after=trigger.task_instance.trigger_timeout,
                     dag_data=serialized_dag_model.data,
@@ -1678,7 +1681,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         return workloads.RunTrigger(
             id=trigger.id,
             classpath=trigger.classpath,
-            encrypted_kwargs=trigger.encrypted_kwargs,
+            encrypted_kwargs=encrypted_kwargs,
             ti=ser_ti,
             timeout_after=trigger.task_instance.trigger_timeout,
         )
