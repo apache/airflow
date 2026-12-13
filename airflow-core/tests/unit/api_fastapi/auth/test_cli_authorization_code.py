@@ -39,7 +39,7 @@ from airflow.api_fastapi.auth.cli_authorization_code import (
 )
 from airflow.api_fastapi.auth.tokens import JWTGenerator, get_signing_args
 from airflow.api_fastapi.common.types import CliLoginMethods
-from airflow.models.crypto import _NullFernet, _RealFernet, get_fernet
+from airflow.crypto import _NullFernet, _RealFernet, get_fernet
 
 # Test vector from RFC 7636, appendix B.
 RFC_7636_VERIFIER = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -78,6 +78,13 @@ def test_get_core_cli_login_methods_advertises_the_flow_under_the_api_root(root_
         authorization_endpoint=f"{root_path}cli/authorize",
         token_endpoint=f"{root_path}api/v2/auth/cli/token",
     )
+
+
+@patch(
+    "airflow.api_fastapi.auth.cli_authorization_code.get_fernet", autospec=True, return_value=_NullFernet()
+)
+def test_get_core_cli_login_methods_advertises_nothing_without_a_fernet_key(mock_get_fernet):
+    assert get_core_cli_login_methods() == CliLoginMethods()
 
 
 @pytest.mark.parametrize(

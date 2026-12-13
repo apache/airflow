@@ -53,7 +53,7 @@ from airflow.api_fastapi.auth.tokens import (
     get_signing_args,
 )
 from airflow.api_fastapi.common.types import CliLoginMethods
-from airflow.models.crypto import get_fernet
+from airflow.crypto import get_fernet
 
 CLI_AUTHORIZATION_CODE_AUDIENCE = "urn:airflow.apache.org:cli-authorization-code"
 CLI_AUTHORIZATION_CODE_LIFETIME_SECONDS = 60
@@ -88,12 +88,16 @@ def get_core_cli_login_methods() -> CliLoginMethods:
     Return the login methods the API server itself offers to command-line clients.
 
     ``BaseAuthManager.get_cli_login_methods`` advertises them unless an auth manager overrides it. The
-    endpoints are paths under ``[api] base_url``, as the discovery route documents them.
+    endpoints are paths under ``[api] base_url``, as the discovery route documents them. Without a Fernet
+    key no code can be issued, so nothing is advertised: the client then stops before it opens a browser
+    instead of after the user has signed in and approved.
     """
     # Imported here: airflow.api_fastapi.app loads the API server, which imports BaseAuthManager, which
     # imports this module.
     from airflow.api_fastapi.app import API_ROOT_PATH
 
+    if not get_fernet().is_encrypted:
+        return CliLoginMethods()
     return CliLoginMethods(
         grant_types_supported=["authorization_code"],
         code_challenge_methods_supported=[CODE_CHALLENGE_METHOD],

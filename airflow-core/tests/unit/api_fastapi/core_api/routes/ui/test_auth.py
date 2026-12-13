@@ -28,7 +28,7 @@ from airflow.api_fastapi.auth.managers.simple.simple_auth_manager import SimpleA
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.types import ExtraMenuItem, MenuItem
 from airflow.configuration import conf
-from airflow.models.crypto import _NullFernet
+from airflow.crypto import _NullFernet
 from airflow.models.team import Team
 
 from tests_common.test_utils.config import conf_vars

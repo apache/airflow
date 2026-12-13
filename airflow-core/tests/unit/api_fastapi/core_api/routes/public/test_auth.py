@@ -35,7 +35,7 @@ from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.types import CliLoginMethods
 from airflow.api_fastapi.core_api.security import MAX_TOKENS_REVOKED_PER_LOGOUT
 from airflow.configuration import conf
-from airflow.models.crypto import _NullFernet
+from airflow.crypto import _NullFernet
 from airflow.models.revoked_token import RevokedToken
 from airflow.utils.session import create_session
 

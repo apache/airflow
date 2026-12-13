@@ -161,7 +161,8 @@ authorization server:
    (``urn:airflow.apache.org:cli-authorization-code``) so it is never accepted as an API token. The
    browser is redirected to the ``redirect_uri`` with the code. The token is encrypted because the
    code passes through the browser, where it can end up in the history; without a Fernet key the
-   approval is refused rather than sending the token in clear.
+   login is not advertised at all, and an approval that still arrives is refused rather than
+   sending the token in clear.
 3. The client calls ``POST /api/v2/auth/cli/token`` (unauthenticated) with the code, the PKCE
    verifier and the redirect URI. The server verifies the signature, audience, expiry, redirect URI
    and verifier, records the code's ``jti`` in the ``revoked_token`` table so it works only once, and
