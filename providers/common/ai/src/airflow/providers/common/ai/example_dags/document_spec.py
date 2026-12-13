@@ -36,11 +36,23 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+# Where a line may start before an item heading: spaces, or the start of a table row, as the
+# loader's HTML parser writes a heading laid out as a table, with any empty cells before it
+# ("|  | Item 1A. | Risk Factors |").
+_LINE_START = r"^[ \t]*(?:\|[ \t]*)*"
 # The start of any item's heading, such as "Item 1B." or "ITEM 7A -", which ends the item before
 # it. A heading starts a line, which tells it from a reference inside a sentence, even one that
 # ends the sentence ("...appearing under Item 9A. Our responsibility..."); the punctuation after
-# the number tells it from a reference such as "Item 7 of this report" at the start of a line.
-_NEXT_ITEM = re.compile(r"^[ \t]*item\s+\d{1,2}[a-c]?\s*[.:\u2013\u2014-]", re.IGNORECASE | re.MULTILINE)
+# the number, or the cell break of a heading laid out as a table row, tells it from a reference
+# such as "Item 7 of this report" at the start of a line. It must be on the number's line: MSFT
+# repeats "Item 8" alone at the top of every page of the item, and a page that opens with a table
+# row would otherwise end the item there. A cross-reference row such as "| Item 7 | see page 40 |"
+# also ends the item before it: cutting an item short there shows up as a short item or a
+# held-back filing, where missing a heading would embed the next item's text under this one
+# without a sign.
+_NEXT_ITEM = re.compile(
+    rf"{_LINE_START}item\s+\d{{1,2}}[a-c]?[ \t]*[.:|\u2013\u2014-]", re.IGNORECASE | re.MULTILINE
+)
 
 
 class Section(BaseModel, extra="forbid"):
@@ -58,12 +70,13 @@ class Section(BaseModel, extra="forbid"):
         Return this item's text, from its heading to the next item's heading, or "" without one.
 
         The heading starts a line and matches in any case and spacing, with either kind of
-        apostrophe. A table of contents lists the heading too, with little text after it, so the
-        longest span is taken.
+        apostrophe, and across the cell break of a heading laid out as a table row,
+        ``| Item 1A. | Risk Factors |``. A table of contents lists the heading too, with little text
+        after it, so the longest span is taken.
         """
         title = r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in self.title.split())
         heading = re.compile(
-            rf"^[ \t]*item\s+{re.escape(self.item)}\b[\s.:\u2013\u2014-]*{title}",
+            rf"{_LINE_START}item\s+{re.escape(self.item)}\b[\s.:|\u2013\u2014-]*{title}",
             re.IGNORECASE | re.MULTILINE,
         )
         spans = []

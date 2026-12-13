@@ -30,6 +30,7 @@ from unittest.mock import patch
 import pytest
 
 from airflow.configuration import (
+    SECRET_KEY,
     AirflowConfigException,
     AirflowConfigParser,
     _show_airflow_deprecation_warnings,
@@ -2288,6 +2289,20 @@ class TestWriteDefaultAirflowConfigurationIfNeeded:
             assert mock_mask_secret_sdk.call_count == 2
 
 
+def test_default_api_secret_key_length():
+    assert len(SECRET_KEY) >= 64
+
+
+def test_load_test_config_generates_jwt_secret(monkeypatch):
+    monkeypatch.setattr("airflow.configuration._SecretKeys.fernet_key", "")
+    monkeypatch.setattr("airflow.configuration._SecretKeys.jwt_secret_key", "")
+    test_conf = AirflowConfigParser()
+
+    test_conf.load_test_config()
+
+    assert len(test_conf.get("api_auth", "jwt_secret")) >= 64
+
+
 @conf_vars({("core", "unit_test_mode"): "False"})
 def test_write_default_config_contains_generated_secrets(tmp_path, monkeypatch):
     import airflow.configuration
@@ -2309,7 +2324,7 @@ def test_write_default_config_contains_generated_secrets(tmp_path, monkeypatch):
     lines = cfgpath.read_text().splitlines()
 
     assert airflow.configuration._SecretKeys.fernet_key
-    assert airflow.configuration._SecretKeys.jwt_secret_key
+    assert len(airflow.configuration._SecretKeys.jwt_secret_key) >= 64
 
     fernet_line = next(line for line in lines if line.startswith("fernet_key = "))
     jwt_secret_line = next(line for line in lines if line.startswith("jwt_secret = "))

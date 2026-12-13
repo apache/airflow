@@ -57,8 +57,11 @@ class TestCloudFirestoreExportDatabaseTrigger:
         }
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.firebase.triggers.firestore.asyncio.sleep")
-    @mock.patch("airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation")
+    @mock.patch("airflow.providers.google.firebase.triggers.firestore.asyncio.sleep", autospec=True)
+    @mock.patch(
+        "airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation",
+        autospec=True,
+    )
     async def test_run_success(self, mock_get_operation, mock_sleep, trigger):
         mock_get_operation.side_effect = [
             {"name": TEST_OPERATION_NAME, "done": False},
@@ -83,7 +86,10 @@ class TestCloudFirestoreExportDatabaseTrigger:
         mock_sleep.assert_awaited_once_with(TEST_POLL_INTERVAL)
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation")
+    @mock.patch(
+        "airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation",
+        autospec=True,
+    )
     async def test_run_operation_error(self, mock_get_operation, trigger):
         mock_get_operation.return_value = {
             "name": TEST_OPERATION_NAME,
@@ -104,7 +110,10 @@ class TestCloudFirestoreExportDatabaseTrigger:
         ]
 
     @pytest.mark.asyncio
-    @mock.patch("airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation")
+    @mock.patch(
+        "airflow.providers.google.firebase.triggers.firestore.CloudFirestoreAsyncHook.get_operation",
+        autospec=True,
+    )
     async def test_run_exception(self, mock_get_operation, trigger):
         mock_get_operation.side_effect = RuntimeError("Connection error")
 
