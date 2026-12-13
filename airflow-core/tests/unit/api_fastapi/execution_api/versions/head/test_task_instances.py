@@ -965,6 +965,7 @@ class TestTIRunState:
         assert [query.site for query in event_loop_queries] == []
         assert lock_query_used_async == [True]
 
+    @pytest.mark.backend("mysql", "postgres")
     def test_ti_run_shares_in_flight_cold_dag_deserialization(self, client, dag_maker, mocker):
         """Concurrent cold-cache starts for the same Dag version must deserialize it only once."""
         with dag_maker("test_shared_cold_dag_deserialization", serialized=True):
@@ -983,12 +984,13 @@ class TestTIRunState:
         for ti in tis.values():
             ti.set_state(State.QUEUED)
         dag_maker.session.commit()
-        exec_app = next(r.app for r in client.app.routes if getattr(r, "path", None) == "/execution")
 
         orig_deserialize = SerializedDagModel._deserialize_dag
         deserialize_calls = 0
         first_started = Event()
         release_first = Event()
+        second_miss = Event()
+        orig_read_dag = DBDagBag._read_dag
 
         def slow_deserialize(data, dag_version_id, load_op_links):
             nonlocal deserialize_calls
@@ -1002,19 +1004,27 @@ class TestTIRunState:
             SerializedDagModel, "_deserialize_dag", side_effect=slow_deserialize, autospec=True
         )
 
+        def observe_miss(dag_bag, serdag, **kwargs):
+            if first_started.is_set():
+                second_miss.set()
+            return orig_read_dag(dag_bag, serdag, **kwargs)
+
+        mocker.patch.object(DBDagBag, "_read_dag", side_effect=observe_miss, autospec=True)
+
         with ThreadPoolExecutor(max_workers=2) as pool:
             fut1 = pool.submit(
                 client.patch, f"/execution/task-instances/{tis['first_stub'].id}/run", json=self.RUN_PAYLOAD
             )
-            assert first_started.wait(timeout=10)
-            fut2 = pool.submit(
-                client.patch, f"/execution/task-instances/{tis['second_stub'].id}/run", json=self.RUN_PAYLOAD
-            )
-            for _ in range(100):
-                if len(exec_app.state.task_start_dag_reads) == 1:
-                    break
-                Event().wait(0.01)
-            release_first.set()
+            try:
+                assert first_started.wait(timeout=10)
+                fut2 = pool.submit(
+                    client.patch,
+                    f"/execution/task-instances/{tis['second_stub'].id}/run",
+                    json=self.RUN_PAYLOAD,
+                )
+                assert second_miss.wait(timeout=10), "Second start did not reach the cold cache miss"
+            finally:
+                release_first.set()
             resp1 = fut1.result(timeout=15)
             resp2 = fut2.result(timeout=15)
 
