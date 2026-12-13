@@ -1473,6 +1473,55 @@ class TestBulkPools(TestPoolsEndpoint):
         assert sorted(session.scalars(select(Pool.pool).where(Pool.pool.in_(entities)))) == sorted(entities)
 
     @pytest.mark.parametrize(
+        "entities",
+        [
+            pytest.param(
+                [{"name": "default_pool", "slots": 128, "description": "changed"}],
+                id="default_pool_only",
+            ),
+            pytest.param(
+                [
+                    {"name": POOL1_NAME, "slots": 7, "description": "changed"},
+                    {"name": "default_pool", "slots": 128, "description": "changed"},
+                ],
+                id="default_pool_with_other_pool",
+            ),
+        ],
+    )
+    def test_bulk_create_overwrite_rejects_default_pool_restricted_fields(
+        self, test_client, session, entities
+    ):
+        self.create_pools()
+        before = {
+            pool.pool: (pool.slots, pool.description)
+            for pool in session.scalars(select(Pool).where(Pool.pool.in_([e["name"] for e in entities])))
+        }
+
+        response = test_client.patch(
+            "/pools",
+            json={
+                "actions": [{"action": "create", "action_on_existence": "overwrite", "entities": entities}]
+            },
+        )
+
+        assert response.status_code == 200
+        assert response.json()["create"] == {
+            "success": [],
+            "errors": [
+                {
+                    "error": "Only slots and included_deferred can be modified on Default Pool",
+                    "status_code": 400,
+                }
+            ],
+        }
+        session.expire_all()
+        after = {
+            pool.pool: (pool.slots, pool.description)
+            for pool in session.scalars(select(Pool).where(Pool.pool.in_([e["name"] for e in entities])))
+        }
+        assert after == before
+
+    @pytest.mark.parametrize(
         ("pool_count"),
         [5, 10, 20],
     )

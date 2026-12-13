@@ -148,6 +148,16 @@ class BulkPoolService(BulkService[PoolBody]):
             else:
                 create_pool_names = to_create_pool_names
 
+            if Pool.DEFAULT_POOL_NAME in matched_pool_names & create_pool_names and any(
+                pool.pool == Pool.DEFAULT_POOL_NAME
+                and pool.model_fields_set - {"pool", "slots", "include_deferred"}
+                for pool in action.entities
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Only slots and included_deferred can be modified on Default Pool",
+                )
+
             for pool in action.entities:
                 if pool.pool in create_pool_names:
                     if pool.pool in matched_pool_names:
