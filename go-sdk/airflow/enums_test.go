@@ -175,6 +175,9 @@ func TestDagRunTypeMatchesGenmodels(t *testing.T) {
 	assert.Equal(t, generated, declared)
 }
 
+// failFastMessage is what str() gives for Python's FailFastDagInvalidTriggerRule.
+const failFastMessage = `A 'fail_fast' dag can only have TriggerRule.ALL_SUCCESS trigger rule`
+
 func TestTaskOfAFailFastDagRejectsATriggerRule(t *testing.T) {
 	allowed := []TriggerRule{TriggerRuleAllSuccess, TriggerRuleAllDoneSetupSuccess}
 	for _, rule := range triggerRules {
@@ -185,13 +188,7 @@ func TestTaskOfAFailFastDagRejectsATriggerRule(t *testing.T) {
 			dag := Dag("etl", DagSpec{FailFast: true})
 
 			assert.PanicsWithValue(t,
-				fmt.Sprintf(
-					`airflow.DagRef.Task: task "extract" of Dag "etl": `+
-						`airflow.TaskSpec.TriggerRule is %q, but airflow.DagSpec.FailFast is true, `+
-						`and a failed task of such a Dag skips this task whatever its trigger rule `+
-						`is; leave TriggerRule unset, or set it to "all_success"`,
-					rule,
-				),
+				`airflow.DagRef.Task: task "extract" of Dag "etl": `+failFastMessage,
 				func() { dag.Task(extract, TaskSpec{TriggerRule: rule}) },
 			)
 			assert.NotPanics(t,
@@ -210,22 +207,21 @@ func TestFailFastDagChecksTheTriggerRuleOfEveryTask(t *testing.T) {
 		{
 			name: "condition from If",
 			add:  func(dag *DagRef) { dag.If(isReady, TaskSpec{TriggerRule: TriggerRuleAllDone}) },
-			want: `airflow.TaskSpec.TriggerRule is "all_done", but airflow.DagSpec.FailFast is true`,
+			want: `airflow.DagRef.If: task "isReady" of Dag "etl": ` + failFastMessage,
 		},
 		{
 			name: "switch from Switch",
 			add: func(dag *DagRef) {
 				dag.Switch(pickPath, TaskSpec{TriggerRule: TriggerRuleAllDone})
 			},
-			want: `airflow.TaskSpec.TriggerRule is "all_done", but airflow.DagSpec.FailFast is true`,
+			want: `airflow.DagRef.Switch: task "pickPath" of Dag "etl": ` + failFastMessage,
 		},
 		{
 			name: "task of a task group",
 			add: func(dag *DagRef) {
 				dag.TaskGroup("staging").Task(extract, TaskSpec{TriggerRule: TriggerRuleAllDone})
 			},
-			want: `task "staging.extract" of Dag "etl": airflow.TaskSpec.TriggerRule is "all_done", ` +
-				`but airflow.DagSpec.FailFast is true`,
+			want: `airflow.TaskGroupRef.Task: task "staging.extract" of Dag "etl": ` + failFastMessage,
 		},
 		{
 			name: "task from TriggerDagRun",
@@ -235,7 +231,7 @@ func TestFailFastDagChecksTheTriggerRuleOfEveryTask(t *testing.T) {
 					TaskSpec{TaskID: "trigger_downstream", TriggerRule: TriggerRuleAllDone},
 				)
 			},
-			want: `airflow.TaskSpec.TriggerRule is "all_done", but airflow.DagSpec.FailFast is true`,
+			want: `airflow.DagRef.Task: task "trigger_downstream" of Dag "etl": ` + failFastMessage,
 		},
 		{
 			name: "unknown trigger rule",

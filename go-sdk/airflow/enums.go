@@ -18,6 +18,7 @@
 package airflow
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 
@@ -180,12 +181,7 @@ func checkFailFastTriggerRule(failFast bool, rule TriggerRule) error {
 	case "", TriggerRuleAllSuccess, TriggerRuleAllDoneSetupSuccess:
 		return nil
 	}
-	return fmt.Errorf(
-		"airflow.TaskSpec.TriggerRule is %q, but airflow.DagSpec.FailFast is true, and a failed "+
-			"task of such a Dag skips this task whatever its trigger rule is; "+
-			"leave TriggerRule unset, or set it to %q",
-		rule, TriggerRuleAllSuccess,
-	)
+	return errors.New("A 'fail_fast' dag can only have TriggerRule.ALL_SUCCESS trigger rule")
 }
 
 func checkRule[T ~string](field, kind string, value T, valid []T) error {
