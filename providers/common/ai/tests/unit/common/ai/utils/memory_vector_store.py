@@ -32,6 +32,7 @@ from pydantic import PrivateAttr
 
 if TYPE_CHECKING:
     from llama_index.core.schema import BaseNode
+    from llama_index.core.vector_stores.types import MetadataFilters
 
 
 class MemoryVectorStore(BasePydanticVectorStore):
@@ -46,6 +47,8 @@ class MemoryVectorStore(BasePydanticVectorStore):
     stores_text: bool = True
     _rows: list[dict[str, Any]] = PrivateAttr(default_factory=list)
     _add_calls: list[int] = PrivateAttr(default_factory=list)
+    _listed: list[str] = PrivateAttr(default_factory=list)
+    _deleted_chunks: list[list[str]] = PrivateAttr(default_factory=list)
     _delete_calls: list[str] = PrivateAttr(default_factory=list)
 
     @property
@@ -60,6 +63,16 @@ class MemoryVectorStore(BasePydanticVectorStore):
     def add_calls(self) -> list[int]:
         """How many chunks each call to ``add`` was given."""
         return self._add_calls
+
+    @property
+    def listed(self) -> list[str]:
+        """The document ID each call to ``get_nodes`` listed the chunks of."""
+        return self._listed
+
+    @property
+    def deleted_chunks(self) -> list[list[str]]:
+        """The chunk IDs each call to ``delete_nodes`` was given."""
+        return self._deleted_chunks
 
     @property
     def delete_calls(self) -> list[str]:
@@ -79,6 +92,33 @@ class MemoryVectorStore(BasePydanticVectorStore):
             )
         return [node.node_id for node in nodes]
 
+    def _matching(self, node_ids: list[str] | None, filters: MetadataFilters | None) -> list[dict[str, Any]]:
+        """The rows with one of ``node_ids``, and whose metadata equals each filter's value."""
+        wanted = _equal_to(filters)
+        return [
+            row
+            for row in self._rows
+            if (node_ids is None or row["node_id"] in node_ids)
+            and all(row["metadata"].get(key) == value for key, value in wanted.items())
+        ]
+
+    def get_nodes(
+        self, node_ids: list[str] | None = None, filters: MetadataFilters | None = None, **kwargs: Any
+    ) -> list[BaseNode]:
+        if filters is not None:
+            self._listed += [str(value) for key, value in _equal_to(filters).items() if key == "ref_doc_id"]
+        return [
+            metadata_dict_to_node(row["metadata"], text=row["text"])
+            for row in self._matching(node_ids, filters)
+        ]
+
+    def delete_nodes(
+        self, node_ids: list[str] | None = None, filters: MetadataFilters | None = None, **kwargs: Any
+    ) -> None:
+        self._deleted_chunks.append(list(node_ids or []))
+        doomed = {row["node_id"] for row in self._matching(node_ids, filters)}
+        self._rows = [row for row in self._rows if row["node_id"] not in doomed]
+
     def delete(self, ref_doc_id: str, **kwargs: Any) -> None:
         self._delete_calls.append(ref_doc_id)
         self._rows = [row for row in self._rows if row["metadata"]["ref_doc_id"] != ref_doc_id]
@@ -95,3 +135,10 @@ class MemoryVectorStore(BasePydanticVectorStore):
             similarities=[similarity(row) for row in best],
             ids=[row["node_id"] for row in best],
         )
+
+
+def _equal_to(filters: MetadataFilters | None) -> dict[str, Any]:
+    """The field each of ``filters`` names, and the value it must equal."""
+    from llama_index.core.vector_stores.types import MetadataFilter
+
+    return {f.key: f.value for f in (filters.filters if filters else []) if isinstance(f, MetadataFilter)}

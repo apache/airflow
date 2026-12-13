@@ -22,6 +22,7 @@ import pytest
 from llama_index.core import MockEmbedding
 from llama_index.core.schema import MetadataMode
 from llama_index.core.vector_stores.simple import SimpleVectorStore
+from llama_index.core.vector_stores.types import BasePydanticVectorStore
 
 from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
@@ -377,7 +378,8 @@ class TestEmbeddingOperatorVectorStore:
 
         first, second = (row["metadata"]["ref_doc_id"] for row in store.rows)
         assert first != second
-        assert store.delete_calls == []
+        assert store.listed == []
+        assert store.deleted_chunks == []
 
     def test_a_new_run_replaces_the_chunks_of_each_document_it_has_an_id_for(self):
         store = MemoryVectorStore()
@@ -390,13 +392,88 @@ class TestEmbeddingOperatorVectorStore:
             {"text": "Risks rose.", "metadata": {"document_id": "aapl", "page_number": 2}},
             {"text": "Cloud grew.", "metadata": {"document_id": "msft"}},
         )
-        store.delete_calls.clear()
+        # The two pages that share an ID are looked up once.
+        assert store.listed == ["aapl", "msft"]
+        store.listed.clear()
         run({"text": "Revenue grew 5%.", "metadata": {"document_id": "aapl", "page_number": 1}})
 
-        # The pages that share an ID are deleted once, and a document this run does not name
-        # keeps its chunks.
-        assert store.delete_calls == ["aapl"]
+        # A run replaces every chunk of an ID it includes, so the page it leaves out goes too,
+        # and an ID it doesn't include keeps its chunks.
+        assert store.listed == ["aapl"]
         assert sorted(row["text"] for row in store.rows) == ["Cloud grew.", "Revenue grew 5%."]
+
+    def test_a_failed_embedding_leaves_the_store_as_it_was(self):
+        store = MemoryVectorStore()
+        documents = [{"text": "Revenue grew.", "metadata": {"document_id": "aapl"}}]
+        _embed_and_record(documents=documents, vector_store=lambda: store)
+        embedding = _byo_embedding()
+        embedding.get_text_embedding_batch.side_effect = ConnectionError("the embedding API went away")
+
+        with pytest.raises(ConnectionError):
+            LlamaIndexEmbeddingOperator(
+                task_id="test", documents=documents, embed_model=embedding, vector_store=lambda: store
+            ).execute(context={})
+
+        assert store.deleted_chunks == []
+        assert [row["text"] for row in store.rows] == ["Revenue grew."]
+
+    def test_an_add_that_fails_on_every_attempt_keeps_the_old_chunks(self, caplog):
+        class RefusesAddsStore(MemoryVectorStore):
+            refuse: bool = False
+
+            def add(self, nodes, **kwargs):
+                if self.refuse:
+                    raise ValueError("the table refuses these chunks")
+                return super().add(nodes, **kwargs)
+
+        store = RefusesAddsStore()
+        documents = [
+            {"text": "Revenue grew.", "metadata": {"document_id": "aapl"}},
+            {"text": "Cloud grew.", "metadata": {"document_id": "msft"}},
+        ]
+        _embed_and_record(documents=documents, vector_store=lambda: store)
+        store.refuse = True
+
+        for _attempt in range(2):
+            with pytest.raises(ValueError, match="refuses these chunks"):
+                _embed_and_record(documents=documents, vector_store=lambda: store)
+
+        assert sorted(row["text"] for row in store.rows) == ["Cloud grew.", "Revenue grew."]
+        # Nothing was deleted: the old chunks go only once the new ones are in.
+        assert store.deleted_chunks == []
+        assert (
+            "Adding the chunks to RefusesAddsStore failed. It keeps the old chunks of these 2 documents, "
+            "with any new chunks added before the failure, until a run succeeds: aapl, msft"
+        ) in caplog.text
+
+    def test_a_failed_delete_keeps_old_and_new_chunks_until_a_retry_replaces_them(self, caplog):
+        class FailsOneDeleteStore(MemoryVectorStore):
+            fail: bool = False
+
+            def delete_nodes(self, node_ids=None, filters=None, **kwargs):
+                if self.fail:
+                    self.fail = False
+                    raise ConnectionError("the database went away")
+                return super().delete_nodes(node_ids, filters, **kwargs)
+
+        store = FailsOneDeleteStore()
+        _embed_and_record(
+            documents=[{"text": "Old.", "metadata": {"document_id": "aapl"}}], vector_store=lambda: store
+        )
+        store.fail = True
+        documents = [{"text": "New.", "metadata": {"document_id": "aapl"}}]
+
+        with pytest.raises(ConnectionError):
+            _embed_and_record(documents=documents, vector_store=lambda: store)
+        assert sorted(row["text"] for row in store.rows) == ["New.", "Old."]
+        assert (
+            "It holds both the old and the new chunks of these 1 documents until a run succeeds: aapl"
+            in caplog.text
+        )
+
+        _embed_and_record(documents=documents, vector_store=lambda: store)
+
+        assert [row["text"] for row in store.rows] == ["New."]
 
     def test_a_retry_after_a_failed_add_stores_each_chunk_once(self, monkeypatch):
         monkeypatch.setattr("airflow.providers.common.ai.operators.llamaindex_embedding._ADD_BATCH_SIZE", 1)
@@ -422,19 +499,38 @@ class TestEmbeddingOperatorVectorStore:
 
         assert [row["text"] for row in store.rows] == ["Page 0.", "Page 1.", "Page 2."]
 
-    def test_a_store_that_cannot_delete_fails_without_retrying_and_adds_nothing(self):
-        class AppendOnlyStore(MemoryVectorStore):
-            def delete(self, ref_doc_id, **kwargs):
-                raise NotImplementedError
+    def test_a_store_that_cannot_list_and_delete_chunks_by_id_fails_before_anything_is_embedded(self):
+        class DeletesOnlyByDocumentStore(MemoryVectorStore):
+            get_nodes = BasePydanticVectorStore.get_nodes
+            delete_nodes = BasePydanticVectorStore.delete_nodes
 
-        store = AppendOnlyStore()
+        store = DeletesOnlyByDocumentStore()
+        embedding = _byo_embedding()
 
-        with pytest.raises(AirflowFailException, match="cannot delete chunks by document ID"):
-            _embed_and_record(
-                documents=[{"text": "Page.", "metadata": {"document_id": "aapl"}}], vector_store=lambda: store
-            )
+        with pytest.raises(AirflowFailException, match="cannot list and delete chunks by ID"):
+            LlamaIndexEmbeddingOperator(
+                task_id="test",
+                documents=[{"text": "Page.", "metadata": {"document_id": "aapl"}}],
+                embed_model=embedding,
+                vector_store=lambda: store,
+            ).execute(context={})
 
+        embedding.get_text_embedding_batch.assert_not_called()
         assert store.rows == []
+
+    @pytest.mark.parametrize("document_id", ["filings/O'Neil 10-K.htm", "C:\\filings\\aapl.htm"])
+    def test_a_document_id_a_store_could_misread_fails_before_anything_is_embedded(self, document_id):
+        embedding = _byo_embedding()
+
+        with pytest.raises(AirflowFailException, match="has a quote or a backslash"):
+            LlamaIndexEmbeddingOperator(
+                task_id="test",
+                documents=[{"text": "Page.", "metadata": {"document_id": document_id}}],
+                embed_model=embedding,
+                vector_store=MemoryVectorStore,
+            ).execute(context={})
+
+        embedding.get_text_embedding_batch.assert_not_called()
 
     def test_chunks_are_added_in_batches(self, monkeypatch):
         monkeypatch.setattr("airflow.providers.common.ai.operators.llamaindex_embedding._ADD_BATCH_SIZE", 2)
@@ -446,20 +542,15 @@ class TestEmbeddingOperatorVectorStore:
 
         assert store.add_calls == [2, 2, 1]
 
-    @pytest.mark.parametrize(
-        ("returned", "error"),
-        [
-            pytest.param("not a store", "must return a LlamaIndex vector store", id="not-a-store"),
-            pytest.param(SimpleVectorStore(), "does not keep each chunk's text", id="keeps-no-text"),
-        ],
-    )
-    def test_a_store_it_cannot_use_fails_before_anything_is_embedded(self, returned, error):
+    def test_a_store_it_cannot_use_fails_before_anything_is_embedded(self):
+        # The cases open_vector_store refuses are tested with it; this checks the operator calls it
+        # before embedding.
         embedding = _byo_embedding()
         op = LlamaIndexEmbeddingOperator(
-            task_id="test", documents=[{"text": "doc"}], embed_model=embedding, vector_store=lambda: returned
+            task_id="test", documents=[{"text": "doc"}], embed_model=embedding, vector_store=SimpleVectorStore
         )
 
-        with pytest.raises(AirflowFailException, match=error):
+        with pytest.raises(AirflowFailException, match="does not keep each chunk's text"):
             op.execute(context={})
 
         embedding.get_text_embedding_batch.assert_not_called()

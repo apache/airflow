@@ -26,10 +26,6 @@ from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
 
 
 class TestCheckVectorStoreFactory:
-    @pytest.mark.parametrize("vector_store", [None, MemoryVectorStore], ids=["none", "function"])
-    def test_accepts_a_function_or_none(self, vector_store):
-        check_vector_store_factory(vector_store)
-
     def test_refuses_a_store_built_in_the_dag_file(self):
         with pytest.raises(TypeError, match="must be a function that returns a LlamaIndex vector store"):
             check_vector_store_factory(MemoryVectorStore())

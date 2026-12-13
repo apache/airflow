@@ -107,7 +107,7 @@ package, such as ``llama-index-vector-stores-postgres``:
 
 .. code-block:: python
 
-    from airflow.sdk import BaseHook
+    from airflow.sdk import BaseHook, task
 
 
     def filings_store():
@@ -125,12 +125,24 @@ package, such as ``llama-index-vector-stores-postgres``:
         )
 
 
+    @task
+    def with_document_ids(documents: list[dict]) -> list[dict]:
+        # One ID per file, which its pages share, so a re-run replaces the file's chunks.
+        for document in documents:
+            document["metadata"]["document_id"] = document["metadata"]["file_path"]
+        return documents
+
+
     embed = LlamaIndexEmbeddingOperator(
         task_id="embed",
-        documents=loader.output,
+        documents=with_document_ids(loader.output),
         embed_model="text-embedding-3-small",
         vector_store=filings_store,
     )
+
+``DocumentLoaderOperator`` doesn't set a ``document_id``, so ``with_document_ids`` gives each
+document its file's path as one. Without it, every run adds another copy of each chunk (see
+`Replacing a document's chunks`_).
 
 ``LlamaIndexRetrievalOperator`` searches the same store when it is given the same function. The
 operator's output then leaves out the vectors (see `Output`_). The store must keep each chunk's
@@ -143,23 +155,43 @@ Replacing a document's chunks
 
 A ``document_id`` in a document's metadata names the source the document came from, such as a
 file's path; the pages of one file share it. Every chunk of the document is stored under it as
-LlamaIndex's ``ref_doc_id``, and by default it is left out of the embedded text. Before it adds
-the chunks, the operator deletes the chunks the store already holds under each ``document_id``
-in the run, so:
+LlamaIndex's ``ref_doc_id``, and by default it is left out of the embedded text. The operator
+adds the new chunks first, then deletes the chunks the store held before under each
+``document_id`` in the run, so:
 
 * a re-run, or a changed document, replaces the document's chunks instead of adding a second
   copy;
 * a retry after a failure stores each chunk once. With ``durable=True``, the retry also reuses
   the vectors the failed attempt kept, which are deleted only once every chunk is in the store;
-* a document the run does not include keeps its chunks.
+* a ``document_id`` the run does not include keeps its chunks. One the run does include loses
+  every chunk it held, so a run must include all the documents that share an ID, such as all
+  the pages of a file.
 
 A document without a ``document_id`` gets a new random ID, so its chunks are added again on
 every run, and a retry can store some of them twice.
 
-The delete and the add are separate steps. If the task fails between them, the document has no
-chunks in the store until a retry succeeds. Chunks are only replaced by ID, so two Dags that use
-the same ``document_id`` for different documents in the same store replace each other's chunks.
-A store that cannot delete by document ID fails the task without retrying.
+Keep the documents that share an ID in one task instance, and one writer to the store at a time.
+If the pages of a file land in two mapped task instances, such as with ``.expand(documents=...)``
+over pages, the instance that runs last replaces the other's chunks, and two that overlap can
+leave both sets. Two overlapping runs of a Dag do the same. Map by
+file, so each instance gets whole files, and keep writers from overlapping: set
+``max_active_runs=1`` on the Dag, or give every task that writes to the store a pool with one
+slot, which also covers other Dags that write to it. Chunks are only replaced by ID, so two Dags
+that use the same ``document_id`` for different documents replace each other's chunks.
+
+The add and the delete are separate steps, and a failure never leaves a document without
+chunks. If the add fails, each document keeps its old chunks, with any new ones added before the
+failure beside them; if the delete fails, the store holds both. A retry, or the next run, finds
+both under the document's ID, adds the chunks again and deletes the rest. The task log names the
+documents.
+
+Replacing needs a store that can list and delete chunks by ID (``get_nodes`` and
+``delete_nodes``), as ``PGVectorStore`` can; one that can't fails the task without retrying,
+before anything is embedded. A ``document_id`` can't contain a quote or a backslash, since some
+stores write it into their query text as it is when they list its chunks. Opening the store does
+not always connect to it: ``PGVectorStore`` connects when it is first used, after the chunks are
+embedded, so a wrong password or a missing ``vector`` extension shows up then; with
+``durable=True``, a retry reuses the vectors.
 
 Resuming after a failure
 ------------------------
