@@ -676,16 +676,27 @@ class WatcherLogs:
 
         stores_files = handler is not None and not handler_keeps_no_copy(handler)
         task_files_by_job: dict[int, list[Path]] = {}
+        stale_upload_dirs_by_job: dict[int, set[tuple[Path, str]]] = {}
         callback_dirs: dict[UUID, Path] = {}
         if stores_files:
             for path in base.rglob("*.trigger.*.log"):
-                if not path.is_file() or not _has_lines(path):
+                if not path.is_file():
                     continue
-                if any(part.startswith(".upload-") for part in path.relative_to(base).parts):
-                    continue
+                rel_parts = path.relative_to(base).parts
+                upload_part_idx = next(
+                    (i for i, part in enumerate(rel_parts) if part.startswith(".upload-")),
+                    None,
+                )
                 job_id = parse_task_trigger_log_job_id(path.name)
-                if job_id is not None and job_id != own_job_id:
-                    task_files_by_job.setdefault(job_id, []).append(path)
+                if job_id is None or job_id == own_job_id:
+                    continue
+                if upload_part_idx is not None:
+                    upload_dir = base.joinpath(*rel_parts[: upload_part_idx + 1])
+                    stale_upload_dirs_by_job.setdefault(job_id, set()).add((upload_dir, path.name))
+                    continue
+                if not _has_lines(path):
+                    continue
+                task_files_by_job.setdefault(job_id, []).append(path)
 
             callbacks_root = base / CALLBACK_LOG_ROOT
             if callbacks_root.is_dir():
@@ -695,6 +706,10 @@ class WatcherLogs:
                     *callbacks_root.rglob(CALLBACK_LOG_FILE_NAME),
                     *callbacks_root.rglob(staged_pattern),
                 ):
+                    if any(
+                        part.startswith(".upload-") for part in candidate.relative_to(callbacks_root).parts
+                    ):
+                        continue
                     callback_dir = candidate.parent
                     if callback_dir in seen_dirs or not callback_dir.is_dir() or not _has_lines(candidate):
                         continue
@@ -703,10 +718,10 @@ class WatcherLogs:
                     if callback_id is not None:
                         callback_dirs[callback_id] = callback_dir
 
-        if not dirs_by_job and not task_files_by_job and not callback_dirs:
+        if not dirs_by_job and not task_files_by_job and not stale_upload_dirs_by_job and not callback_dirs:
             return
 
-        all_job_ids = set(dirs_by_job) | set(task_files_by_job)
+        all_job_ids = set(dirs_by_job) | set(task_files_by_job) | set(stale_upload_dirs_by_job)
         alive: set[int] = set()
         existing: set[int] = set()
         live_callbacks: set[UUID] = set()
@@ -743,6 +758,11 @@ class WatcherLogs:
             rescan_claimed = None in kept.values()
 
         if stores_files:
+            for job_id in stale_upload_dirs_by_job.keys() - alive:
+                for upload_dir, filename in stale_upload_dirs_by_job[job_id]:
+                    if not self._remove_stale_task_upload_dir(handler, base, upload_dir, filename):
+                        rescan_claimed = True
+
             for job_id in task_files_by_job.keys() - alive:
                 for path in task_files_by_job[job_id]:
                     if self._upload_orphaned_task_trigger_log(handler, base, path, job_id) is None:
@@ -819,7 +839,26 @@ class WatcherLogs:
         return kept
 
     @staticmethod
-    def _upload_orphaned_task_trigger_log(handler, base: Path, path: Path, job_id: int) -> bool | None:
+    def _remove_empty_parent(handler, base: Path, parent: Path) -> None:
+        if getattr(handler, "delete_local_copy", False) and parent != base:
+            with suppress(OSError):
+                parent.rmdir()
+
+    @classmethod
+    def _remove_stale_task_upload_dir(cls, handler, base: Path, upload_dir: Path, filename: str) -> bool:
+        """Remove a dead triggerer's ``.upload-*`` folder unless an orphan upload currently claims it."""
+        claim = upload_dir.parent / f".{filename}{_ORPHAN_UPLOAD_CLAIM}"
+        if not _acquire_orphan_claim(claim):
+            return False
+        try:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+        finally:
+            claim.unlink(missing_ok=True)
+            cls._remove_empty_parent(handler, base, upload_dir.parent)
+        return True
+
+    @classmethod
+    def _upload_orphaned_task_trigger_log(cls, handler, base: Path, path: Path, job_id: int) -> bool | None:
         """Upload an orphaned deferred task trigger log file; return None if currently claimed."""
         if not path.is_file() or not _has_lines(path):
             return False
@@ -844,6 +883,7 @@ class WatcherLogs:
             return False
         finally:
             claim.unlink(missing_ok=True)
+            cls._remove_empty_parent(handler, base, path.parent)
 
     @staticmethod
     def _upload_orphaned_callback_log_dir(
@@ -871,6 +911,10 @@ class WatcherLogs:
             keep_live_for_replace = not handler_appends(handler) and not getattr(
                 handler, "delete_local_copy", False
             )
+            if include_live and relative_path not in active_log_paths():
+                for stale_upload_dir in callback_dir.glob(".upload-*"):
+                    if stale_upload_dir.is_dir():
+                        shutil.rmtree(stale_upload_dir, ignore_errors=True)
             if (
                 include_live
                 and live_file.is_file()

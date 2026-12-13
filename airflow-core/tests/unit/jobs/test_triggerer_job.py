@@ -3219,6 +3219,65 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
         assert task_events == ["defer-1", "defer-2"]
         assert cb_events == ["cb-1", "cb-2"]
 
+    @pytest.mark.parametrize("delete_local_copy", [False, True])
+    def test_stale_upload_dirs_from_dead_triggerers_are_removed_while_live_preserved(
+        self, session, jobless_supervisor, tmp_path, mocker, request, delete_local_copy
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        dead, alive, own = self._add_rows(session, 2, 0, 0)
+
+        dead_rel = f"dag_id=d/run_id=r/task_id=t1/attempt=1.log.trigger.{dead.id}.log"
+        self._write(tmp_path, dead_rel, "dead-mid-upload\n")
+        dead_live_path = tmp_path / dead_rel
+        dead_upload_dir = tmp_path / "dag_id=d/run_id=r/task_id=t1/.upload-dead"
+        dead_link = dead_upload_dir / dead_rel
+        dead_link.parent.mkdir(parents=True)
+        os.link(dead_live_path, dead_link)
+
+        dead_only_rel = f"dag_id=d/run_id=r/task_id=t2/attempt=1.log.trigger.{dead.id}.log"
+        dead_only_upload_dir = tmp_path / "dag_id=d/run_id=r/task_id=t2/.upload-dead-only"
+        self._write(dead_only_upload_dir, dead_only_rel, "orphan-link-only\n")
+
+        alive_rel = f"dag_id=d/run_id=r/task_id=t3/attempt=1.log.trigger.{alive.id}.log"
+        alive_upload_dir = tmp_path / "dag_id=d/run_id=r/task_id=t3/.upload-alive"
+        self._write(alive_upload_dir, alive_rel, "alive-mid-upload\n")
+
+        own_rel = f"dag_id=d/run_id=r/task_id=t4/attempt=1.log.trigger.{own.id}.log"
+        own_upload_dir = tmp_path / "dag_id=d/run_id=r/task_id=t4/.upload-own"
+        self._write(own_upload_dir, own_rel, "own-mid-upload\n")
+
+        claimed_rel = f"dag_id=d/run_id=r/task_id=t5/attempt=1.log.trigger.{dead.id}.log"
+        claimed_upload_dir = tmp_path / "dag_id=d/run_id=r/task_id=t5/.upload-claimed"
+        self._write(claimed_upload_dir, claimed_rel, "claimed-mid-upload\n")
+        (tmp_path / f"dag_id=d/run_id=r/task_id=t5/.attempt=1.log.trigger.{dead.id}.log.uploading").touch()
+
+        cb_rel = get_callback_log_relative_path("d", "r_cb", str(uuid.uuid4()))
+        self._write(tmp_path, cb_rel, "dead-cb-line\n")
+        cb_upload_dir = (tmp_path / cb_rel).parent / ".upload-cb"
+        self._write(cb_upload_dir, cb_rel, "dead-cb-line\n")
+
+        store = self.S3RemoteLogIO(tmp_path, delete_local_copy=delete_local_copy)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
+
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(own.id)
+
+        assert store.objects == {
+            dead_rel: "dead-mid-upload\n",
+            cb_rel: "dead-cb-line\n",
+        }
+        assert not dead_upload_dir.exists()
+        assert not dead_only_upload_dir.exists()
+        assert not (tmp_path / cb_rel).parent.exists()
+        if delete_local_copy:
+            assert not dead_live_path.parent.exists()
+            assert not dead_only_upload_dir.parent.exists()
+        else:
+            assert dead_live_path.read_text() == ""
+        assert (alive_upload_dir / alive_rel).exists()
+        assert (own_upload_dir / own_rel).exists()
+        assert (claimed_upload_dir / claimed_rel).exists()
+
     @pytest.mark.parametrize("to_stdout", [True, False])
     def test_a_full_disk_does_not_stop_the_triggerer(
         self, jobless_supervisor, mocker, tmp_path, cap_structlog, to_stdout
