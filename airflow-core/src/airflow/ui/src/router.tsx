@@ -29,6 +29,12 @@ import { BaseLayout } from "src/layouts/BaseLayout";
 import { ErrorPage } from "src/pages/Error";
 
 import { TabEntity, TabName, TaskInstanceTab } from "src/constants/tab";
+import {
+  createDagLoader,
+  createRunLoader,
+  createTaskLogsLoader,
+  shouldRevalidateRoutePrefetch,
+} from "src/queries/routePrefetch";
 import { loadRouteModule } from "src/utils/routeModule";
 
 import { client } from "./queryClient";
@@ -155,8 +161,19 @@ const pluginRoute = {
 };
 
 export const taskInstanceRoutes = [
-  { index: true, lazy: loadTaskInstanceDefaultTab, path: undefined },
-  { lazy: loadLogs, path: TaskInstanceTab.Logs },
+  {
+    index: true,
+    lazy: loadTaskInstanceDefaultTab,
+    loader: createTaskLogsLoader(client, { isDefaultTab: true }),
+    path: undefined,
+    shouldRevalidate: shouldRevalidateRoutePrefetch,
+  },
+  {
+    lazy: loadLogs,
+    loader: createTaskLogsLoader(client, { isDefaultTab: false }),
+    path: TaskInstanceTab.Logs,
+    shouldRevalidate: shouldRevalidateRoutePrefetch,
+  },
   { lazy: loadEvents, path: TaskInstanceTab.Events },
   { lazy: loadXCom, path: TaskInstanceTab.XCom },
   { lazy: loadTaskStateStore, path: TaskInstanceTab.TaskStateStore },
@@ -334,12 +351,16 @@ export const routerConfig = [
               pluginRoute,
             ],
             lazy: loadRun,
+            loader: createRunLoader(client),
             path: "runs/:runId",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: taskInstanceRoutes,
             lazy: loadTaskInstance,
+            loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [
@@ -370,7 +391,9 @@ export const routerConfig = [
           {
             children: taskInstanceRoutes,
             lazy: loadTaskInstance,
+            loader: createRunLoader(client),
             path: "runs/:runId/tasks/:taskId/mapped/:mapIndex",
+            shouldRevalidate: shouldRevalidateRoutePrefetch,
           },
           {
             children: [
@@ -385,7 +408,9 @@ export const routerConfig = [
           },
         ],
         lazy: loadDagDetailsRoute,
+        loader: createDagLoader(client),
         path: "dags/:dagId",
+        shouldRevalidate: shouldRevalidateRoutePrefetch,
       },
       {
         element: <ErrorPage />,

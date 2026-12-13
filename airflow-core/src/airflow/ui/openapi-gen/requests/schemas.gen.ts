@@ -12225,6 +12225,30 @@ export const $AuthenticatedMeResponse = {
     description: 'Authenticated user information serializer for responses.'
 } as const;
 
+export const $BackfillProgressResponse = {
+    properties: {
+        success: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Success'
+        },
+        failed: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Failed'
+        },
+        total: {
+            type: 'integer',
+            minimum: 0,
+            title: 'Total'
+        }
+    },
+    type: 'object',
+    required: ['success', 'failed', 'total'],
+    title: 'BackfillProgressResponse',
+    description: 'Dag run progress counts for a backfill.'
+} as const;
+
 export const $BaseEdgeResponse = {
     properties: {
         source_id: {
@@ -14402,6 +14426,17 @@ export const $LightGridTaskInstanceSummary = {
                 }
             ],
             title: 'Retry At'
+        },
+        mapped_count: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Mapped Count'
         }
     },
     type: 'object',

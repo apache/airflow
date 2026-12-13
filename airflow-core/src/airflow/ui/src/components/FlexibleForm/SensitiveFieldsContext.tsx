@@ -34,6 +34,7 @@ type SensitiveFieldsApi = {
 
 const SensitiveFieldsContext = createContext<SensitiveFieldsApi | null>(null);
 
+// eslint-disable-next-line react/only-export-components
 export const useSensitiveFields = () => useContext(SensitiveFieldsContext);
 
 /**

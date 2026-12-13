@@ -30,7 +30,8 @@ import { HeaderCardSkeleton } from "src/components/HeaderCardSkeleton";
 import { usePluginTabs } from "src/hooks/usePluginTabs";
 import { isStatePending, useAutoRefresh, useDocumentTitle, useStickyError } from "src/utils";
 
-import { Header, HeaderError, RUN_STAT_SKELETON } from "./Header";
+import { Header, HeaderError } from "./Header";
+import { RUN_STAT_SKELETON } from "./headerSkeleton";
 
 export const Run = () => {
   const { t: translate } = useTranslation(["dag", "hitl"]);

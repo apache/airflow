@@ -123,6 +123,11 @@ triggers:
     python-modules:
       - airflow.providers.http.triggers.http
 
+retry-policies:
+  - integration-name: Hypertext Transfer Protocol (HTTP)
+    python-modules:
+      - airflow.providers.http.policies.retry
+
 connection-types:
   - hook-class-name: airflow.providers.http.hooks.http.HttpHook
     hook-name: "HTTP"
