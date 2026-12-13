@@ -38,7 +38,8 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from opentelemetry.trace import StatusCode
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 from pydantic import ValidationError
-from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, select, update
+from sqlalchemy import Column, PrimaryKeyConstraint, UniqueConstraint, delete, event, select, update
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
@@ -936,13 +937,33 @@ class TestTIRunState:
         )
         session.commit()
 
-        response = client.patch(
-            f"/execution/task-instances/{ti.id}/run",
-            json=self.RUN_PAYLOAD,
-        )
+        lock_query_used_async: list[bool] = []
+
+        def record_lock_query(connection, cursor, statement, parameters, context, executemany):
+            compiled = context.compiled
+            if compiled is None or not isinstance(compiled.statement, Select):
+                return
+            query = compiled.statement
+            selected = query.selected_columns
+            if (
+                selected
+                and selected[0].shares_lineage(TaskInstance.__table__.c.state)
+                and "FOR UPDATE" in str(query)
+            ):
+                lock_query_used_async.append(connection.dialect.is_async)
+
+        event.listen(Engine, "before_cursor_execute", record_lock_query)
+        try:
+            response = client.patch(
+                f"/execution/task-instances/{ti.id}/run",
+                json=self.RUN_PAYLOAD,
+            )
+        finally:
+            event.remove(Engine, "before_cursor_execute", record_lock_query)
 
         assert response.status_code == 200
         assert [query.site for query in event_loop_queries] == []
+        assert lock_query_used_async == [True]
 
     @pytest.mark.parametrize(
         ("max_tries", "should_retry"),

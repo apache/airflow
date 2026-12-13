@@ -36,7 +36,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
 
     from sqlalchemy.orm import Session
 
@@ -89,10 +89,15 @@ class DBDagBag:
     def _on_cache_size(self, *, rate: float = 1.0) -> None:
         """Handle a change in the Dag cache size."""
 
-    def _read_dag(self, serdag: SerializedDagModel) -> SerializedDAG | None:
+    def _read_dag(
+        self,
+        serdag: SerializedDagModel,
+        *,
+        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+    ) -> SerializedDAG | None:
         """Read and cache a SerializedDAG (with its ``dag_hash`` for staleness detection)."""
         serdag.load_op_links = self.load_op_links
-        dag = serdag.dag
+        dag = serdag.dag if deserialize is None else deserialize(serdag.get_dag_deserializer())
         if not dag:
             return None
         with self._lock:
@@ -109,7 +114,13 @@ class DBDagBag:
             select(SerializedDagModel.dag_hash).where(SerializedDagModel.dag_version_id == version_id)
         )
 
-    def _get_dag(self, version_id: UUID | str, session: Session) -> SerializedDAG | None:
+    def _get_dag(
+        self,
+        version_id: UUID | str,
+        session: Session,
+        *,
+        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+    ) -> SerializedDAG | None:
         with self._lock:
             cached = self._dags.get(version_id)
 
@@ -152,11 +163,17 @@ class DBDagBag:
                 self._on_cache_hit()
                 return cached.dag
         self._on_cache_miss()
-        return self._read_dag(serdag)
+        return self._read_dag(serdag, deserialize=deserialize)
 
-    def get_dag(self, version_id: UUID | str, session: Session) -> SerializedDAG | None:
+    def get_dag(
+        self,
+        version_id: UUID | str,
+        session: Session,
+        *,
+        deserialize: Callable[[Callable[[], SerializedDAG]], SerializedDAG] | None = None,
+    ) -> SerializedDAG | None:
         """Get a dag by its version id, using cache if enabled."""
-        return self._get_dag(version_id=version_id, session=session)
+        return self._get_dag(version_id=version_id, session=session, deserialize=deserialize)
 
     def get_serialized_dag_model(self, version_id: UUID | str, session: Session) -> SerializedDagModel | None:
         """

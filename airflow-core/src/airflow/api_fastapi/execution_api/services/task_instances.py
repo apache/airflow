@@ -26,9 +26,13 @@ from airflow.serialization.definitions.mappedoperator import is_mapped
 from airflow.serialization.definitions.notset import is_arg_set
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from uuid import UUID
+
     from sqlalchemy.orm import Session
 
     from airflow.models.dagbag import DBDagBag
+    from airflow.serialization.definitions.dag import SerializedDAG
     from airflow.serialization.definitions.param import SerializedParam
     from airflow.serialization.serialized_objects import SerializedOperator
 
@@ -59,13 +63,22 @@ def client_supports_mapped_arg_bindings() -> bool:
     return AddMappedStubArgBindings.is_applied
 
 
-def get_task(dag_bag: DBDagBag, ti: Any, *, session: Session) -> SerializedOperator | None:
+def get_task(
+    dag_bag: DBDagBag,
+    ti: Any,
+    *,
+    session: Session,
+    load_dag: Callable[[UUID], SerializedDAG | None] | None = None,
+) -> SerializedOperator | None:
     """Return the task of *ti* from its Dag version, or ``None`` if it cannot be found."""
     if ti.dag_version_id is None:
         return None
-    if (dag := dag_bag.get_dag(ti.dag_version_id, session=session)) is None:
-        return None
-    return dag.task_dict.get(ti.task_id)
+    dag = (
+        load_dag(ti.dag_version_id)
+        if load_dag is not None
+        else dag_bag.get_dag(ti.dag_version_id, session=session)
+    )
+    return dag.task_dict.get(ti.task_id) if dag is not None else None
 
 
 def get_arg_bindings(task: SerializedOperator) -> list | None:

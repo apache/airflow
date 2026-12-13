@@ -24,6 +24,7 @@ import logging
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from uuid import UUID
 
@@ -987,15 +988,30 @@ class SerializedDagModel(Base):
     @property
     def dag(self) -> SerializedDAG:
         """The DAG deserialized from the ``data`` column."""
-        DagSerialization._load_operator_extra_links = self.load_op_links
-        if isinstance(self.data, dict):
-            data = self.data
-        elif isinstance(self.data, str):
-            data = json.loads(self.data)
-        else:
+        return self._deserialize_dag(self.data, self.dag_version_id, self.load_op_links)
+
+    def get_dag_deserializer(self) -> Callable[[], SerializedDAG]:
+        """Capture the loaded payload so a worker can deserialize without touching the ORM."""
+        return partial(
+            SerializedDagModel._deserialize_dag,
+            self._data_compressed or self._data,
+            self.dag_version_id,
+            self.load_op_links,
+        )
+
+    @staticmethod
+    def _deserialize_dag(
+        data: dict | str | bytes | None, dag_version_id: UUID, load_op_links: bool
+    ) -> SerializedDAG:
+        DagSerialization._load_operator_extra_links = load_op_links
+        if isinstance(data, bytes):
+            data = zlib.decompress(data)
+        if isinstance(data, (str, bytes)):
+            data = json.loads(data)
+        if not isinstance(data, dict):
             raise ValueError("invalid or missing serialized DAG data")
         dag = DagSerialization.from_dict(data)
-        dag.dag_version_id = self.dag_version_id
+        dag.dag_version_id = dag_version_id
         return dag
 
     @classmethod
