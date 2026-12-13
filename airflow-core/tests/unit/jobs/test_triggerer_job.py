@@ -3748,9 +3748,9 @@ class TestTriggerRunner:
         }
         mock_trigger = MagicMock(spec=BaseTrigger)
         mock_trigger.run.side_effect = asyncio.CancelledError(cancel_msg)
-        mock_trigger.task_instance = MagicMock()
+        mock_trigger.task_instance = MagicMock(spec=TaskInstance)
         mock_trigger.task_instance.map_index = -1
-        mock_trigger.on_kill = AsyncMock()
+        mock_trigger.on_kill = AsyncMock(spec=BaseTrigger.on_kill)
 
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(
