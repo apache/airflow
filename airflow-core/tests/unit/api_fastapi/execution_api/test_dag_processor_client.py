@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import gc
 import json
 import os
 import socket
@@ -112,7 +113,27 @@ def api_secret():
 
 
 @pytest.fixture
-def api_url(async_db_engine, api_requests, api_bind_host, api_secret):
+def frozen_heap():
+    """
+    Keep full garbage collections from stalling the test's real HTTP requests.
+
+    After thousands of tests in one process, a full collection of the whole heap holds the GIL for
+    seconds on a loaded CI runner, freezing the API server and the client longer than the request
+    timeout. Objects frozen here are not scanned again until the test ends.
+
+    Remove once earlier tests stop leaking objects; tracked at
+    https://github.com/apache/airflow/issues/78884
+    """
+    gc.collect()
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
+
+
+@pytest.fixture
+def api_url(frozen_heap, async_db_engine, api_requests, api_bind_host, api_secret):
     ready = threading.Event()
     lifespan.registry.register_value(JWTValidator, JWTValidator(secret_key=api_secret, audience=AUDIENCE))
 
