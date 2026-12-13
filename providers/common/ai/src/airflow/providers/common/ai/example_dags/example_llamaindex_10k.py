@@ -63,9 +63,13 @@ is supported -- configure via the ``tickers`` Dag parameter.
 * Retrieval merges vector search with keyword search, so a passage that uses the
   question's exact words, such as a product or a line item, is found even when
   vector search ranks it low.
-* Every finding in the report cites the passages it rests on, by company, fiscal
-  year and item. A finding that cites no retrieved passage, or another company's,
-  is held back from the findings and listed for the reviewer with the reason.
+* The report's findings and key risks are checked against the filings: each
+  cites the passages it rests on and quotes one of them word for word, and is
+  published only when the passages were retrieved, are from its company, and
+  hold the quote. The others are held back and listed for the reviewer with
+  the reason, and every row is in ``format_report``'s ``checked_findings``
+  XCom. The executive summary and the recommendations are not checked, and
+  the report says so.
 * Each filing has a ``document_id`` made from its CIK, form type and fiscal
   period end. Indexing a filing again replaces its chunks instead of adding a
   second copy, and a new year's filing is added beside the last one.
@@ -109,12 +113,19 @@ from pydantic import BaseModel
 from pydantic_ai.usage import UsageLimits
 
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
+from airflow.providers.common.ai.example_dags.filings_10k import (
+    EMBED_MODEL,
+    check_report,
+    describe_source,
+    filing_id,
+    filings_store,
+)
 from airflow.providers.common.ai.example_dags.sec_edgar import check_filing, download_filing
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
 from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.ai.operators.llm import LLMOperator
-from airflow.providers.common.compat.sdk import AirflowFailException, BaseHook, Param, dag, task
+from airflow.providers.common.compat.sdk import AirflowFailException, Param, dag, task
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS
 
 # Human-in-the-loop operators need Airflow 3.1+. Before that, the question comes from the Dag
@@ -128,21 +139,12 @@ if AIRFLOW_V_3_1_PLUS:
 
 LLM_CONN_ID = "pydanticai_default"
 LLAMAINDEX_CONN_ID = "llamaindex_default"
-# The Postgres database, with the pgvector extension, that holds every filing's chunks, and the
-# table they go in, which PGVectorStore creates as data_filings_10k. Both Dags open it with
-# filings_store() below.
-PGVECTOR_CONN_ID = "pgvector_default"
-FILINGS_TABLE = "filings_10k"
-# The embedding model, and the size of its vectors, which the table is created with.
-EMBED_MODEL = "text-embedding-3-small"
-EMBED_DIM = 1536
+# Both Dags store and search every filing's chunks in one pgvector table, through filings_store;
+# the store, the filing IDs and the checks on the report are in filings_10k.py, which has no Dag.
 # Where filings are saved, one file per filing. Use object storage, such as
 # "s3://aws_default@bucket/filings/10k", when tasks run on more than one machine.
 FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
-# The report keeps a finding only when it cites at least this many retrieved passages, all of
-# them from the company the finding is about. Raise it to ask for more support.
-MIN_SOURCES_PER_FINDING = 1
 
 # What each filing must contain and carry before it is embedded, and where filings come from:
 # the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
@@ -151,75 +153,6 @@ SPEC = DocumentSpec.load(Path(__file__).parent / "filings_10k.spec.yaml")
 # SEC EDGAR requires a User-Agent header with your name and email on every request. Set the
 # EDGAR_USER_AGENT environment variable, or replace the default here.
 EDGAR_USER_AGENT = os.environ.get("EDGAR_USER_AGENT", "Apache Airflow Example dev@airflow.apache.org")
-
-
-# [START 10k_filings_store]
-def filings_store():
-    """
-    Return the pgvector store that holds every filing's chunks.
-
-    The Dags pass this function, not a store, so the connection is read when a task runs, not
-    each time the Dag file is parsed. Full-text search is set up when the table is created, so
-    the chunks can also be searched by keyword without being embedded again.
-    """
-    from llama_index.vector_stores.postgres import PGVectorStore
-
-    conn = BaseHook.get_connection(PGVECTOR_CONN_ID)
-    return PGVectorStore.from_params(
-        host=conn.host,
-        port=str(conn.port or 5432),
-        database=conn.schema,
-        user=conn.login,
-        # The password goes to the database drivers directly, never into the connection URL:
-        # from_params writes it there unescaped, where an "@" or a "%" in it is misread.
-        password="",
-        create_engine_kwargs={"connect_args": {"password": conn.password}},
-        table_name=FILINGS_TABLE,
-        embed_dim=EMBED_DIM,
-        hybrid_search=True,
-        text_search_config="english",
-    )
-
-
-def filing_id(metadata: dict) -> str:
-    """
-    Identify a filing by its filer, form and fiscal period, such as ``0000320193/10-K/2025-09-27``.
-
-    Every chunk of a filing carries this ``document_id``, so indexing the filing again replaces
-    its chunks, and the next year's filing gets an ID of its own.
-    """
-    return f"{metadata['cik']}/{metadata['form_type']}/{metadata['fiscal_period_end']}"
-
-
-# [END 10k_filings_store]
-
-
-def describe_source(source: dict) -> str:
-    """Name a retrieved passage's filing and item, such as ``AAPL fiscal 2025 10-K, Item 7. ...``."""
-    return f"{source['ticker']} fiscal {source['fiscal_year']} {source['form_type']}, {source['section']}"
-
-
-def unsupported_reason(finding: dict, sources: dict[str, dict]) -> str | None:
-    """
-    Say why the retrieved passages don't support a finding, or return None when they do.
-
-    ``sources`` maps each label the model saw, such as ``S3``, to the passage's filing and item.
-    A finding is supported when it cites at least ``MIN_SOURCES_PER_FINDING`` passages, each one
-    retrieved, and each one from the finding's company.
-    """
-    cited = finding.get("sources") or []
-    if not cited:
-        return "cites no passage"
-    if len(cited) < MIN_SOURCES_PER_FINDING:
-        return f"cites only {len(cited)} of the {MIN_SOURCES_PER_FINDING} passages it needs"
-    not_retrieved = [label for label in cited if label not in sources]
-    if not_retrieved:
-        return f"cites passages that were not retrieved: {', '.join(not_retrieved)}"
-    ticker = finding["ticker"].strip().upper()
-    other_company = [label for label in cited if sources[label]["ticker"] != ticker]
-    if other_company:
-        return f"cites passages from another company's filing: {', '.join(other_company)}"
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -245,19 +178,23 @@ class DecomposedQuestion(BaseModel):
 
 
 class Finding(BaseModel):
-    """One finding about a company, and the labels of the passages it rests on."""
+    """One statement about a company: the labels of the passages it rests on, and a quote."""
 
     ticker: str
     finding: str
     sources: list[str]
+    # A sentence from one of the cited passages, copied word for word, that supports it.
+    quote: str
 
 
 class AnalysisReport(BaseModel):
     """Structured financial comparison report."""
 
+    # Written from the findings; not checked against the filings.
     executive_summary: str
     company_findings: list[Finding]
-    key_risks: list[str]
+    key_risks: list[Finding]
+    # Advice, which no filing states; not checked against the filings.
     recommendations: list[str]
 
 
@@ -279,9 +216,11 @@ SYNTHESIS_SYSTEM_PROMPT = """\
 You are a senior financial analyst. Given retrieval results from multiple \
 companies' 10-K filings, synthesize a structured comparison report. \
 Each passage starts with a source label in brackets, such as [S3]. Base every \
-finding on the passages, cite specific data points from them, and list in the \
-finding's ``sources`` the labels of the passages it rests on. A finding about a \
-company must cite that company's passages. Leave out what the passages don't say."""
+finding and key risk on the passages and cite specific data points from them. \
+For each, list in ``sources`` the labels of the passages it rests on, such as S3, \
+and copy into ``quote`` one sentence from those passages, word for word, that \
+supports it. A finding or risk about a company must cite that company's passages. \
+Leave out what the passages don't say."""
 
 DEFAULT_QUESTION = (
     "Compare the risk factors and revenue trends across these companies. "
@@ -577,8 +516,9 @@ def example_llamaindex_10k_analysis():
     # Mapped outputs preserve input order, so zip with sub_questions
     # re-associates each result with its company. Each passage gets a
     # source label, S1, S2, ..., that the report's findings cite, and
-    # names its filing and item: a company's chunks come from every
-    # year indexed for it.
+    # names its filing and item, since a company's chunks come from
+    # every year indexed for it. The passage's text is kept with it,
+    # to check the findings' quotes.
     # ------------------------------------------------------------------
     @task
     def collect_results(sub_questions: list[dict], results: list[dict]) -> dict:
@@ -590,8 +530,11 @@ def example_llamaindex_10k_analysis():
                 label = f"S{len(sources) + 1}"
                 metadata = chunk["metadata"]
                 sources[label] = {
-                    key: metadata.get(key)
-                    for key in ("ticker", "fiscal_year", "form_type", "section", "document_id")
+                    "text": chunk["text"],
+                    **{
+                        key: metadata.get(key)
+                        for key in ("ticker", "fiscal_year", "form_type", "section", "document_id")
+                    },
                 }
                 passages.append(f"  [{label}] ({describe_source(sources[label])}) {chunk['text']}")
             sections.append(f"## {sq['ticker']} -- {sq['sub_question']}\n" + "\n".join(passages))
@@ -611,7 +554,8 @@ def example_llamaindex_10k_analysis():
         system_prompt=SYNTHESIS_SYSTEM_PROMPT,
         prompt="""\
 Synthesize a cross-company financial comparison from these retrieval results.
-Cite specific data points, and give each finding the labels of the passages it rests on.
+Cite specific data points. Give each finding and key risk the labels of the passages it
+rests on, and a sentence quoted word for word from one of them.
 
 {{ ti.xcom_pull(task_ids='collect_results')['context'] }}""",
         output_type=AnalysisReport,
@@ -626,55 +570,55 @@ Cite specific data points, and give each finding the labels of the passages it r
     collected >> synthesize
 
     # ------------------------------------------------------------------
-    # Step 7: Format the structured report into readable text for the
-    # human reviewer.  The LLM produced a dict (via output_type=
-    # AnalysisReport with serialize_output); this task renders it as clean prose.
-    # A finding is kept only when the passages it cites support it (see
-    # unsupported_reason); the others are listed apart, with the reason.
+    # Step 7: Check the report against the filings, and format it as
+    # readable text for the human reviewer.  The LLM produced a dict (via
+    # output_type=AnalysisReport with serialize_output). Each finding and
+    # key risk is published only when the passages it cites support it
+    # (see check_report in filings_10k.py); the others are listed apart,
+    # with the reason. Every checked row also goes to the
+    # ``checked_findings`` XCom, for a later task to publish.
     # ------------------------------------------------------------------
     @task
-    def format_report(report: dict, collected: dict) -> str:
-        sources = collected["sources"]
-        lines = [f"# Executive Summary\n\n{report['executive_summary']}"]
+    def format_report(report: dict, collected: dict, ti) -> str:
+        rows = check_report(report, collected["sources"])
+        ti.xcom_push(key="checked_findings", value=rows)
+        published = [row for row in rows if row["status"] == "published"]
 
-        supported: list[dict] = []
-        held_back: list[str] = []
-        for written in report.get("company_findings") or []:
-            finding = {**written, "ticker": written["ticker"].strip().upper()}
-            reason = unsupported_reason(finding, sources)
-            if reason:
-                held_back.append(f"- {finding['ticker']}: {finding['finding']} ({reason})")
-            else:
-                supported.append(finding)
-
-        if supported:
-            lines.append("\n# Company Findings")
-            for ticker in dict.fromkeys(finding["ticker"] for finding in supported):
+        lines = [
+            "# Executive Summary",
+            "\n_Written by the model from the retrieved passages; not checked against the filings._",
+            f"\n{report['executive_summary']}",
+        ]
+        for kind, heading in (("finding", "Company Findings"), ("risk", "Key Risks")):
+            rows_of_kind = [row for row in published if row["kind"] == kind]
+            if rows_of_kind:
+                lines.append(f"\n# {heading}")
+            for ticker in dict.fromkeys(row["ticker"] for row in rows_of_kind):
                 lines.append(f"\n## {ticker}")
-                for finding in supported:
-                    if finding["ticker"] == ticker:
-                        lines.append(f"- {finding['finding']} [{', '.join(finding['sources'])}]")
-
-        if report.get("key_risks"):
-            lines.append("\n# Key Risks")
-            for risk in report["key_risks"]:
-                lines.append(f"- {risk}")
+                for row in rows_of_kind:
+                    if row["ticker"] == ticker:
+                        labels = ", ".join(source["label"] for source in row["sources"])
+                        lines.append(f'- {row["finding"]} [{labels}]\n  > "{row["quote"]}"')
 
         if report.get("recommendations"):
             lines.append("\n# Recommendations")
+            lines.append("\n_Not checked against the filings._\n")
             for rec in report["recommendations"]:
                 lines.append(f"- {rec}")
 
-        cited = dict.fromkeys(label for finding in supported for label in finding["sources"])
+        cited = {source["label"]: source["source"] for row in published for source in row["sources"]}
         if cited:
-            lines.append("\n# Sources")
-            for label in cited:
-                lines.append(f"- {label}: {describe_source(sources[label])}")
+            lines.append("\n# Sources\n")
+            for label, source in cited.items():
+                lines.append(f"- {label}: {source}")
 
+        held_back = [row for row in rows if row["status"] == "held_back"]
         if held_back:
-            lines.append("\n# Held Back")
-            lines.append("These findings are not supported by the retrieved passages:")
-            lines.extend(held_back)
+            lines.append("\n# Held Back\n")
+            lines.append("These findings and risks are not supported by the passages they cite:\n")
+            for row in held_back:
+                kind = "Finding" if row["kind"] == "finding" else "Risk"
+                lines.append(f"- {kind}, {row['ticker']}: {row['finding']} ({row['reason']})")
 
         return "\n".join(lines)
 

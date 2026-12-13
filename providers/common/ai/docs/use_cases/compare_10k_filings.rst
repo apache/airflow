@@ -35,6 +35,8 @@ What this demonstrates
 * :doc:`../operators/document_loader` -- one mapped task per filing parses its HTML. A
   filing saved by an earlier run is not downloaded again, and one that cannot be parsed is
   skipped and listed in the ``skipped_files`` XCom.
+* ``filings_10k.py``, a module without Dags, holds what another Dag can reuse: the pgvector
+  store, the filing ID, and the checks on the report (``check_report``).
 * :doc:`../operators/llamaindex_embedding` and
   :doc:`../operators/llamaindex_retrieval` -- add every filing's chunks to one Postgres table
   with pgvector on a schedule, replacing a filing's chunks when it is indexed again, and
@@ -43,10 +45,12 @@ What this demonstrates
   passage that names a product or a line item is found even when vector search ranks it low.
 * :doc:`../operators/llm` -- ``@task.llm`` with structured output for decomposition, and
   ``LLMOperator`` bounded by ``UsageLimits`` for synthesis.
-* Citations checked in plain Python: each retrieved passage gets a source label, and each
-  finding in the report lists the labels it rests on. A finding that cites no retrieved
-  passage, or another company's, is held back from the findings and listed for the reviewer
-  with the reason (``MIN_SOURCES_PER_FINDING`` sets how many passages a finding needs).
+* Findings checked against the filings in plain Python: each retrieved passage gets a source
+  label, and each finding and key risk in the report lists the labels it rests on and quotes
+  one of those passages word for word. It is published only when the passages it cites were
+  retrieved, are from its company, and hold its quote; otherwise it is held back and listed for
+  the reviewer with the reason. ``MIN_SOURCES_PER_FINDING`` sets how many passages each needs.
+  The executive summary and the recommendations are not checked, and the report says so.
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
   how many sub-questions there are; the Dag maps over them at runtime.
 * :doc:`apache-airflow-providers-standard:operators/hitl` -- ``HITLEntryOperator`` on the
@@ -98,8 +102,10 @@ question and tickers, and at ``review_report``. Answer both from Required Action
 versions its question and tickers come from its params (``--conf '{"question": "..."}'``
 with ``airflow dags test``), and the run finishes without the review step. The
 ``synthesize_report`` XCom holds the ``AnalysisReport``, and ``format_report``'s the text the
-reviewer sees: the findings their sources support, the sources by company, fiscal year and
-item, and the findings held back.
+reviewer sees: the findings and key risks their sources support, each with its quote, the
+sources by company, fiscal year and item, and what was held back. ``format_report``'s
+``checked_findings`` XCom has one row for each finding and key risk: its ticker, text, quote,
+sources, status (``published`` or ``held_back``) and the reason it was held back.
 
 The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
 and the analysis Dag searches only the sub-question's company, so index a ticker before
@@ -131,11 +137,11 @@ earlier version, and nothing in them says so.
 The indexing Dag
 ----------------
 
-Both Dags open the pgvector table with ``filings_store``. The operators call it when a task
-runs, so the connection isn't read each time the Dag file is parsed. ``filing_id`` gives each
-filing its ``document_id``:
+Both Dags open the pgvector table with ``filings_store``, from ``filings_10k.py``. The
+operators call it when a task runs, so the connection isn't read each time the Dag file is
+parsed. ``filing_id`` gives each filing its ``document_id``:
 
-.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/example_llamaindex_10k.py
+.. exampleinclude:: /../../ai/src/airflow/providers/common/ai/example_dags/filings_10k.py
     :language: python
     :start-after: [START 10k_filings_store]
     :end-before: [END 10k_filings_store]
