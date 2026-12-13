@@ -82,8 +82,8 @@ export const WatchersPopover = ({
   readonly watchers: Array<AssetWatcherResponse>;
 }) => {
   const { t: translate } = useTranslation("assets");
-  const failing = watchers.filter(({ status }) => status === "failing").length;
-  const orphaned = watchers.filter(({ status }) => status === "orphaned").length;
+  const failing = watchers.filter((watcher) => !watcher.is_paused && watcher.status === "failing").length;
+  const orphaned = watchers.filter((watcher) => !watcher.is_paused && watcher.status === "orphaned").length;
   // The button says what is wrong without opening the list: failing first, then orphaned.
   const summary =
     failing > 0
