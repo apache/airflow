@@ -23,7 +23,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
 from datetime import datetime, timedelta
-from threading import Barrier, Event, get_ident
+from threading import Barrier, Event
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest import mock
@@ -85,6 +85,7 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 
+from tests_common.test_utils.api_fastapi import is_on_event_loop
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
@@ -5225,8 +5226,7 @@ class TestTIUpdateState:
         session.commit()
 
         async_select_ran: list[bool] = []
-        callback_threads: list[int] = []
-        loop_thread = get_ident()
+        callback_on_loop: list[bool] = []
 
         def record_prefix_select(connection, cursor, statement, parameters, context, executemany):
             compiled = context.compiled
@@ -5241,7 +5241,7 @@ class TestTIUpdateState:
                 async_select_ran.append(connection.dialect.is_async)
 
         def fake_register_asset_changes(ti_obj, task_outlets, outlet_events, *, session):
-            return [lambda: callback_threads.append(get_ident())]
+            return [lambda: callback_on_loop.append(is_on_event_loop())]
 
         mocker.patch.object(
             TaskInstance,
@@ -5261,8 +5261,7 @@ class TestTIUpdateState:
         assert response.status_code == 204
         assert [query.site for query in event_loop_queries] == []
         assert async_select_ran == [True]
-        assert len(callback_threads) == 1
-        assert callback_threads[0] != loop_thread
+        assert callback_on_loop == [False]
 
 
 class TestTISkipDownstream:

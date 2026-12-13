@@ -500,7 +500,7 @@ async def ti_update_state(
     await session.close()
 
     def _execute_in_worker() -> Response | None:
-        with create_session() as sync_session:
+        with create_session(scoped=False) as sync_session:
             sync_session.info.update(session_info)
             return _run_ti_state_update_sync(
                 sync_session,
