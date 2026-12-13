@@ -126,11 +126,16 @@ The macro leaves out the connection id of ``xcom_objectstorage_path``: with
 ``conn_id@mybucket`` as the bucket name. ``get_path`` keeps it, so the returned path opens with that
 connection in Airflow.
 
+A mapped task stores one value per task instance, so pass ``map_index`` to get the path of one of them.
+
 ``get_path`` returns ``None`` when there is no such XCom or when its value is stored in the database. The macro
 raises instead, since a ``None`` rendered into a query fails later with a less helpful error:
 
 * ``TypeError`` when the configured XCom backend is not ``XComObjectStorageBackend``;
-* ``ValueError`` when the XCom has no path: it does not exist, or its value is stored in the database
-  (smaller than the threshold).
+* ``ValueError`` when the XCom has no path: it does not exist, its value is stored in the database
+  (smaller than the threshold), or the task is mapped and no ``map_index`` is given.
+
+From Airflow 3.5, ``get_path`` raises ``ValueError`` too for a mapped task read without a ``map_index`` when one
+of its values is in object storage; on earlier versions it returns ``None``.
 
 Looking up the path requires Airflow 3.

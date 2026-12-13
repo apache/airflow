@@ -34,6 +34,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_1_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
     XCOM_RETURN_KEY,
 )
 
@@ -43,6 +44,8 @@ if AIRFLOW_V_3_1_PLUS:
     from airflow.models.xcom import XComModel
 if AIRFLOW_V_3_4_PLUS:
     from airflow.sdk.bases.xcom import XComCoordinate
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.sdk.execution_time.comms import XComSequenceSliceResult
 if AIRFLOW_V_3_0_PLUS:
     from airflow.models.xcom import XComModel
     from airflow.sdk import ObjectStoragePath
@@ -635,6 +638,30 @@ class TestXComObjectStorageBackend:
     )
     def test_get_path_is_none_without_a_file(self, mock_supervisor_comms, stored):
         mock_supervisor_comms.send.return_value = XComResult(key=XCOM_RETURN_KEY, value=stored)
+
+        path = XComObjectStorageBackend.get_path(
+            key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+        )
+
+        assert path is None
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="A mapped task's XComs are read as a list from 3.5")
+    def test_get_path_asks_for_the_map_index_of_a_mapped_task(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(
+            root=[
+                f"{self.path}/test-dag-id/test-run/test-task-id/0.json",
+                {"small": True},
+            ]
+        )
+
+        with pytest.raises(ValueError, match="pass the map_index"):
+            XComObjectStorageBackend.get_path(
+                key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"
+            )
+
+    @pytest.mark.skipif(not AIRFLOW_V_3_5_PLUS, reason="A mapped task's XComs are read as a list from 3.5")
+    def test_get_path_is_none_for_a_mapped_task_with_every_value_in_the_database(self, mock_supervisor_comms):
+        mock_supervisor_comms.send.return_value = XComSequenceSliceResult(root=[{"small": True}, [1, 2]])
 
         path = XComObjectStorageBackend.get_path(
             key=XCOM_RETURN_KEY, dag_id="test-dag-id", task_id="test-task-id", run_id="test-run"

@@ -55,9 +55,9 @@ def xcom_path(
         ``[common.io] xcom_objectstorage_path`` (``s3://conn_id@bucket/...``): a tool outside Airflow would
         read ``conn_id@bucket`` as the bucket name.
     :raises TypeError: if the configured XCom backend is not ``XComObjectStorageBackend``.
-    :raises ValueError: if the XCom has no path: it does not exist, or its value is stored in the database
-        (smaller than ``[common.io] xcom_objectstorage_threshold``). A *None* rendered into a query would
-        fail later with a less helpful error.
+    :raises ValueError: if the XCom has no path: it does not exist, its value is stored in the database
+        (smaller than ``[common.io] xcom_objectstorage_threshold``), or the task is mapped and no
+        ``map_index`` is given. A *None* rendered into a query would fail later with a less helpful error.
     """
     path = XComObjectStorageBackend.get_path(
         key=key,
@@ -69,6 +69,7 @@ def xcom_path(
     if path is None:
         raise ValueError(
             f"The XCom {key!r} from task {task_id!r} has no path: it does not exist, or it is stored in the "
-            "database (smaller than [common.io] xcom_objectstorage_threshold)"
+            "database (smaller than [common.io] xcom_objectstorage_threshold), or the task is mapped and needs "
+            "a map_index"
         )
     return f"{path.protocol}://{path.path}" if protocol else path.path

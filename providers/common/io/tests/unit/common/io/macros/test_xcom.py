@@ -97,7 +97,7 @@ def test_another_dag_run_and_map_index(object_storage_backend, mock_supervisor_c
 def test_an_xcom_without_a_path_fails_the_rendering(mock_supervisor_comms, stored):
     mock_supervisor_comms.send.return_value = XComResult(key=XCOM_RETURN_KEY, value=stored)
 
-    with pytest.raises(ValueError, match="has no path"):
+    with pytest.raises(ValueError, match="has no path.*or the task is mapped and needs a map_index"):
         xcom_path(TI, "extract")
 
 
