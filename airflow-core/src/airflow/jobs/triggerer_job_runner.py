@@ -1494,17 +1494,26 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             trigger.dag_id, trigger.used_by_ref = dag_id, used_by_ref
 
     @staticmethod
-    def _encrypt_plaintext_kwargs(trigger: Trigger) -> None:
+    def _encrypt_plaintext_kwargs(trigger: Trigger, session: Session | None = None) -> None:
         """
-        Encrypt plaintext trigger kwargs in place when picked up by the triggerer.
+        Encrypt plaintext trigger kwargs when picked up by the triggerer.
 
-        Written with the session that builds the workload so legacy unencrypted rows are
-        persisted encrypted at rest.
+        Uses a Core ``UPDATE`` when ``session`` is provided so legacy unencrypted rows are persisted
+        encrypted at rest without risking SQLAlchemy ``StaleDataError`` if the trigger row is
+        concurrently deleted before commit.
         """
         if trigger.encrypted_kwargs.startswith("{"):
             encrypted = Trigger._encrypt_serialized_kwargs(json.loads(trigger.encrypted_kwargs))
             if encrypted != trigger.encrypted_kwargs:
-                trigger.encrypted_kwargs = encrypted
+                if session is not None:
+                    session.execute(
+                        update(Trigger)
+                        .where(Trigger.id == trigger.id)
+                        .values(encrypted_kwargs=encrypted)
+                        .execution_options(synchronize_session=False)
+                    )
+                else:
+                    trigger.encrypted_kwargs = encrypted
 
     def _create_workload(
         self,
@@ -1515,7 +1524,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         log_context: TaskLogContext | None = None,
     ) -> workloads.RunTrigger | None:
         self._record_missing_used_by(trigger, session=session)
-        self._encrypt_plaintext_kwargs(trigger)
+        self._encrypt_plaintext_kwargs(trigger, session=session)
         self.trigger_kinds[trigger.id] = (
             TriggerKind.TASK
             if trigger.task_instance is not None
