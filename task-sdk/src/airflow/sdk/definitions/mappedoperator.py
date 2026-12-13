@@ -209,6 +209,8 @@ class OperatorPartial:
             warnings.warn(f"Task {task_id} was never mapped!", category=UserWarning, stacklevel=1)
 
     def expand(self, **mapped_kwargs: OperatorExpandArgument) -> MappedOperator:
+        # Set before validating: a call that raises reports its own error, not "never mapped".
+        self._expand_called = True
         if self.kwargs.get("iteration_concurrency") is not None:
             raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_arguments("expand", mapped_kwargs)
@@ -217,6 +219,7 @@ class OperatorPartial:
         return self._expand(DictOfListsExpandInput(mapped_kwargs), strict=False)
 
     def expand_kwargs(self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True) -> MappedOperator:
+        self._expand_called = True
         if self.kwargs.get("iteration_concurrency") is not None:
             raise TypeError(ITERATION_CONCURRENCY_REJECTED)
         self._validate_expand_kwargs_argument(kwargs)
@@ -324,6 +327,7 @@ class OperatorPartial:
         :class:`~airflow.sdk.definitions.iterableoperator.IterableOperator` instead of one task
         instance per item.
         """
+        self._expand_called = True
         self._validate_expand_arguments("iterate", mapped_kwargs)
         # Since the input is already checked at parse time, we can set strict
         # to False to skip the checks on execution.
@@ -333,6 +337,7 @@ class OperatorPartial:
         self, kwargs: OperatorExpandKwargsArgument, *, strict: bool = True
     ) -> IterableOperator:
         """Iterate the operator over a list of dicts or an XComArg; see :meth:`iterate`."""
+        self._expand_called = True
         self._validate_expand_kwargs_argument(kwargs)
         return self._iterate(ListOfDictsExpandInput(kwargs), strict=strict)
 
