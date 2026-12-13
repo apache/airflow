@@ -107,6 +107,8 @@ package, such as ``llama-index-vector-stores-postgres``:
 
 .. code-block:: python
 
+    import hashlib
+
     from airflow.sdk import BaseHook, task
 
 
@@ -129,7 +131,8 @@ package, such as ``llama-index-vector-stores-postgres``:
     def with_document_ids(documents: list[dict]) -> list[dict]:
         # One ID per file, which its pages share, so a re-run replaces the file's chunks.
         for document in documents:
-            document["metadata"]["document_id"] = document["metadata"]["file_path"]
+            path = document["metadata"]["file_path"]
+            document["metadata"]["document_id"] = hashlib.sha256(path.encode()).hexdigest()
         return documents
 
 
@@ -141,8 +144,9 @@ package, such as ``llama-index-vector-stores-postgres``:
     )
 
 ``DocumentLoaderOperator`` doesn't set a ``document_id``, so ``with_document_ids`` gives each
-document its file's path as one. Without it, every run adds another copy of each chunk (see
-`Replacing a document's chunks`_).
+document a hash of its file's path as one. A hash works for any path, while a path can contain
+characters an ID can't (see `Replacing a document's chunks`_). Without a ``document_id``, every
+run adds another copy of each chunk.
 
 ``LlamaIndexRetrievalOperator`` searches the same store when it is given the same function. The
 operator's output then leaves out the vectors (see `Output`_). The store must keep each chunk's
@@ -186,10 +190,11 @@ both under the document's ID, adds the chunks again and deletes the rest. The ta
 documents.
 
 Replacing needs a store that can list and delete chunks by ID (``get_nodes`` and
-``delete_nodes``), as ``PGVectorStore`` can; one that can't fails the task without retrying,
-before anything is embedded. A ``document_id`` can't contain a quote or a backslash, since some
-stores write it into their query text as it is when they list its chunks. Opening the store does
-not always connect to it: ``PGVectorStore`` connects when it is first used, after the chunks are
+``delete_nodes``), as ``PGVectorStore`` can. A ``document_id`` can't contain a quote, a
+backslash, or a colon that starts a word (as in ``doc :1``; ``s3://`` and ``urn:sec:1`` are
+fine), since some stores write it into their query text as it is when they list its chunks.
+A store that can't replace chunks, or such an ID, fails the task without retrying, before
+anything is embedded. Opening the store does not always connect to it: ``PGVectorStore`` connects when it is first used, after the chunks are
 embedded, so a wrong password or a missing ``vector`` extension shows up then; with
 ``durable=True``, a retry reuses the vectors.
 

@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING, Any, cast
 from airflow.providers.common.ai.durable.base import DURABLE_KEY_PREFIX
 from airflow.providers.common.ai.durable.journal import build_task_storage
 from airflow.providers.common.ai.exceptions import DurableJournalError
-from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
+from airflow.providers.common.ai.utils.vector_store import (
+    check_vector_store_factory,
+    open_vector_store,
+    query_text_problem,
+)
 from airflow.providers.common.compat.sdk import (
     AirflowFailException,
     AirflowOptionalProviderFeatureException,
@@ -641,10 +645,10 @@ def _check_can_replace(store: BasePydanticVectorStore, document_ids: list[str]) 
     for document_id in document_ids:
         # The ID reaches the store's query language when its chunks are listed, and some stores
         # write it into their query text as it is.
-        if "'" in document_id or "\\" in document_id:
+        if problem := query_text_problem(document_id):
             raise AirflowFailException(
-                f"document_id {document_id!r} has a quote or a backslash, which some vector stores "
-                "can't take safely. Use an ID without them, such as a hash of the file's path."
+                f"document_id {document_id!r} has {problem}, which some vector stores can't take "
+                "safely. Use another ID, such as a hash of the file's path."
             )
 
 
@@ -654,8 +658,11 @@ def _stored_chunk_ids(store: BasePydanticVectorStore, document_ids: list[str]) -
 
     chunk_ids: list[str] = []
     for document_id in document_ids:
+        # IN, not EQ: PGVectorStore compares an EQ value as a number whenever it reads as one,
+        # so "7" would also find "007", and a table holding any other ID would fail the query.
+        # It compares an IN list as text.
         filters = MetadataFilters(
-            filters=[MetadataFilter(key="ref_doc_id", value=document_id, operator=FilterOperator.EQ)]
+            filters=[MetadataFilter(key="ref_doc_id", value=[document_id], operator=FilterOperator.IN)]
         )
         try:
             chunk_ids += [node.node_id for node in store.get_nodes(filters=filters)]

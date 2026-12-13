@@ -22,7 +22,7 @@ import pytest
 from llama_index.core import MockEmbedding
 from llama_index.core.schema import MetadataMode
 from llama_index.core.vector_stores.simple import SimpleVectorStore
-from llama_index.core.vector_stores.types import BasePydanticVectorStore
+from llama_index.core.vector_stores.types import BasePydanticVectorStore, FilterOperator
 
 from airflow.providers.common.ai.durable.storage import DurableStorage
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
@@ -402,6 +402,25 @@ class TestEmbeddingOperatorVectorStore:
         assert store.listed == ["aapl"]
         assert sorted(row["text"] for row in store.rows) == ["Cloud grew.", "Revenue grew 5%."]
 
+    def test_a_document_s_chunks_are_listed_by_comparing_its_id_as_text(self):
+        # PGVectorStore compares an EQ filter's value as a number whenever it reads as one, so
+        # "7" would also find "007"'s chunks, and a table holding any other ID would fail the
+        # query. It compares an IN list as text.
+        store = MemoryVectorStore()
+
+        def run(document_id, text):
+            _embed_and_record(
+                documents=[{"text": text, "metadata": {"document_id": document_id}}],
+                vector_store=lambda: store,
+            )
+
+        run("007", "Bond.")
+        run("7", "Seven.")
+        run("7", "Seven again.")
+
+        assert set(store.list_operators) == {FilterOperator.IN}
+        assert sorted(row["text"] for row in store.rows) == ["Bond.", "Seven again."]
+
     def test_a_failed_embedding_leaves_the_store_as_it_was(self):
         store = MemoryVectorStore()
         documents = [{"text": "Revenue grew.", "metadata": {"document_id": "aapl"}}]
@@ -518,11 +537,16 @@ class TestEmbeddingOperatorVectorStore:
         embedding.get_text_embedding_batch.assert_not_called()
         assert store.rows == []
 
-    @pytest.mark.parametrize("document_id", ["filings/O'Neil 10-K.htm", "C:\\filings\\aapl.htm"])
-    def test_a_document_id_a_store_could_misread_fails_before_anything_is_embedded(self, document_id):
+    @pytest.mark.parametrize(
+        ("document_id", "problem"),
+        [("filings/O'Neil 10-K.htm", "a quote or a backslash"), ("doc :1", "a colon that starts a word")],
+    )
+    def test_a_document_id_a_store_could_misread_fails_before_anything_is_embedded(
+        self, document_id, problem
+    ):
         embedding = _byo_embedding()
 
-        with pytest.raises(AirflowFailException, match="has a quote or a backslash"):
+        with pytest.raises(AirflowFailException, match=f"has {problem}, which some vector stores"):
             LlamaIndexEmbeddingOperator(
                 task_id="test",
                 documents=[{"text": "Page.", "metadata": {"document_id": document_id}}],

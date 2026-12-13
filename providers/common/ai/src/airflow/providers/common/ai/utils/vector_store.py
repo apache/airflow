@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -25,6 +26,25 @@ from airflow.providers.common.compat.sdk import AirflowFailException
 
 if TYPE_CHECKING:
     from llama_index.core.vector_stores.types import BasePydanticVectorStore
+
+# How SQLAlchemy's ``text()`` finds a named parameter: a colon that starts a word, as in
+# "doc :1" or "path/:x", but not "s3://" or "urn:isbn:1".
+_NAMED_PARAMETER = re.compile(r"(?<![:\w\\]):\w+(?![:\w])")
+
+
+def query_text_problem(value: str) -> str | None:
+    """
+    Say what in ``value`` a vector store could misread, or return ``None`` if nothing.
+
+    Some stores write a filter's value into their query text as it is, such as SQL built with
+    SQLAlchemy's ``text()``, where a quote ends the value and a colon that starts a word is
+    read as a parameter.
+    """
+    if "'" in value or "\\" in value:
+        return "a quote or a backslash"
+    if _NAMED_PARAMETER.search(value):
+        return "a colon that starts a word"
+    return None
 
 
 def check_vector_store_factory(vector_store: Any) -> None:

@@ -19,7 +19,11 @@ from __future__ import annotations
 import pytest
 from llama_index.core.vector_stores import SimpleVectorStore
 
-from airflow.providers.common.ai.utils.vector_store import check_vector_store_factory, open_vector_store
+from airflow.providers.common.ai.utils.vector_store import (
+    check_vector_store_factory,
+    open_vector_store,
+    query_text_problem,
+)
 from airflow.providers.common.compat.sdk import AirflowFailException
 
 from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
@@ -44,3 +48,25 @@ class TestOpenVectorStore:
     def test_fails_when_the_store_does_not_keep_the_text(self):
         with pytest.raises(AirflowFailException, match="SimpleVectorStore does not keep each chunk's text"):
             open_vector_store(SimpleVectorStore)
+
+
+class TestQueryTextProblem:
+    @pytest.mark.parametrize(
+        ("value", "problem"),
+        [
+            ("filings/O'Neil 10-K.htm", "a quote or a backslash"),
+            ("C:\\filings\\aapl.htm", "a quote or a backslash"),
+            # A colon that starts a word is a named parameter to SQLAlchemy's text().
+            ("doc :1", "a colon that starts a word"),
+            ("filings/:aapl.htm", "a colon that starts a word"),
+            ("notes (:draft)", "a colon that starts a word"),
+            ("AAPL:", None),
+            ("s3://filings/aapl.htm", None),
+            ("urn:sec:0000320193", None),
+            ("10:30 call", None),
+            ("a ::b", None),
+            ("0000320193/10-K/2025-09-27", None),
+        ],
+    )
+    def test_names_what_a_store_could_misread(self, value, problem):
+        assert query_text_problem(value) == problem
