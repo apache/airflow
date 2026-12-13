@@ -519,11 +519,7 @@ class LoadDatasetOperator(BaseOperator):
         **kwargs: Any,
     ) -> None:
         """Configure the source dataset and Parquet artifact destination."""
-        inlets = _get_dataset_source_inlets(
-            path,
-            kwargs.pop("inlets", None),
-        )
-        super().__init__(inlets=inlets, **kwargs)
+        super().__init__(inlets=kwargs.pop("inlets", None), **kwargs)
         self.path = path
         self.output_uri = output_uri
         self.name = name
@@ -545,7 +541,8 @@ class LoadDatasetOperator(BaseOperator):
         from airflow.providers.openlineage.extractors import OperatorLineage
 
         inputs = []
-        for inlet in self.inlets:
+        inlets = _get_dataset_source_inlets(self.path, self.inlets)
+        for inlet in inlets:
             if not getattr(inlet, "uri", "").startswith("hf://datasets/"):
                 continue
             extra = dict(inlet.extra or {})
@@ -1002,7 +999,9 @@ class PushToHubOperator(BaseOperator):
             "source_config_name": source.get("source_config_name", source.get("configuration")),
             "source_split": source.get("source_split", source.get("split")),
             "row_count": (
-                sum(split.get("rows", 0) for split in source["splits"].values()) if source.get("splits") else None
+                sum(split.get("rows", 0) for split in source["splits"].values())
+                if source.get("splits")
+                else None
             ),
             "file_format": source.get("format"),
         }

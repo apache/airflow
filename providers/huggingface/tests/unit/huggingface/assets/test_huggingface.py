@@ -102,6 +102,19 @@ def test_openlineage_converter_includes_published_commit_version():
     assert converted.facets["huggingface"].file_format == "parquet"
 
 
+@skip_if_not_installed("openlineage.client")
+def test_openlineage_converter_facet_can_be_serialized():
+    from openlineage.client.serde import Serde
+
+    asset = create_asset(repo_id="org/example", extra={"source_revision": None})
+    converted = convert_asset_to_openlineage(asset, object())
+
+    serialized = Serde.to_json(converted)
+
+    assert '"_producer"' in serialized
+    assert '"_schemaURL"' in serialized
+
+
 def test_rejects_malformed_dataset_asset_uri():
     with pytest.raises(ValueError, match="Invalid Hugging Face dataset asset URI"):
         sanitize_uri(urlsplit("hf://datasets/"))
