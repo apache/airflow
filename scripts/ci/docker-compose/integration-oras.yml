@@ -26,18 +26,11 @@ services:
       REGISTRY_AUTH: htpasswd
       REGISTRY_AUTH_HTPASSWD_REALM: ORAS integration registry
       REGISTRY_AUTH_HTPASSWD_PATH: /etc/distribution/htpasswd
-    configs:
-      - source: oras-registry-htpasswd
-        target: /etc/distribution/htpasswd
+    volumes:
+      - ./oras/htpasswd:/etc/distribution/htpasswd:ro
 
   airflow:
     environment:
       - INTEGRATION_ORAS=true
     depends_on:
       - oras-registry
-
-configs:
-  oras-registry-htpasswd:
-    # Bcrypt hash of the test-only password in the ORAS integration suite.
-    content: |
-      oras-integration:$$2y$$05$$oakMZhKmRTGa30ryW9l3weFhOjQQOKo.hO5QTXBYxW5QuAPlKoDOS
