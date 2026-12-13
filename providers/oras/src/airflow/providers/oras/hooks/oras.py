@@ -58,6 +58,7 @@ def get_oras_executable() -> str:
     try:
         result = subprocess.run(
             [executable, "version"],
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             check=False,
@@ -120,7 +121,6 @@ class OrasHook(BaseHook):
             },
             "placeholders": {
                 "host": "ghcr.io",
-                "port": "443",
                 "login": "registry-user",
                 "password": "registry password or identity token",
             },
@@ -258,7 +258,7 @@ class OrasHook(BaseHook):
             try:
                 result = subprocess.run(
                     command,
-                    input=f"{self.password}\n" if self.password is not None else None,
+                    input=f"{self.password}\n" if self.password is not None else "",
                     text=True,
                     capture_output=True,
                     check=False,
@@ -281,7 +281,7 @@ class OrasHook(BaseHook):
 
     def _build_connection_args(self) -> list[str]:
         args: list[str] = []
-        if self.username is not None:
+        if self.username:
             args.extend(["--username", self.username, "--password-stdin"])
         elif self.password is not None:
             args.append("--identity-token-stdin")

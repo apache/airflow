@@ -61,6 +61,5 @@ connection-types:
         password: Password or identity token
       placeholders:
         host: ghcr.io
-        port: "443"
         login: registry-user
         password: registry password or identity token
