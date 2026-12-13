@@ -1102,6 +1102,7 @@ baseline = "ty-baseline.json"
 python = ".venv"
 [tool.ty.src]
 include = [
+    # This list should be in sync with .pre-commit-config.yaml for id: ty
     "providers/edge3/src",
 ]
 
