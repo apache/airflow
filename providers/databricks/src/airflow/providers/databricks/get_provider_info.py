@@ -156,6 +156,7 @@ def get_provider_info():
                     "airflow.providers.databricks.sensors.databricks",
                     "airflow.providers.databricks.sensors.databricks_sql",
                     "airflow.providers.databricks.sensors.databricks_partition",
+                    "airflow.providers.databricks.sensors.data_quality",
                 ],
             }
         ],

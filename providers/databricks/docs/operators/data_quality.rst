@@ -70,3 +70,39 @@ The example sets ``retries=0`` to avoid automatic task retries in that case.
 
 If Airflow calls the worker's ``on_kill`` hook while it is polling, it requests cancellation of that
 refresh. Clearing a deferred task or reaching the wait timeout can leave the remote refresh running.
+
+.. _howto/sensor:DatabricksAnomalyDetectionSensor:
+
+Check the latest anomaly detection result
+-----------------------------------------
+
+Use :class:`~airflow.providers.databricks.sensors.data_quality.DatabricksAnomalyDetectionSensor`
+to check the latest consolidated status of a Unity Catalog table. The sensor does not
+start a scan. A healthy result can predate the latest write, even if the task that wrote the
+table runs immediately before the sensor.
+
+Enable anomaly detection on the schema and set the SQL warehouse's ``http_path`` in the
+:ref:`Databricks connection <howto/connection:databricks>` extras. The connection identity
+needs permission to use the warehouse and read ``system.data_quality_monitoring.table_results``.
+This system table can contain sample values from across the metastore. Grant access only to
+identities authorized to see those results. Each poll runs a SQL query and can start the warehouse.
+
+This example checks the table named by ``DATA_QUALITY_TABLE_NAME``:
+
+.. exampleinclude:: /../../databricks/tests/system/databricks/example_databricks_anomaly_detection.py
+    :language: python
+    :start-after: [START howto_sensor_databricks_anomaly_detection]
+    :end-before: [END howto_sensor_databricks_anomaly_detection]
+
+Set ``fail_on_training=True`` to require a ``Healthy`` result before downstream tasks run.
+
+By default, ``Training`` logs a warning and lets the task succeed without validating quality.
+``Unhealthy``, ``Error`` and unrecognized statuses fail the task. If the latest status is
+``Unknown`` or the query returns no rows, the sensor waits and polls again until timeout.
+Query errors, including an unavailable system table, fail the task.
+
+Use an unquoted three-level name such as ``main.sales.orders``.
+Both ``table_name`` and ``databricks_conn_id`` support templating. The connection defaults to
+``databricks_default``. With ``deferrable=True``, the worker checks once before deferring.
+Airflow 3.0.0 through 3.2.1 use the worker for polling because those triggerers cannot
+safely resolve connections from a thread.

@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -25,7 +26,11 @@ from airflow.providers.databricks.exceptions import (
     DatabricksDataQualityRefreshFailedError,
     DatabricksDataQualityTimeout,
 )
-from airflow.providers.databricks.hooks.data_quality import DatabricksDataQualityHook, _build_read_retry_args
+from airflow.providers.databricks.hooks.data_quality import (
+    DatabricksDataQualityHook,
+    _build_read_retry_args,
+    _get_anomaly_status,
+)
 from airflow.triggers.base import BaseTrigger, TriggerEvent
 
 
@@ -92,3 +97,28 @@ class DatabricksDataQualityRefreshTrigger(BaseTrigger):
         else:
             status = "success"
         yield TriggerEvent({"ref": ref, "status": status})
+
+
+class DatabricksAnomalyDetectionTrigger(BaseTrigger):
+    """Wait for a table to have an anomaly detection result other than Unknown."""
+
+    def __init__(self, *, table_name: str, databricks_conn_id: str, poke_interval: float) -> None:
+        super().__init__()
+        self.table_name = table_name
+        self.databricks_conn_id = databricks_conn_id
+        self.poke_interval = poke_interval
+
+    def serialize(self) -> tuple[str, dict[str, Any]]:
+        return "airflow.providers.databricks.triggers.data_quality.DatabricksAnomalyDetectionTrigger", {
+            "table_name": self.table_name,
+            "databricks_conn_id": self.databricks_conn_id,
+            "poke_interval": self.poke_interval,
+        }
+
+    async def run(self) -> AsyncIterator[TriggerEvent]:
+        while True:
+            await asyncio.sleep(self.poke_interval)
+            status = await asyncio.to_thread(_get_anomaly_status, self.table_name, self.databricks_conn_id)
+            if status is not None:
+                yield TriggerEvent({"status": status})
+                return

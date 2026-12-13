@@ -41,7 +41,7 @@ class DatabricksWarehouseError(AirflowException):
 
 
 class DatabricksDataQualityError(AirflowException):
-    """Raised when a data quality refresh fails or returns an invalid response."""
+    """Raised when a data quality check or refresh fails or returns an invalid response."""
 
 
 class DatabricksDataQualityRefreshFailedError(DatabricksDataQualityError):
