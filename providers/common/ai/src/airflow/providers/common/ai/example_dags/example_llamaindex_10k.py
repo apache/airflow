@@ -46,10 +46,10 @@ is supported -- configure via the ``tickers`` Dag parameter.
         -> decompose_question  (@task.llm, structured output)
         -> extract_sub_questions (@task)
         -> build_retrieval_kwargs (@task)
-        -> retrieve             (LlamaIndexRetrievalOperator x N, DTM)
-        -> collect_results      (@task)
-        -> synthesize_report    (LLMOperator, UsageLimits + structured output)
-        -> format_report        (@task, readable text for reviewer)
+        -> retrieve             (LlamaIndexRetrievalOperator x N, DTM, hybrid search)
+        -> collect_results      (@task, each passage labeled as a source)
+        -> synthesize_report    (LLMOperator, UsageLimits + structured output with sources)
+        -> format_report        (@task, keeps the findings their sources support)
         -> review_report        (ApprovalOperator; Airflow 3.1+)
 
 **What this makes visible that a notebook hides:**
@@ -57,8 +57,15 @@ is supported -- configure via the ``tickers`` Dag parameter.
 * The LLM decides how many sub-questions to create -- N is unknown at
   parse time, determined at runtime via Dynamic Task Mapping.
 * Every filing's chunks go into one Postgres table with pgvector. Each retrieval
-  searches only its company's chunks, through a ticker filter, and is an
-  independent task instance: if one fails, only that instance retries.
+  searches only its company's chunks, through a ticker filter, and only one fiscal
+  year's filing when the question names the year. Each is an independent task
+  instance: if one fails, only that instance retries.
+* Retrieval merges vector search with keyword search, so a passage that uses the
+  question's exact words, such as a product or a line item, is found even when
+  vector search ranks it low.
+* Every finding in the report cites the passages it rests on, by company, fiscal
+  year and item. A finding that cites no retrieved passage, or another company's,
+  is held back from the findings and listed for the reviewer with the reason.
 * Each filing has a ``document_id`` made from its CIK, form type and fiscal
   period end. Indexing a filing again replaces its chunks instead of adding a
   second copy, and a new year's filing is added beside the last one.
@@ -133,6 +140,9 @@ EMBED_DIM = 1536
 # "s3://aws_default@bucket/filings/10k", when tasks run on more than one machine.
 FILINGS_PATH = "/opt/airflow/data/filings/10k"
 DEFAULT_TICKERS = "AAPL,MSFT,UBER,LYFT,AMZN"
+# The report keeps a finding only when it cites at least this many retrieved passages, all of
+# them from the company the finding is about. Raise it to ask for more support.
+MIN_SOURCES_PER_FINDING = 1
 
 # What each filing must contain and carry before it is embedded, and where filings come from:
 # the latest 10-K or 10-KT on SEC EDGAR. See document_spec.py and sec_edgar.py.
@@ -184,6 +194,34 @@ def filing_id(metadata: dict) -> str:
 # [END 10k_filings_store]
 
 
+def describe_source(source: dict) -> str:
+    """Name a retrieved passage's filing and item, such as ``AAPL fiscal 2025 10-K, Item 7. ...``."""
+    return f"{source['ticker']} fiscal {source['fiscal_year']} {source['form_type']}, {source['section']}"
+
+
+def unsupported_reason(finding: dict, sources: dict[str, dict]) -> str | None:
+    """
+    Say why the retrieved passages don't support a finding, or return None when they do.
+
+    ``sources`` maps each label the model saw, such as ``S3``, to the passage's filing and item.
+    A finding is supported when it cites at least ``MIN_SOURCES_PER_FINDING`` passages, each one
+    retrieved, and each one from the finding's company.
+    """
+    cited = finding.get("sources") or []
+    if not cited:
+        return "cites no passage"
+    if len(cited) < MIN_SOURCES_PER_FINDING:
+        return f"cites only {len(cited)} of the {MIN_SOURCES_PER_FINDING} passages it needs"
+    not_retrieved = [label for label in cited if label not in sources]
+    if not_retrieved:
+        return f"cites passages that were not retrieved: {', '.join(not_retrieved)}"
+    ticker = finding["ticker"].strip().upper()
+    other_company = [label for label in cited if sources[label]["ticker"] != ticker]
+    if other_company:
+        return f"cites passages from another company's filing: {', '.join(other_company)}"
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Structured output models
 # ---------------------------------------------------------------------------
@@ -196,6 +234,8 @@ class SubQuestion(BaseModel):
 
     sub_question: str
     ticker: str
+    # Set only when the question names a fiscal year; otherwise every indexed year is searched.
+    fiscal_year: int | None = None
 
 
 class DecomposedQuestion(BaseModel):
@@ -204,11 +244,19 @@ class DecomposedQuestion(BaseModel):
     sub_questions: list[SubQuestion]
 
 
+class Finding(BaseModel):
+    """One finding about a company, and the labels of the passages it rests on."""
+
+    ticker: str
+    finding: str
+    sources: list[str]
+
+
 class AnalysisReport(BaseModel):
     """Structured financial comparison report."""
 
     executive_summary: str
-    company_findings: list[dict]
+    company_findings: list[Finding]
     key_risks: list[str]
     recommendations: list[str]
 
@@ -224,13 +272,16 @@ You are a financial research assistant. Given a comparison question and a \
 list of companies (identified by stock ticker), decompose it into specific \
 sub-questions, one per company. Each sub-question should target information \
 that would be found in the company's 10-K filing (Business, Risk Factors, \
-MD&A, or the financial statements). Use the exact ticker symbol in the ``ticker`` field."""
+MD&A, or the financial statements). Use the exact ticker symbol in the ``ticker`` field. \
+Set ``fiscal_year`` only when the question names a fiscal year, and leave it empty otherwise."""
 
 SYNTHESIS_SYSTEM_PROMPT = """\
 You are a senior financial analyst. Given retrieval results from multiple \
 companies' 10-K filings, synthesize a structured comparison report. \
-Cite specific data points from the source text. Be precise about which \
-company each finding relates to."""
+Each passage starts with a source label in brackets, such as [S3]. Base every \
+finding on the passages, cite specific data points from them, and list in the \
+finding's ``sources`` the labels of the passages it rests on. A finding about a \
+company must cite that company's passages. Leave out what the passages don't say."""
 
 DEFAULT_QUESTION = (
     "Compare the risk factors and revenue trends across these companies. "
@@ -403,10 +454,10 @@ def example_llamaindex_10k_analysis():
             -> decompose_question  (@task.llm, structured output)
             -> extract_sub_questions (@task)
             -> build_retrieval_kwargs (@task)
-            -> retrieve             (LlamaIndexRetrievalOperator x N, DTM)
-            -> collect_results      (@task)
+            -> retrieve             (LlamaIndexRetrievalOperator x N, DTM, hybrid search)
+            -> collect_results      (@task, each passage labeled as a source)
             -> synthesize_report    (LLMOperator, UsageLimits + AnalysisReport)
-            -> format_report        (@task, readable text for reviewer)
+            -> format_report        (@task, keeps the findings their sources support)
             -> review_report        (ApprovalOperator; Airflow 3.1+)
     """
 
@@ -484,26 +535,30 @@ def example_llamaindex_10k_analysis():
 
     # ------------------------------------------------------------------
     # Step 3: Map sub-questions to LlamaIndexRetrievalOperator kwargs.
-    # Each sub-question searches only its company's chunks. The model wrote
+    # Each sub-question searches only its company's chunks, and only one
+    # fiscal year's filing when the question names the year. The model wrote
     # the ticker, and the operator refuses a filter value a store could
     # misread, such as one with a quote in it.
     # ------------------------------------------------------------------
     @task
     def build_retrieval_kwargs(sub_questions: list[dict]) -> list[dict]:
-        return [
-            {
-                "query": sq["sub_question"],
-                "filters": {"ticker": sq["ticker"].strip().upper()},
-            }
-            for sq in sub_questions
-        ]
+        retrieval_kwargs = []
+        for sq in sub_questions:
+            filters = {"ticker": sq["ticker"].strip().upper()}
+            if sq.get("fiscal_year"):
+                filters["fiscal_year"] = sq["fiscal_year"]
+            retrieval_kwargs.append({"query": sq["sub_question"], "filters": filters})
+        return retrieval_kwargs
 
     retrieval_kwargs = build_retrieval_kwargs(sub_questions)
 
     # ------------------------------------------------------------------
     # Step 4: Retrieve relevant chunks for each sub-question.
     # Dynamic Task Mapping fans out one LlamaIndexRetrievalOperator
-    # per sub-question, each searching the company's chunks.
+    # per sub-question, each searching the company's chunks. Hybrid search
+    # also searches the chunks' text for the sub-question's words, and merges
+    # both lists by rank, so a passage that names a product or a line item is
+    # found even when vector search ranks it low.
     # ------------------------------------------------------------------
     # [START 10k_dtm_retrieval]
     retrieval_results = LlamaIndexRetrievalOperator.partial(
@@ -512,27 +567,35 @@ def example_llamaindex_10k_analysis():
         llm_conn_id=LLAMAINDEX_CONN_ID,
         vector_store=filings_store,
         top_k=5,
+        hybrid_search=True,
+        sparse_top_k=10,
     ).expand_kwargs(retrieval_kwargs)
     # [END 10k_dtm_retrieval]
 
     # ------------------------------------------------------------------
     # Step 5: Collect all retrieval results into a single context.
     # Mapped outputs preserve input order, so zip with sub_questions
-    # re-associates each result with its company. A company's chunks
-    # come from every year indexed for it, so each passage says which
-    # fiscal year its filing covers.
+    # re-associates each result with its company. Each passage gets a
+    # source label, S1, S2, ..., that the report's findings cite, and
+    # names its filing and item: a company's chunks come from every
+    # year indexed for it.
     # ------------------------------------------------------------------
     @task
-    def collect_results(sub_questions: list[dict], results: list[dict]) -> str:
-        sections = []
+    def collect_results(sub_questions: list[dict], results: list[dict]) -> dict:
+        sections: list[str] = []
+        sources: dict[str, dict] = {}
         for sq, r in zip(sub_questions, results):
-            chunks_text = "\n".join(
-                f"  [{i + 1}] (fiscal year ended {c['metadata'].get('fiscal_period_end', 'unknown')}, "
-                f"score {c.get('score') or 0.0:.2f}) {c['text']}"
-                for i, c in enumerate(r["chunks"])
-            )
-            sections.append(f"## {sq['ticker']} -- {sq['sub_question']}\n{chunks_text}")
-        return "\n\n".join(sections)
+            passages = []
+            for chunk in r["chunks"]:
+                label = f"S{len(sources) + 1}"
+                metadata = chunk["metadata"]
+                sources[label] = {
+                    key: metadata.get(key)
+                    for key in ("ticker", "fiscal_year", "form_type", "section", "document_id")
+                }
+                passages.append(f"  [{label}] ({describe_source(sources[label])}) {chunk['text']}")
+            sections.append(f"## {sq['ticker']} -- {sq['sub_question']}\n" + "\n".join(passages))
+        return {"context": "\n\n".join(sections), "sources": sources}
 
     collected = collect_results(sub_questions, retrieval_results.output)
 
@@ -548,9 +611,9 @@ def example_llamaindex_10k_analysis():
         system_prompt=SYNTHESIS_SYSTEM_PROMPT,
         prompt="""\
 Synthesize a cross-company financial comparison from these retrieval results.
-Cite specific data points and scores.
+Cite specific data points, and give each finding the labels of the passages it rests on.
 
-{{ ti.xcom_pull(task_ids='collect_results') }}""",
+{{ ti.xcom_pull(task_ids='collect_results')['context'] }}""",
         output_type=AnalysisReport,
         serialize_output=True,
         usage_limits=UsageLimits(
@@ -566,19 +629,31 @@ Cite specific data points and scores.
     # Step 7: Format the structured report into readable text for the
     # human reviewer.  The LLM produced a dict (via output_type=
     # AnalysisReport with serialize_output); this task renders it as clean prose.
+    # A finding is kept only when the passages it cites support it (see
+    # unsupported_reason); the others are listed apart, with the reason.
     # ------------------------------------------------------------------
     @task
-    def format_report(report: dict) -> str:
+    def format_report(report: dict, collected: dict) -> str:
+        sources = collected["sources"]
         lines = [f"# Executive Summary\n\n{report['executive_summary']}"]
 
-        if report.get("company_findings"):
+        supported: list[dict] = []
+        held_back: list[str] = []
+        for written in report.get("company_findings") or []:
+            finding = {**written, "ticker": written["ticker"].strip().upper()}
+            reason = unsupported_reason(finding, sources)
+            if reason:
+                held_back.append(f"- {finding['ticker']}: {finding['finding']} ({reason})")
+            else:
+                supported.append(finding)
+
+        if supported:
             lines.append("\n# Company Findings")
-            for finding in report["company_findings"]:
-                company = finding.get("company") or finding.get("ticker", "Unknown")
-                lines.append(f"\n## {company}")
-                for key, value in finding.items():
-                    if key not in ("company", "ticker"):
-                        lines.append(f"- **{key}**: {value}")
+            for ticker in dict.fromkeys(finding["ticker"] for finding in supported):
+                lines.append(f"\n## {ticker}")
+                for finding in supported:
+                    if finding["ticker"] == ticker:
+                        lines.append(f"- {finding['finding']} [{', '.join(finding['sources'])}]")
 
         if report.get("key_risks"):
             lines.append("\n# Key Risks")
@@ -590,9 +665,20 @@ Cite specific data points and scores.
             for rec in report["recommendations"]:
                 lines.append(f"- {rec}")
 
+        cited = dict.fromkeys(label for finding in supported for label in finding["sources"])
+        if cited:
+            lines.append("\n# Sources")
+            for label in cited:
+                lines.append(f"- {label}: {describe_source(sources[label])}")
+
+        if held_back:
+            lines.append("\n# Held Back")
+            lines.append("These findings are not supported by the retrieved passages:")
+            lines.extend(held_back)
+
         return "\n".join(lines)
 
-    review_body = format_report(synthesize.output)
+    review_body = format_report(synthesize.output, collected)
 
     # ------------------------------------------------------------------
     # Step 8: Analyst reviews the report before it reaches the

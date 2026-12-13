@@ -40,6 +40,7 @@ from airflow.providers.common.ai.example_dags import sec_edgar
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
 from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
 from airflow.providers.common.ai.operators.llamaindex_embedding import LlamaIndexEmbeddingOperator
+from airflow.providers.common.ai.operators.llamaindex_retrieval import LlamaIndexRetrievalOperator
 from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
 from unit.common.ai.utils.memory_vector_store import MemoryVectorStore
@@ -519,36 +520,191 @@ def test_both_dags_use_the_filings_store():
     assert analysis_dag.get_task("retrieve").partial_kwargs["vector_store"] is module.filings_store
 
 
-def test_each_sub_question_searches_only_its_companys_chunks():
+def _analysis_task(task_id: str):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
-    build_retrieval_kwargs = module.example_llamaindex_10k_analysis().get_task("build_retrieval_kwargs")
+    return module.example_llamaindex_10k_analysis().get_task(task_id)
 
-    kwargs = build_retrieval_kwargs.python_callable(
-        sub_questions=[{"sub_question": "How did revenue change?", "ticker": " aapl"}]
+
+@pytest.mark.parametrize(
+    ("sub_question", "filters"),
+    [
+        pytest.param({"ticker": " aapl"}, {"ticker": "AAPL"}, id="no-year"),
+        pytest.param({"ticker": "AAPL", "fiscal_year": None}, {"ticker": "AAPL"}, id="year-left-empty"),
+        pytest.param(
+            {"ticker": "AAPL", "fiscal_year": 2024}, {"ticker": "AAPL", "fiscal_year": 2024}, id="year"
+        ),
+    ],
+)
+def test_each_sub_question_searches_only_its_companys_chunks(sub_question, filters):
+    kwargs = _analysis_task("build_retrieval_kwargs").python_callable(
+        sub_questions=[{"sub_question": "How did revenue change?", **sub_question}]
     )
 
-    assert kwargs == [{"query": "How did revenue change?", "filters": {"ticker": "AAPL"}}]
+    assert kwargs == [{"query": "How did revenue change?", "filters": filters}]
+
+
+def test_retrieval_merges_vector_and_keyword_search():
+    partial_kwargs = _analysis_task("retrieve").partial_kwargs
+
+    assert (partial_kwargs["hybrid_search"], partial_kwargs["top_k"], partial_kwargs["sparse_top_k"]) == (
+        True,
+        5,
+        10,
+    )
+
+
+def test_a_sub_question_about_one_year_finds_only_that_years_filing(example, tmp_path):
+    fiscal_2025 = _checked_filing(example, tmp_path)
+    fiscal_2024 = copy.deepcopy(fiscal_2025)
+    for document in fiscal_2024["documents"]:
+        document["metadata"].update(fiscal_period_end="2024-09-28", fiscal_year=2024)
+        document["metadata"]["document_id"] = "0000320193/10-K/2024-09-28"
+    store = MemoryVectorStore()
+    for kwargs in (fiscal_2024, fiscal_2025):
+        LlamaIndexEmbeddingOperator(
+            task_id="build_index",
+            embed_model=MockEmbedding(embed_dim=8),
+            vector_store=lambda: store,
+            **kwargs,
+        ).execute(context={})
+    [retrieval_kwargs] = _analysis_task("build_retrieval_kwargs").python_callable(
+        sub_questions=[{"sub_question": "What are the risk factors?", "ticker": "AAPL", "fiscal_year": 2024}]
+    )
+
+    result = LlamaIndexRetrievalOperator(
+        task_id="retrieve",
+        embed_model=MockEmbedding(embed_dim=8),
+        vector_store=lambda: store,
+        top_k=50,
+        hybrid_search=True,
+        **retrieval_kwargs,
+    ).execute(context={})
+
+    assert result["chunks"]
+    assert {chunk["metadata"]["document_id"] for chunk in result["chunks"]} == {"0000320193/10-K/2024-09-28"}
+
+
+def _chunk(text: str, ticker: str, section: str) -> dict:
+    return {
+        "text": text,
+        "score": 0.03,
+        "metadata": {
+            "ticker": ticker,
+            "fiscal_year": 2025,
+            "form_type": "10-K",
+            "section": section,
+            "document_id": f"{ticker}/10-K/2025",
+            "cik": "0000000001",
+        },
+        "node_id": text,
+    }
+
+
+_SUB_QUESTIONS = [
+    {"sub_question": "How did Apple's revenue change?", "ticker": "AAPL"},
+    {"sub_question": "How did Microsoft's revenue change?", "ticker": "MSFT"},
+]
+_RESULTS = [
+    {
+        "query": "How did Apple's revenue change?",
+        "chunks": [
+            _chunk("iPhone net sales fell 2%.", "AAPL", "Item 7. MD&A"),
+            _chunk("Services net sales rose 14%.", "AAPL", "Item 8. Financial Statements"),
+        ],
+    },
+    {
+        "query": "How did Microsoft's revenue change?",
+        "chunks": [_chunk("Cloud revenue rose 23%.", "MSFT", "Item 7. MD&A")],
+    },
+]
+
+
+def test_each_retrieved_passage_is_labeled_as_a_source():
+    collected = _analysis_task("collect_results").python_callable(
+        sub_questions=_SUB_QUESTIONS, results=_RESULTS
+    )
+
+    assert (
+        "## AAPL -- How did Apple's revenue change?\n"
+        "  [S1] (AAPL fiscal 2025 10-K, Item 7. MD&A) iPhone net sales fell 2%.\n  [S2]"
+        in (collected["context"])
+    )
+    assert (
+        "## MSFT -- How did Microsoft's revenue change?\n"
+        "  [S3] (MSFT fiscal 2025 10-K, Item 7. MD&A) Cloud revenue rose 23%." in (collected["context"])
+    )
+    assert collected["sources"]["S3"] == {
+        "ticker": "MSFT",
+        "fiscal_year": 2025,
+        "form_type": "10-K",
+        "section": "Item 7. MD&A",
+        "document_id": "MSFT/10-K/2025",
+    }
+
+
+def test_the_report_keeps_only_the_findings_their_sources_support():
+    collected = _analysis_task("collect_results").python_callable(
+        sub_questions=_SUB_QUESTIONS, results=_RESULTS
+    )
+    report = {
+        "executive_summary": "Microsoft grew faster.",
+        "company_findings": [
+            {"ticker": "AAPL", "finding": "Services grew while iPhone shrank.", "sources": ["S1", "S2"]},
+            {"ticker": "aapl ", "finding": "Apple will grow 30% next year.", "sources": []},
+            {"ticker": "MSFT", "finding": "Cloud rose 23%.", "sources": ["S3"]},
+            {"ticker": "MSFT", "finding": "Margins doubled.", "sources": ["S9"]},
+            {"ticker": "MSFT", "finding": "iPhone sales fell.", "sources": ["S1"]},
+        ],
+        "key_risks": ["Smartphone demand"],
+        "recommendations": ["Watch cloud capacity"],
+    }
+
+    text = _analysis_task("format_report").python_callable(report=report, collected=collected)
+
+    findings, _, rest = text.partition("# Key Risks")
+    assert "## AAPL\n- Services grew while iPhone shrank. [S1, S2]" in findings
+    assert "## MSFT\n- Cloud rose 23%. [S3]" in findings
+    assert "Apple will grow" not in findings
+    assert "Margins doubled" not in findings
+    assert "iPhone sales fell" not in findings
+    assert (
+        "# Sources\n"
+        "- S1: AAPL fiscal 2025 10-K, Item 7. MD&A\n"
+        "- S2: AAPL fiscal 2025 10-K, Item 8. Financial Statements\n"
+        "- S3: MSFT fiscal 2025 10-K, Item 7. MD&A\n"
+    ) in rest
+    assert rest.endswith(
+        "# Held Back\n"
+        "These findings are not supported by the retrieved passages:\n"
+        "- AAPL: Apple will grow 30% next year. (cites no passage)\n"
+        "- MSFT: Margins doubled. (cites passages that were not retrieved: S9)\n"
+        "- MSFT: iPhone sales fell. (cites passages from another company's filing: S1)"
+    )
+
+
+def test_the_number_of_sources_a_finding_needs_can_be_raised(monkeypatch):
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
+    sources = {"S1": {"ticker": "AAPL"}, "S2": {"ticker": "AAPL"}}
+    monkeypatch.setattr(module, "MIN_SOURCES_PER_FINDING", 2)
+
+    assert module.unsupported_reason({"ticker": "AAPL", "sources": ["S1", "S2"]}, sources) is None
+    assert module.unsupported_reason({"ticker": "AAPL", "sources": ["S1"]}, sources) == (
+        "cites only 1 of the 2 passages it needs"
+    )
 
 
 def test_each_passage_says_which_fiscal_year_its_filing_covers():
-    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{EXAMPLES[0]}")
-    collect_results = module.example_llamaindex_10k_analysis().get_task("collect_results")
+    earlier = _chunk("Revenue fell.", "AAPL", "Item 7. MD&A")
+    earlier["metadata"]["fiscal_year"] = 2024
 
-    context = collect_results.python_callable(
-        sub_questions=[{"sub_question": "How did revenue change?", "ticker": "AAPL"}],
-        results=[
-            {
-                "chunks": [
-                    {"text": "Revenue grew.", "score": 0.91, "metadata": {"fiscal_period_end": "2025-09-27"}},
-                    {"text": "Revenue fell.", "score": 0.85, "metadata": {"fiscal_period_end": "2024-09-28"}},
-                ]
-            }
-        ],
+    collected = _analysis_task("collect_results").python_callable(
+        sub_questions=_SUB_QUESTIONS[:1],
+        results=[{"chunks": [_chunk("Revenue grew.", "AAPL", "Item 7. MD&A"), earlier]}],
     )
 
-    assert context.splitlines()[1:] == [
-        "  [1] (fiscal year ended 2025-09-27, score 0.91) Revenue grew.",
-        "  [2] (fiscal year ended 2024-09-28, score 0.85) Revenue fell.",
+    assert collected["context"].splitlines()[1:] == [
+        "  [S1] (AAPL fiscal 2025 10-K, Item 7. MD&A) Revenue grew.",
+        "  [S2] (AAPL fiscal 2024 10-K, Item 7. MD&A) Revenue fell.",
     ]
 
 

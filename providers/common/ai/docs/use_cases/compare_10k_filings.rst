@@ -24,7 +24,7 @@ Dag saves each company's latest 10-K from SEC EDGAR as a file, loads it with
 ``DocumentLoaderOperator``, checks it against a document spec, and indexes the items the
 spec requires. An on-demand Dag has the model split the question per company, retrieves each
 company's chunks in its own task so a failed retrieval retries alone, and writes a structured
-report. On Airflow 3.1+, a human edits the
+report in which every finding cites the passages it rests on. On Airflow 3.1+, a human edits the
 question on the way in and approves the report on the way out.
 
 Two variants build the same graph: LlamaIndex operators, or LangChain with FAISS.
@@ -38,9 +38,15 @@ What this demonstrates
 * :doc:`../operators/llamaindex_embedding` and
   :doc:`../operators/llamaindex_retrieval` -- add every filing's chunks to one Postgres table
   with pgvector on a schedule, replacing a filing's chunks when it is indexed again, and
-  retrieve per sub-question on demand, filtered to the sub-question's company.
+  retrieve per sub-question on demand, filtered to the sub-question's company, and to one fiscal
+  year when the question names it. Retrieval merges vector search with keyword search, so a
+  passage that names a product or a line item is found even when vector search ranks it low.
 * :doc:`../operators/llm` -- ``@task.llm`` with structured output for decomposition, and
   ``LLMOperator`` bounded by ``UsageLimits`` for synthesis.
+* Citations checked in plain Python: each retrieved passage gets a source label, and each
+  finding in the report lists the labels it rests on. A finding that cites no retrieved
+  passage, or another company's, is held back from the findings and listed for the reviewer
+  with the reason (``MIN_SOURCES_PER_FINDING`` sets how many passages a finding needs).
 * :doc:`apache-airflow:authoring-and-scheduling/dynamic-task-mapping` -- the model decides
   how many sub-questions there are; the Dag maps over them at runtime.
 * :doc:`apache-airflow-providers-standard:operators/hitl` -- ``HITLEntryOperator`` on the
@@ -91,7 +97,9 @@ question and tickers, and at ``review_report``. Answer both from Required Action
 (see the note on :doc:`index`). The analysis Dag's params aren't used on 3.1+. On earlier
 versions its question and tickers come from its params (``--conf '{"question": "..."}'``
 with ``airflow dags test``), and the run finishes without the review step. The
-``synthesize_report`` XCom holds the ``AnalysisReport``.
+``synthesize_report`` XCom holds the ``AnalysisReport``, and ``format_report``'s the text the
+reviewer sees: the findings their sources support, the sources by company, fiscal year and
+item, and the findings held back.
 
 The LlamaIndex Dags share the ``data_filings_10k`` table. Each chunk carries its filing's ticker,
 and the analysis Dag searches only the sub-question's company, so index a ticker before
@@ -161,7 +169,8 @@ The Dag itself:
 
 Decomposition is the step to notice: the model returns a list and the Dag maps retrieval
 over it, so the model decides at runtime how many tasks run, each with its own log and
-retries.
+retries. The model also sets a sub-question's ``fiscal_year`` when the question names one,
+which limits its retrieval to that year's filing.
 
 Adapting it
 -----------
