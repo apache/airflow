@@ -2126,6 +2126,7 @@ class TestXComsSetEndpoint:
 
         with patch(
             "airflow.api_fastapi.execution_api.routes.xcoms.XComModel.set_for_attempt",
+            autospec=True,
             side_effect=ValueError("unknown task instance id"),
         ):
             response = client.post(
