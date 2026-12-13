@@ -34,16 +34,19 @@ def _row(index: int, status: str, **fields: Any) -> dict[str, Any]:
         "error": fields.get("error"),
         "model": "m",
         "usage": None,
-        "finish_reason": None,
+        "finish_reason": fields.get("finish_reason"),
     }
 
 
-def _invalid(index: int, raw_output: str | None, message: str | None) -> dict[str, Any]:
+def _invalid(
+    index: int, raw_output: str | None, message: str | None, finish_reason: str | None = None
+) -> dict[str, Any]:
     return _row(
         index,
         "invalid_output",
         raw_output=raw_output,
         error={"type": "output_validation_error", "message": message, "stage": "output_validation"},
+        finish_reason=finish_reason,
     )
 
 
@@ -88,26 +91,59 @@ class TestPlanRepair:
 
         assert plan["requests"] == [request]
 
-    def test_invalid_output_without_an_answer_gets_the_bigger_budget(self):
-        rows = [_invalid(0, None, "no text content"), _invalid(1, "{}", "field required"), _row(2, "error")]
+    @pytest.mark.parametrize("finish_reason", ["length", "max_tokens", "MAX_TOKENS", "max_output_tokens"])
+    @pytest.mark.parametrize("raw_output", [None, '{"label": "posi'])
+    def test_answer_cut_at_the_token_limit_gets_the_bigger_budget(self, finish_reason, raw_output):
+        plan = plan_repair(
+            ["a"],
+            [_invalid(0, raw_output, "invalid json", finish_reason)],
+            truncated_max_tokens=4096,
+            batch_max_tokens=1024,
+        )
 
-        plan = plan_repair(["a", {"prompt": "b", "max_tokens": 100}, "c"], rows, empty_output_max_tokens=4096)
+        assert plan["requests"] == [{"prompt": "a", "max_tokens": 4096}]
 
-        assert plan["requests"][0] == {"prompt": "a", "max_tokens": 4096}
-        assert plan["requests"][1]["max_tokens"] == 100
-        assert "max_tokens" not in plan["requests"][2]
+    def test_answer_cut_at_the_token_limit_without_a_budget_is_asked_again_unchanged(self):
+        plan = plan_repair(["a"], [_invalid(0, '{"label": "posi', "invalid json", "length")])
 
-    def test_invalid_output_without_an_answer_keeps_a_larger_own_budget(self):
+        assert plan["requests"] == [{"prompt": "a"}]
+
+    def test_only_rows_cut_at_the_token_limit_get_the_bigger_budget(self):
+        rows = [
+            _invalid(0, None, "no text content", "content_filter"),
+            _invalid(1, "{}", "field required", "stop"),
+            _invalid(2, "{", "invalid json", "length"),
+            _row(3, "error"),
+        ]
+
+        plan = plan_repair(["a", "b", "c", "d"], rows, truncated_max_tokens=4096, batch_max_tokens=1024)
+
+        assert plan["requests"][0] == {"prompt": "a"}
+        assert plan["requests"][1]["prompt"].startswith("b\n\n")
+        assert "max_tokens" not in plan["requests"][1]
+        assert plan["requests"][2] == {"prompt": "c", "max_tokens": 4096}
+        assert plan["requests"][3] == {"prompt": "d"}
+
+    def test_answer_cut_at_the_token_limit_keeps_a_larger_own_budget(self):
         request = {"prompt": "p", "max_tokens": 8000}
 
-        plan = plan_repair([request], [_invalid(0, None, "no text content")], empty_output_max_tokens=4096)
+        plan = plan_repair(
+            [request],
+            [_invalid(0, None, "no text", "length")],
+            truncated_max_tokens=4096,
+            batch_max_tokens=1024,
+        )
 
         assert plan["requests"][0]["max_tokens"] == 8000
 
-    @pytest.mark.parametrize("value", [0, -1])
-    def test_rejects_non_positive_empty_output_max_tokens(self, value):
-        with pytest.raises(ValueError, match="empty_output_max_tokens must be positive"):
-            plan_repair(["a"], [], empty_output_max_tokens=value)
+    def test_truncated_max_tokens_needs_batch_max_tokens(self):
+        with pytest.raises(ValueError, match="truncated_max_tokens needs batch_max_tokens"):
+            plan_repair(["a"], [], truncated_max_tokens=4096)
+
+    @pytest.mark.parametrize("truncated", [1024, 512])
+    def test_truncated_max_tokens_must_be_above_the_batch_budget(self, truncated):
+        with pytest.raises(ValueError, match="must be larger than batch_max_tokens"):
+            plan_repair(["a"], [], truncated_max_tokens=truncated, batch_max_tokens=1024)
 
     def test_other_statuses_keep_the_request_unchanged(self):
         request = {"prompt": "p", "model": "openai:gpt-5-mini", "max_tokens": 50, "params": {"seed": 1}}

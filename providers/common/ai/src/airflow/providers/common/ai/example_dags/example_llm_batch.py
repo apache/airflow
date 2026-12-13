@@ -242,6 +242,7 @@ def example_llm_batch_repair():
         return [f"Review: {review!r}" for review in REVIEWS]
 
     requests = build_requests()
+    max_tokens = 1024
     classify = LLMBatchOperator(
         task_id="classify_reviews",
         requests=requests,
@@ -250,6 +251,7 @@ def example_llm_batch_repair():
         model_id="openai:gpt-6.1-terra",
         system_prompt="Classify the sentiment of this product review.",
         output_type=Sentiment,
+        max_tokens=max_tokens,
         # Both batches keep the default False: True fails the task on exactly the rows this repairs.
         fail_on_partial_error=False,
         deferrable=True,
@@ -258,8 +260,13 @@ def example_llm_batch_repair():
     @task(multiple_outputs=True)
     def plan(requests: list[str], manifest: dict) -> dict:
         # An ``invalid_output`` request is asked again with its previous answer and the validation
-        # error. One that got no answer at all is asked again with a bigger token budget.
-        result = plan_repair(requests, _iter_rows(manifest["result_uri"]), empty_output_max_tokens=4096)
+        # error. One whose answer stopped at the token budget is asked again with a bigger budget.
+        result = plan_repair(
+            requests,
+            _iter_rows(manifest["result_uri"]),
+            truncated_max_tokens=4 * max_tokens,
+            batch_max_tokens=max_tokens,
+        )
         if not result["requests"]:
             raise AirflowSkipException("Every request has a valid result.")
         return dict(result)

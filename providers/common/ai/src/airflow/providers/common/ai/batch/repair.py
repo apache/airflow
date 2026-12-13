@@ -60,6 +60,11 @@ REPAIRABLE_STATUSES: tuple[str, ...] = (
     STATUS_MISSING,
 )
 
+#: ``finish_reason`` values, lower-cased, that mean the answer stopped at its token budget: pydantic-ai's
+#: own ``length`` (also OpenAI Chat), and the raw provider values Anthropic (``max_tokens``), Gemini
+#: (``MAX_TOKENS``) and OpenAI Responses (``max_output_tokens``) report.
+_TOKEN_LIMIT_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
+
 _FEEDBACK = (
     "{prompt}\n\n"
     "Your previous answer to this request did not match the required output format.\n"
@@ -85,7 +90,8 @@ def plan_repair(
     rows: Iterable[Mapping[str, Any]],
     *,
     statuses: Collection[str] = REPAIRABLE_STATUSES,
-    empty_output_max_tokens: int | None = None,
+    truncated_max_tokens: int | None = None,
+    batch_max_tokens: int | None = None,
 ) -> RepairPlan:
     """
     Build the requests that ask again for every row whose status is in ``statuses``.
@@ -94,12 +100,17 @@ def plan_repair(
     the manifest spells two buckets differently (``errored``, ``succeeded``), and it counts part of
     ``missing`` as ``expired`` or ``cancelled`` while those rows still say ``missing``.
 
-    An ``invalid_output`` row with an answer gets that answer and the validation error appended to
-    its prompt, as ``output_retries`` does for ``LLMOperator``. An ``invalid_output`` row with no
-    answer at all (a refusal, or a model that spent its whole token budget before any visible output)
-    has nothing to correct, so its request is sent again unchanged, with ``empty_output_max_tokens``
-    as its token budget when set. Every other row is asked again unchanged. The plan is in index
-    order, however the JSONL was read.
+    An ``invalid_output`` row is handled by why it failed:
+
+    - Its ``finish_reason`` says the answer stopped at the token budget, whether the answer is empty
+      or cut off partway: the answer was not wrong, only too short, so the request is sent again
+      unchanged, with ``truncated_max_tokens`` as its budget when set.
+    - Otherwise, with an answer: the answer and the validation error are appended to the prompt, as
+      ``output_retries`` does for ``LLMOperator``.
+    - Otherwise, with no answer (a refusal): there is nothing to correct, so the request is sent
+      again unchanged.
+
+    Every other row is asked again unchanged. The plan is in index order, however the JSONL was read.
 
     :param requests: The requests the original batch submitted, in the same order. ``requests`` is a
         template field of ``LLMBatchOperator``, so this must be the rendered list: a Dag-file list
@@ -108,11 +119,14 @@ def plan_repair(
     :param rows: The rows of the original batch's results JSONL.
     :param statuses: Which row statuses to ask again, from :data:`REPAIRABLE_STATUSES`. Defaults to
         all of them.
-    :param empty_output_max_tokens: Token budget for an ``invalid_output`` request that got no answer.
-        ``None`` keeps the request's own, and so does a request whose own ``max_tokens`` is larger.
+    :param truncated_max_tokens: Token budget for an ``invalid_output`` request whose answer stopped at
+        its budget. ``None`` keeps the budget it ran with. A request whose own ``max_tokens`` is larger
+        keeps it.
+    :param batch_max_tokens: The first batch's ``max_tokens``, which every request without its own
+        ran with. Required with ``truncated_max_tokens``, which must be larger.
     :raises ValueError: If ``requests`` is not a list, ``statuses`` holds anything outside
-        :data:`REPAIRABLE_STATUSES`, ``empty_output_max_tokens`` is not positive, or a row's index is
-        not an index of ``requests``.
+        :data:`REPAIRABLE_STATUSES`, ``truncated_max_tokens`` is set without a smaller
+        ``batch_max_tokens``, or a row's index is not an index of ``requests``.
     """
     if isinstance(requests, (str, bytes, Mapping)) or not isinstance(requests, Sequence):
         raise ValueError(
@@ -126,8 +140,17 @@ def plan_repair(
             f"statuses must be row statuses from {list(REPAIRABLE_STATUSES)}; got {unknown}. The manifest's "
             "'errored' is 'error' in the rows, and 'success' is never asked again."
         )
-    if empty_output_max_tokens is not None and empty_output_max_tokens <= 0:
-        raise ValueError(f"empty_output_max_tokens must be positive; got {empty_output_max_tokens}.")
+    if truncated_max_tokens is not None:
+        if batch_max_tokens is None:
+            raise ValueError(
+                "truncated_max_tokens needs batch_max_tokens, the first batch's max_tokens, since a request "
+                "without its own ran with that."
+            )
+        if truncated_max_tokens <= batch_max_tokens:
+            raise ValueError(
+                f"truncated_max_tokens ({truncated_max_tokens}) must be larger than batch_max_tokens "
+                f"({batch_max_tokens}); the same budget would most likely run out the same way."
+            )
 
     planned: list[tuple[int, BatchRequest]] = []
     for row in rows:
@@ -142,19 +165,24 @@ def plan_repair(
         request = normalize_request(requests[index], index)
         if row["status"] == STATUS_INVALID_OUTPUT:
             raw_output = row.get("raw_output")
-            if raw_output and raw_output.strip():
+            if _hit_token_limit(row.get("finish_reason")):
+                if truncated_max_tokens is not None:
+                    request["max_tokens"] = max(truncated_max_tokens, request.get("max_tokens") or 0)
+            elif raw_output and raw_output.strip():
                 error = row.get("error") or {}
                 request["prompt"] = _FEEDBACK.format(
                     prompt=request["prompt"],
                     raw_output=raw_output,
                     message=error.get("message") or "(no details)",
                 )
-            elif empty_output_max_tokens is not None:
-                request["max_tokens"] = max(empty_output_max_tokens, request.get("max_tokens") or 0)
         planned.append((index, request))
 
     planned.sort(key=lambda item: item[0])
     return {"requests": [request for _, request in planned], "indexes": [index for index, _ in planned]}
+
+
+def _hit_token_limit(finish_reason: object) -> bool:
+    return isinstance(finish_reason, str) and finish_reason.lower() in _TOKEN_LIMIT_FINISH_REASONS
 
 
 def merge_repair(

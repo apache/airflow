@@ -139,11 +139,13 @@ A batch has no conversation to retry in, so ``output_retries`` does not apply, a
 task re-lands the same results. To ask again only for the requests that did not produce a valid
 result, :func:`~airflow.providers.common.ai.batch.repair.plan_repair` reads the landed rows and
 builds a second batch's requests. An ``invalid_output`` request gets the model's previous answer and
-the validation error added to its prompt. One that got no answer at all (a refusal, or a reasoning
-model that spent its whole ``max_tokens``) has nothing to correct: it is sent again unchanged, with
-``empty_output_max_tokens`` as its budget when set (a request whose own ``max_tokens`` is larger
-keeps it), since the same budget most likely fails the same way. :func:`~airflow.providers.common.ai.batch.repair.merge_repair` then puts the second batch's
-valid answers back at their original indexes. Both read the rows one at a time and are experimental.
+the validation error added to its prompt, unless the row's ``finish_reason`` says the answer stopped
+at the token budget (empty or cut off partway). That answer was not wrong, only too short, so it is
+sent again unchanged, with ``truncated_max_tokens`` as its budget when set. ``truncated_max_tokens``
+needs ``batch_max_tokens``, the first operator's ``max_tokens``, and must be larger than it. A
+refusal has nothing to correct and is sent again unchanged.
+:func:`~airflow.providers.common.ai.batch.repair.merge_repair` then puts the second batch's valid
+answers back at their original indexes. Both read the rows one at a time and are experimental.
 
 A few things the chain relies on:
 
@@ -151,6 +153,9 @@ A few things the chain relies on:
   template field, so pass the rendered list: build it in an upstream task and give the same XCom to
   the batch and to ``plan_repair``. ``@task.llm_batch`` does not keep its callable's return value,
   so use ``LLMBatchOperator`` for a batch you want to repair.
+- The prompts go through XCom twice: the list built upstream, and the repair requests ``plan``
+  returns, each with the model's previous answer. This suits batches whose prompts fit in XCom; for
+  large ones, use an object-storage XCom backend.
 - Both batches need ``fail_on_partial_error=False`` (the default). With ``True`` the first task fails
   on exactly the rows this is for, and one row still failing in the repair batch stops the merge.
 - Rows are selected by the ``status`` in each row, not by the manifest's ``counts``, which spell
