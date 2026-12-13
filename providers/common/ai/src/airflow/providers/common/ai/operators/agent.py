@@ -757,6 +757,11 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
     :param hitl_poll_interval: Seconds between XCom polls
         while waiting for a human response on Airflow before 3.3; not used
         on Airflow 3.3+, where the task parks instead.  Default ``10``.
+    :param hitl_assigned_users: Users allowed to answer the review, as
+        ``{"id": ..., "name": ...}`` dicts where ``id`` is the auth manager's
+        user id.  ``None`` (default) lets any user with the permission respond.
+        On Airflow 3.3 the list is fixed when the review is first created; on
+        3.4+ a cleared or retried task replaces it.  Needs Airflow 3.3+.
     :param fail_on_reject: If ``False``, a rejected review skips the direct
         downstream tasks except teardowns and the task succeeds, as
         :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`
@@ -851,6 +856,7 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         max_hitl_iterations: int = 5,
         hitl_timeout: timedelta | None = None,
         hitl_poll_interval: float = 10.0,
+        hitl_assigned_users: HITLUser | Iterable[HITLUser] | None = None,
         fail_on_reject: bool = True,
         ignore_downstream_trigger_rules: bool = False,
         serialize_output: bool = False,
@@ -951,6 +957,10 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
         self.max_hitl_iterations = max_hitl_iterations
         self.hitl_timeout = hitl_timeout
         self.hitl_poll_interval = hitl_poll_interval
+        assigned_users = normalize_assigned_users(hitl_assigned_users, param="hitl_assigned_users")
+        if assigned_users and not AIRFLOW_V_3_3_PLUS:
+            raise AirflowOptionalProviderFeatureException("hitl_assigned_users needs Airflow 3.3+.")
+        self.hitl_assigned_users: list[HITLUser] = assigned_users
         self.fail_on_reject = fail_on_reject
         self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
         self._can_skip_downstream = enable_hitl_review and not fail_on_reject
