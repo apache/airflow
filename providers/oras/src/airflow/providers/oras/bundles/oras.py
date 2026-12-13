@@ -85,7 +85,7 @@ class OrasDagBundle(BaseDagBundle):
         else:
             super().__init__(**kwargs)
             self._view_url_template = view_url_template
-        self.repository, self.registry = validate_repository(repository)
+        self.repository, _ = validate_repository(repository)
         self.tracking_ref = validate_reference(tracking_ref)
         if self.version is not None and not is_digest(self.version):
             raise ValueError("version must be a sha256 or sha512 OCI manifest digest")
