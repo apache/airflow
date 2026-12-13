@@ -622,12 +622,13 @@ class HiveMetastoreHook(BaseHook):
         conn_socket = TSocket.TSocket(host, conn.port)
 
         if conf.get("core", "security") == "kerberos" and auth_mechanism == "GSSAPI":
-            from pyhive.hive import get_installed_sasl
             from thrift_sasl import TSaslClientTransport
+
+            from airflow.providers.apache.hive._sasl import get_sasl_client
 
             sasl_auth = "GSSAPI"
             transport = TSaslClientTransport(
-                lambda: get_installed_sasl(host=host, sasl_auth=sasl_auth, service=kerberos_service_name),
+                lambda: get_sasl_client(host=host, service=kerberos_service_name),
                 sasl_auth,
                 conn_socket,
             )
