@@ -20,7 +20,7 @@ import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiAlertTriangle, FiClock } from "react-icons/fi";
 
-import { Tooltip } from "src/system-components";
+import { Alert, Tooltip } from "src/system-components";
 
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 
@@ -30,19 +30,26 @@ import type { CalendarScale, CalendarColorMode } from "./types";
 
 type Props = {
   readonly hasDeadlines?: boolean;
+  readonly plannedRunsCapped?: boolean;
   readonly scale: CalendarScale;
   readonly vertical?: boolean;
   readonly viewMode: CalendarColorMode;
 };
 
-export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, viewMode }: Props) => {
+export const CalendarLegend = ({
+  hasDeadlines = false,
+  plannedRunsCapped = false,
+  scale,
+  vertical = false,
+  viewMode,
+}: Props) => {
   const { t: translate } = useTranslation("dag");
 
   const legendTitle =
     viewMode === "failed" ? translate("overview.buttons.failedRun_other") : translate("calendar.totalRuns");
 
   return (
-    <Box>
+    <Box data-testid="calendar-legend">
       <Box mb={4}>
         <Text color="fg.muted" fontSize="sm" fontWeight="medium" mb={3} textAlign="center">
           {legendTitle}
@@ -148,6 +155,17 @@ export const CalendarLegend = ({ hasDeadlines = false, scale, vertical = false, 
           </HStack>
         </HStack>
       </Box>
+
+      {plannedRunsCapped ? (
+        <Alert
+          maxW="sm"
+          mt={4}
+          mx="auto"
+          size="sm"
+          status="info"
+          title={translate("calendar.plannedRunsCapped")}
+        />
+      ) : undefined}
 
       {Boolean(hasDeadlines) && (
         <Box mt={4}>

@@ -68,6 +68,30 @@ class TestAdminClientHook:
         hook = AdminClientHook(azure_service_bus_conn_id=self.conn_id)
         assert isinstance(hook.get_conn(), ServiceBusAdministrationClient)
 
+    @mock.patch(f"{MODULE}.ServiceBusAdministrationClient", autospec=True)
+    def test_get_conn_reads_connection_string_from_password(self, mock_client, create_mock_connection):
+        create_mock_connection(
+            Connection(conn_id="asb_password", conn_type="azure_service_bus", password=self.connection_string)
+        )
+        AdminClientHook(azure_service_bus_conn_id="asb_password").get_conn()
+        mock_client.from_connection_string.assert_called_once_with(self.connection_string)
+
+    @mock.patch(f"{MODULE}.ServiceBusAdministrationClient", autospec=True)
+    def test_get_conn_warns_when_both_connection_strings_are_set(self, mock_client, create_mock_connection):
+        create_mock_connection(
+            Connection(
+                conn_id="asb_both",
+                conn_type="azure_service_bus",
+                password=self.connection_string,
+                schema="Endpoint=sb://legacy/;SharedAccessKeyName=Old;SharedAccessKey=old",
+            )
+        )
+        hook = AdminClientHook(azure_service_bus_conn_id="asb_both")
+        with mock.patch.object(hook.log, "warning", autospec=True) as mock_warning:
+            hook.get_conn()
+        mock_client.from_connection_string.assert_called_once_with(self.connection_string)
+        mock_warning.assert_called_once()
+
     @mock.patch(f"{MODULE}.get_sync_default_azure_credential")
     @mock.patch(f"{MODULE}.AdminClientHook.get_connection")
     def test_get_conn_fallback_to_default_azure_credential_when_schema_is_not_provided(
@@ -292,6 +316,16 @@ class TestMessageHook:
         """
         hook = MessageHook(azure_service_bus_conn_id=self.conn_id)
         assert isinstance(hook.get_conn(), ServiceBusClient)
+
+    @mock.patch(f"{MODULE}.ServiceBusClient", autospec=True)
+    def test_get_conn_reads_connection_string_from_password(self, mock_client, create_mock_connection):
+        create_mock_connection(
+            Connection(conn_id="asb_password", conn_type="azure_service_bus", password=self.connection_string)
+        )
+        MessageHook(azure_service_bus_conn_id="asb_password").get_conn()
+        mock_client.from_connection_string.assert_called_once_with(
+            self.connection_string, logging_enable=True
+        )
 
     @mock.patch(f"{MODULE}.get_sync_default_azure_credential")
     @mock.patch(f"{MODULE}.MessageHook.get_connection")

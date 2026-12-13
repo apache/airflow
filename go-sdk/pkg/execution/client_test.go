@@ -20,11 +20,16 @@ package execution
 import (
 	"bytes"
 	"context"
+	"encoding"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
+	"math/big"
 	"os"
+	"reflect"
 	"strconv"
 	"testing"
 	"time"
@@ -33,6 +38,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/pkg/execution/genmodels"
 	"github.com/apache/airflow/go-sdk/sdk"
 )
@@ -407,17 +413,19 @@ func TestCoordinatorClientPushXComRejectsNonJSONValues(t *testing.T) {
 		wantErr string
 	}{
 		{
-			name:    "datetime",
-			value:   time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC),
-			wantErr: "time.Time is not JSON representable",
+			name:    "NaN",
+			value:   math.NaN(),
+			wantErr: "float64 is not JSON representable: json: unsupported value: NaN",
 		},
-		{name: "uuid", value: uuid.New(), wantErr: "[]byte is not JSON representable"},
-		{name: "byte slice", value: []byte("raw"), wantErr: "[]byte is not JSON representable"},
 		{
-			// Regression: a key that decodes to a slice used to panic the decoder.
-			name:    "uuid map key",
-			value:   map[uuid.UUID]string{uuid.New(): "a"},
-			wantErr: "map keys must be strings",
+			name:    "integer past 64 bits",
+			value:   new(big.Int).Lsh(big.NewInt(1), 64),
+			wantErr: "the integer at value is 18446744073709551616, which does not fit in 64 bits",
+		},
+		{
+			name:    "nested deeper than encoding/json decodes",
+			value:   buildNestedValue(10001),
+			wantErr: "[]interface {} is not JSON representable",
 		},
 	}
 
@@ -438,15 +446,27 @@ func TestCoordinatorClientPushXComRejectsNonJSONValues(t *testing.T) {
 	}
 }
 
-// A task that returns a nil slice or a nil any pushes null, so PushXCom must not
-// inherit the task state store's nil rule.
-func TestCoordinatorClientPushXComAllowsNil(t *testing.T) {
+func buildNestedValue(depth int) any {
+	var v any = "x"
+	for range depth {
+		v = []any{v}
+	}
+	return v
+}
+
+// A nil value pushes null, so PushXCom must not inherit the task state store's
+// nil rule. Unlike a task's return value, an explicit nil slice or map is not
+// turned into an empty one.
+func TestCoordinatorClientPushXComNilValues(t *testing.T) {
 	tests := []struct {
 		name  string
 		value any
+		want  any
 	}{
-		{name: "nil", value: nil},
-		{name: "typed nil", value: []string(nil)},
+		{name: "nil", value: nil, want: nil},
+		{name: "nil pointer", value: (*string)(nil), want: nil},
+		{name: "nil slice", value: []string(nil), want: nil},
+		{name: "nil map", value: map[string]int(nil), want: nil},
 	}
 
 	for _, tc := range tests {
@@ -468,7 +488,517 @@ func TestCoordinatorClientPushXComAllowsNil(t *testing.T) {
 			require.NoError(t, err)
 			sentMap := rawToMap(t, sent.Body)
 			require.Contains(t, sentMap, "value")
-			assert.Nil(t, sentMap["value"])
+			assert.Equal(t, tc.want, sentMap["value"])
+		})
+	}
+}
+
+type roundTripStatus int
+
+func (roundTripStatus) MarshalJSON() ([]byte, error) {
+	return json.Marshal("ok")
+}
+
+func (s *roundTripStatus) UnmarshalJSON(b []byte) error {
+	var name string
+	if err := json.Unmarshal(b, &name); err != nil {
+		return err
+	}
+	if name != "ok" {
+		return fmt.Errorf("unknown status %q", name)
+	}
+	*s = 0
+	return nil
+}
+
+type roundTripStringID struct {
+	ID int64 `json:"id,string"`
+}
+
+type roundTripMarshaler struct {
+	Status roundTripStatus `json:"status"`
+}
+
+func TestCoordinatorClientPushXComRoundTripsThroughBinding(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "json string option", value: roundTripStringID{ID: 123}},
+		{name: "json marshaler", value: roundTripMarshaler{Status: 0}},
+		{name: "datetime", value: time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)},
+		{name: "uuid", value: uuid.MustParse(testTIID)},
+		{name: "byte slice", value: []byte("raw")},
+		{name: "uuid map key", value: map[uuid.UUID]string{uuid.MustParse(testTIID): "a"}},
+		{name: "integer past 2^53", value: int64(1<<53 + 1)},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			responsePayload := encodeResponseFrame(t, 0, map[string]any{"type": "OKResponse"}, nil)
+			var responseBuf bytes.Buffer
+			require.NoError(t, writeFrame(&responseBuf, responsePayload))
+
+			var requestBuf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			client := NewCoordinatorClient(
+				NewCoordinatorComm(&responseBuf, &requestBuf, logger), testTIID,
+			)
+			ti := sdk.TaskInstance{DagID: "d", RunID: "r", TaskID: "t"}
+
+			require.NoError(t, client.PushXCom(context.Background(), ti, "return_value", tc.value))
+
+			sent, err := readFrame(&requestBuf)
+			require.NoError(t, err)
+			pushed := rawToMap(t, sent.Body)["value"]
+
+			got, err := binding.DecodeLiteral(pushed, reflect.TypeOf(tc.value))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.value, got.Interface())
+		})
+	}
+}
+
+type wholeFloatInner struct {
+	Ratio float64 `json:"ratio"`
+	Count int     `json:"count"`
+}
+
+type wholeFloatOuter struct {
+	wholeFloatInner
+
+	Mean   float64           `json:"mean"`
+	Small  float32           `json:"small"`
+	Ptr    *float64          `json:"ptr"`
+	Any    any               `json:"any"`
+	Total  int               `json:"total"`
+	Hidden float64           `json:"-"`
+	Rows   []wholeFloatInner `json:"rows"`
+}
+
+// wholeFloatMarshaler writes itself, so nothing says that its number came from a float.
+type wholeFloatMarshaler float64
+
+func (wholeFloatMarshaler) MarshalJSON() ([]byte, error) { return []byte("5"), nil }
+
+type wholeFloatSameName struct {
+	OldScore float64 `json:"Score"`
+	Score    int
+	Rank     int
+	OldRank  float64 `json:"Rank"`
+}
+
+type wholeFloatHidden struct {
+	wholeFloatInner
+
+	Ratio int `json:"ratio"`
+}
+
+type wholeFloatUnexported struct {
+	wholeFloatInner
+
+	ratio int
+}
+
+type wholeFloatEmbeddedPointer struct {
+	*wholeFloatInner
+}
+
+type wholeFloatEmbeddedTagged struct {
+	wholeFloatInner `json:"inner"`
+}
+
+type wholeFloatRecursive struct {
+	*wholeFloatRecursive
+
+	Value float64
+}
+
+type wholeFloatPointerMarshaler struct {
+	Mean float64 `json:"mean"`
+}
+
+func (*wholeFloatPointerMarshaler) MarshalJSON() ([]byte, error) {
+	return []byte(`{"mean":7}`), nil
+}
+
+// wholeFloatOtherMethod has a method that encoding/json does not call, because of its parameter.
+type wholeFloatOtherMethod struct {
+	Mean float64 `json:"mean"`
+}
+
+func (wholeFloatOtherMethod) MarshalJSONTo(*slog.Logger) error { return nil }
+
+// wholeFloatTextKey writes the key 1 as 2 and the key 2 as 1.
+type wholeFloatTextKey int
+
+func (k wholeFloatTextKey) MarshalText() ([]byte, error) {
+	return strconv.AppendInt(nil, int64(3-k), 10), nil
+}
+
+// encoding/json writes 5.0 as 5. A downstream task must still get a float, as it did when the
+// value was packed without encoding/json.
+func TestEncodeJSONValueKeepsWholeFloat(t *testing.T) {
+	five := 5.0
+	tests := []struct {
+		name  string
+		value any
+		want  any
+	}{
+		{name: "float64", value: 5.0, want: 5.0},
+		{name: "float32", value: float32(5), want: 5.0},
+		{name: "pointer", value: &five, want: 5.0},
+		{name: "integer", value: 5, want: int64(5)},
+		{name: "slice", value: []float64{5, 1.5}, want: []any{5.0, 1.5}},
+		{
+			name:  "map of any",
+			value: map[string]any{"f": 5.0, "i": 5, "list": []any{5.0, 5}},
+			want:  map[string]any{"f": 5.0, "i": int64(5), "list": []any{5.0, int64(5)}},
+		},
+		{
+			name: "struct",
+			value: wholeFloatOuter{
+				wholeFloatInner: wholeFloatInner{Ratio: 2, Count: 2},
+				Mean:            5,
+				Small:           3,
+				Ptr:             &five,
+				Any:             7.0,
+				Total:           9,
+				Rows:            []wholeFloatInner{{Ratio: 1, Count: 1}},
+			},
+			want: map[string]any{
+				"ratio": 2.0,
+				"count": int64(2),
+				"mean":  5.0,
+				"small": 3.0,
+				"ptr":   5.0,
+				"any":   7.0,
+				"total": int64(9),
+				"rows":  []any{map[string]any{"ratio": 1.0, "count": int64(1)}},
+			},
+		},
+		{name: "type with MarshalJSON", value: wholeFloatMarshaler(5), want: int64(5)},
+		{
+			name:  "pointer MarshalJSON that is not called",
+			value: wholeFloatPointerMarshaler{Mean: 5},
+			want:  map[string]any{"mean": 5.0},
+		},
+		{
+			name:  "pointer MarshalJSON that is called",
+			value: &wholeFloatPointerMarshaler{Mean: 5},
+			want:  map[string]any{"mean": int64(7)},
+		},
+		{
+			name:  "MarshalJSONTo with another parameter",
+			value: wholeFloatOtherMethod{Mean: 5},
+			want:  map[string]any{"mean": 5.0},
+		},
+		{
+			name: "tag names that are not plain letters",
+			value: struct {
+				Snake float64 `json:"mean_value"`
+				Kebab float64 `json:"mean-value"`
+				Other float64 `json:"é95"`
+			}{Snake: 5, Kebab: 5, Other: 5},
+			want: map[string]any{"mean_value": 5.0, "mean-value": 5.0, "é95": 5.0},
+		},
+		{
+			name: "tag with an option",
+			value: struct {
+				Mean float64 `json:"mean,omitempty"`
+			}{Mean: 5},
+			want: map[string]any{"mean": 5.0},
+		},
+		{
+			name:  "pointer in an any",
+			value: map[string]any{"s": &wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"s": map[string]any{"ratio": 5.0, "count": int64(2)}},
+		},
+		{
+			name:  "tagged field wins a shared name",
+			value: wholeFloatSameName{OldScore: 5, Score: 7, Rank: 7, OldRank: 5},
+			want:  map[string]any{"Score": 5.0, "Rank": 5.0},
+		},
+		{
+			name:  "integer field hides an embedded float",
+			value: wholeFloatHidden{wholeFloatInner: wholeFloatInner{Ratio: 5, Count: 2}, Ratio: 7},
+			want:  map[string]any{"ratio": int64(7), "count": int64(2)},
+		},
+		{
+			name: "unexported field does not hide an embedded float",
+			value: wholeFloatUnexported{
+				wholeFloatInner: wholeFloatInner{Ratio: 5, Count: 2},
+				ratio:           7,
+			},
+			want: map[string]any{"ratio": 5.0, "count": int64(2)},
+		},
+		{
+			name:  "embedded pointer",
+			value: wholeFloatEmbeddedPointer{&wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"ratio": 5.0, "count": int64(2)},
+		},
+		{
+			name:  "embedded struct with a name",
+			value: wholeFloatEmbeddedTagged{wholeFloatInner{Ratio: 5, Count: 2}},
+			want:  map[string]any{"inner": map[string]any{"ratio": 5.0, "count": int64(2)}},
+		},
+		{
+			name:  "struct that embeds its own type",
+			value: wholeFloatRecursive{wholeFloatRecursive: &wholeFloatRecursive{}, Value: 5},
+			want:  map[string]any{"Value": 5.0},
+		},
+		{name: "array", value: [2]float64{5, 1.5}, want: []any{5.0, 1.5}},
+		{
+			name: "maps of nested values",
+			value: []any{
+				map[string]*float64{"k": &five},
+				map[string]map[string]any{"k": {"f": 5.0}},
+				map[string][]float64{"k": {5}},
+				map[string][1]any{"k": {5.0}},
+				map[string]struct{ V any }{"k": {5.0}},
+			},
+			want: []any{
+				map[string]any{"k": 5.0},
+				map[string]any{"k": map[string]any{"f": 5.0}},
+				map[string]any{"k": []any{5.0}},
+				map[string]any{"k": []any{5.0}},
+				map[string]any{"k": map[string]any{"V": 5.0}},
+			},
+		},
+		{
+			name:  "map of floats that write themselves",
+			value: map[string]wholeFloatMarshaler{"k": 5},
+			want:  map[string]any{"k": int64(5)},
+		},
+		{
+			name:  "map of floats with a pointer MarshalJSON that is not called",
+			value: map[string]wholeFloatPointerMethod{"k": 5},
+			want:  map[string]any{"k": 5.0},
+		},
+		{
+			name:  "map key that does not equal itself",
+			value: map[wholeFloatNaNKey]any{wholeFloatNaNKey(math.NaN()): 5.0},
+			want:  map[string]any{"NaN": 5.0},
+		},
+		{name: "int map key", value: map[int]any{-1: 5.0}, want: map[string]any{"-1": 5.0}},
+		{name: "uint map key", value: map[uint8]any{1: 5.0}, want: map[string]any{"1": 5.0}},
+		{
+			name:  "map key with MarshalText",
+			value: map[wholeFloatTextKey]any{1: 5, 2: 5.0},
+			want:  map[string]any{"1": 5.0, "2": int64(5)},
+		},
+		{
+			name:  "uuid map key",
+			value: map[uuid.UUID]any{uuid.MustParse(testTIID): 5.0},
+			want:  map[string]any{testTIID: 5.0},
+		},
+		{
+			name:  "pointer map key",
+			value: map[*uuid.UUID]any{nil: 5.0, new(uuid.UUID): 5},
+			want:  map[string]any{"": 5.0, uuid.Nil.String(): int64(5)},
+		},
+		{
+			name:  "interface map key",
+			value: map[encoding.TextMarshaler]any{wholeFloatTextKey(1): 5.0, uuid.Nil: 5},
+			want:  map[string]any{"2": 5.0, uuid.Nil.String(): int64(5)},
+		},
+		{
+			name:  "map of floats with two keys written alike",
+			value: map[wholeFloatConstantKey]float64{1: 5, 2: 5},
+			want:  map[string]any{"key": 5.0},
+		},
+		{
+			name:  "map of any with two keys written alike",
+			value: map[wholeFloatConstantKey]any{1: 5.0, 2: 5.0},
+			want:  map[string]any{"key": int64(5)},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, isNull, err := encodeJSONValue(tc.value)
+			require.NoError(t, err)
+			assert.False(t, isNull)
+
+			var got any
+			require.NoError(t, unmarshalNormalized(encoded, &got))
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+type wholeFloatPointerMethod float64
+
+func (*wholeFloatPointerMethod) MarshalJSON() ([]byte, error) { return []byte("7"), nil }
+
+type wholeFloatNaNKey float64
+
+func (k wholeFloatNaNKey) MarshalText() ([]byte, error) { return fmt.Append(nil, float64(k)), nil }
+
+type wholeFloatConstantKey int
+
+func (wholeFloatConstantKey) MarshalText() ([]byte, error) { return []byte("key"), nil }
+
+// wholeFloatStringKey is a string with MarshalText. By default, encoding/json calls the method only
+// since Go 1.27.
+type wholeFloatStringKey string
+
+func (k wholeFloatStringKey) MarshalText() ([]byte, error) {
+	if k == "" {
+		panic("no text for an empty key")
+	}
+	return []byte("T-" + string(k)), nil
+}
+
+// wholeFloatAppendKey has two texts. By default, encoding/json writes the one of AppendText since
+// Go 1.27.
+type wholeFloatAppendKey struct{ name string }
+
+func (k wholeFloatAppendKey) MarshalText() ([]byte, error) { return []byte("M-" + k.name), nil }
+
+func (k wholeFloatAppendKey) AppendText(b []byte) ([]byte, error) {
+	return append(b, "A-"+k.name...), nil
+}
+
+func TestEncodeJSONValueKeepsWholeFloatUnderKeyThatDependsOnGoVersion(t *testing.T) {
+	decode := func(value any) map[string]any {
+		encoded, _, err := encodeJSONValue(value)
+		require.NoError(t, err)
+
+		var got map[string]any
+		require.NoError(t, unmarshalNormalized(encoded, &got))
+		return got
+	}
+
+	stringKeys := map[wholeFloatStringKey]any{"a": 5.0, "T-a": 5.0, "b": 5}
+	appendKeys := map[wholeFloatAppendKey]any{{"f"}: 5.0, {"i"}: 5}
+	written, err := json.Marshal(stringKeys)
+	require.NoError(t, err)
+	if string(written) != `{"T-a":5,"a":5,"b":5}` {
+		assert.Equal(
+			t,
+			map[string]any{"T-a": 5.0, "T-T-a": 5.0, "T-b": int64(5)},
+			decode(stringKeys),
+		)
+		assert.Equal(t, map[string]any{"A-f": 5.0, "A-i": int64(5)}, decode(appendKeys))
+		return
+	}
+	assert.Equal(t, map[string]any{"a": 5.0, "T-a": 5.0, "b": int64(5)}, decode(stringKeys))
+	assert.Equal(t, map[string]any{"M-f": 5.0, "M-i": int64(5)}, decode(appendKeys))
+
+	// encoding/json does not call MarshalText here, so a method that panics must not be called.
+	assert.Equal(t, map[string]any{"": 5.0}, decode(map[wholeFloatStringKey]any{"": 5.0}))
+}
+
+type wholeFloatUntagged struct {
+	Count float64
+}
+
+// wholeFloatInvalidTagName has a tag name that encoding/json rejects before Go 1.27. It then writes
+// the integer as Count, which hides the embedded float.
+type wholeFloatInvalidTagName struct {
+	wholeFloatUntagged
+
+	Count int `json:"n°"`
+}
+
+func TestEncodeJSONValueKeepsIntegerWithInvalidTagName(t *testing.T) {
+	value := wholeFloatInvalidTagName{wholeFloatUntagged: wholeFloatUntagged{Count: 5}, Count: 7}
+	written, err := json.Marshal(value)
+	require.NoError(t, err)
+	want := map[string]any{"Count": int64(7)}
+	if string(written) != `{"Count":7}` {
+		// Since Go 1.27, encoding/json accepts the tag name and writes both fields.
+		want = map[string]any{"Count": 5.0, "n°": int64(7)}
+	}
+
+	encoded, _, err := encodeJSONValue(value)
+	require.NoError(t, err)
+
+	var got any
+	require.NoError(t, unmarshalNormalized(encoded, &got))
+	assert.Equal(t, want, got)
+}
+
+func TestEncodeJSONValueKeepsTypesInEmbeddedStructWithInvalidTagName(t *testing.T) {
+	type embedded struct {
+		wholeFloatInner `json:"n°"`
+	}
+	value := embedded{wholeFloatInner{Ratio: 5, Count: 7}}
+	written, err := json.Marshal(value)
+	require.NoError(t, err)
+	want := map[string]any{"ratio": 5.0, "count": int64(7)}
+	if string(written) != `{"ratio":5,"count":7}` {
+		want = map[string]any{"n°": want}
+	}
+
+	encoded, _, err := encodeJSONValue(value)
+	require.NoError(t, err)
+
+	var got any
+	require.NoError(t, unmarshalNormalized(encoded, &got))
+	assert.Equal(t, want, got)
+}
+
+func TestEncodeJSONValueSortsMapKeys(t *testing.T) {
+	value := map[string]int{"a": 1, "b": 2, "c": 3, "d": 4, "e": 5, "f": 6, "g": 7, "h": 8}
+
+	first, _, err := encodeJSONValue(value)
+	require.NoError(t, err)
+
+	for range 50 {
+		again, _, err := encodeJSONValue(value)
+		require.NoError(t, err)
+		require.Equal(t, first, again)
+	}
+}
+
+func TestTaskStateStoreSetRoundTripsThroughUnmarshalJSONValue(t *testing.T) {
+	t.Setenv(defaultRetentionDaysEnv, "30")
+
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "json string option", value: roundTripStringID{ID: 123}},
+		{name: "json marshaler", value: roundTripMarshaler{Status: 0}},
+		{name: "datetime", value: time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)},
+		{name: "byte slice", value: []byte("raw")},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var setResponse bytes.Buffer
+			require.NoError(t, writeFrame(&setResponse, encodeResponseFrame(t, 0, nil, nil)))
+			var requestBuf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+			writer := NewCoordinatorClient(
+				NewCoordinatorComm(&setResponse, &requestBuf, logger), testTIID,
+			)
+			require.NoError(
+				t,
+				writer.TaskStateStore().Set(context.Background(), "job_id", tc.value),
+			)
+
+			sent, err := readFrame(&requestBuf)
+			require.NoError(t, err)
+			stored := rawToMap(t, sent.Body)["value"]
+
+			var getResponse bytes.Buffer
+			require.NoError(t, writeFrame(&getResponse, encodeResponseFrame(t, 0, map[string]any{
+				"type":  "TaskStateStoreResult",
+				"value": stored,
+			}, nil)))
+			reader := NewCoordinatorClient(
+				NewCoordinatorComm(&getResponse, io.Discard, logger), testTIID,
+			)
+
+			got := reflect.New(reflect.TypeOf(tc.value))
+			require.NoError(t, reader.TaskStateStore().UnmarshalJSONValue(
+				context.Background(), "job_id", got.Interface(),
+			))
+			assert.Equal(t, tc.value, got.Elem().Interface())
 		})
 	}
 }
@@ -624,32 +1154,14 @@ func TestTaskStateStoreSetRejectsMisconfiguredRetention(t *testing.T) {
 	assert.Zero(t, requestBuf.Len(), "a rejected write must not reach the supervisor")
 }
 
-// Mirrors Python's test_set_datetime_raises_validation_error.
 func TestTaskStateStoreSetRejectsNonJSONValues(t *testing.T) {
 	tests := []struct {
 		name    string
 		value   any
 		wantErr string
 	}{
-		{
-			name:    "datetime",
-			value:   time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC),
-			wantErr: "time.Time is not JSON representable",
-		},
-		{
-			name:    "datetime nested in a map",
-			value:   map[string]any{"watermark": time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)},
-			wantErr: "time.Time is not JSON representable",
-		},
-		{name: "NaN", value: math.NaN(), wantErr: "finite number"},
-		{name: "Inf", value: math.Inf(1), wantErr: "finite number"},
-		{name: "byte slice", value: []byte("raw"), wantErr: "[]byte is not JSON representable"},
-		{name: "byte array", value: [16]byte{}, wantErr: "[]byte is not JSON representable"},
-		{
-			name:    "non-string map key",
-			value:   map[int]string{1: "a"},
-			wantErr: "map keys must be strings",
-		},
+		{name: "NaN", value: math.NaN(), wantErr: "json: unsupported value: NaN"},
+		{name: "Inf", value: math.Inf(1), wantErr: "json: unsupported value: +Inf"},
 	}
 
 	for _, tc := range tests {
@@ -673,8 +1185,8 @@ func TestTaskStateStoreSetAcceptsJSONShapes(t *testing.T) {
 	t.Setenv(defaultRetentionDaysEnv, "30")
 
 	type checkpoint struct {
-		Processed int      `msgpack:"processed"`
-		Cursors   []string `msgpack:"cursors"`
+		Processed int      `json:"processed"`
+		Cursors   []string `json:"cursors"`
 	}
 	type skippedTime struct {
 		When time.Time `json:"-"`
@@ -685,6 +1197,9 @@ func TestTaskStateStoreSetAcceptsJSONShapes(t *testing.T) {
 		"struct skipping time.Time": skippedTime{When: time.Now(), Name: "x"},
 		"nested":                    map[string]any{"rows": []any{1, "two", 3.5, true, nil}},
 		"scalar":                    "plain",
+		"time.Time":                 time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC),
+		"byte slice":                []byte("raw"),
+		"int map key":               map[int]string{1: "a"},
 	}
 
 	for name, value := range values {

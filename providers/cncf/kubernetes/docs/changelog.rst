@@ -27,6 +27,58 @@
 Changelog
 ---------
 
+12.0.0
+......
+
+.. note::
+    When a retry reattaches to the pod of a previous try and finds it ``Succeeded``,
+    ``KubernetesPodOperator`` now treats that pod as the finished run instead of deleting it and
+    starting a new pod. This applies only with ``do_xcom_push=False``; with XCom on, the pod is still
+    deleted and recreated because its result can no longer be read. Set ``reattach_on_restart=False``
+    (or ``durable=False`` on Airflow 3.3+) to always start a new pod on retry.
+
+.. note::
+    With ``on_kill_action="keep_pod"`` and tries left, a pod whose try hits ``execution_timeout`` is
+    now left running and the retry reattaches to it, in sync mode with ``durable=True`` (or
+    ``reattach_on_restart=True`` below Airflow 3.3) and no ``retry_policy`` set. Set
+    ``on_kill_action="delete_pod"`` or ``durable=False`` (``reattach_on_restart=False`` below
+    Airflow 3.3) to delete the pod on timeout as before.
+
+.. note::
+
+    This provider now requires ``kubernetes>=37.0.0,<38.0.0``. Kubernetes models use
+    Pydantic validation and keyword-only constructors. Update positional arguments
+    such as ``V1LocalObjectReference("secret")`` to ``V1LocalObjectReference(name="secret")``.
+    Resource quantities, labels and annotations must use string values, and Boolean
+    fields in pod templates must use YAML booleans. Models no longer accept
+    ``local_vars_configuration``. See the
+    `Kubernetes client migration notes <https://github.com/kubernetes-client/python/blob/v37.0.0/CHANGELOG.md>`_
+    for other changes affecting direct client usage.
+
+Breaking changes
+~~~~~~~~~~~~~~~~
+
+* ``Require the 'kubernetes' client library 37 or later (below 38) and update provider code for its stricter models (#77168)``
+
+Features
+~~~~~~~~
+
+* ``Keep KubernetesPodOperator pod on timeout so durable retries reattach to it (#77197)``
+
+Misc
+~~~~
+
+* ``Remove an unreachable empty-output check when reading the XCom result from a pod (#77296)``
+
+Doc-only
+~~~~~~~~
+
+* ``Normalize the license header format in the provider documentation files (#75838)``
+
+.. Below changes are excluded from the changelog. Move them to
+   appropriate section above if needed. Do not delete the lines(!):
+   * ``Add missing test modules for the cncf.kubernetes provider (#73153)``
+
 11.1.0
 ......
 

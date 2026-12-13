@@ -322,14 +322,12 @@ providers/google/tests/system/google/cloud/dataflow/example_dataflow_sensors_def
 providers/google/tests/unit/google/cloud/hooks/test_bigquery.py::1
 providers/google/tests/unit/google/cloud/operators/test_dataflow.py::1
 providers/google/tests/unit/google/cloud/utils/gcp_authenticator.py::2
-providers/http/src/airflow/providers/http/hooks/http.py::2
 providers/http/src/airflow/providers/http/operators/http.py::2
 providers/http/src/airflow/providers/http/triggers/http.py::1
 providers/http/tests/unit/http/sensors/test_http.py::2
 providers/imap/src/airflow/providers/imap/hooks/imap.py::1
 providers/jenkins/src/airflow/providers/jenkins/operators/jenkins_job_trigger.py::4
 providers/jenkins/src/airflow/providers/jenkins/sensors/jenkins.py::1
-providers/keycloak/src/airflow/providers/keycloak/auth_manager/keycloak_auth_manager.py::4
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/adx.py::4
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/base_azure.py::1
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/batch.py::1
@@ -341,11 +339,9 @@ providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/msgraph.py
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/hooks/wasb.py::2
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/operators/container_instances.py::10
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/operators/data_factory.py::1
-providers/microsoft/azure/src/airflow/providers/microsoft/azure/operators/msgraph.py::1
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/operators/powerbi.py::4
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/operators/synapse.py::1
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/sensors/data_factory.py::1
-providers/microsoft/azure/src/airflow/providers/microsoft/azure/sensors/msgraph.py::1
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/sensors/wasb.py::4
 providers/microsoft/azure/src/airflow/providers/microsoft/azure/transfers/sftp_to_wasb.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_asb.py::3

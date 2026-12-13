@@ -217,6 +217,22 @@ describe("resolveArgs", () => {
     expect(warning).not.toHaveBeenCalled();
   });
 
+  it("does not log awaiting or stringifying the arguments as an unbound argument", async () => {
+    const { args, warning } = await bind([literal("rows", 7)]);
+
+    expect(await Promise.resolve(args)).toBe(args);
+    expect(JSON.stringify(args)).toBe('{"rows":7}');
+    expect(warning).not.toHaveBeenCalled();
+  });
+
+  it("binds arguments named then and toJSON", async () => {
+    const { args, warning } = await bind([literal("then", 1), literal("to_json", 2)]);
+
+    const { then, toJSON } = args as { then: number; toJSON: number };
+    expect([then, toJSON]).toEqual([1, 2]);
+    expect(warning).not.toHaveBeenCalled();
+  });
+
   it("folds `in` like a read", async () => {
     const { args } = await bind([literal("region_code", "uk")]);
 
@@ -304,7 +320,7 @@ describe("resolveArgs", () => {
     // An unbound argument reaches the handler as `undefined` and corrupts its
     // output rather than stopping it.
     await expect(bind([xcom("totals", "make_totals")])).rejects.toThrowError(
-      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom/,
+      /Task argument "totals" takes the output of upstream task "make_totals", which pushed no return_value XCom; a task that returns nothing or sets doXcomPush to false pushes none/,
     );
   });
 

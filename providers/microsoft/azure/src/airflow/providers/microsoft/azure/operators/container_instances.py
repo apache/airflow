@@ -29,8 +29,10 @@ from azure.mgmt.containerinstance.models import (
     ContainerGroup,
     ContainerGroupDiagnostics,
     ContainerGroupIdentity,
+    ContainerGroupProperties,
     ContainerGroupSubnetId,
     ContainerPort,
+    ContainerProperties,
     DnsConfiguration,
     EnvironmentVariable,
     IpAddress,
@@ -377,30 +379,34 @@ class AzureContainerInstancesOperator(BaseOperator):
 
             container = Container(
                 name=self.name,
-                image=self.image,
-                resources=resources,
-                command=self.command,
-                environment_variables=environment_variables,
-                volume_mounts=volume_mounts,
-                ports=self.ports,
+                properties=ContainerProperties(
+                    image=self.image,
+                    resources=resources,
+                    command=self.command,
+                    environment_variables=environment_variables,
+                    volume_mounts=volume_mounts,
+                    ports=self.ports,
+                ),
             )
 
             container_group = ContainerGroup(
                 location=self.region,
-                containers=[
-                    container,
-                ],
-                image_registry_credentials=image_registry_credentials,
-                volumes=volumes,
-                restart_policy=self.restart_policy,
-                os_type=self.os_type,
                 tags=self.tags,
-                ip_address=self.ip_address,
-                subnet_ids=self.subnet_ids,
-                dns_config=self.dns_config,
-                diagnostics=self.diagnostics,
-                priority=self.priority,
                 identity=self.identity,
+                properties=ContainerGroupProperties(
+                    containers=[
+                        container,
+                    ],
+                    image_registry_credentials=image_registry_credentials,
+                    volumes=volumes,
+                    restart_policy=self.restart_policy,
+                    os_type=self.os_type,
+                    ip_address=self.ip_address,
+                    subnet_ids=self.subnet_ids,
+                    dns_config=self.dns_config,
+                    diagnostics=self.diagnostics,
+                    priority=self.priority,
+                ),
             )
 
             self.hook.create_or_update(self.resource_group, self.name, container_group)
