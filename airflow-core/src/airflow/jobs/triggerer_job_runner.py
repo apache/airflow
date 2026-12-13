@@ -2382,13 +2382,23 @@ class TriggerRunner:
                 #     involved — the shutdown path cancels tasks directly without a message.
                 # Only the first case should invoke on_kill().
                 #
-                # Check explicit cancel reasons before the timeout heuristic so a user action or
-                # reassignment after timeout_after still runs its intended path instead of being
-                # logged and handled as a timeout.
+                # check_trigger_timeouts clears trigger_id once timeout_after passes, so a timed
+                # out trigger is cancelled with _USER_ACTION_CANCEL_MSG too. Check the timeout
+                # before the user action branch so a timeout never runs on_kill().
                 if e.args and e.args[0] == _REASSIGNED_CANCEL_MSG:
                     await self.log.ainfo(
                         "Trigger reassigned to another triggerer, dropping it without on_kill", name=name
                     )
+                elif (
+                    timeout_after
+                    and (
+                        timeout_after if timeout_after.tzinfo else timeout_after.replace(tzinfo=timezone.utc)
+                    )
+                    < timezone.utcnow()
+                ):
+                    await self.log.aerror("Trigger cancelled due to timeout")
+                    span.set_status(Status(StatusCode.ERROR), description=str(e))
+                    raise
                 elif e.args and e.args[0] == _USER_ACTION_CANCEL_MSG:
                     await self.log.ainfo("Trigger cancelled by user action, invoking on_kill", name=name)
                     try:
@@ -2402,12 +2412,6 @@ class TriggerRunner:
                         pass
                     except Exception as err:
                         await self.log.awarning("on_kill() raised an exception", name=name, exc_info=err)
-                elif timeout := timeout_after:
-                    timeout = timeout.replace(tzinfo=timezone.utc) if not timeout.tzinfo else timeout
-                    if timeout < timezone.utcnow():
-                        await self.log.aerror("Trigger cancelled due to timeout")
-                        span.set_status(Status(StatusCode.ERROR), description=str(e))
-                        raise
                 span.set_status(Status(StatusCode.OK), description=str(e))
                 raise
             except Exception as e:
