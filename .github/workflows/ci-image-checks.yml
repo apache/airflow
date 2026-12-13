@@ -140,6 +140,7 @@ jobs:
       - name: "Checkout ${{ github.ref }} ( ${{ github.sha }} )"
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: "Merge with the base branch"
         if: inputs.merge-with != ''
@@ -161,8 +162,17 @@ jobs:
           platform: ${{ inputs.platform }}
           save-cache: true
       - name: "Static checks"
-        run: prek --all-files --show-diff-on-failure --color always
+        run: |
+          if [[ -n "$MERGE_WITH" ]]; then
+            export PUSH_BASE_COMMIT="$(git rev-parse HEAD^)"
+            if ! git cat-file -e "${PUSH_BASE_COMMIT}:scripts/ci/prek/known_transfer_operators.txt" &&
+               [[ "$(git rev-parse --is-shallow-repository)" == "true" ]]; then
+              git fetch --unshallow --no-tags https://github.com/apache/airflow.git "$PUSH_BASE_COMMIT"
+            fi
+          fi
+          prek --all-files --show-diff-on-failure --color always
         env:
+          MERGE_WITH: ${{ inputs.merge-with }}
           VERBOSE: "true"
           SKIP: ${{ inputs.skip-prek-hooks }}
           COLUMNS: "202"

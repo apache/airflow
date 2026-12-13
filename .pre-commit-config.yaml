@@ -1959,6 +1959,14 @@ repos:
         language: python
         pass_filenames: false
         files: ^airflow-core/src/airflow/utils/[^/]+$|^scripts/ci/prek/known_airflow_core_utils_modules\.txt$|^scripts/ci/prek/check_no_new_airflow_core_utils_modules\.py$
+      - id: check-no-new-transfer-operators
+        name: Check that provider transfer operators reuse execution
+        env:
+          PYTHONPYCACHEPREFIX: .build/pycache
+        entry: ./scripts/ci/prek/check_no_new_transfer_operators.py
+        language: python
+        pass_filenames: false
+        always_run: true
       - id: check-mapped-column-nullable-annotations
         name: Check that nullable mapped_column attributes are annotated Mapped[X | None]
         env:

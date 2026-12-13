@@ -379,6 +379,8 @@ jobs:
               "${PUSH_BASE_COMMIT}" "${GITHUB_SHA}")
             if (( ${#files[@]} > 0 )); then
               prek "${prek_args[@]}" --files "${files[@]}"
+            else
+              prek "${prek_args[@]}" check-no-new-transfer-operators --all-files
             fi
           else
             prek "${prek_args[@]}" --all-files
