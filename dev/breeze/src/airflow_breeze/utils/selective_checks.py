@@ -207,6 +207,7 @@ class FileGroupForCi(Enum):
     KERBEROS_FILES = auto()
     OTEL_FILES = auto()
     CELERY_FILES = auto()
+    DAG_PROCESSOR_API_ISOLATION_FILES = auto()
     IMAGE_BUILD_FILES = auto()
     DOCS_PUBLISH_FILES = auto()
     SHARED_DISTRIBUTION_FILES = auto()
@@ -717,6 +718,18 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # core "redis" integration is exercised when the executor framework changes.
             r"^airflow-core/src/airflow/executors/.*",
         ],
+        # What airflow-core/tests/integration/dag_processing/ runs, imports its fixtures from, or reads.
+        # Those tests carry no integration marker, so any core integration job runs them.
+        FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES: [
+            r"^airflow-core/tests/integration/dag_processing/.*",
+            r"^airflow-core/tests/unit/api_fastapi/execution_api/(conftest|test_dag_processor_client)\.py$",
+            r"^airflow-core/src/airflow/dag_processing/.*",
+            r"^airflow-core/src/airflow/jobs/dag_processor_job_runner\.py$",
+            r"^airflow-core/src/airflow/cli/commands/dag_processor_command\.py$",
+            r"^airflow-core/src/airflow/api_fastapi/execution_api/(routes|datamodels)/dag_parsing\.py$",
+            r"^airflow-core/docs/security/dag-processor-api/.*",
+            r"^scripts/docker/entrypoint_prod\.sh$",
+        ],
         # The CI image is built from these before the sources are copied in; any other change reuses the
         # cached layers, so the build-time check has nothing new to measure. Breeze's FILES_FOR_REBUILD_CHECK
         # are these or ENVIRONMENT_FILES. The build first regenerates the provider dependencies with the
@@ -774,12 +787,13 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
     }
 )
 
-# Maps each testable core integration to the file group whose change should trigger it.
-# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend).
+# Maps each testable core integration to the file groups whose change should trigger it.
+# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend). It also carries
+# the unmarked Dag processor API isolation tests, which need only one of the core integration jobs.
 TESTABLE_CORE_INTEGRATION_FILE_GROUPS = {
-    "kerberos": FileGroupForCi.KERBEROS_FILES,
-    "otel": FileGroupForCi.OTEL_FILES,
-    "redis": FileGroupForCi.CELERY_FILES,
+    "kerberos": (FileGroupForCi.KERBEROS_FILES,),
+    "otel": (FileGroupForCi.OTEL_FILES,),
+    "redis": (FileGroupForCi.CELERY_FILES, FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES),
 }
 
 PYTHON_OPERATOR_FILES = [
@@ -2963,7 +2977,9 @@ class SelectiveChecks:
             selected = [
                 integration
                 for integration in TESTABLE_CORE_INTEGRATIONS
-                if self._should_be_run(TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration])
+                if any(
+                    self._should_be_run(group) for group in TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration]
+                )
             ]
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
 

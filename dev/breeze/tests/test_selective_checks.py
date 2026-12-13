@@ -4828,6 +4828,19 @@ def test_testable_providers_integrations_excludes_arm_disabled_on_arm():
         pytest.param("airflow-core/tests/integration/otel/test_otel.py", "otel", id="otel-integration-tests"),
         pytest.param("task-sdk/src/airflow/sdk/execution_time/task_runner.py", "otel", id="otel-task-runner"),
         pytest.param("airflow-core/src/airflow/executors/executor_loader.py", "redis", id="celery-source"),
+        pytest.param(
+            "airflow-core/tests/unit/api_fastapi/execution_api/test_dag_processor_client.py",
+            "redis",
+            id="dag-processor-isolation-fixtures",
+        ),
+        pytest.param(
+            "airflow-core/tests/integration/dag_processing/test_api_isolation.py",
+            "redis",
+            id="dag-processor-isolation-tests",
+        ),
+        pytest.param(
+            "airflow-core/src/airflow/dag_processing/manager.py", "redis", id="dag-processing-source"
+        ),
     ],
 )
 def test_testable_core_integrations_gated_by_source(changed_file, expected_integration):
