@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import time
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -205,7 +206,11 @@ def test_api_token_is_not_accepted_as_a_code():
 
 def test_tampered_code_is_rejected():
     header, payload, signature = issue_code().split(".")
-    tampered = f"{header}.{payload}.{signature[:-2]}AA"
+    # Flip a bit of the decoded signature: overwriting its last characters can leave the bytes unchanged
+    # when they only differ in base64 padding.
+    signature_bytes = urlsafe_b64decode(signature + "=" * (-len(signature) % 4))
+    flipped = bytes([signature_bytes[0] ^ 0x01]) + signature_bytes[1:]
+    tampered = f"{header}.{payload}.{urlsafe_b64encode(flipped).rstrip(b'=').decode('ascii')}"
 
     with pytest.raises(InvalidCliAuthorizationCodeError, match="not valid"):
         validate(tampered)
