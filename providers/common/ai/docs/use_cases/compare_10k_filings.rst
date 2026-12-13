@@ -112,8 +112,11 @@ The LlamaIndex Dags share the ``filings_10k`` table. Each chunk carries its fili
 and the analysis Dag searches only the sub-question's company, so index a ticker before
 analyzing it. Every chunk of a filing also carries a ``document_id`` made from the filer's CIK,
 the form type and the fiscal period end, such as ``0000320193/10-K/2025-09-27``: indexing the
-filing again replaces its chunks, and the next year's filing is added beside it. The LangChain
-variant keeps one FAISS index per ticker under ``INDEX_BASE_DIR``.
+filing again replaces its chunks, and the next year's filing is added beside it. The index Dag
+fetches each company's latest 10-K; set its ``filings_per_company`` param to fetch more, such as
+3 for the latest three fiscal years, so a question about an earlier year has a filing to search
+from the first run. The LangChain variant keeps one FAISS index per ticker under
+``INDEX_BASE_DIR``, from each company's latest 10-K.
 
 Filings are saved under the index Dag's ``filings_path`` param, one file per filing at
 ``<CIK>/<accession number>/<document>``. The default is a local folder; when tasks run on more than one machine, use object storage, such as
