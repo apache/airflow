@@ -1,6 +1,6 @@
 
 #
-# This constraints file was automatically generated on 2026-12-12T14:12:37.916814
+# This constraints file was automatically generated on 2026-12-13T15:10:39.182315
 # via `uv pip install --resolution highest` for the "main" branch of Airflow.
 # This variant of constraints install uses the HEAD of the branch version for 'apache-airflow' but installs
 # the providers from PIP-released packages at the moment of the constraint generation.
@@ -216,7 +216,7 @@ asgiref==3.13.0
 asn1crypto==1.5.1
 asttokens==3.0.2
 async-timeout==4.0.3
-asyncmy==0.2.18
+asyncmy==0.3.0
 asyncpg==0.32.0
 asyncssh==2.24.2
 atlasclient==1.0.0
@@ -231,7 +231,7 @@ azure-datalake-store==1.0.1
 azure-identity==1.27.1
 azure-keyvault-secrets==4.12.0
 azure-kusto-data==6.0.6
-azure-mgmt-compute==39.0.0
+azure-mgmt-compute==39.1.0
 azure-mgmt-containerinstance==11.0.0
 azure-mgmt-containerregistry==16.0.0
 azure-mgmt-core==1.6.0
@@ -289,7 +289,7 @@ colorlog==6.12.0
 comm==0.2.3
 confluent-kafka==2.16.2
 crcmod-plus==2.3.6
-cron_descriptor==2.3.12
+cron_descriptor==2.3.14
 croniter==7.0.0
 cryptography==50.0.2
 curlify==3.0.0
@@ -321,12 +321,12 @@ exasol-telemetry-client==0.2.1
 executing==2.3.0
 facebook_business==27.0.1
 fastapi-cli==0.0.34
-fastapi==0.165.2
+fastapi==0.166.0
 fastavro==1.14.0
 fastcore==2.3.19
 fasteners==0.20
 fastjsonschema==2.22.3
-filelock==4.3.3
+filelock==4.4.1
 flask-appbuilder==5.2.2
 flask-babel==4.0.0
 flower==2.2.0
@@ -344,10 +344,10 @@ gitdb==4.0.12
 google-ads==35.1.0
 google-analytics-admin==0.30.2
 google-api-core==2.46.0
-google-api-python-client==2.203.0
+google-api-python-client==2.204.0
 google-auth-httplib2==0.4.4
 google-auth-oauthlib==1.5.0
-google-auth==2.63.3
+google-auth==2.63.4
 google-cloud-aiplatform==2.11.0
 google-cloud-alloydb==0.11.4
 google-cloud-appengine-logging==1.11.0
@@ -411,7 +411,7 @@ gunicorn==27.0.1
 h11==0.16.0
 h2==4.4.1
 hdfs==2.7.3
-hf-xet==1.8.0
+hf-xet==1.8.2
 hmsclient==0.1.1
 hpack==4.2.0
 httpcore2==2.18.1
@@ -447,7 +447,7 @@ itsdangerous==2.2.0
 jaraco.classes==3.4.0
 jaraco.context==6.1.2
 jaraco.functools==4.6.0
-jedi==0.20.1
+jedi==0.20.2
 jeepney==0.9.0
 jiter==0.19.0
 jmespath==1.1.0
@@ -487,11 +487,11 @@ mdurl==0.1.2
 memray==1.21.0
 mergedeep==1.3.4
 methodtools==0.4.7
-microsoft-kiota-abstractions==1.19.0
-microsoft-kiota-authentication-azure==1.19.0
+microsoft-kiota-abstractions==1.19.1
+microsoft-kiota-authentication-azure==1.19.1
 microsoft-kiota-http==1.12.3
-microsoft-kiota-serialization-json==1.19.0
-microsoft-kiota-serialization-text==1.19.0
+microsoft-kiota-serialization-json==1.19.1
+microsoft-kiota-serialization-text==1.19.1
 mistune==3.4.0
 mmh3==5.3.2
 modal==1.7.0
@@ -510,7 +510,7 @@ multiprocess==0.70.19
 mypy_extensions==1.2.0
 mysql-connector-python==26.10.0
 mysqlclient==2.3.2
-narwhals==2.30.0
+narwhals==2.31.0
 natsort==8.4.0
 nbclient==0.11.0
 nbconvert==7.17.2
@@ -553,7 +553,7 @@ pandas==3.1.2
 pandocfilters==1.5.1
 papermill==2.6.0
 paramiko==5.1.0
-parso==0.8.7
+parso==0.8.8
 pathlib_abc==0.5.2
 pathspec==1.1.1
 pbr==7.1.3
@@ -563,7 +563,7 @@ pgvector==0.5.1
 pillow==13.0.0
 pinecone==10.3.0
 pinotdb==9.2.2
-platformdirs==4.14.9
+platformdirs==4.14.10
 pluggy==1.7.0
 polars-runtime-32==2.2.0
 polars==2.2.0
@@ -592,9 +592,9 @@ pybreaker==1.4.1
 pycountry==26.2.16
 pycparser==3.12
 pycryptodome==4.7.0
-pydantic-ai-slim==2.79.0
+pydantic-ai-slim==2.80.0
 pydantic-extra-types==2.11.1
-pydantic-graph==2.79.0
+pydantic-graph==2.80.0
 pydantic-settings==2.16.4
 pydantic==2.14.4
 pydantic_core==2.50.5
@@ -616,7 +616,7 @@ pyspnego==0.13.0
 python-arango==8.3.8
 python-daemon==3.1.2
 python-dateutil==2.9.0.post0
-python-discovery==1.9.10
+python-discovery==1.9.11
 python-dotenv==1.2.4
 python-http-client==3.3.7
 python-jenkins==1.8.3
@@ -663,7 +663,7 @@ setuptools==84.2.1
 shellingham==1.5.4
 simple-salesforce==1.12.11
 six==1.17.0
-slack_sdk==3.49.0
+slack_sdk==3.50.0
 smart_open==10.0.3
 smbprotocol==1.17.0
 smmap==5.0.3
@@ -677,7 +677,7 @@ spython==0.3.14
 sqlalchemy-bigquery==1.19.0
 sqlalchemy-spanner==1.21.1
 sqlalchemy_drill==1.1.10
-sqlglot==30.38.0
+sqlglot==30.39.0
 sqlparse==0.6.1
 stack-data==0.6.3
 starlette==1.10.0
@@ -722,11 +722,11 @@ uuid6==2025.0.1
 uv==0.13.15
 uvicorn-worker==0.4.0
 uvicorn==0.56.0
-uvloop==0.23.0
+uvloop==0.24.0
 validators==0.36.0
 vertica-python==1.4.0
 vine==5.1.0
-virtualenv==21.16.0
+virtualenv==21.17.0
 watchfiles==1.3.0
 watchtower==3.4.0
 wcwidth==0.9.6
@@ -737,7 +737,7 @@ websockets==17.4
 wheel==0.48.0
 wirerope==1.0.0
 wrapt==2.5.2
-xmltodict==1.1.0
+xmltodict==1.1.1
 xxhash==4.1.0
 yandex-query-client==0.1.4
 yandexcloud==0.419.0
