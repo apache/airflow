@@ -77,6 +77,72 @@ point at the Airflow connection that holds the cloud credentials:
     :start-after: [START howto_hook_llamaindex_cloud_persist]
     :end-before: [END howto_hook_llamaindex_cloud_persist]
 
+Metadata in the embedded text
+-----------------------------
+
+LlamaIndex embeds each chunk with its document's metadata, one ``key: value`` line per key
+before the chunk's text, so a key such as ``file_name`` or ``page_number`` can help a query
+find the chunk. By default the operator leaves out ``content_sha256``, ``file_size`` and
+``has_text``, which ``DocumentLoaderOperator`` adds for bookkeeping: a 64-character hash in every
+chunk would add noise to its vector and take room from its text. ``excluded_metadata_keys``
+replaces that list: pass ``[]`` to embed every key, for example when ``file_size`` is a real
+field of your documents, or add a key such as a long ``file_path`` with
+``["content_sha256", "file_size", "has_text", "file_path"]``.
+
+Left-out keys stay in each chunk's ``metadata`` in the output, so they can still filter
+results or tell a changed file from an unchanged one. They are also left out of the metadata
+text an LLM reads from a persisted index, since the splitter sizes each chunk by the longer of
+the two texts, so a query engine's LLM cannot cite them. Leaving out ``file_path`` shortens every
+chunk's embedded text, and also keeps the path out of the LLM's citations.
+
+Resuming after a failure
+------------------------
+
+With ``durable=True``, the operator embeds in batches of ``durable_batch_size`` and
+keeps each finished batch, so a retry embeds only what an earlier attempt did not
+finish. The example under `Basic usage`_ turns it on with ``durable=True``,
+``durable_batch_size=100`` and ``retries=3``. A retry says in the task log how many
+batches it reused:
+
+.. code-block:: text
+
+    Durable: reused 2 of 3 batches from an earlier attempt
+
+A kept batch is reused only for the exact same chunk texts and the same
+embedding model: its class, ``model_name``, ``dimensions``, ``api_base``,
+``api_version`` and ``additional_kwargs``. Other settings of a pre-built model are not
+compared, but kept vectors of a different size from the ones the retry embeds are
+embedded again. The kept batches are deleted once the task succeeds.
+
+On Airflow 3.3+ they are kept in the task state store; before that, in a file under
+``[common.ai] durable_cache_path`` (:ref:`durable-journal-storage`). When there is
+nowhere to keep them, such as before Airflow 3.3 with no ``durable_cache_path``, the
+task log says so and the task embeds every batch, as it does with ``durable=False``.
+So ``default_args={"durable": True}``, which also reaches resumable operators such as
+``KubernetesPodOperator``, never fails an embedding task. Nor do kept batches that
+cannot be read, since embedding again is always safe: the task logs a warning and
+embeds the rest without keeping them. That covers a corrupt journal file, which is
+left as it is, and S3 without ``s3:ListBucket`` before Airflow 3.3, where every read
+fails, so every attempt embeds all its batches and keeps none. On Airflow 3.3+ an error
+response from the task state store is handled the same way, and the task then deletes
+only the batches at its own positions when it succeeds.
+
+Kept batches are large. A batch of 100 ``text-embedding-3-small`` vectors (1,536
+values each) takes about 1.6 MB, about 25 times the task state store's default
+``[state_store] max_value_storage_bytes`` of 64 KB. A larger value is still written to
+the metadata database, with a warning in the task log, unless
+``[workers] state_store_backend`` offloads it to external storage, so set that before
+turning on ``durable`` for a large corpus. The kept batches have no expiry. On Airflow
+3.3+, a task that fails on its last retry keeps them until its Dag run is deleted, or
+until someone deletes them through the REST API (:ref:`durable-journal-storage`).
+Before 3.3 they stay in the task's journal file under ``durable_cache_path``, which
+neither of those reaches, so remove old files there yourself.
+
+Before Airflow 3.3, every kept batch rewrites the whole journal file, so the bytes
+written grow with the square of the number of batches: 100 batches of about 1.6 MB
+write about 8 GB in all. A larger ``durable_batch_size`` means fewer rewrites, at the
+cost of more work redone on a retry.
+
 Parameters
 ----------
 
@@ -115,10 +181,20 @@ Parameters
      - Sentence-splitter chunk size (default 512).
    * - ``chunk_overlap``
      - Overlap between chunks (default 50).
+   * - ``excluded_metadata_keys``
+     - Metadata keys left out of the embedded text, and of the metadata text an LLM
+       reads from a persisted index, so it cannot cite them. Defaults to
+       ``content_sha256``, ``file_size`` and ``has_text``; a list replaces the default,
+       and ``[]`` embeds every key. See `Metadata in the embedded text`_.
    * - ``persist_dir``
      - Local path or storage URI to persist the LlamaIndex index. Templated.
    * - ``persist_conn_id``
      - Cloud credentials connection ID for ``persist_dir`` URIs. Templated.
+   * - ``durable``
+     - ``True``: a retry reuses the batches an earlier attempt finished. ``False``
+       (default): off. See `Resuming after a failure`_.
+   * - ``durable_batch_size``
+     - Chunks embedded and kept per batch when ``durable`` is on (default 100).
 
 .. seealso::
    `llama_index.embeddings.openai.OpenAIEmbedding <https://developers.llamaindex.ai/python/framework-api-reference/embeddings/openai/>`__
@@ -141,4 +217,5 @@ Returns a dict with::
 
 ``vector`` is computed over the chunk's metadata-enriched content
 (LlamaIndex's ``MetadataMode.EMBED``, the same content ``VectorStoreIndex``
-embeds), while ``text`` is the raw chunk text without metadata.
+embeds), without the keys left out of it, while ``text`` is the raw chunk text
+without metadata. ``metadata`` has every key, including those left out.

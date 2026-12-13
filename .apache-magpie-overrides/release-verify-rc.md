@@ -29,6 +29,11 @@ asks to "check my changes in the RC", "test my changes in the providers release"
 "tick my boxes", or similar. It is not part of the mechanical PASS / FAIL verdict
 and never replaces it.
 
+The same steps also run in **wave mode**, when the user asks to test the changes in the
+testing issue that can run locally ("test the wave", "run local tests for the testing
+issue"). Wave mode covers every PR in the issue, whoever wrote it, and keeps the ones
+that are testable locally. Where a step differs in wave mode, it says so.
+
 Everything below is read-only on GitHub except the two steps marked
 **confirm first**, which follow the draft-then-confirm rule in
 [`airflow-pr-draft-summary`](../.agents/skills/airflow-pr-draft-summary/SKILL.md).
@@ -47,6 +52,13 @@ Everything below is read-only on GitHub except the two steps marked
    the current issue must be either in the previous issue (already released) or in a
    provider of this wave that has no section in the issue — report the latter, since
    it has no box to tick.
+4. **Wave mode:** take every checkbox line instead of the user's, and skip steps 2–3.
+   Read each PR's non-test diff (`providers/*/src`) and keep the PRs whose changed
+   behaviour can be exercised with local resources only: env-var connections, sqlite,
+   local HTTP servers, the Breeze metadata DB, and mocks. Leave out PRs that need a
+   cloud account or an external service, and cross-cutting PRs with no behaviour of
+   their own, such as license headers or dependency bumps. Show the user the list
+   of kept and left-out PRs before writing tests.
 
 ## Step B — Verify each change is in the RC
 
@@ -86,6 +98,55 @@ script calling `git` via `subprocess` works.
 4. Show the user a table of the tasks and what each log should contain, plus any
    change they can additionally check by hand in the UI.
 
+### Non-interactive alternative: one script in `breeze shell`
+
+Instead of the Dag and `start-airflow`, the checks can be one Python script that the
+user runs non-interactively. It fits wave mode well, since there are many small checks:
+
+1. Download only the RC wheels the checks need into `dist/`, verifying each against the
+   sha256 PyPI lists for it.
+2. Write `files/<wave>/run_tests.py` (the repo's `files/` is mounted at `/files`), with
+   one function per PR. Each function asserts the new behaviour and returns a short
+   description of what it checked. The script prints the installed versions, then one
+   `PASS`/`FAIL` line per PR, and exits non-zero on any failure.
+3. Hand the user one command that writes a log the agent can read:
+
+   ```bash
+   breeze shell --python 3.14 --use-airflow-version <latest airflow> \
+     --use-distributions-from-dist --distribution-format wheel --mount-sources remove \
+     --skip-image-upgrade-check --answer yes \
+     "pip install -q <extra RC or helper packages>; airflow db migrate; \
+      python /files/<wave>/run_tests.py" > files/<wave>/run.log 2>&1
+   ```
+
+   Use a `--python` that already has a local CI image; building one is slow.
+
+4. Read the log. A `FAIL` from the check itself, rather than from the RC, gets fixed and
+   re-run. Report only a `FAIL` that the changed code causes.
+
+Lessons from writing such checks:
+
+- Airflow 3 loggers are structlog loggers with no `addHandler`/`setLevel`. Capture log
+  events with `structlog.testing.capture_logs()`.
+- Define connections as JSON env vars (`AIRFLOW_CONN_<ID>='{"conn_type": ...}'`). A
+  sqlite connection takes the database path in `host`.
+- FAB security-manager checks need `get_application_builder()` and, for logins, which
+  rotate the session, `appbuilder.app.test_request_context()`. Auth managers other
+  than the default need `AIRFLOW__CORE__AUTH_MANAGER` and `airflow fab-db migrate`.
+- `PythonVirtualenvOperator` accepts only `def` functions, not lambdas.
+
+### Agent sandbox pitfalls
+
+- Magpie's container gateway refuses `breeze shell`/`start-airflow`. Breeze's
+  `base.yml` adds the `SYS_PTRACE` capability, and the gateway also hides Docker
+  volumes without its project label (such as an `airflow-pycache-volume` made outside
+  the sandbox). The agent then writes the command into a script that sets
+  `DOCKER_HOST=unix://$HOME/.docker/run/docker.sock` and writes to a log, and asks the
+  user to run it with `!`.
+- The sandbox's network proxy can cut large PyPI responses short (`IncompleteRead`).
+  Retry. If a project's index stays too large, let `pip install` inside the
+  container fetch that package instead.
+
 Known pitfalls: `No airflow package found` means `dist/` of the checkout Breeze runs
 from is empty (e.g. it was started from the main checkout instead of a worktree) or
 `DISTRIBUTION_FORMAT` is set to `sdist`. A Docker build failing with
@@ -99,6 +160,12 @@ Once the user says the Dag passed:
 1. **Tick the boxes (confirm first).** Re-fetch the issue body immediately before
    editing, change only `[ ]` → `[x]` on lines ending in `: @<handle>` for PRs verified
    in step B, and abort if the number of matched lines differs from what was reported.
+   Ticking your own boxes comes first: each author is asked to test their own change.
+   In wave mode, the user may also tick the boxes of other people's PRs whose check
+   passed, and the line of an issue such a PR fixes when the issue has its own entry.
+   The comment from the next step then says who tested them and how, so nobody reads
+   such a tick as the author's own confirmation. Ticks that others made stay as they
+   are.
 2. **Draft the testing-issue comment (confirm first)** listing what was tested per
    provider, including changes that are in the wave but missing from the issue. The
    issue collects comments from many contributors, so keep it to one visible line:
@@ -120,7 +187,8 @@ Once the user says the Dag passed:
        block.
    - Below the block, the `Drafted-by:` footer.
 3. When the user drafts their `[VOTE]` reply, mention that they used this check to
-   test all their changes in the candidate.
+   test all their changes in the candidate. In wave mode, the reply lists the PRs
+   tested and links the testing issue.
 4. Offer cleanup: delete the downloaded wheels and the verification Dag, and suggest
    `breeze down`.
 

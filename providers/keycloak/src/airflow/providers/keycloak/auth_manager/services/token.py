@@ -89,6 +89,12 @@ def translate_keycloak_outage(rejected_detail: str | None = None) -> Iterator[No
             raise build_keycloak_unavailable_error(e) from e
         if rejected_detail is None:
             raise
+        log.warning(
+            "Keycloak rejected the request (%s, response code %s, error %s)",
+            type(e).__name__,
+            e.response_code,
+            _find_oauth_error(e),
+        )
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=rejected_detail)
 
 

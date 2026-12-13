@@ -29,7 +29,7 @@
 # The FIPS-validated variants require a paid Docker subscription and cannot be mirrored or made the
 # default, but you can build a FIPS-compliant image by pointing the build at one:
 #   docker build . --build-arg BASE_IMAGE="dhi.io/python:3.14.10-debian13-fips-dev"
-ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:e1c528dee57ce33c3192099679a1690a1541030f5137df3587d3ed0454a172b6"
+ARG BASE_IMAGE="ghcr.io/apache/airflow/base/python:3.14.10-debian13-dev@sha256:7bf1aa8dfe7e482756010c0eb3c343b51fb0d88492c73019d08ee314ed316f0e"
 
 # CI_OS_DEPS_IMAGE: the image the OS dependencies are installed on. By default that is BASE_IMAGE and
 # the build installs them from the apt repositories. Breeze passes the pinned OS-dependencies image
@@ -310,6 +310,12 @@ function prefer_hardened_apt_repository() {
     # The preference covers every apt run - this build's and those of images extending it.
     mkdir -p /etc/apt/preferences.d
     printf 'Package: *\nPin: origin "dhi.io"\nPin-Priority: 999\n' > /etc/apt/preferences.d/airflow-prefer-dhi
+    # dhi.io's curl 8.14.1-2+deb13u7+dhi2 needs libssl3t64 >= 3.5.10 while dhi.io only publishes 3.5.9,
+    # so curl cannot install (docker-hardened-images/catalog#774). Until dhi.io publishes 3.5.10, the
+    # OpenSSL packages come from Debian's security repository, all from the same source version.
+    # Remove this pin once https://github.com/docker-hardened-images/catalog/issues/774 is fixed.
+    printf 'Package: libssl3t64 libssl-dev openssl openssl-provider-legacy\nPin: release l=Debian-Security\nPin-Priority: 1000\n' \
+        > /etc/apt/preferences.d/airflow-openssl-from-debian-security
 }
 
 function align_image_packages_with_hardened_repository() {
@@ -1428,21 +1434,24 @@ function common::install_packaging_tools() {
             pip install --root-user-action ignore --disable-pip-version-check "uv==${AIRFLOW_UV_VERSION}"
         fi
     fi
+    # make sure that the venv/user in .local exists
+    mkdir -p "${HOME}/.local/bin"
+    # Only the CI image runs the static checks. In the PROD image prek and the second uv its tool
+    # environment carries would only add tens of MB and a few thousand entries to the image's SBOM.
+    if [[ ${AIRFLOW_IMAGE_TYPE=} != "ci" ]]; then
+        return
+    fi
     if  [[ ${AIRFLOW_PREK_VERSION=} == "" ]]; then
         echo
         echo "${COLOR_BLUE}Installing latest prek, uv${COLOR_RESET}"
         echo
         uv tool install prek --with uv
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     else
         echo
         echo "${COLOR_BLUE}Installing predefined versions of prek, uv:${COLOR_RESET}"
         echo "${COLOR_BLUE}prek(${AIRFLOW_PREK_VERSION}) uv(${AIRFLOW_UV_VERSION})${COLOR_RESET}"
         echo
         uv tool install "prek==${AIRFLOW_PREK_VERSION}" --with "uv==${AIRFLOW_UV_VERSION}"
-        # make sure that the venv/user in .local exists
-        mkdir -p "${HOME}/.local/bin"
     fi
 }
 
@@ -2375,8 +2384,6 @@ function reinstall_shared_distributions() {
 
 PROVIDERS_NEEDING_PRE_EXTRAS_INSTALL=()
 
-LOWEST_DEPENDENCIES_EXCLUDED_EXTRAS=("common.ai:llamaindex")
-
 function run_pre_extras_install_if_registered() {
     local provider_id="${1}"
     local registered_provider
@@ -2424,17 +2431,6 @@ function check_force_lowest_dependencies() {
         fi
         cd "${AIRFLOW_SOURCES}/providers/${provider_id/.//}" || exit 1
         run_pre_extras_install_if_registered "${provider_id}"
-        # Every extra of the provider is named instead of passing --all-extras: uv rejects
-        # --all-extras whenever a [tool.uv] conflicts group is reachable, even through another
-        # workspace provider (amazon -> common.ai), and --no-extra only accepts the provider's
-        # own extras. Both install the same packages.
-        local -a extra_flags=()
-        local extra
-        while IFS= read -r extra; do
-            if [[ -n "${extra}" && " ${LOWEST_DEPENDENCIES_EXCLUDED_EXTRAS[*]} " != *" ${provider_id}:${extra} "* ]]; then
-                extra_flags+=(--extra "${extra}")
-            fi
-        done < <(python -c 'import tomllib; print("\n".join(tomllib.load(open("pyproject.toml", "rb"))["project"].get("optional-dependencies", {})))')
         # --no-binary  is needed in order to avoid libxml and xmlsec using different version of libxml2
         # (binary lxml embeds its own libxml2, while xmlsec uses system one).
         # See https://bugs.launchpad.net/lxml/+bug/2110068
@@ -2443,8 +2439,8 @@ function check_force_lowest_dependencies() {
         for attempt in 1 2 3; do
             echo "Attempt ${attempt} of syncing to lowest dependencies"
             set -x
-            if UV_LOCK_TIMEOUT=200 uv sync --resolution lowest-direct --no-binary-package lxml --no-binary-package xmlsec \
-                "${extra_flags[@]}" --no-python-downloads --no-managed-python; then
+            if UV_LOCK_TIMEOUT=200 uv sync --resolution lowest-direct --no-binary-package lxml --no-binary-package xmlsec --all-extras \
+                --no-python-downloads --no-managed-python; then
                 set +x
                 sync_successful="true"
                 break
@@ -2558,11 +2554,16 @@ EOF
 # The content below is automatically copied from scripts/docker/entrypoint_exec.sh
 COPY <<"EOF" /entrypoint_exec.sh
 #!/usr/bin/env bash
-. /opt/airflow/scripts/in_container/_in_container_script_init.sh
+{
+    # shellcheck source=scripts/in_container/_in_container_script_init.sh
+    . /opt/airflow/scripts/in_container/_in_container_script_init.sh
 
-. /opt/airflow/scripts/in_container/configure_environment.sh
+    # shellcheck source=scripts/in_container/configure_environment.sh
+    . /opt/airflow/scripts/in_container/configure_environment.sh
 
-. /opt/airflow/scripts/in_container/run_init_script.sh
+    # shellcheck source=scripts/in_container/run_init_script.sh
+    . /opt/airflow/scripts/in_container/run_init_script.sh
+} >&2
 
 if [[ -S /root/.breeze-ssh/agent.sock ]]; then
     export SSH_AUTH_SOCK="/root/.breeze-ssh/agent.sock"
@@ -2648,7 +2649,7 @@ ENV DEV_APT_COMMAND=${DEV_APT_COMMAND} \
 # Empty takes the Python of BASE_IMAGE, breeze passes the patchlevel of the image it builds on.
 ARG AIRFLOW_PYTHON_VERSION=""
 ENV AIRFLOW_PYTHON_VERSION=${AIRFLOW_PYTHON_VERSION}
-ENV GOLANG_MAJOR_MINOR_VERSION="1.27.3"
+ENV GOLANG_MAJOR_MINOR_VERSION="1.27.4"
 ENV TEMURIN_VERSION="11"
 ENV NODEJS_VERSION="22.23.1"
 # keep this in sync with package.json files
@@ -2710,7 +2711,7 @@ RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && chmod +x /usr/local/bin/helm
 
 # Install mprocs - a modern process manager for managing multiple Airflow components
-ARG MPROCS_VERSION="0.10.3"
+ARG MPROCS_VERSION="0.11.0"
 
 RUN SYSTEM=$(uname -s | tr '[:upper:]' '[:lower:]') \
     && PLATFORM="$(uname -m)" \
@@ -2806,8 +2807,8 @@ COPY --from=scripts common.sh install_packaging_tools.sh install_additional_depe
 # Also use `force pip` label on your PR to swap all places we use `uv` to `pip`
 ARG AIRFLOW_PIP_VERSION=26.3
 # ARG AIRFLOW_PIP_VERSION="git+https://github.com/pypa/pip.git@main"
-ARG AIRFLOW_UV_VERSION=0.13.7
-ARG AIRFLOW_PREK_VERSION="0.5.10"
+ARG AIRFLOW_UV_VERSION=0.13.13
+ARG AIRFLOW_PREK_VERSION="0.6.0"
 
 # UV_LINK_MODE=copy is needed since we are using cache mounted from the host
 ENV AIRFLOW_PIP_VERSION=${AIRFLOW_PIP_VERSION} \
