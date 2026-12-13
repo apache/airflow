@@ -434,7 +434,12 @@ def test_hook_rejects_unsupported_versions_before_registry_commands(
 
     which.assert_called_once_with("oras")
     run.assert_called_once_with(
-        ["/usr/bin/oras", "version"], capture_output=True, text=True, check=False, timeout=5
+        ["/usr/bin/oras", "version"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
     )
 
 
