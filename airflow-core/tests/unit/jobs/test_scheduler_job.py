@@ -18287,32 +18287,17 @@ def test_scheduler_skips_pending_apdr_that_event_registration_has_read(dag_maker
     assert _get_consumed_event_ids_per_run(dag_id, session=session) == [{first_event.id, second_event.id}]
 
 
-_APDR_LOCK_WAITERS_QUERY = {
-    # pg_stat_activity is snapshotted per transaction, so each check needs its own connection.
-    "postgresql": (
-        "SELECT count(*) FROM pg_stat_activity "
-        "WHERE pid <> pg_backend_pid() AND wait_event_type = 'Lock' "
-        "AND query LIKE '%FROM asset_partition_dag_run%'"
-    ),
-    "mysql": (
-        "SELECT count(*) FROM information_schema.innodb_trx "
-        "WHERE trx_state = 'LOCK WAIT' AND trx_query LIKE '%FROM asset_partition_dag_run%'"
-    ),
-}
-
-
-def _wait_for_apdr_lock_waiter_or_completion(registration: Future) -> None:
-    engine = settings.get_engine()
-    query = text(_APDR_LOCK_WAITERS_QUERY[engine.dialect.name])
+def _wait_for_registration_lock_wait_or_completion(
+    registration: Future, registration_ids: list[int], scheduler_id: int
+) -> None:
     deadline = time.monotonic() + 60
-    while time.monotonic() < deadline:
-        with engine.connect() as conn:
-            if conn.scalar(query):
-                return
-        with contextlib.suppress(TimeoutError):
-            registration.exception(timeout=0.05)
+    while not (registration_ids and _is_waiting_for_lock(registration_ids[0], scheduler_id)):
+        if registration.done():
             return
-    pytest.fail("Event registration neither waited on the pending row lock nor finished")
+        if time.monotonic() > deadline:
+            pytest.fail("Event registration neither waited on the scheduler's lock nor finished")
+        # MySQL refreshes information_schema.innodb_trx only after it has gone unread for 100ms.
+        time.sleep(0.2)
 
 
 @pytest.mark.backend("postgres", "mysql")
@@ -18336,8 +18321,11 @@ def test_event_registration_waiting_on_claimed_apdr_starts_new_pending_row(
         job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
     )
 
+    registration_ids: list[int] = []
+
     def register_second_event() -> int:
         with create_session(scoped=False) as registration_session:
+            registration_ids.append(_get_connection_id(registration_session))
             return _register_key_1_event(asset, session=registration_session).id
 
     # The pool is opened outside the scheduler session: if the wait fails, the session rolls back
@@ -18345,8 +18333,9 @@ def test_event_registration_waiting_on_claimed_apdr_starts_new_pending_row(
     with ThreadPoolExecutor(max_workers=1) as pool:
         with create_session(scoped=False) as scheduler_session:
             assert runner._create_dagruns_for_partitioned_asset_dags(session=scheduler_session) == {dag_id}
+            scheduler_id = _get_connection_id(scheduler_session)
             registration = pool.submit(register_second_event)
-            _wait_for_apdr_lock_waiter_or_completion(registration)
+            _wait_for_registration_lock_wait_or_completion(registration, registration_ids, scheduler_id)
         second_event_id = registration.result(timeout=60)
 
     second_apdr_id = _get_apdr_id_for_event(second_event_id, session=session)
