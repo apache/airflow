@@ -24,6 +24,7 @@ from unittest import mock
 
 import pytest
 import run_generate_constraints as m
+from packaging.requirements import Requirement
 
 
 @mock.patch.object(m, "download_latest_constraint_file", autospec=True)
@@ -32,10 +33,10 @@ import run_generate_constraints as m
     m,
     "build_pinned_provider_requirements",
     autospec=True,
-    return_value=["apache-airflow-providers-http==5.3.4"],
+    return_value=["apache-airflow-providers-amazon==9.10.0"],
 )
 @mock.patch.object(m, "run_command", autospec=True, side_effect=RuntimeError("installation captured"))
-def test_pypi_install_does_not_reintroduce_excluded_providers_through_all(
+def test_pypi_install_keeps_only_extras_compatible_with_pinned_providers(
     mock_run, mock_requirements, mock_candidates, mock_download, tmp_path
 ):
     config = _config(tmp_path / "latest.txt", tmp_path / "current.txt")
@@ -46,9 +47,12 @@ def test_pypi_install_does_not_reintroduce_excluded_providers_through_all(
         m.generate_constraints_pypi_providers(config)
 
     command = mock_run.call_args.kwargs["cmd"]
-    assert f"apache-airflow=={m.AIRFLOW_VERSION}" in command
+    root = Requirement(next(arg for arg in command if arg.startswith("apache-airflow[")))
+    assert str(root.specifier) == f"=={m.AIRFLOW_VERSION}"
+    assert {"sentry", "aiobotocore"} <= root.extras
+    assert "pandas" not in root.extras
     assert f"apache-airflow-core[all]=={m.AIRFLOW_CORE_VERSION}" in command
-    assert "apache-airflow-providers-http==5.3.4" in command
+    assert "apache-airflow-providers-amazon==9.10.0" in command
     assert not any(arg.startswith("apache-airflow[all]") for arg in command)
 
 
