@@ -1588,9 +1588,7 @@ class AssetModelOperation(NamedTuple):
                     Trigger.id.not_in(
                         select(TaskInstance.trigger_id).where(TaskInstance.trigger_id.is_not(None))
                     ),
-                    Trigger.id.not_in(
-                        select(Callback.trigger_id).where(Callback.trigger_id.is_not(None))
-                    ),
+                    Trigger.id.not_in(select(Callback.trigger_id).where(Callback.trigger_id.is_not(None))),
                 )
             ):
                 trigger_hash = BaseEventTrigger.hash(trigger.classpath, trigger.kwargs)
