@@ -92,7 +92,7 @@ def normalize_registry_authority(value: str, *, port: int | None = None) -> str:
 def validate_repository(repository: str) -> tuple[str, str]:
     """Validate a tagless repository and return it with its registry authority."""
     value = repository.strip().rstrip("/")
-    if not value or value != repository or "://" in value or "@" in value:
+    if not value or value != repository or "://" in value or "@" in value or any(c.isspace() for c in value):
         raise ValueError("repository must be a tagless OCI repository without a URL scheme")
     registry, separator, name = value.partition("/")
     if not separator or not name:
