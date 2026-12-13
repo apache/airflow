@@ -2021,6 +2021,8 @@ repos:
           PYTHONPYCACHEPREFIX: .build/pycache
         language: python
         entry: ty check --baseline ty-baseline.json
+        # This is a filter for iterative rollout/enablement of path's to type checking
+        # Only Edge Provider as starting point
         files: providers/edge3/src/.*\.py$
       - id: mypy-devel-common
         name: Run mypy for devel-common
