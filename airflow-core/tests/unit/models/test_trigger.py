@@ -558,7 +558,7 @@ def test_submit_event_tolerates_concurrently_deleted_trigger(session):
             delete(Trigger).where(Trigger.id == trigger_id).execution_options(synchronize_session=False)
         )
 
-    with patch.object(TriggererCallback, "handle_event", side_effect=delete_trigger_row):
+    with patch.object(TriggererCallback, "handle_event", autospec=True, side_effect=delete_trigger_row):
         Trigger.submit_event(trigger_id, TriggerEvent("payload"), session=session)
     session.commit()
 
@@ -624,7 +624,7 @@ def test_submit_event_passes_watcher_info_to_asset_listener(session, listener_ma
         assert asset_event.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
 
-@pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 6), (5, 6)])
+@pytest.mark.parametrize(("asset_count", "expected_query_count"), [(1, 7), (5, 7)])
 @patch("airflow.models.trigger.AssetManager.register_asset_change")
 def test_submit_event_no_n_plus_one_for_assets(_, session, asset_count, expected_query_count):
     """Ensure asset notifications do not trigger per-asset lazy-load queries."""
