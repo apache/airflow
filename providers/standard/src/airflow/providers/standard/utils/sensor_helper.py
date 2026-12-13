@@ -259,14 +259,29 @@ def _count_runs_by_task_states(
 def _get_count_by_matched_states(
     run_id_task_state_map: TaskStatesByRun,
     states: Collection[str],
-):
+    *,
+    any_instance: bool = False,
+) -> int:
+    """
+    Count the runs whose task group task instances match ``states``.
+
+    :param run_id_task_state_map: the ``get_task_states`` response for the task group.
+    :param states: states to match.
+    :param any_instance: count a run if any of its task instances is in ``states`` (for failed and skipped
+        states); otherwise only if it has task instances and all of them are in ``states``. Map indexes
+        left ``removed`` by a rerun with fewer items are ignored then, unless ``states`` has ``removed``.
+    """
     count = 0
-    for _, task_states in run_id_task_state_map.items():
-        # Create this list such that len() can be checked in the conditional (to handle empty inner)
-        matched_states: list = [state in states for state in task_states.values()]
-
-        # An empty inner, such as {"r": {}}, results in count NOT being incremented
-        if len(matched_states) > 0 and all(matched_states):
-            count += 1
-
+    for task_states in run_id_task_state_map.values():
+        if any_instance:
+            matched = any(state in states for state in task_states.values())
+        else:
+            current = [
+                state
+                for state in task_states.values()
+                if state != TaskInstanceState.REMOVED or state in states
+            ]
+            # A run with no task instances yet, such as {"r": {}}, is not counted.
+            matched = bool(current) and all(state in states for state in current)
+        count += int(matched)
     return count
