@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm import Session, joinedload, load_only
 
 from airflow._shared.timezones.timezone import utcnow
@@ -384,9 +385,10 @@ def _serialize_dag_capturing_errors(
                 sync_dag_perms(dag, session=session)
 
         return []
-    except DBAPIError:
-        # Let the caller's DB retry handle it; capturing it as an import error would
-        # leave the session in a pending-rollback state for the remaining DAGs.
+    except (DBAPIError, StaleDataError):
+        # Let the caller's DB retry handle it (run_with_db_retries retries both);
+        # capturing it as an import error would leave the session in a
+        # pending-rollback state for the remaining DAGs.
         raise
     except Exception:
         if atomic:
@@ -905,12 +907,13 @@ def update_dag_parsing_results_in_db(
                             atomic=atomic,
                         )
                     )
-            except DBAPIError:
-                # run_with_db_retries retries every DBAPIError, including the
+            except (DBAPIError, StaleDataError):
+                # run_with_db_retries retries both, including the
                 # IntegrityError raised when a concurrent Dag processor inserted
                 # the same new asset first. The session must be rolled back
-                # before the retry, otherwise it fails with PendingRollbackError
-                # instead of re-reading the row the other processor created.
+                # before the retry (as retry_db_transaction does), otherwise it
+                # fails with PendingRollbackError instead of re-reading the row
+                # the other processor created.
                 if not atomic:
                     session.rollback()
                 raise
