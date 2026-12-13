@@ -114,6 +114,7 @@ class _TableConfig:
     :param table_name: the table name; may be schema-qualified with dot notation
     :param extra_columns: any columns besides recency_column_name that we'll need in queries
     :param recency_column_name: date column to filter by
+    :param recency_fallback_column_names: date columns tried in order when ``recency_column_name`` is NULL
     :param keep_last: whether the last record should be kept even if it's older than clean_before_timestamp
     :param keep_last_filters: the "keep last" functionality will preserve the most recent record
         in the table.  to ignore certain records even if they are the latest in the table, you can
@@ -134,6 +135,7 @@ class _TableConfig:
 
     table_name: str
     recency_column_name: str
+    recency_fallback_column_names: list[str] | None = None
     extra_columns: list[str] | None = None
     dag_id_column_name: str | None = None
     dag_id_scope: _IndirectDagScope | None = None
@@ -155,12 +157,14 @@ class _TableConfig:
     def __post_init__(self):
         self.schema_name, self.bare_table_name = _split_schema_table(self.table_name)
         self.recency_column = column(self.recency_column_name)
+        recency_fallback_columns = [column(x) for x in self.recency_fallback_column_names or []]
         if self.dag_id_column_name is None:
             self.dag_id_column = None
             self.orm_model: Base = table(
                 self.bare_table_name,
                 *[column(x) for x in self.extra_columns or []],
                 self.recency_column,
+                *recency_fallback_columns,
                 schema=self.schema_name,
             )
         else:
@@ -170,6 +174,7 @@ class _TableConfig:
                 *[column(x) for x in self.extra_columns or []],
                 self.dag_id_column,
                 self.recency_column,
+                *recency_fallback_columns,
                 schema=self.schema_name,
             )
 
@@ -204,7 +209,11 @@ class _TableConfig:
     def readable_config(self):
         return {
             "table": self.table_name,
-            "recency_column": str(self.recency_column),
+            "recency_column": str(
+                _build_recency_expression(
+                    self.orm_model, self.recency_column_name, self.recency_fallback_column_names
+                )
+            ),
             "dag_id_column": (
                 f"{self.dag_id_scope.fk_column} -> "
                 f"{self.dag_id_scope.referenced_table}.{self.dag_id_scope.referenced_dag_id_column}"
@@ -228,6 +237,8 @@ config_list: list[_TableConfig] = [
     _TableConfig(
         table_name="dag_run",
         recency_column_name="start_date",
+        # start_date is NULL on runs that never started; created_at is NULL on runs created before 3.2.0.
+        recency_fallback_column_names=["created_at", "run_after"],
         dag_id_column_name="dag_id",
         extra_columns=["dag_id", "run_type"],
         keep_last=True,
@@ -669,6 +680,15 @@ def _delete_directly(
     session.execute(delete)
 
 
+def _build_recency_expression(
+    from_clause, recency_column_name: str, recency_fallback_column_names: list[str] | None
+):
+    recency_column = from_clause.c[recency_column_name]
+    if not recency_fallback_column_names:
+        return recency_column
+    return func.coalesce(recency_column, *(from_clause.c[name] for name in recency_fallback_column_names))
+
+
 def _subquery_keep_last(
     *,
     recency_column,
@@ -719,12 +739,15 @@ def _build_query(
     extra_filters: list[Any] | None = None,
     skip_if_referenced: list[tuple[str, str]] | None = None,
     referenced_pk_column: str = "id",
+    recency_fallback_column_names: list[str] | None = None,
     **kwargs,
 ) -> Select:
     base_table_alias = _BASE_TABLE_ALIAS
     base_table = aliased(orm_model, name=base_table_alias)
     query = select(text(f"{base_table_alias}.*")).select_from(base_table)
-    base_table_recency_col = base_table.c[recency_column.name]
+    base_table_recency_col = _build_recency_expression(
+        base_table, recency_column.name, recency_fallback_column_names
+    )
     conditions = [base_table_recency_col < clean_before_timestamp]
 
     if extra_filters:
@@ -781,7 +804,9 @@ def _build_query(
         max_date_col_name = "max_date_per_group"
         group_by_columns: list[Any] = [column(x) for x in keep_last_group_by]
         subquery = _subquery_keep_last(
-            recency_column=recency_column,
+            recency_column=_build_recency_expression(
+                orm_model, recency_column.name, recency_fallback_column_names
+            ),
             keep_last_filters=keep_last_filters,
             group_by_columns=group_by_columns,
             max_date_colname=max_date_col_name,
@@ -818,6 +843,7 @@ def _cleanup_table(
     extra_filters: list[Any] | None = None,
     skip_if_referenced: list[tuple[str, str]] | None = None,
     referenced_pk_column: str = "id",
+    recency_fallback_column_names: list[str] | None = None,
     **kwargs,
 ) -> None:
     print()
@@ -837,6 +863,7 @@ def _cleanup_table(
         extra_filters=extra_filters,
         skip_if_referenced=skip_if_referenced,
         referenced_pk_column=referenced_pk_column,
+        recency_fallback_column_names=recency_fallback_column_names,
         session=session,
     )
     logger.debug("old rows query:\n%s", query.selectable.compile())

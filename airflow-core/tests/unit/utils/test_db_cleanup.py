@@ -754,6 +754,88 @@ class TestDBCleanup:
 
         assert set(remaining) == {(dag_id, base_date.add(days=2)) for dag_id in dag_ids}
 
+    @staticmethod
+    def _add_dag_runs(session, runs, run_type):
+        """Add ``(dag_id, run_id, start_date, created_at, run_after)`` runs; ``None`` stores NULL."""
+        bundle_name = f"testing-{uuid4()}"
+        session.add(DagBundleModel(name=bundle_name))
+        session.flush()
+        for dag_id in {run[0] for run in runs}:
+            session.add(DagModel(dag_id=dag_id, bundle_name=bundle_name))
+        for dag_id, run_id, start_date, _, run_after in runs:
+            session.add(
+                DagRun(dag_id, run_id=run_id, run_type=run_type, start_date=start_date, run_after=run_after)
+            )
+        session.flush()
+        for dag_id, run_id, _, created_at, _ in runs:
+            session.execute(
+                sa.update(DagRun)
+                .where(DagRun.dag_id == dag_id, DagRun.run_id == run_id)
+                .values(created_at=created_at)
+            )
+        session.commit()
+
+    def test_dag_run_without_start_date_is_aged_by_created_at_then_run_after(self):
+        cutoff = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        old, new = cutoff.subtract(days=1), cutoff.add(days=1)
+        dag_id = f"test-dag-{uuid4()}"
+        runs = [
+            (dag_id, "started_old", old, new, new),
+            (dag_id, "started_new", new, old, old),
+            (dag_id, "unstarted_created_old", None, old, new),
+            (dag_id, "unstarted_created_new", None, new, old),
+            (dag_id, "unstarted_run_after_old", None, None, old),
+            (dag_id, "unstarted_run_after_new", None, None, new),
+        ]
+
+        with create_session() as session:
+            # Manual runs, so keep_last protects none of them.
+            self._add_dag_runs(session, runs, DagRunType.MANUAL)
+
+            _cleanup_table(
+                **config_dict["dag_run"].__dict__,
+                clean_before_timestamp=cutoff,
+                dry_run=False,
+                session=session,
+                skip_archive=True,
+            )
+
+            remaining = set(session.scalars(select(DagRun.run_id).where(DagRun.dag_id == dag_id)))
+
+        assert remaining == {"started_new", "unstarted_created_new", "unstarted_run_after_new"}
+
+    def test_keep_last_dag_run_uses_fallback_age_when_start_date_is_null(self):
+        base_date = pendulum.DateTime(2022, 1, 1, tzinfo=pendulum.timezone("UTC"))
+        unstarted_dag_id, mixed_dag_id = f"test-dag-{uuid4()}", f"test-dag-{uuid4()}"
+        runs = [
+            (unstarted_dag_id, "unstarted_0", None, base_date, base_date),
+            (unstarted_dag_id, "unstarted_1", None, base_date.add(days=1), base_date),
+            (unstarted_dag_id, "unstarted_2", None, base_date.add(days=2), base_date),
+            (mixed_dag_id, "started_0", base_date, base_date, base_date),
+            (mixed_dag_id, "unstarted_1", None, base_date.add(days=1), base_date),
+        ]
+
+        with create_session() as session:
+            self._add_dag_runs(session, runs, DagRunType.SCHEDULED)
+
+            _cleanup_table(
+                **config_dict["dag_run"].__dict__,
+                clean_before_timestamp=base_date.add(days=10),
+                dry_run=False,
+                session=session,
+                skip_archive=True,
+            )
+
+            remaining = set(
+                session.execute(
+                    select(DagRun.dag_id, DagRun.run_id).where(
+                        DagRun.dag_id.in_([unstarted_dag_id, mixed_dag_id])
+                    )
+                ).all()
+            )
+
+        assert remaining == {(unstarted_dag_id, "unstarted_2"), (mixed_dag_id, "unstarted_1")}
+
     @pytest.mark.parametrize(
         "batch_size",
         [pytest.param(None, id="unbatched"), pytest.param(2, id="batched")],
@@ -1121,6 +1203,12 @@ class TestDBCleanup:
                 dag_id_scope=_IndirectDagScope(fk_column="dagrun_id", referenced_table="dag_run"),
                 # "dagrun_id" intentionally omitted from extra_columns
             )
+
+    def test_dag_run_readable_config_shows_fallback_age(self):
+        assert (
+            config_dict["dag_run"].readable_config["recency_column"]
+            == "coalesce(dag_run.start_date, dag_run.created_at, dag_run.run_after)"
+        )
 
     def test_do_delete_checks_batch_existence_without_counting_rows(self):
         session = MagicMock(spec=Session)
