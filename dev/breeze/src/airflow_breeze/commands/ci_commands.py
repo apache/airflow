@@ -406,7 +406,6 @@ class WorkflowInfo(NamedTuple):
         yield get_ga_output(name="event_name", value=str(self.event_name))
         yield get_ga_output(name="runs-on", value=self.get_runs_on())
         yield get_ga_output(name="canary-run", value=self.is_canary_run())
-        yield get_ga_output(name="run-coverage", value=self.run_coverage())
         yield get_ga_output(name="head-ref", value=self.head_ref)
 
     def print_all_ga_outputs(self):
@@ -436,15 +435,6 @@ class WorkflowInfo(NamedTuple):
         ):
             return "true"
         if "canary" in self.pull_request_labels:
-            return "true"
-        return "false"
-
-    def run_coverage(self) -> str:
-        if (
-            self.event_name == GithubEvents.PUSH.value
-            and self.head_repo == "apache/airflow"
-            and self.ref == "refs/heads/main"
-        ):
             return "true"
         return "false"
 

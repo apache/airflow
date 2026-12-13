@@ -92,8 +92,7 @@ these guidelines:
 -   Include tests, either as doctests, unit tests, or both, to your pull request.
 
     The Airflow repo uses `GitHub Actions <https://help.github.com/en/actions>`_ to
-    run the tests and `codecov <https://codecov.io/gh/apache/airflow>`_ to track
-    coverage. If your pull request's CI runs in your fork (fork CI is being piloted), see
+    run the tests. If your pull request's CI runs in your fork (fork CI is being piloted), see
     `CI in your fork <18_contribution_workflow.rst#ci-in-your-fork>`__; ``breeze ci audit`` tells
     you whether it applies to you yet.
     Also we advise to install locally `prek hooks <08_static_code_checks.rst#prek-hooks>`_ to

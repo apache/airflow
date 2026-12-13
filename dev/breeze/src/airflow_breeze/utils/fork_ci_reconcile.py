@@ -57,7 +57,7 @@ from airflow_breeze.utils.fork_ci_gate import (
     parse_config,
     parse_github_datetime,
 )
-from airflow_breeze.utils.fork_ci_github import GitHubClient, GitHubError
+from airflow_breeze.utils.fork_ci_github import SERVER_ERROR, GitHubClient, GitHubError
 from airflow_breeze.utils.fork_ci_messages import (
     CANCELLED_JOBS_CONTEXT,
     CI_PASSED_CHANGES_CI_DESCRIPTION,
@@ -1131,8 +1131,8 @@ def classify(
 # ---------------------------------------------------------------------------------------------
 
 DISCOVERY_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 100) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number createdAt authorAssociation baseRefName headRefName headRefOid
@@ -1366,8 +1366,8 @@ def parse_pull_request(node: dict[str, Any]) -> PullRequestSnapshot:
 
 
 PROJECT_CI_RUNS_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 50) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number headRefOid
@@ -1480,8 +1480,8 @@ def report_project_ci_runs_started(
 
 
 PROJECT_CI_PASSED_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 50) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number headRefOid
@@ -1503,8 +1503,8 @@ query($q: String!, $cursor: String) {
 
 
 PROJECT_CI_HEADS_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 100) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { headRefOid } }
   }
@@ -1705,8 +1705,8 @@ def report_project_ci_passed(
 LABEL_MUST_REBASE = "must rebase"
 STALE_BEHIND_REASON = f"the tested main is {MAX_BEHIND_COMMITS} or more commits behind"
 REBASE_FLOOR_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 100) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { number mergedAt } }
   }
@@ -1721,16 +1721,17 @@ def stale_floor_reason(number: int) -> str:
 # Rebase requests and their withdrawals the up-to-date pass writes per run; the next run continues.
 MAX_UP_TO_DATE_PER_RUN = 10
 
+# `checkName` in a `checkSuites` filter matches no Actions suite: only check runs are filtered by name.
 UP_TO_DATE_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 50, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 50) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
       number headRefOid baseRefName
       commits(last: 1) { nodes { commit {
         oid
         status { context(name: "%(context)s") { state description } }
-        checkSuites(first: 20, filterBy: {appId: %(app_id)d, checkName: "%(context)s"}) { nodes {
+        checkSuites(first: 20, filterBy: {appId: %(app_id)d}) { nodes {
           createdAt
           workflowRun { url event workflow { resourcePath } }
           checkRuns(first: 10, filterBy: {checkName: "%(context)s"}) { nodes { conclusion } }
@@ -1808,14 +1809,15 @@ def find_passed_run(node: dict[str, Any]) -> PassedRun | None:
     The latest project CI `pull_request` run whose `CI passed` job ran on the listed head commit,
     when that job succeeded.
 
-    Runs cancelled or skipped report the job under another name and are not listed, so they do not
-    hide an older result; a run still in progress does not either, until its job reports.
+    Runs that report the job under another name, such as cancelled ones, are left out, so they do
+    not hide an older result; a run still in progress does not either, until its job reports.
     """
     suites = [
         suite
         for suite in (node["commits"]["nodes"][0]["commit"].get("checkSuites") or {}).get("nodes") or []
         if (run := suite.get("workflowRun") or {}).get("event") == "pull_request"
         and _workflow_file((run.get("workflow") or {}).get("resourcePath")) in PROJECT_CI_WORKFLOW_FILES
+        and suite["checkRuns"]["nodes"]
     ]
     green = [
         suite
@@ -1958,10 +1960,28 @@ def report_ci_up_to_date(
     return written
 
 
+# GitHub ends a GraphQL search that takes it too long in HTTP 504 on every attempt, while smaller pages
+# of the same search succeed. Once a page keeps failing with server errors, it is asked for again in
+# these sizes in turn, and the rest of the search keeps the smaller size.
+SEARCH_FALLBACK_PAGE_SIZES = (25, 10)
+
+
 def _search(client: GitHubClient, query: str, search_query: str) -> Iterable[dict[str, Any]]:
     cursor = None
+    fallback_page_sizes = iter(SEARCH_FALLBACK_PAGE_SIZES)
+    page_size: int | None = None
     while True:
-        result = client.graphql(query, {"q": search_query, "cursor": cursor})["search"]
+        variables: dict[str, Any] = {"q": search_query, "cursor": cursor}
+        if page_size is not None:
+            variables["first"] = page_size
+        try:
+            result = client.graphql(query, variables)["search"]
+        except GitHubError as e:
+            page_size = next(fallback_page_sizes, None) if SERVER_ERROR.search(str(e)) else None
+            if page_size is None:
+                raise
+            console_print(f"[warning]Search {search_query!r} keeps failing, trying {page_size} per page[/]")
+            continue
         yield from (node for node in result["nodes"] if node)
         if not result["pageInfo"]["hasNextPage"]:
             return
@@ -1999,8 +2019,8 @@ def fetch_open_pull_requests(
 
 
 HEAD_COMMIT_QUERY = """
-query($q: String!, $cursor: String) {
-  search(type: ISSUE, first: 100, after: $cursor, query: $q) {
+query($q: String!, $cursor: String, $first: Int = 100) {
+  search(type: ISSUE, first: $first, after: $cursor, query: $q) {
     pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { number headRefOid } }
   }

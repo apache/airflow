@@ -326,6 +326,17 @@ Pass ``{ prefixGroupId: false }`` to keep the ids declared in a group as written
 does in Python; they then have to be unique across the Dag. A group id is made of letters, digits, dashes and
 underscores, and is at most 200 characters.
 
+The same object takes the other options of Python's ``TaskGroup``: ``groupDisplayName``, ``tooltip``, ``docMd``,
+``uiColor`` and ``uiFgColor``, each a string the UI shows as it does for a Python group.
+
+.. code-block:: typescript
+
+    const transform = dag.taskGroup("transform", {
+      groupDisplayName: "Transform",
+      tooltip: "cleans the rows",
+      uiColor: "#f0f0f0",
+    });
+
 Conditional branching
 ~~~~~~~~~~~~~~~~~~~~~
 
@@ -619,8 +630,8 @@ after Airflow has recorded the task's result.
 
 A value the handler returns becomes the task's ``return_value`` XCom, as with Python's ``@task``, and is what a
 downstream task receives. A handler that returns nothing (``undefined``) pushes nothing; returning ``null``
-stores a null XCom. An uncaught exception or a rejected promise fails the task, and retries it if the task has
-retries.
+stores a null XCom. A task that sets ``doXcomPush: false`` pushes no ``return_value``. An uncaught exception or
+a rejected promise fails the task, and retries it if the task has retries.
 
 When a task's ``executionTimeout`` passes, ``signal`` is aborted with a ``TaskTimeoutError`` as its ``reason``. The
 handler then has until Airflow sends SIGTERM,
@@ -721,8 +732,9 @@ value. ``get`` returns ``null`` only to mean "key not found."
 Two behaviors to note:
 
 * ``[workers] state_store_backend`` is not used from TypeScript tasks, so values are always stored inline
-  through the Execution API. A key written by a Python task through a custom worker-side backend reads back
-  from TypeScript as that backend's reference marker string, not the original value.
+  through the Execution API. A key a Python task's custom worker-side backend offloaded reads back from
+  TypeScript as that backend's reference marker string, not the original value; a value the backend kept
+  in the database reads back as-is.
 * ``[state_store] clear_on_success`` removes all of a task instance's state store keys when the task
   succeeds, the same as for Python tasks.
 
