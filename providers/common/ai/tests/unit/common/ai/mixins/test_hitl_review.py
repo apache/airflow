@@ -621,6 +621,7 @@ class TestParkedReview:
         assert request.ti_id == ti.id
         assert request.options == ["Approve", "Request changes", "Reject"]
         assert request.defaults is None
+        assert request.assigned_users == []
         assert request.params["feedback"]["schema"] == {"type": ["string", "null"]}
 
     def test_request_changes_regenerates_and_parks_the_next_round(

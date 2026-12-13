@@ -36,6 +36,7 @@ from airflow.api_fastapi.execution_api.datamodels.xcom import XComResponse
 from airflow.api_fastapi.execution_api.in_process import TRIGGER_TI_ID_HEADER, InProcessExecutionAPI
 from airflow.api_fastapi.execution_api.security import _jwt_bearer, require_auth
 from airflow.exceptions import TaskNotFound
+from airflow.models.callback import CallbackFetchMethod, ExecutorCallback
 from airflow.models.dag import DagModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, AmbiguousProducerError, DynamicRegion
@@ -54,6 +55,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.definitions.callback import SyncCallback
 from airflow.sdk.serde import deserialize, serialize
 from airflow.utils.session import create_session
 from airflow.utils.state import DagRunState, TaskInstanceState
@@ -506,6 +508,133 @@ def test_outside_caller_cannot_read_a_single_value_of_a_loop_task(client, outsid
     dr = outside_loop_run[0]
 
     assert client.get(get_loop_url(dr, "body.step")).status_code == 400
+
+
+@pytest.mark.parametrize("iteration", [1, 2, 3])
+def test_outside_caller_reads_one_pass_of_a_loop_task_it_names(client, outside_loop_run, iteration):
+    """
+    A value pointing at other XComs of its producer (an iterated task's result) names the producer's
+    region and pass, so its reads resolve there whoever makes them, a caller outside the loop included.
+    """
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": iteration}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": f"step-{iteration}"}
+
+
+@pytest.mark.parametrize(
+    "region_index",
+    [
+        pytest.param(0, id="before-the-first-pass"),
+        pytest.param(4, id="after-the-last-pass"),
+        pytest.param(-1, id="negative"),
+    ],
+)
+def test_a_pass_the_loop_did_not_run_is_not_found(client, outside_loop_run, region_index):
+    """A pass outside the ones the loop ran is not found, rather than answered from another pass."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": region_index}
+    )
+
+    assert response.status_code == 404, response.json()
+    assert response.json()["detail"]["reason"] == "not_found"
+
+
+def test_a_pass_that_is_not_an_integer_is_refused(client, outside_loop_run):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": "first"}
+    )
+
+    assert response.status_code == 422
+
+
+def test_loop_task_inside_the_loop_reads_another_pass_it_names(client, outside_loop_run):
+    dr, _, root, steps, authenticate_as = outside_loop_run
+    authenticate_as(steps[3])
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1}
+    )
+
+    assert response.status_code == 200, response.json()
+    assert response.json() == {"key": "key", "value": "step-1"}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        pytest.param({"include_prior_dates": True}, id="prior-dates"),
+        pytest.param({"previous_iteration": True}, id="previous-iteration"),
+    ],
+)
+def test_a_named_pass_cannot_be_combined_with_a_relative_scope(client, outside_loop_run, params):
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(
+        get_loop_url(dr, "body.step"), params={"region_id": str(root.id), "region_index": 1, **params}
+    )
+
+    assert response.status_code == 400
+
+
+@pytest.fixture
+def plain_task_xcom_url(create_task_instance, session):
+    """The URL of an XCom pushed by a task outside any region."""
+    ti = create_task_instance()
+    session.add(XComModelV2(key="xcom_1", value="top-level", task_instance_id=ti.id))
+    session.commit()
+    return f"/execution/xcoms/{ti.dag_id}/{ti.run_id}/{ti.task_id}/xcom_1"
+
+
+@pytest.mark.parametrize(
+    ("params", "status_code"),
+    [
+        pytest.param({"region_id": str(uuid4()), "region_index": 1}, 404, id="unknown-region"),
+        pytest.param({"region_id": str(uuid4())}, 400, id="region-without-a-pass"),
+        pytest.param({"region_index": 1}, 400, id="pass-without-a-region"),
+    ],
+)
+def test_a_named_region_is_checked_for_a_task_without_regions(
+    client, plain_task_xcom_url, params, status_code
+):
+    """An explicit region is refused or not found for a plain task, rather than answered with its top-level value."""
+    response = client.get(plain_task_xcom_url, params=params)
+
+    assert response.status_code == status_code, response.json()
+
+
+def test_a_task_without_regions_is_read_in_its_own_region(client, plain_task_xcom_url):
+    response = client.get(plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID)})
+
+    assert response.status_code == 200, response.json()
+    assert response.json()["value"] == "top-level"
+
+
+def test_a_region_without_its_pass_is_refused_for_a_loop_task(client, outside_loop_run):
+    """A region alone names every pass: a read of one value would answer with an arbitrary one."""
+    dr, _, root, _, _ = outside_loop_run
+
+    response = client.get(get_loop_url(dr, "body.step"), params={"region_id": str(root.id)})
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region_id requires its region_index"
+
+
+def test_a_region_with_prior_dates_is_refused_for_a_task_without_regions(client, plain_task_xcom_url):
+    response = client.get(
+        plain_task_xcom_url, params={"region_id": str(SENTINEL_REGION_ID), "include_prior_dates": True}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "An explicit producer region cannot be combined with prior dates"
 
 
 def test_outside_caller_cannot_read_the_previous_iteration_of_a_loop_task(client, outside_loop_run):
@@ -1514,6 +1643,18 @@ class TestXComsGetOmittedMapIndex:
         self.assert_redirected_to_slice(self.get(client, task_id, **params))
 
     @pytest.mark.parametrize(
+        "region",
+        [{"region_id": str(uuid4()), "region_index": 0}, {"region_index": 0}],
+        ids=["region-and-pass", "pass-alone"],
+    )
+    def test_every_instance_of_a_mapped_task_cannot_be_read_for_a_region(self, client, region):
+        """The slice takes no region: redirected there, the read would be answered from another pass."""
+        response = self.get(client, "mapped", **region)
+
+        assert response.status_code == 400
+        assert "cannot be combined with a read of every instance" in response.json()["detail"]
+
+    @pytest.mark.parametrize(
         ("sent_key", "expected"),
         [
             pytest.param("a%2Fb", "a%2Fb/slice", id="slash"),
@@ -1986,6 +2127,17 @@ class TestXComTeamAccess:
     def _url(dag_id, key="k"):
         return f"/execution/xcoms/{dag_id}/run1/task/{key}"
 
+    @staticmethod
+    def _make_callback(session, bundle_name):
+        callback = ExecutorCallback(
+            callback_def=SyncCallback("os.getpid", kwargs={}),
+            fetch_method=CallbackFetchMethod.IMPORT_PATH,
+        )
+        callback.bundle_name = bundle_name
+        session.add(callback)
+        session.commit()
+        return callback
+
     def test_multi_team_disabled_allows_cross_team(self, client, exec_app, session, dag_maker):
         """With multi-team disabled, the check is a no-op even across teams."""
         _, requester_ti = self._make_dag(session, dag_maker, f"req_{uuid4().hex}", "team_a")
@@ -2077,3 +2229,60 @@ class TestXComTeamAccess:
 
         assert forbidden.status_code == 403, forbidden.json()
         assert allowed.status_code == 200, allowed.json()
+
+    def test_callback_requester_team_scoping(self, client, exec_app, session, dag_maker):
+        """An execution token exchanged for a callback resolves its team via Callback.bundle_name."""
+        team_a_dag = f"team_a_{uuid4().hex}"
+        team_a_dr, _ = self._make_dag(session, dag_maker, team_a_dag, "team_a")
+        self._insert_xcom(session, team_a_dr, key="k", value="v")
+
+        team_b_dag = f"team_b_{uuid4().hex}"
+        self._make_dag(session, dag_maker, team_b_dag, "team_b")
+
+        callback = self._make_callback(session, f"bundle-{team_a_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            same_team = client.get(self._url(team_a_dag, key="k"))
+            other_team = client.get(self._url(team_b_dag, key="k"))
+
+        assert same_team.status_code == 200, same_team.json()
+        assert same_team.json() == {"key": "k", "value": "v"}
+        assert other_team.status_code == 403, other_team.json()
+
+    def test_callback_same_team_write_delete_allowed(self, client, exec_app, session, dag_maker):
+        """A callback may write and delete XCom within its own team."""
+        dag_id = f"dag_{uuid4().hex}"
+        dag_run, _ = self._make_dag(session, dag_maker, dag_id, "team_a")
+        self._insert_xcom(session, dag_run, key="existing", value="v")
+        callback = self._make_callback(session, f"bundle-{dag_id}")
+        self._authenticate_as(exec_app, callback.id)
+
+        with conf_vars({("core", "multi_team"): "True"}):
+            write = client.post(self._url(dag_id, key="newkey"), json="w")
+            delete_ = client.delete(self._url(dag_id, key="existing"))
+
+        assert write.status_code == 201, write.json()
+        assert delete_.status_code == 200, delete_.json()
+
+    @pytest.mark.parametrize("method", ["post", "delete"])
+    @pytest.mark.parametrize(
+        "target_team",
+        [pytest.param(None, id="global"), pytest.param("team_b", id="other-team")],
+    )
+    def test_callback_mutation_forbidden(self, client, exec_app, session, dag_maker, target_team, method):
+        """A team callback cannot write or delete a global or another team's XCom."""
+        requester_dag = f"req_{uuid4().hex}"
+        self._make_dag(session, dag_maker, requester_dag, "team_a")
+        target_dag = f"tgt_{uuid4().hex}"
+        target_dr, _ = self._make_dag(session, dag_maker, target_dag, target_team)
+        self._insert_xcom(session, target_dr)
+        callback = self._make_callback(session, f"bundle-{requester_dag}")
+        self._authenticate_as(exec_app, callback.id)
+
+        kwargs = {"json": "w"} if method == "post" else {}
+        with conf_vars({("core", "multi_team"): "True"}):
+            response = getattr(client, method)(self._url(target_dag), **kwargs)
+
+        assert response.status_code == 403, response.json()
+        assert response.json()["detail"]["reason"] == "access_denied"

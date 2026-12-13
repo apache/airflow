@@ -27,10 +27,12 @@ from authlib.jose.errors import InvalidClaimError
 from cachetools import TTLCache
 from flask import Flask
 from flask_appbuilder import const
+from limits import RateLimitItemPerDay, RateLimitItemPerSecond
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
+from airflow.providers.common.compat.sdk import AirflowConfigException
 from airflow.providers.fab.auth_manager.fab_auth_manager import FabAuthManager
 from airflow.providers.fab.auth_manager.models import (
     Action,
@@ -448,6 +450,40 @@ class TestFabAirflowSecurityManagerOverride:
         sm.find_user = Mock(return_value=mock_user)
         check_password.return_value = False
         assert not sm.check_password("test_user", "test_password")
+
+    @pytest.mark.parametrize(
+        ("rate_limit", "expected"),
+        [
+            ("5 per 40 second", [RateLimitItemPerSecond(5, 40)]),
+            ("5 per 40 second; 100 per day", [RateLimitItemPerSecond(5, 40), RateLimitItemPerDay(100)]),
+        ],
+    )
+    def test_parse_auth_rate_limit(self, rate_limit, expected):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=True, AUTH_RATE_LIMIT=rate_limit)
+
+        with app.app_context():
+            assert sm._parse_auth_rate_limit() == expected
+
+    def test_parse_auth_rate_limit_rejects_an_invalid_limit(self):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=True, AUTH_RATE_LIMIT="5 per 40 secs")
+
+        with (
+            app.app_context(),
+            pytest.raises(AirflowConfigException, match=r"\[fab\] auth_rate_limit '5 per 40 secs'"),
+        ):
+            sm._parse_auth_rate_limit()
+
+    def test_parse_auth_rate_limit_ignores_the_limit_when_rate_limiting_is_off(self):
+        sm = EmptySecurityManager()
+        app = Flask(__name__)
+        app.config.update(AUTH_RATE_LIMITED=False, AUTH_RATE_LIMIT="5 per 40 secs")
+
+        with app.app_context():
+            assert sm._parse_auth_rate_limit() == []
 
     @mock.patch.object(EmptySecurityManager, "update_user_auth_stat", autospec=True)
     @mock.patch.object(EmptySecurityManager, "find_user", autospec=True)
