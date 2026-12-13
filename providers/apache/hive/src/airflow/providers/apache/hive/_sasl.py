@@ -57,7 +57,7 @@ class _PureSASLClient(PureSASLClient):
             return False, None
 
 
-def get_sasl_client(host: str, service: str) -> Any:
+def get_gssapi_sasl_client(host: str, service: str) -> Any:
     """Prefer python-sasl and provide a compatible pure-sasl fallback."""
     try:
         return get_native_sasl_client(host=host, sasl_auth="GSSAPI", service=service)
