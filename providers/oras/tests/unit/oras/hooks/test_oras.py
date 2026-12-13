@@ -365,7 +365,14 @@ def test_pull_builds_command(
 
     run.assert_called_once()
     command = run.call_args.args[0]
-    assert command[:5] == ["oras", "pull", "--no-tty", "--output", str(destination)]
+    assert command[:6] == [
+        "oras",
+        "pull",
+        "--no-tty",
+        "--allow-path-traversal=false",
+        "--output",
+        str(destination),
+    ]
     assert ("--plain-http" in command) is plain_http
     assert command[-1] == f"{repository}{target_suffix}"
 
