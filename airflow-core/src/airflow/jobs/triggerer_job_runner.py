@@ -122,7 +122,7 @@ from airflow.sdk.execution_time.comms import (
     _new_encoder,
     _RequestFrame,
 )
-from airflow.sdk.execution_time.context import AssetStateStoreAccessors, set_current_team_name
+from airflow.sdk.execution_time.context import _TriggerAssetStateStoreAccessors, set_current_team_name
 from airflow.sdk.execution_time.request_handlers import (
     handle_clear_asset_state_store_by_name,
     handle_clear_asset_state_store_by_uri,
@@ -731,6 +731,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # When each trigger's log file last failed, so the warning is logged at most once a minute.
     _trigger_log_errors_at: dict[int, float] = attrs.field(factory=dict, init=False)
 
+    # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
+    watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
+
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
     # FinishedTriggers message
     cancelling_triggers: set[int] = attrs.field(factory=set, init=False)
@@ -757,6 +760,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     recovered_triggers: set[int] = attrs.field(factory=set, init=False)
     # TriggerKind value of each trigger assigned here, for the trigger_kind metric tag
     trigger_kinds: dict[int, str] = attrs.field(factory=dict, init=False)
+    # Raised by _service_subprocess after the in-flight response is fully sent.
+    _output_handler_error: Exception | None = attrs.field(init=False, default=None)
 
     def is_alive(self) -> bool:
         # Set by `_service_subprocess` in the loop
@@ -982,6 +987,77 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.logger_cache.clear()
         self.watcher_logs.upload_and_close_all(factories)
 
+    def _send_frame(self, data: bytes | bytearray) -> None:
+        """
+        Send ``data`` to the runner, reading its output sockets while the send is blocked.
+
+        The runner's event loop can be stuck writing to a full log socket, so it does not read this
+        response until we read its logs. A plain ``sendall()`` would leave both processes waiting on
+        each other. EOF on an output socket is left for the main select loop to handle.
+        """
+        view = memoryview(data)
+
+        def send_available() -> None:
+            nonlocal view
+            with suppress(BlockingIOError):
+                while view:
+                    view = view[self.stdin.send(view) :]
+
+        # Non-blocking mode rather than MSG_DONTWAIT: macOS ignores that flag for large AF_UNIX sends.
+        timeout = self.stdin.gettimeout()
+        self.stdin.setblocking(False)
+        try:
+            send_available()
+            if not view:
+                return
+            with selectors.DefaultSelector() as sel:
+                sel.register(self.stdin, selectors.EVENT_WRITE)
+                for key in list(self.selector.get_map().values()):
+                    sock: socket = key.fileobj  # type: ignore[assignment]
+                    if sock is not self.stdin:
+                        # The caller's select results may still list this socket as readable after
+                        # we drain it here; non-blocking makes that stale read return instead of hang.
+                        sock.setblocking(False)
+                        sel.register(sock, selectors.EVENT_READ, key.data)
+                while view:
+                    for key, _ in sel.select():
+                        if key.fileobj is self.stdin:
+                            send_available()
+                            continue
+                        socket_handler, _ = key.data
+                        try:
+                            need_more = socket_handler(key.fileobj)
+                        except BlockingIOError:
+                            need_more = True
+                        except (BrokenPipeError, ConnectionResetError):
+                            need_more = False
+                        except Exception as e:
+                            # Raising here would leave a partial frame, and the runner would wait
+                            # for the rest of it forever. Finish the frame first, and discard what
+                            # this socket still receives: a runner blocked writing to it does not
+                            # read the response.
+                            if self._output_handler_error is None:
+                                self._output_handler_error = e
+                            sel.modify(
+                                key.fileobj, selectors.EVENT_READ, (lambda sock: bool(sock.recv(65536)), None)
+                            )
+                            need_more = True
+                        if not need_more:
+                            sel.unregister(key.fileobj)
+        finally:
+            self.stdin.settimeout(timeout)
+
+    def _service_subprocess(
+        self, max_wait_time: float, raise_on_timeout: bool = False, expect_signal: None | int = None
+    ):
+        exit_code = super()._service_subprocess(max_wait_time, raise_on_timeout, expect_signal)
+        if (error := self._output_handler_error) is not None:
+            # Raised outside the request handler, which would turn it into an error response. Here it
+            # stops the triggerer, like the same error does when no response is being sent.
+            self._output_handler_error = None
+            raise error
+        return exit_code
+
     def run(self) -> None:
         """Run synchronously and handle all database reads/writes."""
         with self.run_context():
@@ -1004,7 +1080,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Service the runner for up to 1 second so each log line or request doesn't start a database pass
+        # Service the runner for up to 1 second so each log line or request doesn't start a database pass.
+        # Each call reads at most 4 KiB per output socket. Keep draining so the runner can keep writing.
         deadline = time.monotonic() + 1
         while (remaining := deadline - time.monotonic()) > 0:
             self._service_subprocess(remaining)
@@ -1297,6 +1374,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger.assets:
                 watched_assets = {a.name: a.uri for a in trigger.assets}
+            if watched_assets is not None:
+                self.watched_assets[trigger.id] = watched_assets
+            else:
+                self.watched_assets.pop(trigger.id, None)
 
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
@@ -1330,6 +1411,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # This is to handle 2 to 3 upgrade where TI.dag_version_id can be none
             log.warning(
                 "TaskInstance associated with Trigger has no associated Dag Version, skipping the trigger",
+                trigger_id=trigger.id,
                 ti_id=trigger.task_instance.id,
             )
             return None
@@ -1372,6 +1454,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             except TaskNotFound:
                 log.warning(
                     "Task not found in resolved Dag version; building plain workload",
+                    trigger_id=trigger.id,
                     task_id=trigger.task_instance.task_id,
                     dag_id=trigger.task_instance.dag_id,
                 )
@@ -1380,7 +1463,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # it means we need to load the SerializedDagModel so we can build a RuntimeTaskInstance later on which
             # will allow us to build a context on which we will render the templated fields.
             if task is not None and task.start_from_trigger:
-                log.info("Start from trigger enabled for task %s", task.task_id)
+                log.info("Start from trigger enabled for task %s", task.task_id, trigger_id=trigger.id)
 
                 return workloads.RunTrigger(
                     id=trigger.id,
@@ -1441,7 +1524,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             for new_trigger_id in new_trigger_ids:
                 # Check it didn't vanish in the meantime
                 if new_trigger_id not in new_triggers:
-                    log.warning("Trigger disappeared before we could start it", id=new_trigger_id)
+                    log.warning("Trigger disappeared before we could start it", trigger_id=new_trigger_id)
                     continue
 
                 new_trigger_orm = new_triggers[new_trigger_id]
@@ -1459,7 +1542,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                             "TaskInstance of Trigger is None. It was likely updated by another trigger job. "
                             "Skipping trigger instantiation."
                         ),
-                        id=new_trigger_id,
+                        trigger_id=new_trigger_id,
                     )
                     continue
 
@@ -1502,6 +1585,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
         for trigger_id in self.trigger_kinds.keys() - requested_trigger_ids - known_trigger_ids:
             del self.trigger_kinds[trigger_id]
+            self.watched_assets.pop(trigger_id, None)
         self.failure_tracker.forget(
             self.failure_tracker.failures.keys() - requested_trigger_ids - known_trigger_ids
         )
@@ -1590,6 +1674,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if trigger_id := event.pop("trigger_id", None):
                 log = get_logger(trigger_id)
+                if watched_assets := self.watched_assets.get(trigger_id):
+                    event["watched_assets"] = watched_assets
+                if log is fallback_log:
+                    # No log file for this trigger, so the id has to go to the triggerer's output.
+                    event["trigger_id"] = trigger_id
             else:
                 # Log message about the TriggerRunner itself -- just output it
                 log = fallback_log
@@ -1921,13 +2010,18 @@ class TriggerRunner:
             workload = self.to_create.popleft()
             trigger_id = workload.id
             if trigger_id in self.triggers:
-                self.log.warning("Trigger %s had insertion attempted twice", trigger_id)
+                self.log.warning("Trigger had insertion attempted twice", trigger_id=trigger_id)
                 continue
             try:
                 trigger_class = self.get_trigger_by_classpath(workload.classpath)
             except BaseException as e:
                 # Either the trigger code or the path to it is bad. Fail the trigger.
-                self.log.error("Trigger failed to load code", error=e, classpath=workload.classpath)
+                self.log.error(
+                    "Trigger failed to load code",
+                    error=e,
+                    classpath=workload.classpath,
+                    trigger_id=trigger_id,
+                )
                 self.failed_triggers.append((trigger_id, e))
                 continue
 
@@ -1969,7 +2063,7 @@ class TriggerRunner:
             trigger_instance.timeout_after = workload.timeout_after
 
             if isinstance(trigger_instance, BaseEventTrigger) and workload.watched_assets:
-                trigger_instance.asset_state_store = AssetStateStoreAccessors(
+                trigger_instance.asset_state_store = _TriggerAssetStateStoreAccessors(
                     inlets=[Asset(name=name, uri=uri) for name, uri in workload.watched_assets.items()]
                 )
             if workload.queued_at is not None:
@@ -2109,10 +2203,10 @@ class TriggerRunner:
                 try:
                     req_encoder.encode(entry.event)
                 except Exception as e:
-                    logger.error(
-                        "Trigger %s returned non-serializable result %r. Cancelling trigger.",
-                        entry.trigger_id,
+                    self.log.error(
+                        "Trigger returned non-serializable result %r. Cancelling trigger.",
                         entry.event,
+                        trigger_id=entry.trigger_id,
                     )
                     # The dropped event's seq (if any) is never confirmed, so
                     # the bound shared-stream advance times out as failed and

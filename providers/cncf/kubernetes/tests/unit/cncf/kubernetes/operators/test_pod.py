@@ -499,6 +499,31 @@ class TestKubernetesPodOperator:
             == container_security_context
         )
 
+    def test_empty_container_security_context_preserves_pod_template(self):
+        operator = KubernetesPodOperator(
+            task_id="task",
+            namespace="default",
+            pod_template_dict={
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "base",
+                            "image": "alpine",
+                            "securityContext": {"runAsUser": 1000, "allowPrivilegeEscalation": False},
+                        }
+                    ]
+                }
+            },
+            container_security_context={},
+        )
+
+        pod = operator.build_pod_request_obj(dry_run=True)
+
+        assert self.sanitize_for_serialization(pod.spec.containers[0].security_context) == {
+            "runAsUser": 1000,
+            "allowPrivilegeEscalation": False,
+        }
+
     def test_envs_from_configmaps(self):
         env_from = [k8s.V1EnvFromSource(config_map_ref=k8s.V1ConfigMapEnvSource(name="test-config-map"))]
         k = KubernetesPodOperator(

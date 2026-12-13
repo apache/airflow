@@ -389,7 +389,8 @@ core:
     task_success_overtime:
       description: |
         Maximum possible time (in seconds) that task will have for execution of auxiliary processes
-        (like listeners, mini scheduler...) after task is marked as success..
+        (like listeners, mini scheduler...) after task is marked as success. The same limit applies
+        after a task stops to wait for input.
       version_added: 2.10.0
       type: integer
       example: ~
@@ -2049,6 +2050,16 @@ api:
         When set to ``True``, confirmation dialog will be shown when a user tries to Pause/Unpause,
         Trigger a DAG
       version_added: 2.9.0
+      type: boolean
+      example: ~
+      default: "False"
+    default_match_anywhere:
+      description: |
+        Default search mode for all search filters in the web UI. When set to ``True``, search
+        filters match anywhere in the name (substring) instead of only at the start (prefix).
+        Matching anywhere cannot use database indexes, so it may be slower on large deployments.
+        Users can still toggle the mode per search and save their own default in Settings.
+      version_added: 3.4.1
       type: boolean
       example: ~
       default: "False"

@@ -21,9 +21,10 @@ function run_nc() {
     local host=${1}
     local port=${2}
     local ip
-    ip=$(python -c "import socket; print(socket.gethostbyname('${host}'))")
-
-    nc -zvvn "${ip}" "${port}"
+    for ip in $(python -c 'import socket, sys; print("\n".join(dict.fromkeys(a[4][0] for a in socket.getaddrinfo(sys.argv[1], None, type=socket.SOCK_STREAM))))' "${host}"); do
+        nc -zvvn "${ip}" "${port}" && return 0
+    done
+    return 1
 }
 
 function check_service_connection {
