@@ -218,8 +218,6 @@ const ConnectionForm = ({
               <Heading size="lg">{translate("connections.form.standardFields")}</Heading>
               <StandardFields control={control} standardFields={standardFields} />
             </Stack>
-            {/* Scoped here on purpose: only Connection extra fields carry secrets that are typed
-                into a free-form key. The provider asks the backend, which owns the masker rules. */}
             <SensitiveFieldsProvider>
               <FlexibleForm
                 flexibleFormDefaultSection={connectionTypeFieldsSection}
@@ -227,38 +225,40 @@ const ConnectionForm = ({
                 setError={setFormErrors}
                 subHeader={isEditMode ? translate("connections.form.helperTextForRedactedFields") : undefined}
               />
+              <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
+                <Accordion.Item key="extraJson" value="extraJson">
+                  <Accordion.ItemTrigger cursor="button">
+                    {translate("connections.form.extraFieldsJson")}
+                  </Accordion.ItemTrigger>
+                  <Accordion.ItemContent>
+                    <Controller
+                      control={control}
+                      name="extra"
+                      render={({ field }) => (
+                        <Field.Root invalid={Boolean(errors.conf)}>
+                          <SensitiveExtraJson
+                            onBlur={() => {
+                              field.onChange(validateAndPrettifyJson(field.value));
+                              field.onBlur();
+                            }}
+                            onChange={field.onChange}
+                            value={field.value}
+                          />
+                          {Boolean(errors.conf) ? (
+                            <Field.ErrorText>{errors.conf}</Field.ErrorText>
+                          ) : undefined}
+                          {isEditMode ? (
+                            <Field.HelperText>
+                              {translate("connections.form.helperTextForRedactedFields")}
+                            </Field.HelperText>
+                          ) : undefined}
+                        </Field.Root>
+                      )}
+                    />
+                  </Accordion.ItemContent>
+                </Accordion.Item>
+              </Accordion.Root>
             </SensitiveFieldsProvider>
-            <Accordion.Root collapsible overflow="visible" size="lg" variant="enclosed">
-              <Accordion.Item key="extraJson" value="extraJson">
-                <Accordion.ItemTrigger cursor="button">
-                  {translate("connections.form.extraFieldsJson")}
-                </Accordion.ItemTrigger>
-                <Accordion.ItemContent>
-                  <Controller
-                    control={control}
-                    name="extra"
-                    render={({ field }) => (
-                      <Field.Root invalid={Boolean(errors.conf)}>
-                        <SensitiveExtraJson
-                          onBlur={() => {
-                            field.onChange(validateAndPrettifyJson(field.value));
-                            field.onBlur();
-                          }}
-                          onChange={field.onChange}
-                          value={field.value}
-                        />
-                        {Boolean(errors.conf) ? <Field.ErrorText>{errors.conf}</Field.ErrorText> : undefined}
-                        {isEditMode ? (
-                          <Field.HelperText>
-                            {translate("connections.form.helperTextForRedactedFields")}
-                          </Field.HelperText>
-                        ) : undefined}
-                      </Field.Root>
-                    )}
-                  />
-                </Accordion.ItemContent>
-              </Accordion.Item>
-            </Accordion.Root>
           </Stack>
         ) : undefined}
 

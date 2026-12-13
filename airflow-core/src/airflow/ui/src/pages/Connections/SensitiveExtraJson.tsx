@@ -81,6 +81,18 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
   const [isRevealed, setIsRevealed] = useState(false);
 
   const keys = useMemo(() => objectKeys(value), [value]);
+  const invalidJson = useMemo(() => {
+    if (value === undefined || value.trim() === "") {
+      return false;
+    }
+    try {
+      JSON.parse(value);
+
+      return false;
+    } catch {
+      return true;
+    }
+  }, [value]);
 
   useEffect(() => {
     keys.forEach((key) => sensitiveFields?.register(key));
@@ -91,29 +103,35 @@ export const SensitiveExtraJson = ({ onBlur, onChange, value }: SensitiveExtraJs
     [keys, sensitiveFields],
   );
 
+  const awaitingVerdict = keys.some((key) => !(sensitiveFields?.isKnown(key) ?? false));
   const preview = useMemo(() => maskValues(value, sensitiveKeys), [value, sensitiveKeys]);
 
   const reveal = useCallback(() => setIsRevealed(true), []);
   const hide = useCallback(() => setIsRevealed(false), []);
 
-  const isMasked = sensitiveKeys.size > 0 && !isRevealed;
+  const isMasked = (sensitiveKeys.size > 0 || invalidJson) && !isRevealed;
 
   return (
     <>
       <JsonEditor
-        editable={!isMasked}
+        editable={!awaitingVerdict && !isMasked}
         onBlur={onBlur}
         onChange={onChange}
-        value={isMasked ? preview : value}
+        value={awaitingVerdict || (invalidJson && isMasked) ? "" : isMasked ? preview : value}
       />
-      {sensitiveKeys.size > 0 ? (
+      {awaitingVerdict ? (
+        <Field.HelperText>{translate("connections.form.sensitiveJsonChecking")}</Field.HelperText>
+      ) : undefined}
+      {sensitiveKeys.size > 0 || invalidJson ? (
         <HStack>
           <Field.HelperText>
-            {isMasked
-              ? translate("connections.form.sensitiveJsonHidden", {
-                  fields: [...sensitiveKeys].join(", "),
-                })
-              : translate("connections.form.sensitiveJsonRevealed")}
+            {invalidJson && isMasked
+              ? translate("connections.form.sensitiveJsonInvalid")
+              : isMasked
+                ? translate("connections.form.sensitiveJsonHidden", {
+                    fields: [...sensitiveKeys].join(", "),
+                  })
+                : translate("connections.form.sensitiveJsonRevealed")}
           </Field.HelperText>
           <Button onClick={isMasked ? reveal : hide} size="xs" variant="outline">
             <Code>

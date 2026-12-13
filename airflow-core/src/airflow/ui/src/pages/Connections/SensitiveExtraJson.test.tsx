@@ -18,10 +18,12 @@
  */
 import { Field } from "@chakra-ui/react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
 import { SensitiveFieldsProvider } from "src/components/FlexibleForm/SensitiveFieldsContext";
 
+import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { SensitiveExtraJson } from "./SensitiveExtraJson";
@@ -53,6 +55,24 @@ const renderEditor = (value: string) =>
 const editor = () => screen.getByTestId<HTMLTextAreaElement>("json");
 
 describe("SensitiveExtraJson", () => {
+  it("does not expose the secret before the backend verdict arrives", () => {
+    renderEditor(EXTRA);
+
+    expect(editor().value).not.toContain("s3cret");
+    expect(editor().readOnly).toBe(true);
+  });
+
+  it("keeps secrets hidden when the verdict request fails", async () => {
+    const request = vi.fn(() => new HttpResponse(null, { status: 500 }));
+
+    server.use(http.post("*/ui/config/sensitive-fields", request));
+    renderEditor(EXTRA);
+
+    await waitFor(() => expect(request).toHaveBeenCalled());
+    expect(editor().value).not.toContain("s3cret");
+    expect(editor().readOnly).toBe(true);
+  });
+
   it("hides the values of sensitive keys and keeps the others readable", async () => {
     handed.length = 0;
     renderEditor(EXTRA);
@@ -87,9 +107,18 @@ describe("SensitiveExtraJson", () => {
     expect(screen.queryByRole("button", { name: /reveal/iu })).not.toBeInTheDocument();
   });
 
-  it("does not break while the document is not valid JSON yet", () => {
+  it("does not expose secrets in an invalid initial JSON document", () => {
+    renderEditor('{"api_token":"s3cret"');
+
+    expect(editor().value).not.toContain("s3cret");
+    expect(editor().readOnly).toBe(true);
+  });
+
+  it("allows explicit reveal of an invalid JSON document for editing", () => {
     renderEditor("{");
 
+    fireEvent.click(screen.getByRole("button", { name: /reveal/iu }));
     expect(editor()).toHaveValue("{");
+    expect(editor().readOnly).toBe(false);
   });
 });

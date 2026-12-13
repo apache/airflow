@@ -24,6 +24,8 @@ import { useQuery } from "@tanstack/react-query";
 import { ConfigService } from "openapi/requests/services.gen";
 
 type SensitiveFieldsApi = {
+  /** Whether the backend has returned a verdict for this name. */
+  readonly isKnown: (name: string) => boolean;
   /** Whether a value typed under this name has to be masked. */
   readonly isSensitive: (name: string) => boolean;
   /** Ask the backend about a field name; call it from an effect. */
@@ -76,9 +78,14 @@ export const SensitiveFieldsProvider = ({ children }: { readonly children: React
 
   const sensitive = useMemo(() => new Set(data?.names ?? []), [data]);
 
+  const known = useMemo(() => new Set(data === undefined ? [] : names), [data, names]);
   const value = useMemo<SensitiveFieldsApi>(
-    () => ({ isSensitive: (name: string) => sensitive.has(name), register }),
-    [sensitive, register],
+    () => ({
+      isKnown: (name: string) => known.has(name),
+      isSensitive: (name: string) => sensitive.has(name),
+      register,
+    }),
+    [known, sensitive, register],
   );
 
   return <SensitiveFieldsContext.Provider value={value}>{children}</SensitiveFieldsContext.Provider>;
