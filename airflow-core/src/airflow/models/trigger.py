@@ -664,6 +664,21 @@ class Trigger(Base):
         """
         from airflow.jobs.job import Job  # To avoid circular import
 
+        caller_job = session.get(Job, triggerer_id)
+        if caller_job is not None and (
+            caller_job.end_date is not None
+            or caller_job.latest_heartbeat is None
+            or caller_job.latest_heartbeat
+            <= timezone.utcnow() - datetime.timedelta(seconds=health_check_threshold)
+        ):
+            log.warning(
+                "Triggerer %s is not alive (latest_heartbeat=%s, end_date=%s); skipping trigger assignment",
+                triggerer_id,
+                caller_job.latest_heartbeat,
+                caller_job.end_date,
+            )
+            return
+
         count = session.scalar(select(func.count(cls.id)).filter(cls.triggerer_id == triggerer_id))
         capacity -= count
 

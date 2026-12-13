@@ -1378,6 +1378,52 @@ def test_assign_unassigned(session, create_triggerer, create_trigger, use_queues
         )
 
 
+def test_assign_unassigned_skips_unhealthy_caller_triggerer(session, create_triggerer, create_trigger):
+    """A triggerer that stopped heartbeating must not claim unassigned or orphaned triggers."""
+    time_now = timezone.utcnow()
+    unhealthy_triggerer = create_triggerer(
+        session, State.RUNNING, latest_heartbeat=time_now - datetime.timedelta(seconds=100)
+    )
+    dead_triggerer = create_triggerer(
+        session, State.RUNNING, latest_heartbeat=time_now - datetime.timedelta(seconds=200)
+    )
+    healthy_triggerer = create_triggerer(session, State.RUNNING, latest_heartbeat=time_now)
+    session.commit()
+
+    unassigned_trigger = create_trigger(
+        session=session,
+        name="unassigned_trigger",
+        logical_date=time_now,
+        triggerer_id=None,
+    )
+    orphaned_trigger = create_trigger(
+        session=session,
+        name="orphaned_trigger",
+        logical_date=time_now + datetime.timedelta(hours=1),
+        triggerer_id=dead_triggerer.id,
+    )
+    session.commit()
+
+    Trigger.assign_unassigned(unhealthy_triggerer.id, capacity=100, health_check_threshold=30)
+    session.expire_all()
+    assert session.scalar(select(Trigger).where(Trigger.id == unassigned_trigger.id)).triggerer_id is None
+    assert (
+        session.scalar(select(Trigger).where(Trigger.id == orphaned_trigger.id)).triggerer_id
+        == dead_triggerer.id
+    )
+
+    Trigger.assign_unassigned(healthy_triggerer.id, capacity=100, health_check_threshold=30)
+    session.expire_all()
+    assert (
+        session.scalar(select(Trigger).where(Trigger.id == unassigned_trigger.id)).triggerer_id
+        == healthy_triggerer.id
+    )
+    assert (
+        session.scalar(select(Trigger).where(Trigger.id == orphaned_trigger.id)).triggerer_id
+        == healthy_triggerer.id
+    )
+
+
 @pytest.mark.parametrize("queue", [None, "callbacks"])
 def test_assign_unassigned_callbacks_preserves_healthy_owners(session, create_triggerer, time_machine, queue):
     now = timezone.datetime(2026, 1, 1)
