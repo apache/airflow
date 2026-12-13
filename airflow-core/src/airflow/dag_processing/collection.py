@@ -1495,6 +1495,8 @@ class AssetModelOperation(NamedTuple):
         team_name: str | None = None,
         session: Session,
     ) -> None:
+        from airflow.models.callback import Callback
+        from airflow.models.taskinstance import TaskInstance
         from airflow.serialization.encoders import encode_trigger
 
         # Update references from assets being used
@@ -1570,12 +1572,26 @@ class AssetModelOperation(NamedTuple):
             # (classpath, encrypt_kwargs(kwargs)) never finds a trigger that
             # was stored earlier when a Fernet key is set, and an identical
             # watcher declared later gets a duplicate Trigger row.
+            # Only asset-watcher triggers are reusable here: a trigger owned
+            # by a deferred task or a callback (``used_by_ref`` naming a
+            # ``ti_id``/``callback_id``, or a TaskInstance/Callback row
+            # pointing at it) must not gain a watcher, or that task's event
+            # would also produce an asset event.
             all_trigger_classpaths: set[str] = {
                 triggers[trigger_hash]["classpath"] for trigger_hash in all_trigger_hashes
             }
             orm_triggers: dict[int, Trigger] = {}
             for trigger in session.scalars(
-                select(Trigger).where(Trigger.classpath.in_(all_trigger_classpaths))
+                select(Trigger).where(
+                    Trigger.classpath.in_(all_trigger_classpaths),
+                    Trigger.used_by_ref.is_(None),
+                    Trigger.id.not_in(
+                        select(TaskInstance.trigger_id).where(TaskInstance.trigger_id.is_not(None))
+                    ),
+                    Trigger.id.not_in(
+                        select(Callback.trigger_id).where(Callback.trigger_id.is_not(None))
+                    ),
+                )
             ):
                 trigger_hash = BaseEventTrigger.hash(trigger.classpath, trigger.kwargs)
                 if trigger_hash in all_trigger_hashes:
