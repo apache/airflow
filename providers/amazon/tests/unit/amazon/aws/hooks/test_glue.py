@@ -505,16 +505,17 @@ class TestGlueJobHook:
         assert get_state_mock.call_count == 3
         get_state_mock.assert_called_with("job_name", "run_id")
 
+    @pytest.mark.parametrize("job_run_state", ["FAILED", "TIMEOUT", "ERROR", "EXPIRED"])
     @mock.patch.object(GlueJobHook, "get_job_state")
-    def test_job_completion_failure(self, get_state_mock: MagicMock):
+    def test_job_completion_failure(self, get_state_mock: MagicMock, job_run_state):
         hook = GlueJobHook(job_poll_interval=0)
         get_state_mock.side_effect = [
             "RUNNING",
             "RUNNING",
-            "FAILED",
+            job_run_state,
         ]
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(AirflowException, match=f"Run State: {job_run_state}"):
             hook.job_completion("job_name", "run_id")
 
         assert get_state_mock.call_count == 3
@@ -535,16 +536,17 @@ class TestGlueJobHook:
         get_state_mock.assert_called_with("job_name", "run_id")
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("job_run_state", ["FAILED", "TIMEOUT", "ERROR", "EXPIRED"])
     @mock.patch.object(GlueJobHook, "async_get_job_state")
-    async def test_async_job_completion_failure(self, get_state_mock: MagicMock):
+    async def test_async_job_completion_failure(self, get_state_mock: MagicMock, job_run_state):
         hook = GlueJobHook(job_poll_interval=0)
         get_state_mock.side_effect = [
             "RUNNING",
             "RUNNING",
-            "FAILED",
+            job_run_state,
         ]
 
-        with pytest.raises(AirflowException):
+        with pytest.raises(AirflowException, match=f"Run State: {job_run_state}"):
             await hook.async_job_completion("job_name", "run_id")
 
         assert get_state_mock.call_count == 3

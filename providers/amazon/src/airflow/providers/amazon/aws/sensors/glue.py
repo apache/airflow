@@ -39,7 +39,7 @@ class GlueJobSensor(AwsBaseSensor[GlueJobHook]):
     """
     Waits for an AWS Glue Job to reach any of the status below.
 
-    'FAILED', 'STOPPED', 'SUCCEEDED'
+    'FAILED', 'STOPPED', 'TIMEOUT', 'ERROR', 'EXPIRED', 'SUCCEEDED'
 
     .. seealso::
         For more information on how to use this sensor, take a look at the guide:
@@ -67,7 +67,7 @@ class GlueJobSensor(AwsBaseSensor[GlueJobHook]):
     """
 
     SUCCESS_STATES = ("SUCCEEDED",)
-    FAILURE_STATES = ("FAILED", "STOPPED", "TIMEOUT")
+    FAILURE_STATES = ("FAILED", "STOPPED", "TIMEOUT", "ERROR", "EXPIRED")
 
     aws_hook_class = GlueJobHook
     template_fields: Sequence[str] = aws_template_fields("job_name", "run_id")

@@ -127,12 +127,14 @@ class TestGlueJobCompleteWaiter(TestGlueJobCompleteCustomWaiterBase):
 
         GlueJobHook().get_waiter(self.WAITER_NAME).wait(JobName="example", RunId="run_id")
 
-    @pytest.mark.parametrize("state", ["STOPPED", "FAILED", "ERROR", "TIMEOUT"])
+    @pytest.mark.parametrize("state", ["STOPPED", "FAILED", "ERROR", "TIMEOUT", "EXPIRED"])
     def test_glue_job_run_failure(self, state, mock_get_job):
         mock_get_job.return_value = {"JobRun": {"JobRunState": state}}
 
-        with pytest.raises(botocore.exceptions.WaiterError):
-            GlueJobHook().get_waiter(self.WAITER_NAME).wait(JobName="example", RunId="run_id")
+        with pytest.raises(botocore.exceptions.WaiterError, match="terminal failure state"):
+            GlueJobHook().get_waiter(self.WAITER_NAME).wait(
+                JobName="example", RunId="run_id", WaiterConfig={"Delay": 0.01, "MaxAttempts": 1}
+            )
 
     @pytest.mark.parametrize("intermediate", ["STARTING", "RUNNING", "STOPPING"])
     def test_glue_job_run_retry_then_success(self, intermediate, mock_get_job):

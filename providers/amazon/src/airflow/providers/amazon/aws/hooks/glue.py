@@ -433,7 +433,7 @@ class GlueJobHook(AwsBaseHook):
         next_log_tokens: GlueJobHook.LogContinuationTokens,
     ) -> dict | None:
         """Process Glue Job state while polling; used by both sync and async methods."""
-        failed_states = ["FAILED", "TIMEOUT"]
+        failed_states = ["FAILED", "TIMEOUT", "ERROR", "EXPIRED"]
         finished_states = ["SUCCEEDED", "STOPPED"]
 
         if verbose:
