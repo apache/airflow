@@ -276,15 +276,28 @@ function filterOpSelected(ele) {
 }
 
 // Apply color scheme from main UI's theme preference (stored by next-themes)
+const darkSchemeQuery = window.matchMedia("(prefers-color-scheme: dark)");
+
 function applyColorScheme() {
   const theme = localStorage.getItem("theme");
-  if (theme === "dark" || theme === "light") {
-    document.documentElement.setAttribute("data-color-scheme", theme);
-  }
+  const scheme =
+    theme === "dark" || theme === "light"
+      ? theme
+      : darkSchemeQuery.matches
+        ? "dark"
+        : "light";
+  document.documentElement.setAttribute("data-color-scheme", scheme);
 }
 
 // Apply immediately to prevent flash of wrong theme
 applyColorScheme();
+
+window.addEventListener("storage", (event) => {
+  if (event.key === "theme") {
+    applyColorScheme();
+  }
+});
+darkSchemeQuery.addEventListener("change", applyColorScheme);
 
 $(document).ready(() => {
   initializeUITimezone();
