@@ -3059,7 +3059,7 @@ async def test_pending_confirmation_is_isolated_from_replacement_subscriber(over
         seq = manager.bind_pending_event(trigger_id=1, key=key)
         assert seq is not None
         await manager.unsubscribe(1, key)
-        timeout = MagicMock()
+        timeout = MagicMock(spec=lambda error: None)
         replacement = manager.subscribe(trigger_id=1, trigger=Watcher(), key=key, on_ack_timeout=timeout)
         await manager.unsubscribe(2, key)
 
