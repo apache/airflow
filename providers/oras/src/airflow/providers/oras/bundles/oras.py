@@ -180,6 +180,7 @@ class OrasDagBundle(BaseDagBundle):
         if self.version is not None:
             raise RuntimeError("Refreshing a specific ORAS Dag bundle version is not supported")
         current = None
+        source_changed = False
         try:
             with self.lock():
                 self._remove_stale_staging_dirs(self.base_dir, prefixes=(_STALE_TRACKING_STAGING_PREFIX,))
@@ -190,12 +191,18 @@ class OrasDagBundle(BaseDagBundle):
                 if not changed:
                     self._log.debug("bundle already current", resolved_version=digest)
                     return
+                source_changed = True
                 self._log.debug("bundle refreshed", resolved_version=digest)
         except Exception as error:
             message = f"Could not refresh ORAS Dag bundle: {error}"
             refresh_error = getattr(bundle_base, "DagBundleRefreshError", None)
             # Staging and validation occur before tracking.current is atomically replaced.
-            if refresh_error is not None and self.is_initialized and current is not None:
+            if (
+                refresh_error is not None
+                and self.is_initialized
+                and current is not None
+                and not source_changed
+            ):
                 raise refresh_error(message, source_unchanged=True) from error
             raise
 

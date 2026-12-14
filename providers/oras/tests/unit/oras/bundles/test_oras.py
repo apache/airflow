@@ -816,6 +816,37 @@ def test_post_promotion_cleanup_error_does_not_fail_or_report_unchanged(
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
 
 
+def test_post_promotion_error_does_not_report_source_unchanged(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook(
+        DIGEST_A,
+        {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")},
+    )
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    hook.current = DIGEST_B
+
+    real_flock = fcntl.flock
+    unlock_error = OSError("simulated unlock failure")
+
+    def fail_unlock(lock_file: Any, operation: int) -> None:
+        if operation == fcntl.LOCK_UN:
+            raise unlock_error
+        real_flock(lock_file, operation)
+
+    monkeypatch.setattr(fcntl, "flock", fail_unlock)
+
+    with pytest.raises(OSError, match="simulated unlock failure") as raised:
+        bundle.refresh()
+
+    assert raised.value is unlock_error
+    assert get_current_version(bundle) == DIGEST_B
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
+
+
 def test_refresh_prunes_revisions_older_than_the_previous_one(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
