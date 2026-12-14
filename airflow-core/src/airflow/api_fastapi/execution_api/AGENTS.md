@@ -78,3 +78,16 @@ Adding a new Execution API feature touches multiple packages. All of these must 
 ## Token Scope Infrastructure
 
 Token types (`"execution"`, `"workload"`), route-level enforcement via `ExecutionAPIRoute` + `require_auth`, and the `ti:self` path-parameter validation are documented in the module docstring of `security.py`.
+
+## Runtime verification
+
+Use the [Task SDK section](../../../../../task-sdk/AGENTS.md#runtime-verification) and prove the
+change with a triggered run, not only with `airflow dags test`. Without `--use-executor`,
+`dags test` calls these routes in its own process through `InProcessExecutionAPI`, which replaces
+the token and access checks with `always_allow` (see `in_process.py`). A triggered run sends the
+requests of the task over HTTP to the API server, with the token of the task, the way a worker
+does.
+
+The Dag processor and the triggerer of this instance also use `InProcessExecutionAPI`, so their
+requests skip the token checks in `security.py`. This instance cannot verify a change to how
+those requests are checked. Say so in the report.
