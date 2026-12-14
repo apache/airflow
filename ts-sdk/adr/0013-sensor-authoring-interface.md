@@ -43,7 +43,7 @@ loop. This ADR records the TypeScript spelling.
 
 ```ts
 // @apache-airflow/ts-sdk
-import type { BaseOperator, ProviderOperatorContext } from "@apache-airflow/ts-sdk/provider";
+import type { BaseOperator } from "@apache-airflow/ts-sdk/provider";
 
 /** `true` or `{ done: true }` ends the sensor; `false` or `{ done: false }` pokes again. */
 export type PokeResult<TValue = unknown> = boolean | { readonly done: boolean; readonly value?: TValue };
@@ -62,7 +62,8 @@ export interface SensorSettings {
 
 /** BaseSensorOperator: a BaseOperator whose `execute` is the SDK's poke loop. */
 export interface BaseSensor<TArgs = void, TValue = unknown> extends BaseOperator<TArgs, TValue | undefined> {
-  readonly poke: (args: TArgs, ctx: ProviderOperatorContext) => PokeResult<TValue> | Promise<PokeResult<TValue>>;
+  /** Reads the context with `getContext()` and the client with `getClient()`, as `execute` does. */
+  readonly poke: (args: TArgs) => PokeResult<TValue> | Promise<PokeResult<TValue>>;
   readonly settings: SensorSettings;
 }
 
