@@ -41,7 +41,16 @@ from airflow.providers.oras.validators import (
 
 _MINIMUM_ORAS_VERSION = (1, 3, 4)
 _VERSION_CHECK_TIMEOUT = 5
+_ALLOWED_ORAS_ENV_VARS = frozenset({"ORAS_CACHE"})
 DEFAULT_OPERATION_TIMEOUT = 60
+
+
+def _build_oras_env() -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("ORAS_") or key in _ALLOWED_ORAS_ENV_VARS
+    }
 
 
 @cache
@@ -231,6 +240,7 @@ class OrasHook(BaseHook):
                 result = subprocess.run(
                     command,
                     input=f"{self.password}\n" if self.password is not None else "",
+                    env=_build_oras_env(),
                     text=True,
                     capture_output=True,
                     check=False,

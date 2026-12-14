@@ -40,9 +40,12 @@ and fails closed when a configured Connection cannot be loaded or validated.
 
 Passwords and identity tokens are passed to ORAS over standard input. Each invocation uses a private
 temporary ORAS registry configuration file with mode ``0600``; it does not reuse a user's global
-ORAS login configuration. The provider invokes the executable without a shell and redacts known
-secrets from bounded error detail. Operators should still restrict process tracing, crash dumps, and
-access to task and component logs according to their deployment's credential policy.
+ORAS login configuration. The provider strips ``ORAS_*`` environment variables other than
+``ORAS_CACHE`` so ambient ORAS flags (such as ``ORAS_EXPERIMENTAL_CONTAINERS_CONFIG``) cannot
+redirect registry requests or load host container configurations. The provider invokes the
+executable without a shell and redacts known secrets from bounded error detail. Operators should
+still restrict process tracing, crash dumps, and access to task and component logs according to
+their deployment's credential policy.
 
 Transport configuration
 -----------------------

@@ -228,6 +228,32 @@ def test_resolve_uses_password_stdin_and_isolated_config(
 
 
 @pytest.mark.usefixtures("mock_oras_executable")
+@mock.patch.object(
+    subprocess,
+    "run",
+    autospec=True,
+    return_value=subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST}), ""),
+)
+def test_run_oras_strips_non_allowlisted_oras_env_vars(
+    run: mock.Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ORAS_EXPERIMENTAL_CONTAINERS_CONFIG", "1")
+    monkeypatch.setenv("ORAS_CUSTOM_SETTING", "unexpected")
+    monkeypatch.setenv("ORAS_CACHE", "/var/cache/oras")
+    monkeypatch.setenv("HTTPS_PROXY", "https://proxy.example.test:8443")
+
+    hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
+    hook.resolve("latest")
+
+    env = run.call_args.kwargs["env"]
+    assert "ORAS_EXPERIMENTAL_CONTAINERS_CONFIG" not in env
+    assert "ORAS_CUSTOM_SETTING" not in env
+    assert env["ORAS_CACHE"] == "/var/cache/oras"
+    assert env["HTTPS_PROXY"] == "https://proxy.example.test:8443"
+
+
+@pytest.mark.usefixtures("mock_oras_executable")
 def test_identity_token_and_transport_flags_are_passed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
