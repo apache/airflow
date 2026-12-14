@@ -519,9 +519,7 @@ class AssetEventSourceTaskInstance:
     def xcom_pull(self, *, key: str = "return_value", default: Any = None) -> Any:
         from airflow.sdk.execution_time.xcom import XCom
 
-        if (value := XCom.get_value(ti_key=self, key=key)) is None:
-            return default
-        return value
+        return XCom._get_value_with_default(ti_key=self, key=key, default=default)
 
 
 def _fetch_dag_run(*, dag_id: str, run_id: str) -> DagRun:

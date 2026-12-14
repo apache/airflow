@@ -963,6 +963,23 @@ class TestTriggeringAssetEventsAccessor:
             )
         ]
 
+    @pytest.mark.parametrize(
+        ("xcom_response", "expected"),
+        [
+            pytest.param(ErrorResponse(error=ErrorType.XCOM_NOT_FOUND), "fallback", id="missing"),
+            pytest.param(XComResult(key="key", value=None), None, id="stored-null"),
+        ],
+    )
+    def test_source_task_instance_xcom_pull_applies_default_only_when_missing(
+        self, mock_supervisor_comms, xcom_response, expected
+    ):
+        source = AssetEventSourceTaskInstance(
+            dag_run=mock.Mock(dag_id="dag", run_id="run"), task_id="task", map_index=-1
+        )
+        mock_supervisor_comms.send.return_value = xcom_response
+
+        assert source.xcom_pull(default="fallback") is expected
+
 
 TEST_ASSET = Asset(name="test_uri", uri="test://test")
 TEST_ASSET_ALIAS = AssetAlias(name="name")

@@ -35,6 +35,7 @@ from task_sdk import make_client
 
 from airflow.sdk.api.client import API_TIMEOUT, CallbackOperations, Client
 from airflow.sdk.api.datamodels._generated import CallbackTerminalState, XComResponse
+from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.callback_supervisor import (
     CallbackSubprocess,
     Path,
@@ -44,6 +45,7 @@ from airflow.sdk.execution_time.callback_supervisor import (
 from airflow.sdk.execution_time.comms import (
     BundleInfo,
     ConnectionResult,
+    ErrorResponse,
     GetConnection,
     GetVariable,
     GetVariableKeys,
@@ -683,15 +685,16 @@ class TestCallbackSubprocessStart:
         return self.mock_execute_callback.call_args.kwargs["callback_kwargs"]["context"]
 
     @pytest.mark.parametrize(
-        ("xcom_value", "expected"),
+        ("xcom_response", "expected"),
         [
-            pytest.param("payload", "payload", id="value"),
-            pytest.param(None, "fallback", id="missing"),
+            pytest.param(XComResult(key="out", value="payload"), "payload", id="value"),
+            pytest.param(XComResult(key="out", value=None), None, id="stored-null"),
+            pytest.param(ErrorResponse(error=ErrorType.XCOM_NOT_FOUND), "fallback", id="missing"),
         ],
     )
-    def test_context_xcom_pull_uses_dag_run_ids(self, base_start_kwargs, xcom_value, expected):
+    def test_context_xcom_pull_uses_dag_run_ids(self, base_start_kwargs, xcom_response, expected):
         comms = self.mock_comms_decoder.__getitem__.return_value.return_value
-        comms.send.return_value = XComResult(key="out", value=xcom_value)
+        comms.send.return_value = xcom_response
 
         context = self._run_target_with_context(
             base_start_kwargs, {"dag_run": {"dag_id": "dag_a", "dag_run_id": "run_1"}}

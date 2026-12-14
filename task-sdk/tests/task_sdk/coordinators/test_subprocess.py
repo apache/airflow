@@ -1759,7 +1759,21 @@ class TestPopenActivitySubprocessXComBackend:
             ("GET", _XCOM_PATH),
             ("GET", f"{_XCOM_PATH}/slice"),
         ]
-        assert _sent_body(proc).get("value") is None
+        # A missing row is a not-found error, not a successful XComResult with value=None: the runtime
+        # relies on that distinction to apply the caller's default.
+        body = _sent_body(proc)
+        assert body["type"] == "ErrorResponse"
+        assert body["error"] == "XCOM_NOT_FOUND"
+
+    def test_get_xcom_stored_null_is_serialized_as_a_successful_result(self, make_proc):
+        api = _FakeApi({("GET", _XCOM_PATH): (200, {"key": "summary", "value": None})})
+        proc = make_proc(_RefXCom, api)
+
+        proc._handle_request(
+            GetXCom(key="summary", dag_id="tutorial_dag", run_id="run_1", task_id="task_1"), log, 1
+        )
+
+        assert _sent_body(proc) == {"key": "summary", "value": None, "type": "XComResult"}
 
     @pytest.mark.parametrize(
         ("xcom", "expected"),
