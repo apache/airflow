@@ -36,9 +36,10 @@ ADR records the Go spelling.
    I/O methods take the task's `airflow.Context`, which carries the client that reads connections and cancels the
    transfer when the task is killed.
 2. Go cannot load code at run time, so a backend registers its schemes in `init()` and a blank import enables it, as
-   `database/sql` drivers do. The import is `github.com/apache/airflow/go-sdk/storage` for option A, a module of its
-   own so the SDK never links OpenDAL, or a provider package such as
-   `github.com/apache/airflow/go-sdk/providers/amazon/s3fs` for option B.
+   `database/sql` drivers do. For option A, `github.com/apache/airflow/go-sdk/storage` is a module of its own, so the
+   SDK never links OpenDAL, with one subpackage per OpenDAL service, such as `.../storage/s3`. An executable links
+   only the services it imports. For option B, the import is a provider package such as
+   `github.com/apache/airflow/go-sdk/providers/amazon/s3fs`.
 3. `MarshalJSON` and `UnmarshalJSON` read and write the Python envelope.
 
 ## Signature
@@ -123,7 +124,7 @@ import (
     "log"
 
     "github.com/apache/airflow/go-sdk/airflow"
-    _ "github.com/apache/airflow/go-sdk/storage" // option A; option B imports .../providers/amazon/s3fs
+    _ "github.com/apache/airflow/go-sdk/storage/s3" // option A; option B imports .../providers/amazon/s3fs
 )
 
 var base = airflow.MustObjectStoragePath("s3://aws_default@airflow-tutorial-data/")
@@ -153,10 +154,12 @@ module to import.
 
 ## Options
 
-Option A, `github.com/apache/airflow/go-sdk/storage`: one generic backend per OpenDAL service.
+Option A, `github.com/apache/airflow/go-sdk/storage`: the mapping type, plus one subpackage per OpenDAL service.
 
 ```go
-// Package storage registers one StorageBackend per OpenDAL service.
+// Package storage maps Airflow connections to OpenDAL services. Each service is
+// a subpackage that registers its backend when imported, so an executable links
+// only the OpenDAL services it imports.
 package storage
 
 import (
@@ -174,8 +177,19 @@ type Service struct {
 
 // Backend returns a StorageBackend that builds an OpenDAL operator per container.
 func Backend(s Service) airflow.StorageBackend
+```
 
-var S3 = Service{
+```go
+// Package s3 registers the OpenDAL s3 service for s3, s3a and s3n.
+package s3
+
+import (
+    "github.com/apache/airflow/go-sdk/airflow"
+    "github.com/apache/airflow/go-sdk/sdk"
+    "github.com/apache/airflow/go-sdk/storage"
+)
+
+var Service = storage.Service{
     Schemes:   []string{"s3", "s3a", "s3n"},
     Service:   "s3",
     ConnTypes: []string{"aws"},
@@ -191,7 +205,7 @@ var S3 = Service{
 }
 
 func init() {
-    airflow.RegisterStorageBackend(Backend(S3))
+    airflow.RegisterStorageBackend(storage.Backend(Service))
 }
 
 func deref(s *string) string {

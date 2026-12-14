@@ -72,7 +72,7 @@ in the Python sidecar would send every byte over two msgpack hops, and tie long 
 
    | | A: OpenDAL | B: native libraries |
    |---|---|---|
-   | Packages | one optional storage package per SDK, with one backend per OpenDAL service | one backend per service, in its provider package (ADR-0025) |
+   | Packages | one optional storage package per SDK, with one backend per OpenDAL service (in Go, one subpackage per service) | one backend per service, in its provider package (ADR-0025) |
    | Connection mapping | the storage package maps each connection type to OpenDAL config | the backend uses its provider's hook |
    | Install | one package, plus OpenDAL's native library for the platform | each provider package with its cloud library |
    | Gaps | no `adl`, `msgraph` or `sharepoint`; no `sftp` in the Node and Go builds; Go has no `azdls`, so `abfs` goes through `azblob` | none beyond each library |
