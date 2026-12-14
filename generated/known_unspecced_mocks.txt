@@ -1187,7 +1187,7 @@ providers/salesforce/tests/unit/salesforce/operators/test_salesforce_apex_rest.p
 providers/samba/tests/unit/samba/hooks/test_samba.py::24
 providers/samba/tests/unit/samba/transfers/test_gcs_to_samba.py::12
 providers/segment/tests/unit/segment/hooks/test_segment.py::1
-providers/segment/tests/unit/segment/operators/test_segment_track_event.py::2
+providers/segment/tests/unit/segment/operators/test_segment_track_event.py::1
 providers/sendgrid/tests/unit/sendgrid/utils/test_emailer.py::3
 providers/sftp/tests/conftest.py::6
 providers/sftp/tests/unit/sftp/decorators/sensors/test_sftp.py::4
