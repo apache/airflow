@@ -706,6 +706,21 @@ always runs live" above still run live), and then:
 - On **Reject**, the tool does not run, and the model gets the reviewer's reason as the
   call's result, or the SDK's default rejection message when the reason is empty.
 
+``tool_approval_timeout`` bounds how long each request waits, and ``on_tool_approval_timeout``
+says what one that nobody answers does: ``"fail"`` (default) fails the task, and ``"deny"``
+rejects the call and tells the model that nobody answered in time. ``tool_approval_assigned_users``
+limits who may decide. They work as on ``AgentOperator`` (see :doc:`../tool_approval`):
+
+.. code-block:: python
+
+    result = await run_durably(
+        agent,
+        ticket,
+        tool_approval_timeout=timedelta(hours=4),
+        on_tool_approval_timeout="deny",
+        tool_approval_assigned_users=[{"id": "finance-lead", "name": "Finance lead"}],
+    )
+
 Things to know:
 
 - Pausing needs Airflow 3.4 or later, a standard provider that has
