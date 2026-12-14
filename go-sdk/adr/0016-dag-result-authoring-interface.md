@@ -40,6 +40,21 @@ This ADR records the Go spelling.
 2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. The client's `SetXCom` does not take the flag.
 
+## Signature
+
+```go
+// airflow/spec.gen.go, generated
+type TaskSpec struct {
+    // ...existing fields
+
+    // ReturnsDagResult corresponds to the JSON schema field "returns_dag_result".
+    ReturnsDagResult bool
+}
+
+// airflow/dag.go, unchanged
+func (d *DagRef) Task(fn any, opts ...TaskOption) *TaskRef
+```
+
 ## Example
 
 ```go
@@ -53,12 +68,15 @@ func total(_ airflow.Context, rows []int) (int, error) {
     return sum, nil
 }
 
-dag := airflow.Dag("go_sales", airflow.DagSpec{Schedule: "@daily"})
-rows := dag.Task(extract)
-dag.Task(total, airflow.TaskSpec{ReturnsDagResult: true}, airflow.Inputs(rows))
+func newSalesDag() *airflow.DagRef {
+    dag := airflow.Dag("go_sales", airflow.DagSpec{Schedule: "@daily"})
+    rows := dag.Task(extract)
+    dag.Task(total, airflow.TaskSpec{ReturnsDagResult: true}, airflow.Inputs(rows))
+    return dag
+}
 ```
 
-The `/wait` endpoint then returns `{"total": 16}` as the run's result.
+`/wait` then returns `{"state": "success", "results": {"total": 16}}`.
 
 ## Consequences
 

@@ -33,10 +33,33 @@ This ADR records the TypeScript spelling.
 
 ## Decision
 
-1. **`returnsDagResult: true` in `TaskSpec` marks a result task.** It is the generated field for
-   `returns_dag_result`, removed from `EXCLUDED_TASK_FIELDS`.
+1. **`returnsDagResult: true` in the task options marks a result task.** It is the generated field
+   for `returns_dag_result`, removed from `EXCLUDED_TASK_FIELDS`. TypeScript decorators only apply to
+   classes and class members, and a task is a plain function, so this option is the closest
+   spelling to `@result`.
 2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. `client.setXCom()` does not take the flag.
+
+## Signature
+
+```ts
+// src/generated/dag-schema-fields.ts, generated
+export interface GeneratedTaskFields {
+  // ...existing fields
+  readonly returnsDagResult?: boolean;
+}
+
+// src/sdk/dag.ts, unchanged
+export type TaskOptions = TaskSpec;
+
+export declare class Dag {
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TReturn>;
+}
+```
 
 ## Example
 
@@ -53,7 +76,7 @@ const total = dag.task(
 total({ rows: extract() });
 ```
 
-The `/wait` endpoint then returns `{"total": 16}` as the run's result.
+`/wait` then returns `{"state": "success", "results": {"total": 16}}`.
 
 ## Consequences
 

@@ -33,13 +33,32 @@ This ADR records the Java spelling.
 
 ## Decision
 
-1. **`returnsDagResult = true` on `@Airflow.Task` marks a result task.** It is the generated
-   attribute for `returns_dag_result`, removed from `excludedTaskKeys`. The interface surface
-   writes `.config("returns_dag_result", true)`.
-2. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
+1. **`@Airflow.Result` on an `@Airflow.Task` method marks a result task**, as `@result` does on a
+   Python `@task`.
+2. **The interface style calls `result()` on the task's handle.**
+3. **`returns_dag_result` stays in `excludedTaskKeys`**, so it is neither an `@Airflow.Task`
+   attribute nor a `config()` key. Each style has one spelling.
+4. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
    is true. `Client.setXCom` does not take the flag.
 
+## Signature
+
+```java
+public final class Airflow {
+  /** Marks an {@code @Airflow.Task} method whose return value is part of the Dag run's result. */
+  @Target(ElementType.METHOD)
+  public @interface Result {}
+}
+
+public final class TaskRef<T> extends Arg<T> implements Deps.Flow {
+  /** Marks this task's return value as part of the Dag run's result. */
+  public TaskRef<T> result();
+}
+```
+
 ## Example
+
+Annotation style:
 
 ```java
 @Airflow.Dag(id = "java_sales", schedule = "@daily")
@@ -49,7 +68,8 @@ public class Sales {
     return 8L;
   }
 
-  @Airflow.Task(id = "total", returnsDagResult = true)
+  @Airflow.Result
+  @Airflow.Task(id = "total")
   public long total(long rows) {
     return rows * 2;
   }
@@ -63,7 +83,18 @@ public class Sales {
 }
 ```
 
-The `/wait` endpoint then returns `{"total": 16}` as the run's result.
+Interface style:
+
+```java
+public static DagDef build() {
+  var dag = new DagDef("java_sales").config("schedule", "@daily");
+  var extract = dag.task("extract", Extract.class);
+  dag.task("total", Total.class).result().after(extract);
+  return dag;
+}
+```
+
+`/wait` then returns `{"state": "success", "results": {"total": 16}}`.
 
 ## Consequences
 

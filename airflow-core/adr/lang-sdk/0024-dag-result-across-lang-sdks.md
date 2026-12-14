@@ -45,19 +45,28 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    Execution API version. Dag definitions and Python Dags with stub TaskHandlers both run stub tasks,
    so one path serves both. The SDK does not read its own Dag definition at run time.
 2. **The SDK runtime passes it on.** When `ti_context.returns_dag_result` is true, every `SetXCom`
-   the task sends carries `dag_result: true`, as Python does. Only `return_value` is read back, so a
-   mapped task's result is one value per map index.
-3. **Authoring is the generated task field.** Each SDK takes `returns_dag_result` off its excluded
-   task keys, so it becomes a task option next to `retries`. Python's `add_result` and `@dag` return
-   spellings are not copied.
-4. **The Dag processor validates.** `normalize_loops` already rejects a result task inside a loop
-   for every Lang SDK Dag. SDKs add no check of their own.
+   the task sends carries `dag_result: true`, as Python does. Only `return_value` is read back.
+3. **Authoring marks the task where it is declared, as `@result` does.**
+
+   | SDK | Spelling |
+   |---|---|
+   | TypeScript | `returnsDagResult: true` in the task options |
+   | Go | `ReturnsDagResult: true` in `airflow.TaskSpec` |
+   | Java, annotations | `@Airflow.Result` on the `@Airflow.Task` method |
+   | Java, interface | `dag.task(...).result()` |
+
+   TypeScript and Go take `returns_dag_result` off their excluded task keys. Java keeps it off
+   `@Airflow.Task` and `config()`, so each style has one spelling. Python's `add_result` and `@dag`
+   return spellings are not copied.
+4. **A Dag may have several result tasks, as in Python.** `/wait` returns one entry per task id,
+   and a list for a mapped task. The Dag processor's `normalize_loops` already rejects a result task
+   inside a loop. SDKs add no check of their own.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result
 run endpoint (is_stub gate) --> TIRunContext.returns_dag_result
 SDK runtime                 --> SetXCom(return_value, dag_result=true)
-/dagRuns/{run_id}/wait      --> {"results": {"total": 16}}
+/dagRuns/{run_id}/wait      --> {"state": "success", "results": {"total": 16}}
 ```
 
 ## Consequences
