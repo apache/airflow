@@ -35,13 +35,18 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 2. **`BaseSensor` is also a `Task`.** Its final `execute(Context, Client)` runs the same loop, so the existing
    `dag.task(id, Class)`, `bundle.register(dagId, taskId, Class)` and `TaskOperator` take a sensor class unchanged.
    There is no sensor-specific handler.
-3. **On the annotation surface, `@Airflow.Sensor` makes an `@Airflow.Task` or `@Airflow.TaskHandler` method a
-   poke.** The method returns `boolean` or `PokeResult<T>`. The processor generates a `BaseSensor` subclass in
-   place of the `Task` it generates today, and the annotation holds the settings.
-4. **On the interface surface, a class extends `BaseSensor`** and overrides `settings()` to change a default.
-5. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
+3. **On the annotation surface, `@Airflow.Sensor` is its own task annotation.** In a Dag class it takes the place
+   of `@Airflow.Task`. It has the same generated task attributes plus the sensor settings, and the method body is
+   the poke. The method returns `boolean` or `PokeResult<T>`. The processor generates a `BaseSensor` subclass
+   where it would generate a `Task`, so the author never writes `execute`.
+4. **A stub sensor is still an `@Airflow.TaskHandler`.** `@Airflow.Sensor` next to it marks the method as the poke
+   and holds the settings. Task attributes such as `retries` are rejected there, because a stub task's
+   attributes live on the Python stub. Keeping `@Airflow.TaskHandler` as the only way to register a stub task
+   means the handler lookup does not change.
+5. **On the interface surface, a class extends `BaseSensor`** and overrides `settings()` to change a default.
+6. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
    sensor and writes its Dag-side binding, as for any provider operator.
-6. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotation, as `retryDelay`
+7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotation, as `retryDelay`
    is, and `Duration` values in `SensorSettings`.
 
 ## Signature
@@ -93,10 +98,14 @@ public final class SensorSettings {
 
 public enum SensorMode { POKE, RESCHEDULE }
 
-// In Airflow
-/** Makes an @Airflow.Task or @Airflow.TaskHandler method the poke of a generated BaseSensor. */
+// In Airflow, generated like @Airflow.Task
+/** A sensor task: the method is the poke. Next to @Airflow.TaskHandler, only the sensor settings apply. */
 @Retention(RetentionPolicy.SOURCE) @Target(ElementType.METHOD)
 public @interface Sensor {
+  String id() default "";
+  int retries() default -1;
+  String queue() default "";
+  // and the other generated @Airflow.Task attributes
   SensorMode mode() default SensorMode.POKE;
   String pokeInterval() default "PT1M";
   String timeout() default "";
@@ -117,8 +126,12 @@ Annotation surface, in a Dag definition and as a stub task handler:
 ```java
 @Airflow.Dag(id = "reports", schedule = "@daily")
 public class Reports {
-  @Airflow.Task(id = "wait_for_report_file", retries = 1)
-  @Airflow.Sensor(mode = SensorMode.RESCHEDULE, pokeInterval = "PT5M", timeout = "PT6H")
+  @Airflow.Sensor(
+      id = "wait_for_report_file",
+      retries = 1,
+      mode = SensorMode.RESCHEDULE,
+      pokeInterval = "PT5M",
+      timeout = "PT6H")
   public PokeResult<String> waitForReport(Client client) {
     var path = (String) client.getVariable("report_path");
     return Files.exists(Path.of(path)) ? PokeResult.done(path) : PokeResult.notDone();
