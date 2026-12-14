@@ -1,0 +1,70 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+ -->
+
+# ADR-0027: Sensors and Reschedule Mode Across Lang SDKs
+
+## Status
+
+Proposed.
+
+## Context
+
+A Python sensor is a `BaseSensorOperator` whose author writes `poke`. The base class runs the loop
+in `execute`: it pokes, sleeps or reschedules, applies `timeout` and backoff, and turns failures
+into skips when `soft_fail` or `never_fail` is set. `@task.sensor` does the same for a function.
+
+Core already handles reschedule mode. The supervisor protocol has `RescheduleTask`, which moves the
+task instance to `up_for_reschedule` until `reschedule_date`, and the run context carries
+`task_reschedule_count` and `first_task_reschedule_start_date`. No Lang SDK has a sensor yet.
+
+## Decision
+
+1. **A sensor is an operator (ADR-0026) whose author writes `poke` instead of `execute`.** The SDK owns
+   `execute` and runs the loop. A sensor is written as a function, like `@task.sensor`, or as a
+   class a provider ships (ADR-0025).
+2. **`poke` returns done or not done, and may carry a value when done.** The value is pushed as
+   `return_value`, as with `PokeReturnValue`.
+3. **Sensor settings keep Python's names, defaults and meaning:** `poke_interval` (60 seconds),
+   `timeout`, `mode` (`poke` or `reschedule`), `exponential_backoff`, `max_wait`, `soft_fail`,
+   `never_fail` and `silent_fail`. Setting both `soft_fail` and `never_fail` fails when the Dag is
+   read. With no `timeout`, the SDK uses `[sensors] default_timeout`, which the coordinator passes
+   as `AIRFLOW__SENSORS__DEFAULT_TIMEOUT`, the way it already passes `default_deferrable`.
+4. **In reschedule mode, a poke that is not done ends the run.** The runtime sends `RescheduleTask`
+   with the next poke time and exits, and the scheduler runs the task again after that time. Each
+   run is a new process, so a sensor keeps nothing in memory between pokes.
+5. **`timeout` counts from the first run.** When `task_reschedule_count` is above zero, the start is
+   `first_task_reschedule_start_date`, or `GetTaskRescheduleStartDate` when the run context lacks
+   it. A timeout fails the task without retry, or skips it with `soft_fail`. `execution_timeout`
+   still bounds each run.
+6. **Backoff follows Python's formula**, capped by `max_wait` and by the time left before `timeout`.
+   In reschedule mode the poke count comes from the elapsed time, as in Python. The jitter does not
+   have to match Python's.
+7. **A Dag definition writes `_is_sensor: true` and `reschedule`** on a sensor task, as Python does,
+   so the scheduler adds `ReadyToRescheduleDep`. In a Python Dag with a stub TaskHandler, the
+   settings live with the Lang SDK `poke` and the stub needs no flag: the scheduler waits for
+   `reschedule_date` for any task instance in `up_for_reschedule`.
+
+Deferrable sensors are out of scope (ADR-0028).
+
+## Consequences
+
+Each SDK runtime gets the poke loop, and the coordinator passes one more config value. The
+scheduler and the Execution API do not change. A reschedule-mode sensor starts a new runtime
+process for every poke, which costs more for the JVM than for Go, so short `poke_interval` values
+fit poke mode better.
