@@ -25,42 +25,51 @@ Proposed.
 
 ## Context
 
-The Python task runner runs an operator in a fixed order. It renders the template fields, calls `pre_execute`,
-calls `execute` under the execution timeout, calls `post_execute`, then pushes the `return_value` XCom and reports
-the state. `on_kill` runs when the task is terminated or times out. A stub task skips everything but its handler.
+Python's task runner drives every operator the same way. It renders `template_fields`
+(`task_runner.py:2380`), then calls `pre_execute`, `execute` and `post_execute` (`task_runner.py:3340-3350`). It
+pushes the `return_value` XCom (`task_runner.py:2574`) and calls `on_kill` when the task is stopped
+(`task_runner.py:2522`). A stub task skips the operator hooks and only runs its handler (`task_runner.py:3311`).
 
-A Lang SDK runs only task handlers today: a function that takes its arguments and returns a value. Provider
-operators implemented in a Lang SDK need template fields and the other hooks too. Without one interface, each SDK
-and each kind of task would grow its own order.
+A Lang SDK runs task functions and stub TaskHandlers today, and provider operators on the draft provider branch.
+Each runs through its own path, and only `execute` exists.
 
 ## Decision
 
-1. **An operator has one required method, `execute`.** It also declares its Python class path, its parameters and
-   its template fields. `preExecute`, `postExecute` and `onKill` are optional. Scheduling arguments, such as
-   `retries`, `pool` and `queue`, stay in the serialized task and are not part of this interface.
-2. **Every operator runs in the Python order.**
+1. **Each SDK has one operator interface, the equivalent of Python's `BaseOperator`.** `execute` is required.
+   `preExecute`, `postExecute` and `onKill` are optional. The operator also declares its template fields.
+2. **Scheduling arguments are not part of the interface.** `retries`, `queue`, `pool` and the rest are set where
+   the task is added to a Dag, and are serialized with the task, as they are today. For a Python Dag, they are
+   arguments of the Python stub or wrapper.
+3. **Every task runs through the same steps, in Python's order.**
 
    ```
-   resolve       find the implementation                     (ADR-0025)
-   construct     decode the argument bindings                (ADR-0007)
-   render        render template fields in Python through the supervisor (RenderTemplateFields)
-   preExecute?   (context, args)
-   execute       (context, args) -> result, under execution_timeout
-   postExecute?  (context, args, result)
+   resolve       find the operator: task function, TaskHandler or provider operator (ADR-0025)
+   construct     decode the argument bindings (ADR-0007)
+   render        render template fields in Python through the supervisor
+   preExecute?   (args, ctx)
+   execute       (args, ctx) -> result, under execution_timeout
+   postExecute?  (args, ctx, result)
    report        push return_value, then SucceedTask, RetryTask or TaskState
 
    onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires
    ```
 
    An error in `preExecute`, `execute` or `postExecute` fails the task, or retries it, and pushes no XCom.
-3. **A task handler is an operator without template fields.** It has `execute`, and may have `onKill`, as a Java
-   `StoppableTask` does today. Its authoring shape does not change. Stub TaskHandlers, Dag definition tasks and
-   provider operators share one runtime path.
-4. **Later ADRs add optional methods to this interface:** `poke` for sensors (ADR-0027), deferral (ADR-0028) and
-   resumable jobs (ADR-0029). Discovery and packaging are in ADR-0025.
+4. **A task function and a stub TaskHandler are adapted to the interface.** The adapter gives them `execute`, and
+   `onKill` where the SDK already has one (Java's `StoppableTask`). They keep their authoring shape and get no
+   template fields, `preExecute` or `postExecute`, as Python's stub path does.
+5. **Later ADRs add optional methods:** `poke` for sensors (ADR-0027), deferral (ADR-0028) and resumable jobs
+   (ADR-0029). Discovery and packaging are in ADR-0025.
+
+| | Interface | Template fields | Task adapter |
+|---|---|---|---|
+| TypeScript | `BaseOperator<TArgs, TResult>`, the fields of `defineProviderOperator` | `templateFields: [...]` | `operatorOfTask(fn)` |
+| Go | `airflow.Operator[A, R]` plus optional interfaces | fields of type `airflow.Templated[T]` | `funcOperator` |
+| Java | `Operator<R>` with default methods | `@Param(templated = true)` | `TaskOperator(Task)` |
 
 ## Consequences
 
 - Cancellation, retries and the `return_value` XCom behave the same for every kind of task.
 - Python operator authors find the same hooks in the same order.
-- Each SDK spells the optional methods its own way. The per-SDK ADRs record that.
+- The operator interface builds on the draft provider API (`defineProviderOperator`, `provider.Define`,
+  `Operator<R>`), which ADR-0025 owns.
