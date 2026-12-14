@@ -34,7 +34,10 @@ into a client.
 [ADR-0009](0009-provider-operators-as-generated-dsl.md) lets a Lang SDK Dag use a Python provider operator through a
 generated binding. A draft ADR lets a provider operator be implemented in a Lang SDK and used from any Dag through a
 generated Python wrapper. This ADR covers what neither does: hooks, how a runtime finds a provider's code, naming, and
-installation. The operator interface is in ADR-0026, and storage backends are in ADR-0030.
+installation. It also names how a provider declares an operator: TypeScript `defineProviderOperator`, Go
+`provider.Define` and `provider.DefineOperator`, and Java `@ProviderOperator`. ADR-0026 defines the operator
+interface these declarations implement and its render step (`RenderTemplateFields`). Storage backends are in
+ADR-0030.
 
 ## Decision
 
