@@ -1043,20 +1043,6 @@
         "title": "InactiveAssetsResponse",
         "type": "object"
       },
-      "IntermediateTIState": {
-        "description": "States that a Task Instance can be in that indicate it is not yet in a terminal or running state.",
-        "enum": [
-          "scheduled",
-          "queued",
-          "restarting",
-          "up_for_retry",
-          "up_for_reschedule",
-          "deferred",
-          "awaiting_input"
-        ],
-        "title": "IntermediateTIState",
-        "type": "string"
-      },
       "JsonValue": {
         "oneOf": [
           {
@@ -1626,20 +1612,6 @@
           "end_date"
         ],
         "title": "TISuccessStatePayload",
-        "type": "object"
-      },
-      "TITargetStatePayload": {
-        "additionalProperties": false,
-        "description": "Schema for updating TaskInstance to a target state, excluding terminal and running states.",
-        "properties": {
-          "state": {
-            "$ref": "#/components/schemas/IntermediateTIState"
-          }
-        },
-        "required": [
-          "state"
-        ],
-        "title": "TITargetStatePayload",
         "type": "object"
       },
       "TITerminalStatePayload": {
@@ -4878,9 +4850,6 @@
                   },
                   {
                     "$ref": "#/components/schemas/TISuccessStatePayload"
-                  },
-                  {
-                    "$ref": "#/components/schemas/TITargetStatePayload"
                   },
                   {
                     "$ref": "#/components/schemas/TIDeferredStatePayload"
