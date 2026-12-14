@@ -525,36 +525,24 @@ def test_failed_cli_operation_is_not_retried(
     assert hook.resolve_calls == 1
 
 
-def test_failed_refresh_preserves_previous_bundle(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(
-        DIGEST_A,
-        {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")},
-    )
-    bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
-    bundle.initialize()
-    hook.current = DIGEST_B
-    hook.fail_pull_for = DIGEST_B
-
-    with pytest.raises(RuntimeError, match="simulated pull failure") as exc:
-        bundle.refresh()
-
-    assert type(exc.value) is RuntimeError
-    assert get_current_version(bundle) == DIGEST_A
-    assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
-    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-
-
 @pytest.mark.parametrize(
-    ("operation", "supports_refresh_error"), [("resolve", True), ("pull", True), ("pull", False)]
+    ("stage", "failure_factory", "supports_refresh_error"),
+    [
+        ("hook", lambda: RuntimeError("missing connection"), True),
+        ("hook", lambda: ValueError("invalid connection"), True),
+        ("resolve", lambda: RuntimeError("401 unauthorized"), True),
+        ("resolve", lambda: OrasTimeoutError("simulated resolve timeout"), True),
+        ("pull", lambda: RuntimeError("simulated pull failure"), True),
+        ("pull", lambda: RuntimeError("simulated pull failure"), False),
+        ("pull", lambda: OrasTimeoutError("simulated pull timeout"), True),
+        ("pull", lambda: OrasTimeoutError("simulated pull timeout"), False),
+    ],
 )
-def test_refresh_timeout_preserves_previous_bundle_and_allows_retry(
+def test_refresh_failure_preserves_previous_bundle_and_allows_retry(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
-    operation: str,
+    stage: str,
+    failure_factory: Any,
     supports_refresh_error: bool,
 ) -> None:
     refresh_error = getattr(bundle_module.bundle_base, "DagBundleRefreshError", None)
@@ -568,45 +556,65 @@ def test_refresh_timeout_preserves_previous_bundle_and_allows_retry(
     attach_hook(monkeypatch, hook)
     bundle.initialize()
     hook.current = DIGEST_B
-    timeout = OrasTimeoutError(f"simulated {operation} timeout")
-    if operation == "resolve":
-        hook.resolve_error = timeout
+
+    failure = failure_factory()
+    if stage == "hook":
+
+        def failing_hook(**_: Any) -> OrasHook:
+            raise failure
+
+        monkeypatch.setattr(bundle_module, "OrasHook", failing_hook)
+    elif stage == "resolve":
+        hook.resolve_error = failure
     else:
         hook.fail_pull_for = DIGEST_B
-        hook.pull_error = timeout
+        hook.pull_error = failure
 
-    with pytest.raises(
-        refresh_error if supports_refresh_error else OrasTimeoutError, match=str(timeout)
-    ) as exc:
+    expected_type: type[Exception] = (
+        refresh_error if supports_refresh_error and refresh_error is not None else type(failure)
+    )
+    with pytest.raises(expected_type, match=str(failure)) as exc:
         bundle.refresh()
 
     if supports_refresh_error:
-        assert exc.value.__cause__ is timeout
+        assert exc.value.__cause__ is failure
         assert exc.value.source_unchanged is True
     else:
-        assert exc.value is timeout
+        assert exc.value is failure
     assert get_current_version(bundle) == DIGEST_A
+    assert get_tracking_digest_path(bundle).read_text() == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_bytes() == hook.artifacts[DIGEST_A]["project/dag.py"]
     assert not list(bundle.base_dir.glob(".tracking.*"))
 
+    attach_hook(monkeypatch, hook)
     hook.resolve_error = None
     hook.fail_pull_for = None
     bundle.refresh()
 
     assert get_current_version(bundle) == DIGEST_B
+    assert get_tracking_digest_path(bundle).read_text() == DIGEST_B
     assert (bundle.path / "project" / "dag.py").read_bytes() == hook.artifacts[DIGEST_B]["project/dag.py"]
 
 
-def test_uninitialized_bundle_refresh_timeout_does_not_report_previous_source(
-    bundle_storage: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "failure_factory",
+    [lambda: OrasTimeoutError("simulated resolve timeout"), lambda: RuntimeError("401 unauthorized")],
+)
+def test_uninitialized_bundle_refresh_failure_does_not_report_previous_source(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_factory: Any,
 ) -> None:
+    failure = failure_factory()
     hook = FakeOrasHook(DIGEST_A, {})
-    hook.resolve_error = OrasTimeoutError("simulated resolve timeout")
+    hook.resolve_error = failure
     bundle = build_configured_bundle(bundle_storage)
     attach_hook(monkeypatch, hook)
 
-    with pytest.raises(OrasTimeoutError, match="simulated resolve timeout"):
+    with pytest.raises(type(failure), match=str(failure)) as exc:
         bundle.refresh()
+
+    assert exc.value is failure
 
 
 @pytest.mark.parametrize("fail_promotion", [False, True])
@@ -624,26 +632,62 @@ def test_tracking_pointer_keeps_previous_content_visible_until_promotion(
     bundle.initialize()
     hook.current = DIGEST_B
     real_replace = os.replace
+    promotion_error = OSError("simulated atomic replacement failure")
 
     def replace(source: Path, destination: Path) -> None:
         if destination == bundle.tracking_path:
             assert get_current_version(bundle) == DIGEST_A
             assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
             if fail_promotion:
-                raise OSError("simulated atomic replacement failure")
+                raise promotion_error
         real_replace(source, destination)
 
     monkeypatch.setattr(bundle_module.os, "replace", replace)
 
     if fail_promotion:
-        with pytest.raises(OSError, match="simulated atomic replacement failure"):
+        refresh_error = getattr(bundle_module.bundle_base, "DagBundleRefreshError", None)
+        expected_type = refresh_error if refresh_error is not None else OSError
+        with pytest.raises(expected_type, match=str(promotion_error)) as exc:
             bundle.refresh()
+        if refresh_error is not None:
+            assert exc.value.__cause__ is promotion_error
+            assert exc.value.source_unchanged is True
+        else:
+            assert exc.value is promotion_error
         assert get_current_version(bundle) == DIGEST_A
         assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
     else:
         bundle.refresh()
         assert get_current_version(bundle) == DIGEST_B
         assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
+
+
+def test_post_promotion_cleanup_error_does_not_fail_or_report_unchanged(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook(
+        DIGEST_A,
+        {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")},
+    )
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    hook.current = DIGEST_B
+
+    real_glob = Path.glob
+
+    def fail_glob(self: Path, pattern: str) -> Any:
+        if self == bundle.base_dir and pattern.startswith("tracking-revision-"):
+            raise PermissionError("simulated glob error")
+        return real_glob(self, pattern)
+
+    monkeypatch.setattr(Path, "glob", fail_glob)
+
+    bundle.refresh()
+
+    assert get_current_version(bundle) == DIGEST_B
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
 
 
 def test_refresh_prunes_revisions_older_than_the_previous_one(

@@ -31,7 +31,6 @@ import structlog
 from airflow.dag_processing.bundles import base as bundle_base
 from airflow.dag_processing.bundles.base import BaseDagBundle
 from airflow.providers.common.compat.version_compat import AIRFLOW_V_3_1_PLUS, AIRFLOW_V_3_3_PLUS
-from airflow.providers.oras.exceptions import OrasTimeoutError
 from airflow.providers.oras.hooks.oras import DEFAULT_OPERATION_TIMEOUT, OrasHook
 from airflow.providers.oras.validators import is_digest, validate_reference, validate_repository
 
@@ -178,10 +177,10 @@ class OrasDagBundle(BaseDagBundle):
                     self._log.debug("bundle already current", resolved_version=digest)
                     return
                 self._log.debug("bundle refreshed", resolved_version=digest)
-        except OrasTimeoutError as error:
+        except Exception as error:
             message = f"Could not refresh ORAS Dag bundle: {error}"
             refresh_error = getattr(bundle_base, "DagBundleRefreshError", None)
-            # CLI commands complete before the staged revision replaces the live tracking path.
+            # Staging and validation occur before tracking.current is atomically replaced.
             if refresh_error is not None and self.is_initialized and current is not None:
                 raise refresh_error(message, source_unchanged=True) from error
             raise
@@ -248,8 +247,9 @@ class OrasDagBundle(BaseDagBundle):
             return False
 
         self.base_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".tracking.", dir=self.base_dir) as directory:
-            staging_root = Path(directory)
+        staging_root = Path(tempfile.mkdtemp(prefix=".tracking.", dir=self.base_dir))
+        promoted = False
+        try:
             self._materialize(digest, storage_dir=staging_root, hook=hook)
             revision = Path(tempfile.mkdtemp(prefix=_TRACKING_REVISION_PREFIX, dir=self.base_dir))
             try:
@@ -257,12 +257,23 @@ class OrasDagBundle(BaseDagBundle):
                 link = staging_root / "current"
                 link.symlink_to(revision.name, target_is_directory=True)
                 os.replace(link, self.tracking_path)
+                promoted = True
             except OSError:
                 self._remove_tracking_revision(revision)
                 raise
+        finally:
+            if promoted:
+                self._remove_tracking_revision(staging_root)
+            else:
+                shutil.rmtree(staging_root, ignore_errors=True)
 
         # A reader may still be resolving the link to the previous revision.
-        for candidate in self.base_dir.glob(f"{_TRACKING_REVISION_PREFIX}*"):
+        try:
+            candidates = list(self.base_dir.glob(f"{_TRACKING_REVISION_PREFIX}*"))
+        except OSError as error:
+            self._log.warning("could not list inactive bundle revisions", exc=error)
+            return True
+        for candidate in candidates:
             if candidate not in (revision, current):
                 self._remove_tracking_revision(candidate)
         return True
