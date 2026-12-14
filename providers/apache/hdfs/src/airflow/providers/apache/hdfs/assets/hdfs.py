@@ -31,7 +31,7 @@ def sanitize_uri(uri: SplitResult) -> SplitResult:
     """
     Check an hdfs URI.
 
-    A URI without a namenode (``hdfs:///path``) means ``fs.defaultFS`` and is stored as ``hdfs:/path``.
+    A URI without a host (``hdfs:///path``) means ``fs.defaultFS`` and is stored as ``hdfs:/path``.
     """
     if not uri.path:
         raise ValueError("URI format hdfs:// must contain a path")
