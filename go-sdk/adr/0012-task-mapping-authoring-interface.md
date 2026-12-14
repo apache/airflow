@@ -210,9 +210,13 @@ as passing it to Python's `.expand(...)` does.
    decision 17). 2.0 adds `map_index_template` to the generate step's exclusion list. `TaskSpec`
    keeps `MaxActiveTisPerDagrun`, an ordinary task setting. The label is a package function, not a
    new method of `sdk.Client`, because `sdk.Client` is an interface that shipped in `go-sdk/v1.0.0`:
-   a new method would break every type that implements it, test fakes included. The function
-   reaches the SDK's own client through an interface it asserts, and returns an error for a client
-   that does not implement it. Jinja templating needs an equivalent in each task language, for this field and every other
+   a new method would break every type that implements it, test fakes included. The method goes in
+   a new interface of its own, `sdk.RenderedMapIndexClient`, beside `sdk.VariableClient` and the
+   other narrow clients but not embedded in `sdk.Client`. The SDK's own client implements it, and the
+   function asserts it on `actx.Client()`. For a client that does not implement it, such as a fake
+   built for a unit test with `airflow.NewContext`, the function logs a warning and returns nil: a
+   missing label does not fail the task. A fake that should record the label adds the one method.
+   The function returns an error only when the SDK's client fails to send the label. Jinja templating needs an equivalent in each task language, for this field and every other
    one Python templates; a later ADR specifies it for every SDK.
 10. **`airflow.TaskInstance` gains `ExpandedTICount *int`**, beside `MapIndex`, for "instance 3 of 10".
     It is nil for a task that is not mapped, as Python's count is `None` and the TypeScript SDK's is
@@ -584,8 +588,18 @@ type TaskInstance struct {
 package airflow
 
 // SetRenderedMapIndex labels this instance in the UI, as map_index_template does for a Python
-// task. sdk.Client does not change.
+// task. If ctx.Client() is not an sdk.RenderedMapIndexClient, it logs a warning and returns nil.
 func SetRenderedMapIndex(ctx Context, label string) error
+```
+
+```go
+package sdk
+
+// RenderedMapIndexClient sends the label of a mapped task instance. It is not part of Client, so
+// a type that implements Client, such as a test fake, does not have to change.
+type RenderedMapIndexClient interface {
+    SetRenderedMapIndex(ctx context.Context, label string) error
+}
 ```
 
 ## Implementation notes
@@ -636,8 +650,10 @@ What the serializer writes for a mapped task, and what the runtime does with it,
 - **`DagRef` and `TaskGroupRef` gain `MappedTask`, and `Literal` returns `Expandable` instead of
   `Input`.** Every existing call compiles unchanged, since an `Expandable` is an `Input`. Only code
   that names `Literal`'s type, such as a `func(any) airflow.Input` variable, has to change.
-- **`sdk.Client` does not change.** `airflow.SetRenderedMapIndex` is a package function, so no type
-  that implements `sdk.Client` has to change.
+- **`sdk.Client` does not change.** `airflow.SetRenderedMapIndex` is a package function, and the
+  method it needs is in the separate `sdk.RenderedMapIndexClient`, so no type that implements
+  `sdk.Client` has to change. A handler that labels its instance still passes a test with a fake
+  client that lacks the method, since the label is then skipped with a warning.
 - **`MapIndexTemplate` warns until 2.0.** A Dag that sets it keeps compiling, and the value, which
   nothing has ever rendered, is dropped with a warning when the task is added. 2.0 removes it.
 - **`SkipTask` is the runtime's first general skip.** Until now only a task from
