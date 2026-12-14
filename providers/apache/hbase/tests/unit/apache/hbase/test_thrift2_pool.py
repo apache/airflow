@@ -20,11 +20,27 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from airflow.providers.apache.hbase.thrift2_pool import Thrift2ConnectionPool
+from airflow.providers.apache.hbase.thrift2_pool import (
+    Thrift2ConnectionPool,
+    _cleanup_pools,
+    get_or_create_thrift2_pool,
+)
 
 
 class TestThrift2ConnectionPool:
     """Test Thrift2 connection pool."""
+
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    def test_cleanup_closes_registered_pools(self, mock_client_class):
+        with patch("airflow.providers.apache.hbase.thrift2_pool._thrift2_pools", new={}) as pools:
+            pool = get_or_create_thrift2_pool("cleanup_test", pool_size=1, host="localhost")
+            with pool.connection():
+                pass
+
+            _cleanup_pools()
+
+            mock_client_class.return_value.close.assert_called_once()
+            assert not pools
 
     @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
     def test_pool_initialization(self, mock_client_class):

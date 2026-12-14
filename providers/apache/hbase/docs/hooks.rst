@@ -62,6 +62,12 @@ pattern to select the connection mode:
 To enable the connection pool, set ``connection_pool.enabled: true`` in the
 connection extra.
 
+Hooks with the same connection ID share a pool within a process. Calling
+``close()`` on a pooled hook releases its reference without closing the shared
+pool; idle connections may remain open until normal process shutdown. Pool
+settings are taken when the pool is first created and remain in effect for the
+life of that pool.
+
 **Code example**
 
 .. code-block:: python

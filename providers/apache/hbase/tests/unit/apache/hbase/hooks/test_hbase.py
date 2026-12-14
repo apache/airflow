@@ -19,11 +19,24 @@
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 
 from airflow.models import Connection
 from airflow.providers.apache.hbase.hooks.hbase import HBaseThriftHook
+from airflow.providers.apache.hbase.hooks.hbase_strategy import PooledThrift2Strategy
+from airflow.providers.apache.hbase.thrift2_pool import _pool_lock, _thrift2_pools
+
+
+@pytest.fixture
+def pooled_conn_id():
+    conn_id = f"hbase_pool_test_{uuid4().hex}"
+    yield conn_id
+    with _pool_lock:
+        pool = _thrift2_pools.pop(conn_id, None)
+    if pool is not None:
+        pool.close_all()
 
 
 class TestHBaseThriftHook:
@@ -78,10 +91,126 @@ class TestHBaseThriftHook:
         strategy = hook._get_strategy()
 
         assert strategy is not None
-        from airflow.providers.apache.hbase.hooks.hbase_strategy import PooledThrift2Strategy
-
         assert isinstance(strategy, PooledThrift2Strategy)
         mock_pool.assert_called_once()
+
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch.object(HBaseThriftHook, "get_connection")
+    def test_pooled_hook_can_be_recreated_after_close(self, mock_get_connection, mock_client_class, pooled_conn_id):
+        conn_id = pooled_conn_id
+        mock_get_connection.return_value = Connection(
+            conn_id=conn_id,
+            conn_type="hbase",
+            host="localhost",
+            port=9090,
+            extra='{"connection_pool": {"enabled": true, "size": 1, "timeout": 0.1}}',
+        )
+        mock_client_class.return_value.table_exists.return_value = True
+        first = HBaseThriftHook(hbase_conn_id=conn_id)
+        second = None
+
+        try:
+            assert first.table_exists("test_table") is True
+            first_strategy = first._get_strategy()
+            assert isinstance(first_strategy, PooledThrift2Strategy)
+            first_pool = first_strategy.pool
+            first.close()
+            assert first._strategy is None
+            mock_client_class.return_value.close.assert_not_called()
+
+            second = HBaseThriftHook(hbase_conn_id=conn_id)
+            assert second.table_exists("test_table") is True
+            second_strategy = second._get_strategy()
+            assert isinstance(second_strategy, PooledThrift2Strategy)
+            assert second_strategy.pool is first_pool
+            assert first.table_exists("test_table") is True
+            reopened_strategy = first._get_strategy()
+            assert isinstance(reopened_strategy, PooledThrift2Strategy)
+            assert reopened_strategy.pool is first_pool
+            mock_client_class.assert_called_once()
+            mock_client_class.return_value.close.assert_not_called()
+        finally:
+            first.close()
+            if second is not None:
+                second.close()
+
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch.object(HBaseThriftHook, "get_connection")
+    def test_closing_shared_hooks_preserves_pool(self, mock_get_connection, mock_client_class, pooled_conn_id):
+        conn_id = pooled_conn_id
+        mock_get_connection.return_value = Connection(
+            conn_id=conn_id,
+            conn_type="hbase",
+            host="localhost",
+            port=9090,
+            extra='{"connection_pool": {"enabled": true, "size": 1, "timeout": 0.1}}',
+        )
+        mock_client_class.return_value.table_exists.return_value = True
+        first = HBaseThriftHook(hbase_conn_id=conn_id)
+        second = HBaseThriftHook(hbase_conn_id=conn_id)
+        third = HBaseThriftHook(hbase_conn_id=conn_id)
+        fourth = HBaseThriftHook(hbase_conn_id=conn_id)
+
+        try:
+            assert first.table_exists("test_table") is True
+            assert second.table_exists("test_table") is True
+            first_strategy = first._get_strategy()
+            second_strategy = second._get_strategy()
+            assert isinstance(first_strategy, PooledThrift2Strategy)
+            assert isinstance(second_strategy, PooledThrift2Strategy)
+            assert second_strategy.pool is first_strategy.pool
+
+            first.close()
+            assert second.table_exists("test_table") is True
+            assert third.table_exists("test_table") is True
+            third_strategy = third._get_strategy()
+            assert isinstance(third_strategy, PooledThrift2Strategy)
+            assert third_strategy.pool is second_strategy.pool
+
+            second.close()
+            assert third.table_exists("test_table") is True
+            assert fourth.table_exists("test_table") is True
+            fourth_strategy = fourth._get_strategy()
+            assert isinstance(fourth_strategy, PooledThrift2Strategy)
+            assert fourth_strategy.pool is third_strategy.pool
+            mock_client_class.assert_called_once()
+            mock_client_class.return_value.close.assert_not_called()
+        finally:
+            first.close()
+            second.close()
+            third.close()
+            fourth.close()
+
+    @patch("airflow.providers.apache.hbase.thrift2_pool.HBaseThrift2Client")
+    @patch.object(HBaseThriftHook, "get_connection")
+    def test_closing_hook_while_connection_is_borrowed(self, mock_get_connection, mock_client_class, pooled_conn_id):
+        mock_get_connection.return_value = Connection(
+            conn_id=pooled_conn_id,
+            conn_type="hbase",
+            host="localhost",
+            port=9090,
+            extra='{"connection_pool": {"enabled": true, "size": 1, "timeout": 0.1}}',
+        )
+        mock_client_class.return_value.table_exists.return_value = True
+        first = HBaseThriftHook(hbase_conn_id=pooled_conn_id)
+        second = HBaseThriftHook(hbase_conn_id=pooled_conn_id)
+
+        try:
+            strategy = first._get_strategy()
+            assert isinstance(strategy, PooledThrift2Strategy)
+            with strategy.pool.connection():
+                first.close()
+                mock_client_class.return_value.close.assert_not_called()
+                second_strategy = second._get_strategy()
+                assert isinstance(second_strategy, PooledThrift2Strategy)
+                assert second_strategy.pool is strategy.pool
+
+            assert second.table_exists("test_table") is True
+            mock_client_class.assert_called_once()
+            mock_client_class.return_value.close.assert_not_called()
+        finally:
+            first.close()
+            second.close()
 
     @patch("airflow.providers.apache.hbase.client.thrift2_client.HBaseThrift2Client.open")
     @patch.object(HBaseThriftHook, "get_connection")
