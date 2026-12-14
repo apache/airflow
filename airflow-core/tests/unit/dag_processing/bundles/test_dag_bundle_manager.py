@@ -613,12 +613,21 @@ def test_sync_bundles_to_db_loads_teams_of_all_bundles_in_one_query(clear_db):
         ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
     }
 )
-def test_sync_bundles_to_db_when_another_processor_disables_the_removed_bundle_first(clear_db_with_teams):
-    """Another Dag processor removes the team of a bundle left out of the config after this one read it."""
-    _store_bundles_with_teams({"my-test-bundle": None, "removed-bundle": "team-a"})
+@pytest.mark.parametrize(
+    ("stored_team", "other_processor_team"),
+    [
+        pytest.param("team-a", None, id="other_removes_team"),
+        pytest.param(None, "team-a", id="other_adds_team"),
+    ],
+)
+def test_sync_bundles_to_db_when_another_processor_changes_the_team_of_a_removed_bundle(
+    clear_db_with_teams, stored_team, other_processor_team
+):
+    """Another Dag processor changes the team of a bundle left out of the config after this one read it."""
+    _store_bundles_with_teams({"my-test-bundle": None, "removed-bundle": stored_team})
 
     with create_session() as session:
-        with _change_team_after_session_loads_it(session, "removed-bundle", None):
+        with _change_team_after_session_loads_it(session, "removed-bundle", other_processor_team):
             DagBundlesManager().sync_bundles_to_db(session=session)
 
     with create_session() as session:

@@ -550,8 +550,8 @@ class DagBundlesManager(LoggingMixin):
 
         for name, bundle in stored.items():
             bundle.active = False
-            if bundle.teams:
-                _set_bundle_team(bundle, None, session=session)
+            # Unconditional: another processor may have added a team after ``bundle.teams`` was loaded.
+            _set_bundle_team(bundle, None, session=session)
             self.log.warning("DAG bundle %s is no longer found in config and has been disabled", name)
             session.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
             self.log.info("Deleted import errors for bundle %s which is no longer configured", name)
