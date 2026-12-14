@@ -25,29 +25,73 @@ Proposed.
 
 ## Context
 
-[`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md)
-has a Dag definition serialize its params and has the server resolve them for each task. Java Dag
-serialization writes empty params today, so a Dag definition has no trigger form or validation.
+Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
+a Dag definition serializes its params, and the worker resolves them for each task. Java Dag
+serialization writes empty params today, so a Dag definition gets no trigger form and no validation.
 
 ## Decision
 
-1. `@Airflow.Param` is repeatable on a Dag class and on a task method, with `name`, `defaultValue`,
-   `description` and `schema`. Annotation values must be constants, so `defaultValue` and `schema`
-   are JSON strings. The builder API takes the same through `DagDef.param(name, Param)` and
-   `TaskDef.param(name, Param)`.
-2. A task reads the resolved values from `context.ti.params`, a `Map<String, Object>`, or binds them
-   with `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. This also works
-   in a stub TaskHandler, whose params come from the Python Dag.
-3. Only the server validates params.
+1. `Param` is an immutable value: `Param.of(value)` or `Param.required()`, then `.description(...)` and
+   `.schema(Map<String, Object>)`. The schema is an ordinary `Map`, not a JSON string.
+2. Interface style: `DagDef.param(name, Param)` and `TaskRef.param(name, Param)`.
+3. Annotation style: attribute values have to be compile-time constants, so a `Map` can't go in
+   one. Instead, `@Airflow.Params` marks a static method that returns `Map<String, Param>`, and the
+   generated builder calls that method. With `task` set, the method gives that task's own params.
+   The trigger form lists params in the map's iteration order.
+4. A task reads `context.ti.params` as a `Map<String, Object>`, or binds it with
+   `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
+   TaskHandler too.
+
+## Signature
+
+```java
+public final class Param {
+  public static Param of(Object value);
+  public static Param required();
+  public Param description(String description);
+  public Param schema(Map<String, Object> schema);
+}
+
+public final class DagDef {
+  public DagDef param(String name, Param param);
+}
+
+public final class TaskRef<T> {
+  public TaskRef<T> param(String name, Param param);
+}
+
+public final class Airflow {
+  @Target(ElementType.METHOD)
+  public @interface Params {
+    String task() default "";
+  }
+}
+
+public final class TaskInstance {
+  public final Map<String, Object> params;
+  public <T> T getParams(Class<T> type);
+}
+```
 
 ## Example
 
+Annotation style:
+
 ```java
 @Airflow.Dag(id = "report", schedule = "@daily")
-@Airflow.Param(name = "region", defaultValue = "\"us\"", schema = "{\"enum\": [\"us\", \"eu\"]}")
-@Airflow.Param(name = "days", defaultValue = "7", schema = "{\"type\": \"integer\", \"minimum\": 1}")
 public class Report {
-  public record ReportParams(String region, int days) {}
+  public static class ReportParams {
+    public String region;
+    public int days;
+  }
+
+  @Airflow.Params
+  static Map<String, Param> params() {
+    var params = new LinkedHashMap<String, Param>();
+    params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
+    params.put("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)));
+    return params;
+  }
 
   @Airflow.Task(id = "report")
   public void report(Context context) {
@@ -56,8 +100,37 @@ public class Report {
 }
 ```
 
+Interface style:
+
+```java
+public class ReportInterface {
+  public static class ReportParams {
+    public String region;
+    public int days;
+  }
+
+  public static class Report implements Task {
+    @Override
+    public void execute(Context context, Client client) {
+      ReportParams params = context.ti.getParams(ReportParams.class);
+    }
+  }
+
+  public static DagDef build() {
+    var dag =
+        new DagDef("report")
+            .config("schedule", "@daily")
+            .param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
+            .param("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)));
+    dag.task("report", Report.class).param("dry_run", Param.of(false));
+    return dag;
+  }
+}
+```
+
 ## Consequences
 
 The serializer writes params in Python's `[name, { __class, default, description, schema, source }]`
-shape, so the trigger form and `conf` validation work without server changes. The annotation
-processor checks that each `defaultValue` and `schema` is valid JSON.
+shape, so the trigger form and conf validation work with no server change. `Param.of` takes JSON
+values only (String, Number, Boolean, List, Map or null), and the builder checks this when the Dag
+is built.

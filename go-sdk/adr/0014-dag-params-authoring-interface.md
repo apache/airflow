@@ -27,41 +27,79 @@ Proposed.
 
 ## Context
 
-[`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md)
-has a Dag definition serialize its params and has the server resolve them for each task. Go Dag
-serialization writes `"params": []` today, and the generated `DagSpec` leaves params out because a
-param carries a schema of its own.
+Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
+a Dag definition serializes its params, and the worker resolves them for each task. Go Dag
+serialization writes `"params": []` today, and the generated `DagSpec` has no params field.
 
 ## Decision
 
-1. `airflow.DagSpec.Params` and `airflow.TaskSpec.Params` take an `airflow.Params`, a map from name
-   to `airflow.ParamSpec{Default, Description, Schema}`. `Schema` holds JSON Schema keys, as in
-   Python's `Param`. These two fields are written by hand; the rest of the spec stays generated.
-2. A task reads the resolved values from `ctx.TaskInstance().Params`, a `map[string]any`, or
-   decodes them with `TaskInstance.UnmarshalParams(&target)`, the same way `DagRun.UnmarshalConf`
-   decodes conf. This also works in a stub TaskHandler, whose params come from the Python Dag.
-3. Only the server validates params.
+1. `DagSpec.Params` and `TaskSpec.Params` take a `[]airflow.Param`. Each `Param` carries its `Name`.
+   A slice keeps the order the trigger form shows, which a map would lose. These two fields are
+   hand-written, and the rest of each spec stays generated.
+2. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
+   `UnmarshalParams`, the same way `DagRun.UnmarshalConf` decodes conf. Both work in a stub
+   TaskHandler too.
+
+## Signature
+
+```go
+// Param is one Dag or task param, as Python's Param holds it.
+type Param struct {
+    Name        string
+    Value       any
+    Description string
+    // Schema holds JSON Schema keys, such as "type", "enum" and "minimum".
+    Schema map[string]any
+}
+
+// Added to the generated specs.
+type DagSpec struct {
+    Params []Param
+    // ...
+}
+type TaskSpec struct {
+    Params []Param
+    // ...
+}
+
+// Added to sdk.TaskInstance, which airflow.TaskInstance aliases.
+type TaskInstance struct {
+    Params map[string]any
+    // ...
+}
+
+func (t TaskInstance) UnmarshalParams(target any) error
+```
 
 ## Example
 
 ```go
-dag := airflow.Dag("report", airflow.DagSpec{
-    Params: airflow.Params{
-        "region": {Default: "us", Schema: airflow.Schema{"enum": []string{"us", "eu"}}},
-        "days":   {Default: 7, Description: "Days to report", Schema: airflow.Schema{"type": "integer", "minimum": 1}},
-    },
-})
-
-func Report(ctx airflow.Context) error {
+func report(actx airflow.Context) error {
     var p struct {
         Region string `json:"region"`
         Days   int    `json:"days"`
     }
-    return ctx.TaskInstance().UnmarshalParams(&p)
+    if err := actx.TaskInstance().UnmarshalParams(&p); err != nil {
+        return err
+    }
+    actx.Logger().InfoContext(actx, "Reporting", "region", p.Region, "days", p.Days)
+    return nil
+}
+
+func main() {
+    dag := airflow.Dag("report", airflow.DagSpec{
+        Params: []airflow.Param{
+            {Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
+            {Name: "days", Value: 7, Description: "Days to report", Schema: map[string]any{"type": "integer", "minimum": 1}},
+        },
+    })
+    dag.Task(report, airflow.TaskSpec{
+        Params: []airflow.Param{{Name: "dry_run", Value: false}},
+    })
 }
 ```
 
 ## Consequences
 
 The serializer writes params in Python's `[name, { __class, default, description, schema, source }]`
-shape, so the trigger form and `conf` validation work without server changes.
+shape, so the trigger form and conf validation work with no server change.

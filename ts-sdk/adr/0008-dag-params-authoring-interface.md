@@ -25,38 +25,73 @@ Proposed.
 
 ## Context
 
-[`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md)
-has a Dag definition serialize its params and has the server resolve them for each task. TypeScript
-Dag serialization writes `params: []` today, so a Dag definition has no trigger form or validation.
+Under [`airflow-core/adr/lang-sdk/0018`](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md),
+a Dag definition serializes its params, and the worker resolves them for each task. TypeScript Dag
+serialization writes `params: []` today, so a Dag definition gets no trigger form and no validation.
 
 ## Decision
 
-1. `DagSpec.params` and `TaskSpec.params` take a record of `param(default, { description, ...schema })`.
-   The schema keys are JSON Schema keys, as in Python's `Param`. A plain JSON value becomes a param
-   with no schema.
-2. A task reads the resolved values from `getContext().ti.params`, typed with a generic the same way
-   `conf` is. This also works in a stub TaskHandler, whose params come from the Python Dag.
-3. Only the server validates params.
+1. A param is a `Param` object, `{ value, description, schema }`. It is a plain object, the same shape
+   as `HITLParam`, and its name matches Python's `Param` class. `DagSpec.params` and
+   `TaskSpec.params` take a record of them. A param with no `value` has to be supplied in the run's
+   conf.
+2. A task reads the resolved values from `getContext().ti.params`. `getParams<T>()` returns the same
+   object typed as `T`, the way `getLoop()` returns the loop context. Both work in a stub
+   TaskHandler too.
+
+## Signature
+
+```ts
+/** One Dag or task param, as Python's `Param` holds it. */
+export interface Param {
+  /** Default value. A param without one must be given in the run's conf. */
+  readonly value?: JsonValue;
+  readonly description?: string;
+  /** JSON Schema keys, such as `type`, `enum` and `minimum`. */
+  readonly schema?: Readonly<Record<string, JsonValue>>;
+}
+export type Params = Readonly<Record<string, Param>>;
+
+export interface DagSpec extends GeneratedDagFields {
+  readonly params?: Params;
+}
+export interface TaskSpec extends GeneratedTaskFields {
+  readonly params?: Params;
+}
+export interface TaskInstance {
+  readonly params: Readonly<Record<string, JsonValue>>;
+}
+export declare function getParams<TParams extends object = Readonly<Record<string, JsonValue>>>(): TParams;
+```
 
 ## Example
 
 ```ts
-import { Dag, getContext, param } from "@apache-airflow/ts-sdk";
+import { Dag, getParams } from "@apache-airflow/ts-sdk";
+
+interface ReportParams {
+  region: "us" | "eu";
+  days: number;
+}
 
 const dag = new Dag("report", {
   params: {
-    region: param("us", { enum: ["us", "eu"] }),
-    days: param(7, { type: "integer", minimum: 1, description: "Days to report" }),
-    dryRun: false,
+    region: { value: "us", schema: { enum: ["us", "eu"] } },
+    days: { value: 7, description: "Days to report", schema: { type: "integer", minimum: 1 } },
   },
 });
 
-const report = dag.task("report", async () => {
-  const { region, days } = getContext<{ params: { region: string; days: number } }>().ti.params;
-});
+dag.task(
+  "report",
+  async () => {
+    const { region, days } = getParams<ReportParams>();
+    console.log(`Reporting ${days} days for ${region}`);
+  },
+  { params: { dryRun: { value: false } } },
+);
 ```
 
 ## Consequences
 
 The serializer writes params in Python's `[name, { __class, default, description, schema, source }]`
-shape, so the trigger form and `conf` validation work without server changes.
+shape, so the trigger form and conf validation work with no server change.

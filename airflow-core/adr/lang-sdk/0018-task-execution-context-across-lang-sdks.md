@@ -30,8 +30,8 @@ The Python Task SDK context holds the same value in many places: `context["run_i
 mutable, so they can disagree. The Lang SDKs are drifting the same way, and since they are still
 experimental, fixing them now is cheap. The Python Task SDK is out of scope.
 
-Python also puts Dag params and about 40 other keys in the context. A Lang SDK task has no Python
-Dag object, so it cannot merge and validate params itself, and some keys only make sense in Python.
+Python also puts Dag params and about 40 other keys in the context. A Lang SDK runtime has no Python
+Dag object and cannot read Airflow config, and some keys only make sense in Python.
 
 ## Decision
 
@@ -45,7 +45,7 @@ ti
   tryNumber            int
   maxTries             int
   startDate            timestamp
-  params               map         resolved and validated by the server
+  params               map         resolved on the worker, see Params
   dagRun
     dagId              string
     runId              string
@@ -69,15 +69,31 @@ optional. An SDK must not add it if its context mapping is mutable.
 
 ### Params
 
-A Dag definition serializes its Dag-level and task-level params in the existing `params` field, in
-the same shape Python writes. The server then validates `conf` against them and renders the trigger
-form, as it does for a Python Dag.
+A Dag definition serializes its params in the same format Python uses. A task's `params` holds the
+Dag params with its own added on top. Run creation does not change. The server validates the run
+`conf` against the Dag params, whatever `[core] dag_run_conf_overrides_params` says, and builds the
+trigger form from them.
 
-The task reads `ti.params` only. The API server fills it in `TIRunContext` for Lang SDK tasks, inside
-the existing `ti.is_stub` gate, from the serialized Dag: Dag params, then task params, then the run
-`conf` when `[core] dag_run_conf_overrides_params` is on. The task fails before user code runs if the
-result does not validate, as in Python. A Dag definition and a Python Dag with a stub TaskHandler
-get params the same way, and no SDK merges or validates them.
+Python resolves params on the worker when a task starts. Only the worker reads
+`dag_run_conf_overrides_params`. Lang SDK tasks follow the same split, with the Python coordinator
+on the worker doing the resolving:
+
+```
+API server, run endpoint (ti.is_stub gate)
+  sends the serialized task's params as stored; no config read, no validation
+        |
+        v
+coordinator on the worker (Python)
+  task params, then dagRun.conf on top when this worker's dag_run_conf_overrides_params is on,
+  then validation, as process_params does; a failure fails the try before the runtime starts
+        |
+        v
+Lang SDK runtime
+  ti.params holds the resolved values
+```
+
+Lang SDK runtimes therefore have no merge or validation code of their own. A Python Dag with a stub
+TaskHandler gets its params the same way.
 
 ### Other Python context keys
 
@@ -103,5 +119,6 @@ duplication must be raised explicitly in that ADR and agreed on.
 The Go, Java and TypeScript SDKs each need a breaking change to match this shape. They make it
 without a deprecation period.
 
-`TIRunContext` gains a `params` field, so the Execution API needs a new version. The run endpoint
-already loads the serialized task for stub tasks, so filling params adds no extra read.
+`TIRunContext` gains a field for the task's serialized params, so the Execution API needs a new
+version. The run endpoint already loads the serialized task for stub tasks, so this adds no extra
+read.
