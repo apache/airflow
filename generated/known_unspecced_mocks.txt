@@ -100,7 +100,7 @@ airflow-core/tests/unit/executors/test_workloads.py::3
 airflow-core/tests/unit/io/test_wrapper.py::2
 airflow-core/tests/unit/jobs/test_base_job.py::5
 airflow-core/tests/unit/jobs/test_scheduler_job.py::188
-airflow-core/tests/unit/jobs/test_triggerer_job.py::211
+airflow-core/tests/unit/jobs/test_triggerer_job.py::205
 airflow-core/tests/unit/logging/test_logging_config.py::25
 airflow-core/tests/unit/models/test_callback.py::3
 airflow-core/tests/unit/models/test_connection.py::15
@@ -692,9 +692,9 @@ providers/databricks/tests/unit/databricks/utils/test_openlineage.py::80
 providers/datadog/tests/unit/datadog/hooks/test_datadog.py::8
 providers/datadog/tests/unit/datadog/sensors/test_datadog.py::6
 providers/dbt/cloud/tests/unit/dbt/cloud/hooks/test_dbt.py::105
-providers/dbt/cloud/tests/unit/dbt/cloud/operators/test_dbt.py::77
+providers/dbt/cloud/tests/unit/dbt/cloud/operators/test_dbt.py::74
 providers/dbt/cloud/tests/unit/dbt/cloud/sensors/test_dbt.py::8
-providers/dbt/cloud/tests/unit/dbt/cloud/triggers/test_dbt.py::8
+providers/dbt/cloud/tests/unit/dbt/cloud/triggers/test_dbt.py::7
 providers/dbt/cloud/tests/unit/dbt/cloud/utils/test_openlineage.py::23
 providers/dingding/tests/unit/dingding/operators/test_dingding.py::1
 providers/discord/tests/unit/discord/hooks/test_discord_webhook.py::3

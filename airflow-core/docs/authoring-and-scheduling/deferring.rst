@@ -124,10 +124,13 @@ A *Trigger* is written as a class that inherits from ``BaseTrigger``, and implem
 * ``run``: An asynchronous method that runs its logic and yields one or more ``TriggerEvent`` instances as an asynchronous generator.
 * ``serialize``: Returns the information needed to re-construct this trigger, as a tuple of the classpath, and keyword arguments to pass to ``__init__``.
 
-Two optional lifecycle hooks are also available:
+Three optional lifecycle hooks are also available:
 
 * ``cleanup``: Called after ``run`` exits for any reason (success, timeout, triggerer shutdown, or user kill). Use this to release local resources held by the trigger instance, such as open connections or temporary files.
-* ``on_kill``: Called only when a user explicitly kills the deferred task (mark-failed, clear, or mark-succeeded). Use this to cancel external work — for example, cancelling a BigQuery job or terminating a Databricks run — that you do not want to keep running after the user acts on the task. Unlike ``cleanup``, ``on_kill`` is **not** called on triggerer restart or redistribution, so you can safely put external cancellation logic here without risk of cancelling in-flight work during a rolling deploy.
+* ``on_kill``: Called when a user explicitly kills the deferred task (mark-failed, clear, or mark-succeeded). Use this to cancel external work that should not continue after the user acts on the task.
+* ``on_timeout``: Called when a deferred task exceeds its ``execution_timeout``. Use this to cancel external work, such as a running job, before the trigger is removed.
+
+Unlike ``cleanup``, ``on_kill`` and ``on_timeout`` are not called during triggerer restarts or redistribution. This allows external cancellation logic to be implemented without terminating in-flight work during a rolling deployment.
 
 This example shows the structure of a basic trigger, a very simplified version of Airflow's ``DateTimeTrigger``:
 
@@ -168,14 +171,241 @@ There's some design constraints to be aware of when writing your own trigger:
 * ``run`` must ``yield`` its TriggerEvents, not return them. If it returns before yielding at least one event, Airflow will consider this an error and fail any Task Instances waiting on it. If it throws an exception, Airflow will also fail any dependent task instances.
 * You should assume that a trigger instance can run *more than once*. This can happen if a network partition occurs and Airflow re-launches a trigger on a separated machine. So, you must be mindful about side effects. For example you might not want to use a trigger to insert database rows.
 * If your trigger is designed to emit more than one event (not currently supported), then each emitted event *must* contain a payload that can be used to deduplicate events if the trigger is running in multiple places. If you only fire one event and don't need to pass information back to the operator, you can just set the payload to ``None``.
-* A trigger can suddenly be removed from one triggerer service and started on a new one. For example, if subnets are changed and a network partition results or if there is a deployment. If desired, you can implement the ``cleanup`` method, which is always called after ``run``, whether the trigger exits cleanly or otherwise. If you need to cancel external work when a user explicitly kills the task, implement ``on_kill`` instead — it is only called for user-initiated cancellations, not on restart or redistribution.
-* In order for any changes to a trigger to be reflected, the *triggerer* needs to be restarted whenever the trigger is modified.
+* A trigger can suddenly be removed from one triggerer service and started on a new one, such as during a deployment or network partition. Implement ``cleanup`` to release local resources whenever ``run`` exits. To cancel external work, implement ``on_kill`` for user-initiated cancellations or ``on_timeout`` when a deferred task exceeds its ``execution_timeout``. Neither hook is called during triggerer restart or redistribution.* In order for any changes to a trigger to be reflected, the *triggerer* needs to be restarted whenever the trigger is modified.
 * Your trigger must not come from a Dag bundle - anywhere else on ``sys.path`` is fine. The triggerer does not initialize any bundles when running a trigger.
 
 .. note::
 
     Currently triggers are only used until their first event, because they are only used for resuming deferred tasks, and tasks resume after the first event fires. However, Airflow plans to allow dags to be launched from triggers in future, which is where multi-event triggers will be more useful.
 
+Writing Polling Triggers
+''''''''''''''''''''''''
+
+For triggers that repeatedly check an external resource until a terminal condition
+is reached, Airflow provides :class:`~airflow.triggers.polling.PollingTrigger`.
+It is an optional subclass of ``BaseTrigger`` that manages the polling lifecycle,
+including polling intervals, retries, and deadlines.
+
+Instead of implementing the ``run()`` loop, subclasses implement ``poll()``,
+which returns one of the following:
+
+* ``None``: The condition has not been met, and polling should continue.
+* ``TriggerEvent``: A terminal condition has been reached. The framework emits
+  the event and stops polling.
+
+``PollingTrigger`` implements ``serialize()`` centrally, preserving the polling
+interval, deadline, and retry budget. Subclasses provide their own constructor
+arguments through ``serialized_fields``, which are included in the serialized
+state when the trigger is reconstructed on another triggerer process.
+
+The following example polls an external job until it completes:
+
+```python
+from datetime import datetime
+
+from airflow.triggers.base import TriggerEvent
+from airflow.triggers.polling import PollingTrigger
+
+
+class JobStatusTrigger(PollingTrigger):
+    def __init__(
+        self,
+        job_id: str,
+        poll_interval: float = 5.0,
+        end_time: datetime | None = None,
+        max_retries: int = 0,
+    ):
+        super().__init__(
+            poll_interval=poll_interval,
+            end_time=end_time,
+            max_retries=max_retries,
+            serialized_fields={"job_id": job_id},
+        )
+        self.job_id = job_id
+
+    async def poll(self) -> TriggerEvent | None:
+        status = await get_job_status(self.job_id)
+
+        if status == "success":
+            return TriggerEvent({"status": "success", "job_id": self.job_id})
+
+        if status == "failed":
+            return TriggerEvent({"status": "error", "job_id": self.job_id})
+
+        return None
+```
+
+In this example, ``get_job_status()`` represents an asynchronous function
+provided by the external service's client. It must not block the triggerer's
+event loop.
+
+The base class serializes ``poll_interval``, ``end_time``, and ``max_retries``
+automatically. Subclasses only need to supply their additional constructor
+arguments through ``serialized_fields``. These arguments must be serializable
+and accepted by the subclass constructor when the trigger is reconstructed.
+
+``PollingTrigger`` validates serialized arguments against the subclass
+constructor to detect missing or incompatible parameters before deferral.
+
+``PollingTrigger`` automatically invokes ``poll()`` at the configured
+``poll_interval`` until a terminal event is returned or the deadline is reached.
+
+Serialization and Compatibility
+"""""""""""""""""""""""""""""""
+
+Some existing provider triggers use different names for framework parameters.
+For example, a provider may expose ``polling_period_seconds`` instead of
+``poll_interval``.
+
+Subclasses can declare ``serialized_field_aliases`` to preserve these existing
+constructor argument names:
+
+```python
+class JobStatusTrigger(PollingTrigger):
+    serialized_field_aliases = {
+        "poll_interval": "polling_period_seconds",
+    }
+
+    def __init__(
+        self,
+        job_id: str,
+        polling_period_seconds: float = 5.0,
+    ):
+        super().__init__(
+            poll_interval=polling_period_seconds,
+            serialized_fields={"job_id": job_id},
+        )
+        self.job_id = job_id
+```
+
+The framework serializes ``polling_period_seconds`` rather than
+``poll_interval``, allowing the trigger to be reconstructed using its existing
+constructor interface.
+
+Field aliases affect serialization only. Subclasses must still pass the
+corresponding values to ``PollingTrigger.__init__()``.
+
+When migrating existing triggers, providers must preserve compatibility with
+previously serialized arguments, including legacy parameter names and deadline
+representations.
+
+Retries and Error Handling
+""""""""""""""""""""""""""
+
+By default, polling exceptions are not retried. Subclasses can override
+``is_retryable_error()`` to identify transient errors and configure
+``max_retries`` to control how many additional attempts are permitted.
+
+```python
+def is_retryable_error(self, error: Exception) -> bool:
+    return isinstance(error, ConnectionError)
+```
+
+By default, retryable failures use the configured ``poll_interval`` before
+another attempt. Subclasses can override ``retry_delay()`` to provide
+service-specific retry delays:
+
+```python
+def retry_delay(self, error: Exception) -> float:
+    return self.poll_interval * 2
+```
+
+The returned delay must be a finite, non-negative number of seconds.
+Retry delays are bounded by the remaining time until ``end_time``.
+
+This hook can also be used to honour service-specific retry instructions,
+such as an HTTP ``Retry-After`` response.
+
+The retry budget applies to consecutive retryable failures. A successful
+``poll()`` call resets the budget, even when it returns ``None``.
+
+The retry counter is maintained in memory and resets if the trigger is
+reconstructed following a Triggerer restart. It does not represent a
+cumulative retry budget across restarts.
+
+Subclasses can also override ``build_error_event()`` to customize the event
+emitted when an exception is not retryable or the retry budget is exhausted.
+
+Providers should generally prefer existing SDK or hook-level retries for
+transient API failures where suitable. Trigger-level retries are intended
+for failures that need to be handled across polling attempts.
+
+Deadlines and Timeouts
+""""""""""""""""""""""
+
+The optional ``end_time`` parameter specifies an absolute deadline as a
+timezone-aware UTC ``datetime``. When the deadline is reached, the framework
+stops polling and emits the event returned by ``build_timeout_event()``.
+
+Subclasses can override this method to provide a provider-specific timeout
+payload.
+
+```python
+async def build_timeout_event(self) -> TriggerEvent:
+    return TriggerEvent({"status": "timeout", "job_id": self.job_id})
+```
+
+A terminal event returned by a successful ``poll()`` call is emitted even
+if the deadline is reached while that call is executing. If polling raises
+an exception after the deadline has been reached, the timeout event takes
+precedence.
+
+Polling sleeps are bounded by the remaining deadline. The framework does
+not interrupt an in-flight ``poll()`` invocation, so providers must configure
+appropriate timeouts for individual SDK or hook operations.
+
+The ``end_time`` deadline is distinct from an operator's
+``execution_timeout`` or the ``timeout`` passed to ``self.defer()``.
+Those task-level timeouts are managed by Airflow independently of the
+``PollingTrigger`` polling lifecycle.
+
+The framework does not automatically cancel external operations when
+``end_time`` is reached. Providers remain responsible for handling the
+resulting timeout event and any required external cleanup.
+
+Lifecycle and Cancellation
+""""""""""""""""""""""""""
+
+``PollingTrigger`` provides an optional asynchronous ``polling_context()``
+hook for managing resources that should be reused across polling iterations.
+
+For example, a provider can initialise an asynchronous client once and
+reuse it for successive status checks:
+
+```python
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+
+class JobStatusTrigger(PollingTrigger):
+    @asynccontextmanager
+    async def polling_context(self) -> AsyncIterator[None]:
+        async with create_async_client() as client:
+            self.client = client
+            try:
+                yield
+            finally:
+                self.client = None
+```
+
+The framework enters this context before polling begins and exits it when
+polling completes, fails, times out, or is cancelled.
+
+Resources held by ``polling_context()`` are local to the running trigger
+instance and are recreated following Triggerer restarts. They must not be
+included in serialized trigger arguments.
+
+``PollingTrigger`` also inherits the ``cleanup()`` and ``on_kill()`` lifecycle
+hooks from ``BaseTrigger``. These remain available for local resource cleanup
+and user-initiated cancellation of external operations.
+
+Cancellation of the polling coroutine propagates normally and is not
+converted into a trigger event.
+
+``PollingTrigger`` is intended for finite polling operations. Triggers
+requiring continuous event streams, custom asynchronous workflows, or
+specialized lifecycle behaviour can continue to inherit directly from
+``BaseTrigger``.
 
 Sensitive information in triggers
 '''''''''''''''''''''''''''''''''
