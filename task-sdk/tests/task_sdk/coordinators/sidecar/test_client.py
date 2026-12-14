@@ -72,6 +72,11 @@ class _OtherCall(SidecarCall[_EchoReply]):
     type: Literal["OtherCall"] = "OtherCall"
 
 
+class _IntCall(SidecarCall[_EchoReply]):
+    value: int
+    type: Literal["IntCall"] = "IntCall"
+
+
 class _TimedCall(SidecarCall[_EchoReply]):
     seconds: float | None = None
     with_fallback: bool = False
@@ -90,6 +95,7 @@ def _answer(call, ctx):
 
 _router = SidecarRouter()
 _router.handles(_KeyCall)(_answer)
+_router.handles(_IntCall)(_answer)
 _router.handles(_TimedCall)(_answer)
 _APP = SidecarApp.build(_router)
 
@@ -296,6 +302,26 @@ class TestCall:
 
         assert _get_sent_keys(starter.sidecars[1]) == ["first"]
         on_result.assert_not_called()
+
+    def test_a_call_that_cannot_be_encoded_fails_and_the_next_call_runs(self, client, starter):
+        on_first, on_unencodable, on_third = _make_finish(), _make_finish(), _make_finish()
+        client.call(_KeyCall(key="first"), on_first)
+        # msgpack cannot encode an int this large.
+        client.call(_IntCall(value=2**64), on_unencodable)
+        client.call(_KeyCall(key="third"), on_third)
+        sidecar = starter.sidecars[0]
+        _ask_for_a_call(sidecar)
+
+        _answer_running_call(sidecar, req_id=2)
+
+        on_first.assert_called_once_with(_EchoReply(value=1))
+        on_unencodable.assert_called_once()
+        failure = on_unencodable.call_args.args[0]
+        assert isinstance(failure, SidecarCallFailed)
+        assert failure.error.startswith("The call could not be sent to the Python sidecar: OverflowError")
+        assert _get_sent_keys(sidecar) == ["first", "third"]
+        assert sidecar.running_call == _KeyCall(key="third")
+        on_third.assert_not_called()
 
     @pytest.mark.parametrize(
         ("seconds", "expected"),

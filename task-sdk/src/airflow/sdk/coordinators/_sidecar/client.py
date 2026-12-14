@@ -191,17 +191,26 @@ class SidecarClient:
 
     def _dispatch(self) -> None:
         """Send the oldest queued call to the sidecar, starting a process if there is none."""
-        if not self._queue or self._closed:
+        while self._queue and not self._closed:
+            if self._current is None and not self._start():
+                return
+            sidecar = self._current
+            if sidecar is None or not sidecar.is_idle:
+                return
+            pending = self._queue.popleft()
+            try:
+                sent = sidecar.send_call(pending)
+            except Exception as e:
+                # The process is still idle, so the next queued call goes to it.
+                self.logger.exception(
+                    "Failed to send a call to the Python sidecar", call=type(pending.call).__name__
+                )
+                pending.fail(f"The call could not be sent to the Python sidecar: {type(e).__name__}: {e}")
+                continue
+            if not sent:
+                # The process has exited, so ``_on_exit`` sends the call to the next one.
+                self._queue.appendleft(pending)
             return
-        if self._current is None and not self._start():
-            return
-        sidecar = self._current
-        if sidecar is None or not sidecar.is_idle:
-            return
-        pending = self._queue.popleft()
-        if not sidecar.send_call(pending):
-            # The process has exited, so ``_on_exit`` sends the call to the next one.
-            self._queue.appendleft(pending)
 
     def _start(self) -> bool:
         if self._breaker.is_open:

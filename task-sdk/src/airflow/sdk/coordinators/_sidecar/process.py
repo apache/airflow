@@ -222,12 +222,14 @@ class PythonSidecar(WatchedSubprocess):
         """
         Send the call of ``pending`` to the process, which answers it through ``pending.finish``.
 
-        Returns False, leaving ``pending`` unanswered, when the process is not idle or has exited.
+        Returns False, leaving ``pending`` unanswered, when the process is not idle or has exited. Raises
+        when the call cannot be encoded, and the process stays idle, since nothing of it was written.
         """
         if (request_id := self._call_request_id) is None or not self.is_idle:
             return False
+        sent = send_unless_exited(self, pending.call, request_id)
         self._call_request_id = None
-        if not send_unless_exited(self, pending.call, request_id):
+        if not sent:
             return False
         self._running_call = pending
         self._running_since = time.monotonic()
