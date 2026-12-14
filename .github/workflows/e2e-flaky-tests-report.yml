@@ -32,6 +32,7 @@ jobs:
 
   analyze-flaky-tests:
     name: "Analyze E2E flaky tests"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ubuntu-slim
     steps:

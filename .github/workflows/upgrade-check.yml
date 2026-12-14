@@ -114,6 +114,7 @@ jobs:
             ${{ inputs.target-branch == 'main' && '--no-trigger-upgrade-check' || '--trigger-upgrade-check' }}
         run: breeze workflow-run mirror-base-images "${TRIGGER_UPGRADE_CHECK_FLAG}" --no-build-os-deps-images
   createupgrade-check:
+    environment: slack-notify
     timeout-minutes: 45
     name: >-
       [${{ inputs.target-branch }}] Upgrade checks and PR

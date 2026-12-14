@@ -34,6 +34,7 @@ from typing import Any, TypeVar
 
 from airflow_breeze.branch_defaults import AIRFLOW_BRANCH, DEFAULT_AIRFLOW_CONSTRAINTS_BRANCH
 from airflow_breeze.global_constants import (
+    AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT,
     ALL_PYTHON_MAJOR_MINOR_VERSIONS,
     ALL_TEST_TYPE,
     APACHE_AIRFLOW_GITHUB_REPOSITORY,
@@ -164,6 +165,7 @@ class FileGroupForCi(Enum):
     TS_SDK_DOCS_FILES = auto()
     AIRFLOW_CTL_FILES = auto()
     AIRFLOW_CTL_INTEGRATION_TEST_FILES = auto()
+    AIRFLOW_CTL_COMPAT_FILES = auto()
     BREEZE_INTEGRATION_TEST_FILES = auto()
     REMOTE_LOGGING_E2E_SHARED_FILES = auto()
     REMOTE_LOGGING_E2E_S3_FILES = auto()
@@ -174,6 +176,7 @@ class FileGroupForCi(Enum):
     GO_SDK_E2E_FILES = auto()
     OPENLINEAGE_E2E_FILES = auto()
     OPENLINEAGE_E2E_COMPAT_FILES = auto()
+    PROVIDERS_BRANCH_TIP_COMPAT_FILES = auto()
     TS_SDK_E2E_FILES = auto()
     YAML_DAG_E2E_FILES = auto()
     LANG_SDK_XCOM_E2E_FILES = auto()
@@ -204,6 +207,7 @@ class FileGroupForCi(Enum):
     KERBEROS_FILES = auto()
     OTEL_FILES = auto()
     CELERY_FILES = auto()
+    DAG_PROCESSOR_API_ISOLATION_FILES = auto()
     IMAGE_BUILD_FILES = auto()
     DOCS_PUBLISH_FILES = auto()
     SHARED_DISTRIBUTION_FILES = auto()
@@ -353,6 +357,11 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             r"^airflow-e2e-tests/tests/airflow_e2e_tests/constants\.py$",
             r"^airflow-e2e-tests/docker/openlineage-compat\.Dockerfile$",
             r"^airflow-e2e-tests/docker/openlineage-compat-db\.yml$",
+        ],
+        FileGroupForCi.PROVIDERS_BRANCH_TIP_COMPAT_FILES: [
+            # run_providers_branch_tip_compatibility_tests ignores full_tests_needed, which a change to this
+            # workflow also sets.
+            r"^\.github/workflows/test-providers-branch-tip\.yml$",
         ],
         FileGroupForCi.TS_SDK_E2E_FILES: [
             # API documentation entry points and Markdown do not affect runtime e2e tests.
@@ -661,6 +670,10 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
         FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES: [
             r"^airflow-ctl-tests/.*\.py$",
         ],
+        FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES: [
+            r"^\.github/workflows/additional-prod-image-tests\.yml$",
+            r"^airflow-core/docs/howto/docker-compose/docker-compose\.yaml$",
+        ],
         FileGroupForCi.DEVEL_TOML_FILES: [
             r"^devel-common/pyproject\.toml$",
         ],
@@ -704,6 +717,18 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
             # Core executor sources - redis is celery's broker/result backend, so the
             # core "redis" integration is exercised when the executor framework changes.
             r"^airflow-core/src/airflow/executors/.*",
+        ],
+        # What airflow-core/tests/integration/dag_processing/ runs, imports its fixtures from, or reads.
+        # Those tests carry no integration marker, so any core integration job runs them.
+        FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES: [
+            r"^airflow-core/tests/integration/dag_processing/.*",
+            r"^airflow-core/tests/unit/api_fastapi/execution_api/(conftest|test_dag_processor_client)\.py$",
+            r"^airflow-core/src/airflow/dag_processing/.*",
+            r"^airflow-core/src/airflow/jobs/dag_processor_job_runner\.py$",
+            r"^airflow-core/src/airflow/cli/commands/dag_processor_command\.py$",
+            r"^airflow-core/src/airflow/api_fastapi/execution_api/(routes|datamodels)/(dag_parsing|jobs?)\.py$",
+            r"^airflow-core/docs/security/dag-processor-api/.*",
+            r"^scripts/docker/entrypoint_prod\.sh$",
         ],
         # The CI image is built from these before the sources are copied in; any other change reuses the
         # cached layers, so the build-time check has nothing new to measure. Breeze's FILES_FOR_REBUILD_CHECK
@@ -762,12 +787,13 @@ CI_FILE_GROUP_MATCHES: HashableDict[FileGroupForCi] = HashableDict(
     }
 )
 
-# Maps each testable core integration to the file group whose change should trigger it.
-# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend).
+# Maps each testable core integration to the file groups whose change should trigger it.
+# "redis" maps to celery/core-executor sources (redis is celery's broker/result backend). It also carries
+# the unmarked Dag processor API isolation tests, which need only one of the core integration jobs.
 TESTABLE_CORE_INTEGRATION_FILE_GROUPS = {
-    "kerberos": FileGroupForCi.KERBEROS_FILES,
-    "otel": FileGroupForCi.OTEL_FILES,
-    "redis": FileGroupForCi.CELERY_FILES,
+    "kerberos": (FileGroupForCi.KERBEROS_FILES,),
+    "otel": (FileGroupForCi.OTEL_FILES,),
+    "redis": (FileGroupForCi.CELERY_FILES, FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES),
 }
 
 PYTHON_OPERATOR_FILES = [
@@ -1710,6 +1736,43 @@ class SelectiveChecks:
         )
 
     @cached_property
+    def airflow_ctl_compat_tests_matrix(self) -> str:
+        """JSON matrix of released Airflow versions the airflowctl integration tests run against."""
+        if self._component_branch is not None or self._platform == CI_ARM_PLATFORM:
+            return json.dumps([])
+        if not (
+            self._is_canary_run()
+            or FULL_TESTS_NEEDED_LABEL in self._pr_labels
+            or self._fork_changes_truncated
+            or any(
+                self._matching_files(group, CI_FILE_GROUP_MATCHES)
+                for group in (
+                    FileGroupForCi.AIRFLOW_CTL_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_INTEGRATION_TEST_FILES,
+                    FileGroupForCi.AIRFLOW_CTL_COMPAT_FILES,
+                )
+            )
+        ):
+            return json.dumps([])
+        from packaging.version import Version
+
+        versioned_checks = sorted(
+            (
+                (Version(str(check["airflow-version"])), check)
+                for check in self._released_compatibility_checks
+            ),
+            key=lambda versioned_check: versioned_check[0],
+        )
+        latest_patch_per_minor = {version.release[:2]: check for version, check in versioned_checks}
+        newest = list(latest_patch_per_minor.values())[-AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT:]
+        return json.dumps(
+            [
+                {"python-version": check["python-version"], "airflow-version": check["airflow-version"]}
+                for check in newest
+            ]
+        )
+
+    @cached_property
     def run_scripts_tests(self) -> bool:
         return self._should_be_run(FileGroupForCi.SCRIPTS_FILES)
 
@@ -1880,6 +1943,7 @@ class SelectiveChecks:
             or self.run_go_sdk_e2e_tests
             or self.run_openlineage_e2e_tests
             or self.run_openlineage_e2e_compat_tests
+            or self.airflow_ctl_compat_tests_matrix != "[]"
             or self.run_ts_sdk_e2e_tests
             or self.run_yaml_dag_e2e_tests
             or self.run_lang_sdk_xcom_e2e_tests
@@ -2819,24 +2883,68 @@ class SelectiveChecks:
         return True
 
     @cached_property
-    def providers_compatibility_tests_matrix(self) -> str:
-        """Provider compatibility input matrix for the current run.
+    @_scoped_to_component_branch
+    def run_providers_branch_tip_compatibility_tests(self) -> bool:
+        """Whether to run the provider tests from main against the tips of the release branches.
 
-        Filters out python versions that are not built. Also drops the entry whose
-        ``airflow-version`` matches the current branch version: on a ``vX-Y-test``
-        branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
+        A release branch tip moves independently of the pull request, so a pull request can neither cause
+        nor fix a failure there. The tests run on canary runs, with the full tests needed label, and when
+        their own workflow changes; full_tests_needed alone does not run them. Release branches keep
+        outdated copies of the providers, so only main runs them.
+        """
+        if self._default_branch != "main":
+            return False
+        if self._is_canary_run() or FULL_TESTS_NEEDED_LABEL in self._pr_labels:
+            return True
+        return bool(
+            self._matching_files(FileGroupForCi.PROVIDERS_BRANCH_TIP_COMPAT_FILES, CI_FILE_GROUP_MATCHES)
+        )
+
+    @cached_property
+    def providers_branch_tip_compatibility_tests_latest_release(self) -> str:
+        """The latest Airflow release in the compatibility matrix, as a JSON object.
+
+        The CI job tests the ``vX-Y-test`` branches whose ``X.Y`` is at least the ``X.Y`` of this release:
+        its own branch, which makes the next patch release, and the branch of a minor or major release in
+        preparation. Older release branches drop out when the release managers add a new release to the
+        matrix. The job uses the Python version and the removed providers of this release.
+        """
+        released = json.loads(self.providers_compatibility_tests_matrix)
+        if not released:
+            return "{}"
+        return json.dumps(
+            max(released, key=lambda check: tuple(int(part) for part in check["airflow-version"].split(".")))
+        )
+
+    @cached_property
+    def _released_compatibility_checks(self) -> list[dict[str, str | list[str]]]:
+        """Entries of ``PROVIDERS_COMPATIBILITY_TESTS_MATRIX`` for released Airflow versions.
+
+        Drops the entry whose ``airflow-version`` matches the current branch version: on a
+        ``vX-Y-test`` branch the just-bumped ``X.Y.0`` is added to the matrix by the version-bump
         commit before it is released, so compat jobs that pull the released
         ``apache/airflow:X.Y.0`` image/package would fail until GA. The entry starts
         running again once the branch bumps to the next patch (``X.Y.1``) and ``X.Y.0``
         is a real release.
         """
         current_airflow_version = get_airflow_version()
+        return [
+            check
+            for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+            if check["airflow-version"] != current_airflow_version
+        ]
+
+    @cached_property
+    def providers_compatibility_tests_matrix(self) -> str:
+        """Provider compatibility input matrix for the current run.
+
+        Filters out python versions that are not built.
+        """
         return json.dumps(
             [
                 check
-                for check in PROVIDERS_COMPATIBILITY_TESTS_MATRIX
+                for check in self._released_compatibility_checks
                 if check["python-version"] in self.python_versions
-                and check["airflow-version"] != current_airflow_version
             ]
         )
 
@@ -2859,7 +2967,14 @@ class SelectiveChecks:
 
     @cached_property
     def testable_core_integrations(self) -> list[str]:
-        if not self.run_unit_tests:
+        # The Dag processor API isolation tests read the docs' compose example, and a change to it alone
+        # runs no unit tests.
+        if not self.run_unit_tests and (
+            self._component_branch is not None
+            or not self._matching_files(
+                FileGroupForCi.DAG_PROCESSOR_API_ISOLATION_FILES, CI_FILE_GROUP_MATCHES
+            )
+        ):
             return []
         if self.full_tests_needed or self._is_canary_run():
             # All tests are running - exercise every core integration.
@@ -2869,7 +2984,9 @@ class SelectiveChecks:
             selected = [
                 integration
                 for integration in TESTABLE_CORE_INTEGRATIONS
-                if self._should_be_run(TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration])
+                if any(
+                    self._should_be_run(group) for group in TESTABLE_CORE_INTEGRATION_FILE_GROUPS[integration]
+                )
             ]
         return [integration for integration in selected if not self._is_disabled_integration(integration)]
 

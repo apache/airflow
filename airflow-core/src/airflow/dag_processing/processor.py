@@ -264,8 +264,6 @@ def _parse_file(
         _parse_claimed_callbacks(msg, log, importer_registry=importer_registry)
         return None
 
-    # TODO: Set known_pool names on DagBag!
-
     stability_check_result = check_dag_file_stability(os.fspath(msg.file))
 
     # Callback runs must not be blocked by the stability check: callbacks for

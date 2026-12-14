@@ -342,9 +342,10 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded. Both prices include locking the bundle row before import errors are
-# written, so none is written for an inactive bundle.
-FIXED_PER_CALL = 10
+# of them are already recorded. One of the eleven is the pool lookup behind the non-existent pool
+# warning, which a file with no Dags skips. Both prices include locking the bundle row before import
+# errors are written, so none is written for an inactive bundle.
+FIXED_PER_CALL = 11
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
 # A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
