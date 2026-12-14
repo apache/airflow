@@ -270,7 +270,6 @@ class OrasDagBundle(BaseDagBundle):
 
         self.base_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
         staging_root = Path(tempfile.mkdtemp(prefix=_STALE_TRACKING_STAGING_PREFIX, dir=self.base_dir))
-        promoted = False
         try:
             self._materialize(digest, storage_dir=staging_root, hook=hook)
             revision = Path(tempfile.mkdtemp(prefix=_TRACKING_REVISION_PREFIX, dir=self.base_dir))
@@ -279,15 +278,11 @@ class OrasDagBundle(BaseDagBundle):
                 link = staging_root / "current"
                 link.symlink_to(revision.name, target_is_directory=True)
                 os.replace(link, self.tracking_path)
-                promoted = True
             except OSError:
                 self._remove_tracking_revision(revision)
                 raise
         finally:
-            if promoted:
-                self._remove_tracking_revision(staging_root)
-            else:
-                shutil.rmtree(staging_root, ignore_errors=True)
+            shutil.rmtree(staging_root, ignore_errors=True)
 
         # A reader may still be resolving the link to the previous revision.
         try:
