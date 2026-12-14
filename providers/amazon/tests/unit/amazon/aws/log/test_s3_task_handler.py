@@ -645,3 +645,21 @@ def test_upload_skips_path_outside_base_log_folder(tmp_path, caplog):
     assert secret.exists()
     assert outside.exists()
     assert "outside base_log_folder" in caplog.text
+
+
+def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
+    """Uploading attempt=1.log with delete_local_copy=True must not delete sibling attempt=2.log."""
+    attempt_dir = tmp_path / "dag" / "run" / "task"
+    attempt_dir.mkdir(parents=True)
+    attempt1 = attempt_dir / "attempt=1.log"
+    attempt2 = attempt_dir / "attempt=2.log"
+    attempt1.write_text("try 1")
+    attempt2.write_text("try 2")
+
+    subject = S3RemoteLogIO(remote_base="s3://bucket/remote", base_log_folder=tmp_path, delete_local_copy=True)
+    with mock.patch.object(S3RemoteLogIO, "write", return_value=True):
+        subject.upload(attempt1)
+
+    assert not attempt1.exists()
+    assert attempt2.exists()
+    assert attempt2.read_text() == "try 2"

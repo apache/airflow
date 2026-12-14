@@ -444,3 +444,20 @@ class TestOSSRemoteLogIOReadFolder:
             == "Could not list OSS objects under triggers/trigger_id=7/: Http Status Code: 403, "
             "Error Code: AccessDenied, EC: 0026-00000001, You have no right to access this object."
         )
+
+    def test_upload_delete_local_copy_preserves_sibling_attempt_logs(self, tmp_path):
+        """Uploading attempt=1.log with delete_local_copy=True must not delete sibling attempt=2.log."""
+        attempt_dir = tmp_path / "dag" / "run" / "task"
+        attempt_dir.mkdir(parents=True)
+        attempt1 = attempt_dir / "attempt=1.log"
+        attempt2 = attempt_dir / "attempt=2.log"
+        attempt1.write_text("try 1")
+        attempt2.write_text("try 2")
+
+        subject = OSSRemoteLogIO(remote_base="oss://bucket/remote", base_log_folder=tmp_path, delete_local_copy=True)
+        with mock.patch.object(OSSRemoteLogIO, "oss_write", return_value=True):
+            subject.upload(attempt1)
+
+        assert not attempt1.exists()
+        assert attempt2.exists()
+        assert attempt2.read_text() == "try 2"
