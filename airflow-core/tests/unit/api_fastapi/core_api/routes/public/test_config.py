@@ -653,3 +653,97 @@ class TestSensitiveOptionSpellings(TestConfigEndpoint):
 
         assert response.status_code == 200
         assert response.json()["sections"][0]["options"][0]["value"] == OPTION_VALUE_SENSITIVE_HIDDEN
+
+
+SOURCE_AIRFLOW_CFG = "airflow.cfg"
+SOURCE_ENV_VAR = "env var"
+SOURCE_DEFAULT = "default"
+
+
+class TestGetConfigDisplaySource(TestConfigEndpoint):
+    @pytest.fixture(autouse=True)
+    def setup_display_source(self) -> Generator[None, None, None]:
+        def _mock_conf_as_dict(display_sensitive: bool, display_source: bool = False, **_):
+            config_dict: dict = {
+                SECTION_CORE: {OPTION_KEY_PARALLELISM: (OPTION_VALUE_PARALLELISM, SOURCE_AIRFLOW_CFG)},
+                SECTION_SMTP: {OPTION_KEY_SMTP_HOST: (OPTION_VALUE_SMTP_HOST, SOURCE_ENV_VAR)},
+                SECTION_DATABASE: {
+                    OPTION_KEY_SQL_ALCHEMY_CONN: (OPTION_VALUE_SENSITIVE_HIDDEN, SOURCE_DEFAULT)
+                },
+                SECTION_SECRETS: {PER_KEY_OPTION_SECRETS: (PER_KEY_VALUE, SOURCE_ENV_VAR)},
+            }
+            if display_source:
+                return config_dict
+            return {
+                section: {key: value for key, (value, _source) in options.items()}
+                for section, options in config_dict.items()
+            }
+
+        with patch(
+            "airflow.api_fastapi.core_api.routes.public.config.conf.as_dict",
+            new=_mock_conf_as_dict,
+        ):
+            yield
+
+    def test_get_config_display_source_json(self, test_client):
+        response = test_client.get("/config", headers=HEADERS_JSON, params={"display_source": True})
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "sections": [
+                {
+                    "name": SECTION_CORE,
+                    "options": [
+                        {
+                            "key": OPTION_KEY_PARALLELISM,
+                            "value": OPTION_VALUE_PARALLELISM,
+                            "source": SOURCE_AIRFLOW_CFG,
+                        },
+                    ],
+                },
+                {
+                    "name": SECTION_SMTP,
+                    "options": [
+                        {
+                            "key": OPTION_KEY_SMTP_HOST,
+                            "value": OPTION_VALUE_SMTP_HOST,
+                            "source": SOURCE_ENV_VAR,
+                        },
+                    ],
+                },
+                {
+                    "name": SECTION_DATABASE,
+                    "options": [
+                        {
+                            "key": OPTION_KEY_SQL_ALCHEMY_CONN,
+                            "value": OPTION_VALUE_SENSITIVE_HIDDEN,
+                            "source": SOURCE_DEFAULT,
+                        },
+                    ],
+                },
+                {
+                    "name": SECTION_SECRETS,
+                    "options": [
+                        {
+                            "key": PER_KEY_OPTION_SECRETS,
+                            "value": OPTION_VALUE_SENSITIVE_HIDDEN,
+                            "source": SOURCE_ENV_VAR,
+                        },
+                    ],
+                },
+            ],
+        }
+
+    def test_get_config_display_source_text(self, test_client):
+        response = test_client.get(
+            "/config", headers=HEADERS_TEXT, params={"section": SECTION_CORE, "display_source": True}
+        )
+
+        assert response.status_code == 200
+        assert response.text == textwrap.dedent(
+            f"""\
+            [{SECTION_CORE}]
+            # source: {SOURCE_AIRFLOW_CFG}
+            {OPTION_KEY_PARALLELISM} = {OPTION_VALUE_PARALLELISM}
+            """
+        )

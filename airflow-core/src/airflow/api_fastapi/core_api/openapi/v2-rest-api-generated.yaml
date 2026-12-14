@@ -4002,6 +4002,13 @@ paths:
           - type: string
           - type: 'null'
           title: Section
+      - name: display_source
+        in: query
+        required: false
+        schema:
+          type: boolean
+          default: false
+          title: Display Source
       - name: accept
         in: header
         required: false
@@ -15086,15 +15093,13 @@ components:
           type: string
           title: Key
         value:
+          type: string
+          title: Value
+        source:
           anyOf:
           - type: string
-          - prefixItems:
-            - type: string
-            - type: string
-            type: array
-            maxItems: 2
-            minItems: 2
-          title: Value
+          - type: 'null'
+          title: Source
       type: object
       required:
       - key

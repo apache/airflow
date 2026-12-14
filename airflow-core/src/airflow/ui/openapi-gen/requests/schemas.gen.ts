@@ -2709,25 +2709,19 @@ export const $ConfigOption = {
             title: 'Key'
         },
         value: {
+            type: 'string',
+            title: 'Value'
+        },
+        source: {
             anyOf: [
                 {
                     type: 'string'
                 },
                 {
-                    prefixItems: [
-                        {
-                            type: 'string'
-                        },
-                        {
-                            type: 'string'
-                        }
-                    ],
-                    type: 'array',
-                    maxItems: 2,
-                    minItems: 2
+                    type: 'null'
                 }
             ],
-            title: 'Value'
+            title: 'Source'
         }
     },
     type: 'object',

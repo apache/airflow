@@ -805,14 +805,16 @@ export const prefetchUseDagStatsServiceGetDagStats = (queryClient: QueryClient, 
 * Get Config
 * @param data The data for the request.
 * @param data.section
+* @param data.displaySource
 * @param data.accept
 * @returns Config Successful Response
 * @throws ApiError
 */
-export const prefetchUseConfigServiceGetConfig = (queryClient: QueryClient, { accept, section }: {
+export const prefetchUseConfigServiceGetConfig = (queryClient: QueryClient, { accept, displaySource, section }: {
   accept?: "application/json" | "text/plain" | "*/*" | undefined;
+  displaySource?: boolean | undefined;
   section?: string | null | undefined;
-} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, section }), queryFn: () => ConfigService.getConfig({ accept, section }) });
+} = {}) => queryClient.prefetchQuery({ queryKey: Common.UseConfigServiceGetConfigKeyFn({ accept, displaySource, section }), queryFn: () => ConfigService.getConfig({ accept, displaySource, section }) });
 /**
 * Get Config Value
 * @param data The data for the request.

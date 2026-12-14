@@ -23,12 +23,14 @@ class ConfigOption(BaseModel):
     """Config option."""
 
     key: str
-    value: str | tuple[str, str]
+    value: str
+    source: str | None = None
 
     @property
     def text_format(self):
-        if isinstance(self.value, tuple):
-            return f"{self.key} = {self.value[0]} {self.value[1]}"
+        # The source goes on its own comment line so the text output stays parseable as an ini file.
+        if self.source:
+            return f"# source: {self.source}\n{self.key} = {self.value}"
         return f"{self.key} = {self.value}"
 
 

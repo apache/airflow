@@ -400,10 +400,11 @@ export const UseDagStatsServiceGetDagStatsKeyFn = ({ dagIds }: {
 export type ConfigServiceGetConfigDefaultResponse = Awaited<ReturnType<typeof ConfigService.getConfig>>;
 export type ConfigServiceGetConfigQueryResult<TData = ConfigServiceGetConfigDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useConfigServiceGetConfigKey = "ConfigServiceGetConfig";
-export const UseConfigServiceGetConfigKeyFn = ({ accept, section }: {
+export const UseConfigServiceGetConfigKeyFn = ({ accept, displaySource, section }: {
   accept?: "application/json" | "text/plain" | "*/*" | undefined;
+  displaySource?: boolean | undefined;
   section?: string | null | undefined;
-} = {}, queryKey?: Array<unknown>) => [useConfigServiceGetConfigKey, ...(queryKey ?? [{ accept, section }])];
+} = {}, queryKey?: Array<unknown>) => [useConfigServiceGetConfigKey, ...(queryKey ?? [{ accept, displaySource, section }])];
 export type ConfigServiceGetConfigValueDefaultResponse = Awaited<ReturnType<typeof ConfigService.getConfigValue>>;
 export type ConfigServiceGetConfigValueQueryResult<TData = ConfigServiceGetConfigValueDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useConfigServiceGetConfigValueKey = "ConfigServiceGetConfigValue";

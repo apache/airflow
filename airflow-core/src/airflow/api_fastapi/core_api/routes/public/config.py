@@ -74,6 +74,13 @@ text_example_response_for_get_config = {
 config_router = AirflowRouter(tags=["Config"], prefix="/config")
 
 
+def _build_config_option(key: str, value: str | tuple[str, str]) -> ConfigOption:
+    if isinstance(value, tuple):
+        option_value, source = value
+        return ConfigOption(key=key, value=option_value, source=source)
+    return ConfigOption(key=key, value=value)
+
+
 @config_router.get(
     "",
     responses={
@@ -89,11 +96,13 @@ config_router = AirflowRouter(tags=["Config"], prefix="/config")
         },
     },
     response_model=Config,
+    response_model_exclude_none=True,
     dependencies=[Depends(requires_access_configuration("GET"))],
 )
 def get_config(
     accept: HeaderAcceptJsonOrText,
     section: str | None = None,
+    display_source: bool = False,
 ):
     display_sensitive = _check_expose_config()
 
@@ -102,7 +111,7 @@ def get_config(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Section {section} not found.",
         )
-    conf_dict = conf.as_dict(display_source=False, display_sensitive=display_sensitive)
+    conf_dict = conf.as_dict(display_source=display_source, display_sensitive=display_sensitive)
     if not display_sensitive:
         _mask_per_key_sensitive_options(conf_dict)
 
@@ -114,7 +123,7 @@ def get_config(
     config = Config(
         sections=[
             ConfigSection(
-                name=section, options=[ConfigOption(key=key, value=value) for key, value in options.items()]
+                name=section, options=[_build_config_option(key, value) for key, value in options.items()]
             )
             for section, options in conf_dict.items()
         ]
@@ -137,6 +146,7 @@ def get_config(
         },
     },
     response_model=Config,
+    response_model_exclude_none=True,
     dependencies=[Depends(requires_access_configuration("GET"))],
 )
 def get_config_value(
