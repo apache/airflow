@@ -714,6 +714,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
+    _claim_skipped_no_heartbeat_logged: bool = attrs.field(init=False, default=False)
 
     decoder: ClassVar[TypeAdapter[ToTriggerSupervisor]] = TypeAdapter(ToTriggerSupervisor)
 
@@ -1152,11 +1153,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 "subclasses without a metadata-DB Job must override this method."
             )
         if self._is_runner_silent() or not self._is_job_heartbeating():
-            log.warning(
-                "Triggerer %s is not heartbeating; skipping unassigned trigger claims.",
-                self.job.id,
-            )
+            if not self._claim_skipped_no_heartbeat_logged:
+                log.warning(
+                    "Triggerer %s is not heartbeating; skipping unassigned trigger claims.",
+                    self.job.id,
+                )
+                self._claim_skipped_no_heartbeat_logged = True
         else:
+            self._claim_skipped_no_heartbeat_logged = False
             Trigger.assign_unassigned(
                 self.job.id,
                 self.capacity,
