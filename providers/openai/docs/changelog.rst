@@ -20,6 +20,10 @@
 Changelog
 ---------
 
+.. note::
+    The provider now requires ``openai>=3.13.0``, the first release with the Managed Agents API.
+    Environments that hold ``openai`` below 3 need to upgrade it before upgrading the provider.
+
 3.0.0
 .....
 

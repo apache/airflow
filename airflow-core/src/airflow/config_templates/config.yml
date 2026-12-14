@@ -389,7 +389,8 @@ core:
     task_success_overtime:
       description: |
         Maximum possible time (in seconds) that task will have for execution of auxiliary processes
-        (like listeners, mini scheduler...) after task is marked as success..
+        (like listeners, mini scheduler...) after task is marked as success. The same limit applies
+        after a task stops to wait for input.
       version_added: 2.10.0
       type: integer
       example: ~
@@ -2052,6 +2053,16 @@ api:
       type: boolean
       example: ~
       default: "False"
+    default_match_anywhere:
+      description: |
+        Default search mode for all search filters in the web UI. When set to ``True``, search
+        filters match anywhere in the name (substring) instead of only at the start (prefix).
+        Matching anywhere cannot use database indexes, so it may be slower on large deployments.
+        Users can still toggle the mode per search and save their own default in Settings.
+      version_added: 3.4.1
+      type: boolean
+      example: ~
+      default: "False"
     client_ssl_cert:
       description: |
         Path to a PEM-encoded client SSL certificate to use
@@ -3228,6 +3239,16 @@ triggerer:
       type: integer
       example: ~
       default: "30"
+    log_upload_workers:
+      description: |
+        How many finished triggers' logs a single Triggerer uploads to remote storage at once.
+        Uploads run on a thread pool so a slow remote store cannot block the triggerer's main
+        loop behind a batch of finished triggers. Raise it if remote log uploads fall behind
+        when many triggers finish together.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "4"
     watcher_log_to_stdout:
       description: |
         Also write an asset watcher's lines to the triggerer's standard output, in addition to the watcher's

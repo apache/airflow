@@ -68,8 +68,10 @@ if TYPE_CHECKING:
     from typing import Self, TypeAlias, TypeVar
 
     from pendulum.tz.timezone import FixedTimezone, Timezone
+    from sqlalchemy.orm import Session
     from typing_extensions import TypeIs
 
+    from airflow.models.dagrun import DagRun
     from airflow.models.taskinstance import TaskInstance as SchedulerTaskInstance
     from airflow.sdk.api.datamodels._generated import DagRunType
     from airflow.sdk.definitions.decorators import TaskDecoratorCollection
@@ -107,6 +109,9 @@ FINISHED_STATES = frozenset(
         TaskInstanceState.REMOVED,
     ]
 )
+
+# A run with a task in one of these states is not stuck: the task becomes schedulable after its delay.
+_WAITING_TO_RERUN = frozenset([TaskInstanceState.UP_FOR_RETRY, TaskInstanceState.UP_FOR_RESCHEDULE])
 
 DagStateChangeCallback = Callable[[Context], None]
 ScheduleInterval = None | str | timedelta | relativedelta
@@ -1279,14 +1284,12 @@ class DAG:
         :param use_executor: if set, uses an executor to test the Dag
         :param mark_success_pattern: regex of task_ids to mark as success instead of running
         """
-        import re
-        import time
         from contextlib import ExitStack
         from unittest.mock import patch
 
         from airflow import settings
         from airflow.models.dagrun import DagRun, get_or_create_dagrun
-        from airflow.sdk import DagRunState, timezone
+        from airflow.sdk import timezone
         from airflow.serialization.definitions.dag import SerializedDAG
         from airflow.serialization.encoders import coerce_to_core_timetable
         from airflow.serialization.serialized_objects import DagSerialization
@@ -1418,109 +1421,149 @@ class DAG:
                 triggering_user_name="dag_test",
             )
 
-            log.debug("starting dagrun")
-            # Instead of starting a scheduler, we run the minimal loop possible to check
-            # for task readiness and dependency management.
-            # Instead of starting a scheduler, we run the minimal loop possible to check
-            # for task readiness and dependency management.
-
-            # ``Dag.test()`` works in two different modes depending on ``use_executor``:
-            # - if ``use_executor`` is False, runs the task locally with no executor using ``_run_task``
-            # - if ``use_executor`` is True, sends workloads to the executor with
-            #   ``BaseExecutor.queue_workload``
-            if use_executor:
-                from airflow.executors.base_executor import ExecutorLoader
-
-                executor = ExecutorLoader.get_default_executor()
-                executor.start()
-
-            while dr.state == DagRunState.RUNNING:
-                session.expire_all()
-                schedulable_tis, _ = dr.update_state(session=session)
-                for s in schedulable_tis:
-                    if s.try_number == 0:
-                        s.try_number = 1
-                    s.state = TaskInstanceState.SCHEDULED
-                    s.scheduled_dttm = timezone.utcnow()
-                session.commit()
-                # triggerer may mark tasks scheduled so we read from DB
-                all_tis = set(dr.get_task_instances(session=session))
-                scheduled_tis = {x for x in all_tis if x.state == TaskInstanceState.SCHEDULED}
-                awaiting_input_tis = {x for x in all_tis if x.state == TaskInstanceState.AWAITING_INPUT}
-                ids_unrunnable = (
-                    {x for x in all_tis if x.state not in FINISHED_STATES}
-                    - scheduled_tis
-                    - awaiting_input_tis
-                )
-                if not scheduled_tis and awaiting_input_tis:
-                    # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
-                    # resolves them itself. Keep the run alive until a response recorded from
-                    # outside -- the Required Actions UI or the HITL REST API of an api-server
-                    # sharing this metadata DB -- flips them back to SCHEDULED.
-                    log.info(
-                        "Waiting for Human-in-the-loop input for tasks: %s",
-                        sorted(x.task_id for x in awaiting_input_tis),
-                    )
-                    time.sleep(1)
-                elif not scheduled_tis and ids_unrunnable:
-                    log.warning("No tasks to run. unrunnable tasks: %s", ids_unrunnable)
-                    time.sleep(1)
-
-                for ti in scheduled_tis:
-                    task = self.task_dict[ti.task_id]
-
-                    mark_success = (
-                        re.compile(mark_success_pattern).fullmatch(ti.task_id) is not None
-                        if mark_success_pattern is not None
-                        else False
-                    )
-
-                    if use_executor:
-                        if executor.has_task(ti):
-                            continue
-
-                        from pathlib import Path
-
-                        from airflow.executors import workloads
-                        from airflow.executors.base_executor import ExecutorLoader
-                        from airflow.executors.workloads import BundleInfo
-
-                        workload = workloads.ExecuteTask.make(
-                            ti,
-                            dag_rel_path=Path(self.fileloc),
-                            generator=executor.jwt_generator,
-                            sentry_integration=executor.sentry_integration,
-                            # For the system test/debug purpose, we use the default bundle which uses
-                            # local file system. If it turns out to be a feature people want, we could
-                            # plumb the Bundle to use as a parameter to dag.test
-                            bundle_info=BundleInfo(name="dags-folder"),
-                        )
-                        executor.queue_workload(workload, session=session)
-                        ti.state = TaskInstanceState.QUEUED
-                        session.commit()
-                    else:
-                        # Run the task locally
-                        try:
-                            if mark_success:
-                                ti.set_state(TaskInstanceState.SUCCESS)
-                                log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
-                            else:
-                                _run_task(ti=ti, task=task, run_triggerer=True)
-                        except Exception:
-                            log.exception("Task failed; ti=%s", ti)
-                if use_executor:
-                    executor.heartbeat()
-                    session.expire_all()
-
-                    from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
-                    from airflow.models.dagbag import DBDagBag
-
-                    SchedulerJobRunner.process_executor_events(
-                        executor=executor, job_id=None, scheduler_dag_bag=DBDagBag(), session=session
-                    )
-            if use_executor:
-                executor.end()
+            _run_dag_run_to_completion(
+                self,
+                dr,
+                session=session,
+                use_executor=use_executor,
+                mark_success_pattern=mark_success_pattern,
+            )
         return dr
+
+
+def _run_dag_run_to_completion(
+    dag: DAG,
+    dr: DagRun,
+    *,
+    session: Session,
+    use_executor: bool = False,
+    mark_success_pattern: Pattern | str | None = None,
+) -> None:
+    """Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``."""
+    import re
+    import time
+
+    from airflow.sdk import DagRunState, timezone
+
+    log.debug("starting dagrun")
+    # Instead of starting a scheduler, we run the minimal loop possible to check
+    # for task readiness and dependency management.
+
+    # ``Dag.test()`` works in two different modes depending on ``use_executor``:
+    # - if ``use_executor`` is False, runs the task locally with no executor using ``_run_task``
+    # - if ``use_executor`` is True, sends workloads to the executor with
+    #   ``BaseExecutor.queue_workload``
+    if use_executor:
+        from airflow.executors.base_executor import ExecutorLoader
+
+        executor = ExecutorLoader.get_default_executor()
+        executor.start()
+
+    previous_unfinished: set[tuple[UUID, str | None]] = set()
+    while dr.state == DagRunState.RUNNING:
+        session.expire_all()
+        schedulable_tis, _ = dr.update_state(session=session)
+        for s in schedulable_tis:
+            if s.try_number == 0:
+                s.try_number = 1
+            s.state = TaskInstanceState.SCHEDULED
+            s.scheduled_dttm = timezone.utcnow()
+        session.commit()
+        # triggerer may mark tasks scheduled so we read from DB
+        all_tis = set(dr.get_task_instances(session=session))
+        scheduled_tis = {x for x in all_tis if x.state == TaskInstanceState.SCHEDULED}
+        awaiting_input_tis = {x for x in all_tis if x.state == TaskInstanceState.AWAITING_INPUT}
+        ids_unrunnable = (
+            {x for x in all_tis if x.state not in FINISHED_STATES} - scheduled_tis - awaiting_input_tis
+        )
+        unfinished = {(x.id, x.state) for x in all_tis if x.state not in FINISHED_STATES}
+        new_retries = {
+            ti.task_id
+            for ti in ids_unrunnable
+            if ti.state == TaskInstanceState.UP_FOR_RETRY and (ti.id, ti.state) not in previous_unfinished
+        }
+        if new_retries:
+            log.info("Waiting for tasks to retry: %s", ", ".join(sorted(new_retries)))
+        # A pass decides only the tasks whose upstream tasks were done when it started: after a failure, it
+        # marks the next tasks upstream_failed, and the pass after marks theirs. Only a pass that changed
+        # nothing waits, even while another task waits for input, to retry or to reschedule.
+        if not scheduled_tis and unfinished and unfinished == previous_unfinished:
+            if awaiting_input_tis:
+                # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
+                # resolves them itself. Keep the run alive until a response recorded from
+                # outside -- the Required Actions UI or the HITL REST API of an api-server
+                # sharing this metadata DB -- flips them back to SCHEDULED.
+                log.info(
+                    "Waiting for Human-in-the-loop input for tasks: %s",
+                    sorted(x.task_id for x in awaiting_input_tis),
+                )
+            elif any(x.state in _WAITING_TO_RERUN for x in ids_unrunnable):
+                log.debug("Waiting for tasks to retry or reschedule: %s", ids_unrunnable)
+            else:
+                log.warning("No tasks to run. unrunnable tasks: %s", ids_unrunnable)
+            time.sleep(1)
+        previous_unfinished = unfinished
+
+        for ti in scheduled_tis:
+            # A task run earlier in this pass can settle this one: in a fail_fast Dag, its failure skips it.
+            # A clear can also supersede it meanwhile. refresh_from_db() reads archived tries too, and a
+            # superseded try that never started keeps its scheduled state.
+            ti.refresh_from_db(session=session)
+            if ti.working_set is not True or ti.state != TaskInstanceState.SCHEDULED:
+                continue
+            task = dag.task_dict[ti.task_id]
+
+            mark_success = (
+                re.compile(mark_success_pattern).fullmatch(ti.task_id) is not None
+                if mark_success_pattern is not None
+                else False
+            )
+
+            if use_executor:
+                if executor.has_task(ti):
+                    continue
+
+                from pathlib import Path
+
+                from airflow.executors import workloads
+                from airflow.executors.base_executor import ExecutorLoader
+                from airflow.executors.workloads import BundleInfo
+
+                workload = workloads.ExecuteTask.make(
+                    ti,
+                    dag_rel_path=Path(dag.fileloc),
+                    generator=executor.jwt_generator,
+                    sentry_integration=executor.sentry_integration,
+                    # For the system test/debug purpose, we use the default bundle which uses
+                    # local file system. If it turns out to be a feature people want, we could
+                    # plumb the Bundle to use as a parameter to dag.test
+                    bundle_info=BundleInfo(name="dags-folder"),
+                )
+                executor.queue_workload(workload, session=session)
+                ti.state = TaskInstanceState.QUEUED
+                session.commit()
+            else:
+                # Run the task locally
+                try:
+                    if mark_success:
+                        ti.set_state(TaskInstanceState.SUCCESS)
+                        log.info("[DAG TEST] Marking success for %s on %s", task, ti.logical_date)
+                    else:
+                        _run_task(ti=ti, task=task, run_triggerer=True)
+                except Exception:
+                    log.exception("Task failed; ti=%s", ti)
+        if use_executor:
+            executor.heartbeat()
+            session.expire_all()
+
+            from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
+            from airflow.models.dagbag import DBDagBag
+
+            SchedulerJobRunner.process_executor_events(
+                executor=executor, job_id=None, scheduler_dag_bag=DBDagBag(), session=session
+            )
+    if use_executor:
+        executor.end()
 
 
 def _run_task(

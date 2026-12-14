@@ -113,7 +113,8 @@ export const createErrorToaster = (
   }
 
   const message = getErrorMessage(error);
-  const title = translate(options.titleKey, options.params);
+  const title =
+    options.params === undefined ? translate(options.titleKey) : translate(options.titleKey, options.params);
 
   toaster.create({
     description: message,
