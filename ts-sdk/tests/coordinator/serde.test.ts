@@ -1088,6 +1088,21 @@ describe("serializeDag", () => {
       expect(() => serializeWith(spec as DagSpec)).toThrowError(expected);
     });
 
+    it.each(["maxActiveTisPerDag", "maxActiveTisPerDagrun"])("rejects fractional %s", (name) => {
+      expect(() => serializeWith({}, { [name]: 1.5 })).toThrowError(
+        `${name} for task "t" of Dag "d" must be an integer`,
+      );
+    });
+
+    it("keeps integer limits alongside fractional delays", () => {
+      const spec = { maxActiveTisPerDag: 3, maxActiveTisPerDagrun: 2, retryDelay: 0.5 };
+      expect(taskVar(serializeWith({}, spec))).toMatchObject({
+        max_active_tis_per_dag: 3,
+        max_active_tis_per_dagrun: 2,
+        retry_delay: 0.5,
+      });
+    });
+
     it("names the task a bad task field belongs to", () => {
       expect(() => serializeWith({}, { retries: "two" } as unknown as TaskSpec)).toThrowError(
         /retries for task "t" of Dag "d" must be a finite number/,
