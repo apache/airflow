@@ -765,11 +765,7 @@ class BaseDagFileProcessorProcess(WatchedSubprocess, LoggingMixin):
     logger_filehandle: BinaryIO | None = attrs.field(  # type: ignore[assignment]  # mypy picks the text overload
         factory=functools.partial(open, os.devnull, "wb")
     )
-    """
-    The file's parse log, which the process closes, or ``None`` when the logs go to stdout.
-
-    Without one, the output is discarded.
-    """
+    """The file's parse log, which the process closes, or ``None`` when the logs go to stdout."""
     parsing_result: DagFileParsingResult | None = None
     parse_source: DagParseSource = attrs.field(factory=DagParseSource)
     dispatch_sequence: int = 0
