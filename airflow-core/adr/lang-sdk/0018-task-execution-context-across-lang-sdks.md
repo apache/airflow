@@ -48,6 +48,8 @@ ti
     logicalDate        timestamp   nullable
     dataIntervalStart  timestamp   nullable
     dataIntervalEnd    timestamp   nullable
+    partitionKey       string      nullable
+    partitionDate      timestamp   nullable
     conf               map         empty when the run has no conf
 ```
 
