@@ -1467,7 +1467,12 @@ class SQLIntervalCheckOperator(BaseSQLOperator):
                 "threshold": threshold,
                 "ignore_zero": self.ignore_zero,
             }
-            if cur == 0 or ref == 0:
+            if cur is None or ref is None:
+                # Aggregates such as SUM return NULL over no rows; a missing metric fails even with ignore_zero.
+                ratios[metric] = None
+                single_metric_results["ratio"] = None
+                single_metric_results["success"] = False
+            elif cur == 0 or ref == 0:
                 ratios[metric] = None
                 single_metric_results["ratio"] = None
                 single_metric_results["success"] = self.ignore_zero
