@@ -256,7 +256,6 @@ class OperatorPartial:
         from airflow.sdk import BaseSensorOperator
         from airflow.sdk.bases.skipmixin import SkipMixin
 
-        self._expand_called = True
         ensure_xcomarg_return_value(expand_input.value)
 
         partial_kwargs = self.kwargs.copy()
@@ -346,7 +345,7 @@ class OperatorPartial:
         from airflow.sdk.definitions.iterableoperator import IterableOperator
 
         # The MappedOperator only drives the iteration in memory: it is never registered with the
-        # DAG, the IterableOperator is the single real task. _expand marks the partial as consumed.
+        # DAG, the IterableOperator is the single real task.
         operator = self._expand(expand_input, strict=strict, register_with_dag=False)
         return IterableOperator(operator=operator, expand_input=expand_input)
 
