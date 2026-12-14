@@ -2759,7 +2759,7 @@ def test_watcher_pause_is_scoped_to_watcher_when_trigger_serves_a_task_or_callba
     ],
 )
 def test_submit_event_reports_an_event_discarded_by_paused_watchers(
-    session, create_task_instance, deferred_task, expected
+    session, create_task_instance, caplog, deferred_task, expected
 ):
     trigger = _create_watched_trigger(session, f"discard_{deferred_task}")
     trigger.asset_watchers[0].is_paused = True
@@ -2769,3 +2769,9 @@ def test_submit_event_reports_an_event_discarded_by_paused_watchers(
     session.commit()
 
     assert Trigger.submit_event(trigger_id=trigger.id, event=TriggerEvent(True), session=session) is expected
+    dropped = {
+        "event": f"Dropped an event of trigger {trigger.id}: its asset watchers "
+        f"{[trigger.asset_watchers[0].name]} are paused",
+        "log_level": "warning",
+    }
+    assert (dropped in caplog) is not expected

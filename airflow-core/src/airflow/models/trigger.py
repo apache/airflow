@@ -518,9 +518,15 @@ class Trigger(Base):
             trigger.callback.handle_event(event, session)
         # Recorded for every kind of trigger; written with the rest of this transaction.
         trigger.last_event_at = timezone.utcnow()
-        return not (
-            trigger.asset_watchers and not active_watchers and not resumed_task and trigger.callback is None
-        )
+        if trigger.asset_watchers and not active_watchers and not resumed_task and trigger.callback is None:
+            # A trigger that consumes what it reads, as SQS does, has nothing left to redeliver on resume.
+            log.warning(
+                "Dropped an event of trigger %s: its asset watchers %s are paused",
+                trigger_id,
+                sorted(watcher.name for watcher in trigger.asset_watchers),
+            )
+            return False
+        return True
 
     @classmethod
     @provide_session
