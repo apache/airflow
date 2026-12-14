@@ -39,8 +39,6 @@ class AirbyteSyncTrigger(BaseTrigger):
     :param end_time: Absolute timestamp (in seconds since the epoch) by which the job run must reach terminal status.
         Defaults to 7 days from the trigger start time.
     :param poll_interval:  polling period in seconds to check for the status.
-    :param execution_deadline: Optional absolute timestamp (in seconds since the epoch) after which
-        the task is considered timed out.
     """
 
     def __init__(
@@ -49,13 +47,11 @@ class AirbyteSyncTrigger(BaseTrigger):
         conn_id: str,
         end_time: float,
         poll_interval: float,
-        execution_deadline: float | None = None,
     ):
         super().__init__()
         self.job_id = job_id
         self.conn_id = conn_id
         self.end_time = end_time
-        self.execution_deadline = execution_deadline
         self.poll_interval = poll_interval
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
@@ -67,9 +63,20 @@ class AirbyteSyncTrigger(BaseTrigger):
                 "conn_id": self.conn_id,
                 "end_time": self.end_time,
                 "poll_interval": self.poll_interval,
-                "execution_deadline": self.execution_deadline,
             },
         )
+
+    async def on_timeout(self) -> None:
+        """Cancel the Airbyte job when the deferred task exceeds its execution timeout."""
+        hook = AirbyteHook(airbyte_conn_id=self.conn_id)
+        try:
+            await asyncio.to_thread(hook.cancel_job, job_id=self.job_id)
+        except Exception:
+            self.log.warning(
+                "Failed to cancel Airbyte job %s during timeout cleanup",
+                self.job_id,
+                exc_info=True,
+            )
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         """Make async connection to Airbyte, polls for the pipeline run status."""
@@ -77,17 +84,6 @@ class AirbyteSyncTrigger(BaseTrigger):
         try:
             while True:
                 now = time.time()
-
-                if self.execution_deadline is not None:
-                    if self.execution_deadline <= now:
-                        yield TriggerEvent(
-                            {
-                                "status": "timeout",
-                                "message": f"Job run {self.job_id} has reached execution timeout.",
-                                "job_id": self.job_id,
-                            }
-                        )
-                        return
 
                 if self.end_time <= now:
                     yield TriggerEvent(
