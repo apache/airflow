@@ -2076,8 +2076,8 @@ repos:
         pass_filenames: true
         files: ^airflow-core/src/airflow/api_fastapi/execution_api/(datamodels|versions)/.*\.py$
         require_serial: true
-      - id: update-execution-api-version-snapshots
-        name: Refresh unreleased Execution API OpenAPI snapshots
+      - id: freeze-execution-api-version-snapshots
+        name: Write OpenAPI snapshots for released Execution API versions
         env:
           PYTHONPYCACHEPREFIX: .build/pycache
         entry: ./scripts/ci/prek/update_execution_api_version_snapshots.py
@@ -2088,6 +2088,7 @@ repos:
           ^airflow-core/src/airflow/api_fastapi/execution_api/.*\.py$|
           ^airflow-core/tests/unit/api_fastapi/execution_api/openapi_snapshots/.*\.json$|
           ^scripts/ci/prek/update_execution_api_version_snapshots\.py$|
+          ^scripts/ci/prek/execution_api_schema_snapshot\.py$|
           ^scripts/ci/prek/generate_execution_api_schema\.py$
         require_serial: true
       - id: generate-supervisor-schemas-snapshot

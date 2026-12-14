@@ -11,9 +11,9 @@ Workers and API servers deploy independently, so backward compatibility is criti
 
 ### When Making Changes
 
-1. Check the latest version file in `versions/`. If its date is in the future (unreleased), add your `VersionChange` class to that file. Otherwise create a new `vYYYY_MM_DD.py`.
+1. Add your `VersionChange` class to the newest version file in `versions/`, unless the release process calls for a new `vYYYY_MM_DD.py`. Every older version is released and frozen.
 2. Update the version bundle in `versions/__init__.py` only when creating a new file.
-3. Refresh unreleased OpenAPI snapshots: `prek run update-execution-api-version-snapshots --all-files`
+3. When you add a new version file, write the snapshot of the previous one (once, never updated): `prek run freeze-execution-api-version-snapshots --all-files`
 4. Regenerate Task SDK models:
 
 ```bash
@@ -31,7 +31,7 @@ uv run --active --group codegen --project apache-airflow-task-sdk --directory ta
 ### Pitfalls
 
 - Don't use keyword arguments with `endpoint()` — use positional: `endpoint("/path", ["GET"])`.
-- Don't add changes to already-released version files. A version date of today or earlier is released, and CI compares its OpenAPI schema with `openapi_snapshots/`. Put the change on the unreleased version and refresh that snapshot with the hook above.
+- Don't add changes to already-released version files. A version is released once a newer version file exists, and CI compares its OpenAPI schema with `openapi_snapshots/`. Put the change on the newest version; it has no snapshot.
 - Don't forget response converters for new fields in nested objects.
 - Don't load the serialized Dag unconditionally on a per-task hot path such as `ti_run`. Gate the load so only the tasks that need it pay the cost (as `ti.is_stub` does), and add a `task_instance` column only when every task needs the value.
 - Don't branch business logic by comparing the negotiated API version to a date/version string. For this case, subclass `VersionChangeWithSideEffects` for the version change and check its `is_applied` flag instead:

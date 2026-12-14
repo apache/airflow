@@ -17,34 +17,31 @@
 from __future__ import annotations
 
 import json
-from datetime import date
 
 import pytest
-from ci.prek import update_execution_api_version_snapshots as snapshots
-
-TODAY = date(2026, 11, 30)
-
-
-@pytest.mark.parametrize(
-    ("version", "today", "released"),
-    [
-        ("2026-10-30", "2026-11-30", True),
-        ("2026-11-30", "2026-11-30", True),
-        ("2026-12-01", "2026-11-30", False),
-        ("2027-02-28", "2026-11-30", False),
-    ],
+from ci.prek import (
+    check_execution_api_versions as version_check,
+    execution_api_schema_snapshot as shared,
+    update_execution_api_version_snapshots as snapshots,
 )
-def test_version_is_released_on_or_before_today(version, today, released):
-    assert snapshots.is_released_version(version, today=date.fromisoformat(today)) is released
+
+OLD = "2025-04-11"
+MIDDLE = "2026-12-01"
+NEWEST = "2027-02-28"
 
 
-def test_non_date_version_is_rejected():
-    with pytest.raises(ValueError, match="Unexpected Execution API version"):
-        snapshots.is_released_version("unversioned", today=TODAY)
+def _schema(path: str) -> dict:
+    return {"openapi": "3.1.0", "paths": {path: {}}}
+
+
+def _write(directory, version, schema):
+    path = directory / shared.snapshot_name(version)
+    path.write_text(shared.render_snapshot(schema))
+    return path
 
 
 def test_render_snapshot_drops_info_and_servers_and_sorts_keys():
-    rendered = snapshots.render_snapshot(
+    rendered = shared.render_snapshot(
         {
             "servers": [{"url": "http://localhost"}],
             "info": {"title": "Airflow", "version": "2026-10-30"},
@@ -68,7 +65,7 @@ def test_describe_schema_diff_names_paths_and_schemas():
         "components": {"schemas": {"Same": {"type": "object"}, "Edited": {"type": "string"}}},
         "openapi": "3.1.0",
     }
-    text = snapshots.describe_schema_diff(before, after)
+    text = shared.describe_schema_diff(before, after)
     assert "path changed: /keep" in text
     assert "path removed: /gone" in text
     assert "path added: /added" in text
@@ -78,86 +75,85 @@ def test_describe_schema_diff_names_paths_and_schemas():
 
 
 def test_describe_schema_diff_stops_after_the_limit():
-    before = {"paths": {f"/{index}": {} for index in range(snapshots.DIFF_LIMIT + 5)}}
-    text = snapshots.describe_schema_diff(before, {"paths": {}})
+    before = {"paths": {f"/{index}": {} for index in range(shared.DIFF_LIMIT + 5)}}
+    text = shared.describe_schema_diff(before, {"paths": {}})
     assert text.splitlines()[-1] == "... 5 more"
-    assert (
-        len([line for line in text.splitlines() if line.startswith("path removed:")]) == snapshots.DIFF_LIMIT
-    )
+    assert len([line for line in text.splitlines() if line.startswith("path removed:")]) == shared.DIFF_LIMIT
 
 
-def test_refuses_to_rewrite_released_snapshot(tmp_path):
-    version = "2025-04-11"
-    original = {"openapi": "3.1.0", "paths": {"/old": {"get": {}}}}
-    path = tmp_path / snapshots.snapshot_name(version)
-    path.write_text(snapshots.render_snapshot(original))
-    changed = {
-        "openapi": "3.1.0",
-        "paths": {"/new": {"get": {}}},
-        "info": {"title": "ignored"},
-        "servers": [{"url": "http://localhost"}],
-    }
+def test_version_check_hook_normalizes_like_the_shared_module():
+    schema = {"info": {}, "servers": [], "paths": {"/b": {}, "/a": {}}}
+    assert version_check.normalize_schema(schema) == shared.normalize_schema(schema)
+    assert "info" not in version_check.normalize_schema(schema)
 
-    changes = snapshots.plan_snapshot_updates({version: changed}, tmp_path, today=TODAY)
 
-    assert changes[0].action == "refuse"
-    assert changes[0].detail == "changed"
+def test_creates_a_missing_snapshot_for_a_released_version(tmp_path):
+    changes = snapshots.plan_snapshot_updates({OLD: _schema("/old"), NEWEST: _schema("/new")}, tmp_path)
+
+    assert [(change.version, change.action) for change in changes] == [(OLD, "write")]
     assert snapshots.apply_snapshot_updates(changes) == 1
-    assert json.loads(path.read_text()) == original
+    assert json.loads((tmp_path / shared.snapshot_name(OLD)).read_text())["paths"] == {"/old": {}}
 
 
-def test_does_not_create_a_missing_released_snapshot(tmp_path):
-    version = "2025-04-11"
-    changes = snapshots.plan_snapshot_updates(
-        {version: {"openapi": "3.1.0", "paths": {}}},
-        tmp_path,
-        today=TODAY,
-    )
+def test_released_means_every_version_except_the_newest(tmp_path):
+    schemas = {OLD: _schema("/a"), MIDDLE: _schema("/b"), NEWEST: _schema("/c")}
 
-    assert changes[0].action == "refuse"
-    assert changes[0].detail == "missing"
+    changes = snapshots.plan_snapshot_updates(schemas, tmp_path)
+
+    assert sorted(change.version for change in changes) == [OLD, MIDDLE]
+
+
+def test_never_rewrites_a_matching_released_snapshot(tmp_path):
+    path = _write(tmp_path, OLD, _schema("/old"))
+    before = path.read_text()
+
+    changes = snapshots.plan_snapshot_updates({OLD: _schema("/old"), NEWEST: _schema("/new")}, tmp_path)
+
+    assert changes == []
+    assert snapshots.apply_snapshot_updates(changes) == 0
+    assert path.read_text() == before
+
+
+def test_changed_released_version_fails_and_keeps_its_snapshot(tmp_path):
+    path = _write(tmp_path, OLD, _schema("/old"))
+    before = path.read_text()
+    changed = {**_schema("/new"), "info": {"title": "ignored"}, "servers": [{"url": "http://localhost"}]}
+
+    changes = snapshots.plan_snapshot_updates({OLD: changed, NEWEST: _schema("/x")}, tmp_path)
+
+    assert [(change.action, change.detail) for change in changes] == [("refuse", "changed")]
     assert snapshots.apply_snapshot_updates(changes) == 1
+    assert path.read_text() == before
+
+
+def test_newest_version_gets_no_snapshot(tmp_path):
+    changes = snapshots.plan_snapshot_updates({NEWEST: _schema("/new")}, tmp_path)
+
+    assert changes == []
+    assert snapshots.apply_snapshot_updates(changes) == 0
     assert list(tmp_path.iterdir()) == []
 
 
-def test_rewrites_an_unreleased_snapshot(tmp_path):
-    version = "2026-12-01"
-    path = tmp_path / snapshots.snapshot_name(version)
-    path.write_text(snapshots.render_snapshot({"openapi": "3.1.0", "paths": {"/old": {}}}))
-    updated = {"openapi": "3.1.0", "paths": {"/new": {}}}
+def test_deletes_a_snapshot_for_the_newest_version(tmp_path):
+    _write(tmp_path, OLD, _schema("/old"))
+    stale = _write(tmp_path, NEWEST, _schema("/new"))
 
-    changes = snapshots.plan_snapshot_updates({version: updated}, tmp_path, today=TODAY)
+    changes = snapshots.plan_snapshot_updates({OLD: _schema("/old"), NEWEST: _schema("/new")}, tmp_path)
 
-    assert changes[0].action == "write"
-    assert changes[0].released is False
+    assert [(change.version, change.action) for change in changes] == [(NEWEST, "delete")]
     assert snapshots.apply_snapshot_updates(changes) == 1
-    assert json.loads(path.read_text())["paths"] == {"/new": {}}
+    assert not stale.exists()
 
 
-def test_creates_a_missing_unreleased_snapshot(tmp_path):
-    version = "2027-02-28"
-    changes = snapshots.plan_snapshot_updates(
-        {version: {"openapi": "3.1.0", "paths": {}}},
-        tmp_path,
-        today=TODAY,
-    )
+def test_deletes_a_snapshot_for_a_version_no_longer_in_the_bundle(tmp_path):
+    _write(tmp_path, OLD, _schema("/old"))
+    removed = _write(tmp_path, MIDDLE, _schema("/gone"))
 
+    changes = snapshots.plan_snapshot_updates({OLD: _schema("/old"), NEWEST: _schema("/new")}, tmp_path)
+
+    assert [(change.action, change.detail) for change in changes] == [("delete", "removed version")]
     assert snapshots.apply_snapshot_updates(changes) == 1
-    written = tmp_path / snapshots.snapshot_name(version)
-    assert json.loads(written.read_text()) == {"openapi": "3.1.0", "paths": {}}
-
-
-def test_matching_snapshot_is_left_alone(tmp_path):
-    version = "2026-10-30"
-    schema = {"openapi": "3.1.0", "paths": {"/x": {}}}
-    path = tmp_path / snapshots.snapshot_name(version)
-    path.write_text(snapshots.render_snapshot(schema))
-
-    changes = snapshots.plan_snapshot_updates({version: schema}, tmp_path, today=TODAY)
-
-    assert changes[0].action == "ok"
-    assert snapshots.apply_snapshot_updates(changes) == 0
-    assert json.loads(path.read_text()) == schema
+    assert not removed.exists()
 
 
 def test_generate_schemas_requests_every_version(monkeypatch, tmp_path):

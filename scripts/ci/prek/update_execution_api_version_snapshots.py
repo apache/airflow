@@ -21,11 +21,11 @@
 #   "rich>=13.6.0",
 # ]
 # ///
-"""Refresh OpenAPI snapshots for unreleased Execution API versions.
+"""Write OpenAPI snapshots for released Execution API versions.
 
-A version whose date is today or earlier is released. Its snapshot is the
-record of what already shipped and this hook will not rewrite it. A later
-date is still open, so the snapshot is rewritten when the schema changes.
+Every version except the newest is released. Its snapshot is written once, in
+the change that adds the next version file, and is never rewritten. The newest
+version is still open and has no snapshot.
 
 See contributing-docs/19_execution_api_versioning.rst.
 """
@@ -36,12 +36,11 @@ import json
 import re
 import subprocess
 import sys
-from datetime import date
 from pathlib import Path
 from typing import NamedTuple
 
-from check_execution_api_versions import normalize_schema
 from common_prek_utils import console
+from execution_api_schema_snapshot import describe_schema_diff, render_snapshot, snapshot_name
 
 REPO_ROOT = Path(__file__).parents[3].resolve()
 SNAPSHOT_DIR = REPO_ROOT.joinpath(
@@ -53,69 +52,15 @@ SNAPSHOT_DIR = REPO_ROOT.joinpath(
     "openapi_snapshots",
 )
 GENERATOR = Path(__file__).parent / "generate_execution_api_schema.py"
-VERSION_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-DIFF_LIMIT = 40
+SNAPSHOT_RE = re.compile(r"^v\d{4}_\d{2}_\d{2}\.json$")
 
 
 class SnapshotChange(NamedTuple):
     version: str
     path: Path
     content: str
-    released: bool
     action: str
     detail: str
-
-
-def is_released_version(version: str, *, today: date) -> bool:
-    """Return whether ``version`` has already been released as of ``today``."""
-    if VERSION_RE.fullmatch(version) is None:
-        raise ValueError(f"Unexpected Execution API version {version!r}")
-    return date.fromisoformat(version) <= today
-
-
-def snapshot_name(version: str) -> str:
-    return f"v{version.replace('-', '_')}.json"
-
-
-def render_snapshot(schema: dict) -> str:
-    return json.dumps(normalize_schema(schema), indent=2, sort_keys=True) + "\n"
-
-
-def describe_schema_diff(before: dict, after: dict) -> str:
-    """Summarize path and component schema names that differ."""
-    lines: list[str] = []
-    before_paths = before.get("paths", {})
-    after_paths = after.get("paths", {})
-    for name in sorted(set(before_paths) | set(after_paths)):
-        if name not in before_paths:
-            lines.append(f"path added: {name}")
-        elif name not in after_paths:
-            lines.append(f"path removed: {name}")
-        elif before_paths[name] != after_paths[name]:
-            lines.append(f"path changed: {name}")
-
-    before_schemas = before.get("components", {}).get("schemas", {})
-    after_schemas = after.get("components", {}).get("schemas", {})
-    for name in sorted(set(before_schemas) | set(after_schemas)):
-        if name not in before_schemas:
-            lines.append(f"schema added: {name}")
-        elif name not in after_schemas:
-            lines.append(f"schema removed: {name}")
-        elif before_schemas[name] != after_schemas[name]:
-            lines.append(f"schema changed: {name}")
-
-    other_keys = (set(before) | set(after)) - {"paths", "components"}
-    for key in sorted(other_keys):
-        if before.get(key) != after.get(key):
-            lines.append(f"field changed: {key}")
-
-    if not lines:
-        return "schema differs"
-    if len(lines) > DIFF_LIMIT:
-        hidden = len(lines) - DIFF_LIMIT
-        lines = lines[:DIFF_LIMIT]
-        lines.append(f"... {hidden} more")
-    return "\n".join(lines)
 
 
 def generate_schemas(cwd: Path) -> dict[str, dict]:
@@ -152,28 +97,26 @@ def generate_schemas(cwd: Path) -> dict[str, dict]:
     return payload
 
 
-def plan_snapshot_updates(
-    schemas: dict[str, dict],
-    snapshot_dir: Path,
-    *,
-    today: date,
-) -> list[SnapshotChange]:
+def plan_snapshot_updates(schemas: dict[str, dict], snapshot_dir: Path) -> list[SnapshotChange]:
+    newest = max(schemas)
     changes: list[SnapshotChange] = []
     for version, schema in schemas.items():
-        released = is_released_version(version, today=today)
         path = snapshot_dir / snapshot_name(version)
+        if version == newest:
+            if path.is_file():
+                changes.append(SnapshotChange(version, path, "", "delete", "open version"))
+            continue
         content = render_snapshot(schema)
-        existing = path.read_text() if path.is_file() else None
-        if existing == content:
-            action = "ok"
-            detail = ""
-        elif released:
-            action = "refuse"
-            detail = "missing" if existing is None else "changed"
-        else:
-            action = "write"
-            detail = "create" if existing is None else "update"
-        changes.append(SnapshotChange(version, path, content, released, action, detail))
+        if not path.is_file():
+            changes.append(SnapshotChange(version, path, content, "write", "create"))
+        elif path.read_text() != content:
+            changes.append(SnapshotChange(version, path, content, "refuse", "changed"))
+
+    expected = {snapshot_name(version) for version in schemas}
+    if snapshot_dir.is_dir():
+        for path in sorted(snapshot_dir.iterdir()):
+            if SNAPSHOT_RE.fullmatch(path.name) and path.name not in expected:
+                changes.append(SnapshotChange(path.stem, path, "", "delete", "removed version"))
     return changes
 
 
@@ -185,37 +128,34 @@ def _display_path(path: Path) -> Path:
 
 
 def apply_snapshot_updates(changes: list[SnapshotChange]) -> int:
-    wrote = [change for change in changes if change.action == "write"]
-    refused = [change for change in changes if change.action == "refuse"]
-    for change in wrote:
-        change.path.parent.mkdir(parents=True, exist_ok=True)
-        change.path.write_text(change.content)
-        console.print(f"[yellow]Regenerated[/] [cyan]{_display_path(change.path)}[/].")
-
-    for change in refused:
-        if change.detail == "missing":
+    for change in changes:
+        if change.action == "write":
+            change.path.parent.mkdir(parents=True, exist_ok=True)
+            change.path.write_text(change.content)
             console.print(
-                f"[bold red]ERROR:[/] Released Execution API version {change.version} has no snapshot."
+                f"[yellow]Wrote[/] [cyan]{_display_path(change.path)}[/] "
+                f"for released version {change.version}."
             )
+        elif change.action == "delete":
+            change.path.unlink()
+            console.print(f"[yellow]Deleted[/] [cyan]{_display_path(change.path)}[/] ({change.detail}).")
         else:
             console.print(
                 f"[bold red]ERROR:[/] Released Execution API version {change.version} changed:\n"
-                f"{describe_schema_diff(json.loads(change.path.read_text()), json.loads(change.content))}"
+                f"{describe_schema_diff(json.loads(change.path.read_text()), json.loads(change.content))}\n"
+                "The snapshot was not rewritten. Add the change in the newest version file.\n"
+                "See [cyan]contributing-docs/19_execution_api_versioning.rst[/]."
             )
-        console.print(
-            "The snapshot was not rewritten. Add the change in a new version file.\n"
-            "See [cyan]contributing-docs/19_execution_api_versioning.rst[/]."
-        )
 
-    if wrote:
-        console.print("Review the regenerated unreleased snapshots and re-stage them.")
-    return 1 if wrote or refused else 0
+    if any(change.action != "refuse" for change in changes):
+        console.print("Stage the written and deleted snapshots and run the hook again.")
+    return 1 if changes else 0
 
 
 def main() -> int:
     try:
         schemas = generate_schemas(REPO_ROOT)
-        changes = plan_snapshot_updates(schemas, SNAPSHOT_DIR, today=date.today())
+        changes = plan_snapshot_updates(schemas, SNAPSHOT_DIR)
     except Exception as error:
         console.print(f"[bold red]ERROR:[/] {error}")
         return 1
