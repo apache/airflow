@@ -21,7 +21,7 @@ import sys
 from contextlib import suppress
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO, cast
 
 import structlog
 import structlog.processors
@@ -59,6 +59,18 @@ class _ActiveLoggingConfig:
 def mask_logs(logger: Any, method_name: str, event_dict: EventDict) -> EventDict:
     event_dict = redact(event_dict)  # type: ignore[assignment]
     return event_dict
+
+
+def get_masked_logger(logger_name: str) -> FilteringBoundLogger:
+    """Return a structlog logger guaranteed to mask Task SDK secrets before rendering."""
+    procs = list(structlog.get_config()["processors"])
+    if mask_logs in procs:
+        return cast("FilteringBoundLogger", structlog.get_logger(logger_name=logger_name).bind())
+    procs.insert(-1, mask_logs)
+    return cast(
+        "FilteringBoundLogger",
+        structlog.wrap_logger(None, processors=procs, logger_name=logger_name).bind(),
+    )
 
 
 @cache

@@ -25,7 +25,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from functools import cache, cached_property
 from pathlib import Path
 from types import ModuleType
@@ -614,7 +614,7 @@ def configure_logging(
         callsite_parameters=tuple(callsite_parameters or ()),
         log_timestamp_format=log_timestamp_format,
     )
-    shared_pre_chain += list(extra_processors)
+    shared_pre_chain = [*shared_pre_chain, *extra_processors]
     pre_chain: list[structlog.typing.Processor] = [structlog.stdlib.add_logger_name] + shared_pre_chain
 
     # Don't cache the loggers during tests, it makes it hard to capture them
@@ -847,12 +847,20 @@ def init_log_file(
 
 
 def reconfigure_logger(
-    logger: WrappedLogger, without_processor_type: type, level_override: int | None = None
+    logger: WrappedLogger,
+    without_processor_type: type,
+    level_override: int | None = None,
+    *,
+    without_processors: Collection[Processor] = (),
 ):
     procs = getattr(logger, "_processors", None)
     if procs is None:
         procs = structlog.get_config()["processors"]
-    procs = [proc for proc in procs if not isinstance(proc, without_processor_type)]
+    procs = [
+        proc
+        for proc in procs
+        if not isinstance(proc, without_processor_type) and proc not in without_processors
+    ]
 
     return structlog.wrap_logger(
         getattr(logger, "_logger", None),

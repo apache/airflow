@@ -39,6 +39,7 @@ from airflow_shared.logging.structlog import (
     NAME_TO_LEVEL,
     configure_logging,
     parse_namespace_log_levels,
+    reconfigure_logger,
 )
 
 # We avoid the caplog fixture for most tests here; the main purpose of this file is to capture the
@@ -841,3 +842,55 @@ class TestParseNamespaceLogLevels:
             result = parse_namespace_log_levels("sqlalchemy=VERBOSE")
         assert result == {}
         assert "VERBOSE" in caplog.text
+
+
+def test_configure_logging_does_not_mutate_cached_processors(structlog_config):
+    def custom_processor(_logger, _method_name, event_dict):
+        return event_dict
+
+    structlog_module.structlog_processors.cache_clear()
+    try:
+        with structlog_config(extra_processors=(custom_processor,)):
+            first_processors = list(structlog.get_config()["processors"])
+        with structlog_config(extra_processors=(custom_processor,)):
+            second_processors = list(structlog.get_config()["processors"])
+        with structlog_config():
+            plain_processors = list(structlog.get_config()["processors"])
+    finally:
+        structlog_module.structlog_processors.cache_clear()
+
+    assert first_processors.count(custom_processor) == 1
+    assert second_processors.count(custom_processor) == 1
+    assert custom_processor not in plain_processors
+
+
+def test_reconfigure_logger_without_processors(structlog_config):
+    calls: list[str] = []
+
+    def stripped_processor(_logger, _method_name, event_dict):
+        calls.append("stripped")
+        return event_dict
+
+    def kept_processor(_logger, _method_name, event_dict):
+        calls.append("kept")
+        return event_dict
+
+    with structlog_config(
+        callsite_parameters=(CallsiteParameter.LINENO,),
+        extra_processors=(stripped_processor, kept_processor),
+    ):
+        base_logger = structlog.get_logger(logger_name="test").bind()
+        reconfigured = reconfigure_logger(
+            base_logger,
+            structlog.processors.CallsiteParameterAdder,
+            logging.NOTSET,
+            without_processors=(stripped_processor,),
+        )
+        reconfigured.info("hello")
+
+    assert calls == ["kept"]
+    assert stripped_processor not in reconfigured._processors
+    assert kept_processor in reconfigured._processors
+    assert not any(
+        isinstance(proc, structlog.processors.CallsiteParameterAdder) for proc in reconfigured._processors
+    )

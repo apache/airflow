@@ -107,6 +107,7 @@ from airflow.sdk.execution_time.supervisor import (
     register_request_method,
     signal_process_tree,
 )
+from airflow.sdk.log import get_masked_logger
 
 if TYPE_CHECKING:
     import pathlib
@@ -514,7 +515,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         default_execution_timeout: float | None = None,
         **kwargs,
     ) -> Self:
-        process_log = logger or structlog.get_logger(logger_name="task").bind()
+        process_log = logger or get_masked_logger("task")
         # 'self' only exists once the runtime has connected, so the loggers its output is forwarded
         # to are resolved here, for a launch that fails before that.
         target_loggers = cls._default_target_loggers(process_log, subprocess_logs_to_stdout)

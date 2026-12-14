@@ -39,6 +39,7 @@ import msgspec
 import psutil
 import pytest
 import structlog
+from structlog.typing import FilteringBoundLogger
 from task_sdk import FAKE_BUNDLE, make_client
 from uuid6 import uuid7
 
@@ -917,6 +918,16 @@ class TestPopenActivitySubprocessStart:
     def test_pid_taken_from_popen(self, mock_client):
         proc, _, _ = self._start_with_mocks(mock_client, command=["/bin/true"])
         assert proc.pid == 12345
+
+    @patch("airflow.sdk.coordinators._subprocess.get_masked_logger", autospec=True)
+    def test_uses_masked_logger_when_logger_is_none(self, mock_get_masked_logger, mock_client):
+        mock_logger = MagicMock(spec=FilteringBoundLogger)
+        mock_get_masked_logger.return_value = mock_logger
+
+        proc, _, _ = self._start_with_mocks(mock_client, command=["/bin/true"])
+
+        mock_get_masked_logger.assert_called_once_with("task")
+        assert proc.process_log is mock_logger
 
     def test_on_child_started_called(self, mock_client):
         ti = _make_ti()
