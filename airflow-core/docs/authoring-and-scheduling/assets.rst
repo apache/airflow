@@ -241,7 +241,9 @@ There's minimal magic here---Airflow simply writes the yielded values to the exa
     - For such a key, ``outlet_events.get()`` returns ``None`` and ``in`` returns ``False``.
     - If Airflow cannot look up an asset ref in ``outlets``, for example because of an API server error, ``outlet_events`` raises that ``airflow.sdk.exceptions.AirflowRuntimeError``.
 
-    If the task appends to ``outlets`` while running, ``outlet_events`` accepts the new entry. Airflow still records an event only for an asset it already knows, for example from a Dag file. To create new assets, use an asset alias (see :ref:`the AssetAlias section <dynamic_asset_events_through_asset_alias>`).
+    Whatever the option is set to, ``outlet_events[...]`` with an asset ref that Airflow cannot find, such as ``Asset.ref(name="typo")``, raises ``airflow.sdk.exceptions.AirflowRuntimeError``.
+
+    If the task adds to ``outlets`` while running, ``outlet_events`` accepts the new entry. Airflow still records an event only for an asset it already knows, for example from a Dag file. To create new assets, use an asset alias (see :ref:`the AssetAlias section <dynamic_asset_events_through_asset_alias>`).
 
 .. _fetching_information_from_previously_emitted_asset_events:
 

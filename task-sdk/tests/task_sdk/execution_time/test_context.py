@@ -725,7 +725,8 @@ class TestOutletEventAccessor:
         mock_supervisor_comms.send.assert_not_called()
         assert {
             "event": INVALID_OUTLET_LOG_EVENT,
-            "error": "add() is only supported on asset alias outlet events; "
+            "error": "add() is only supported on asset alias outlet events, "
+            "not on Asset(name='test_uri', uri='test_uri'); "
             "set extra or call add_partitions() on an asset outlet event instead.",
             "log_level": "error",
         } in cap_structlog
@@ -1057,7 +1058,7 @@ class TestOutletEventAccessors:
         ),
     )
     def test__get_item__declared_outlet(self, outlets, access_key):
-        outlet_event_accessors = OutletEventAccessors(outlets)
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=outlets))
         outlet_event_accessors[access_key].extra["k"] = "v"
         assert list(outlet_event_accessors) == [access_key]
 
@@ -1073,7 +1074,7 @@ class TestOutletEventAccessors:
             name="declared_ref", uri="s3://bucket/declared_ref", group="asset"
         )
         access_key = Asset(name="declared_ref", uri="s3://bucket/declared_ref")
-        outlet_event_accessors = OutletEventAccessors([outlet])
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=[outlet]))
         outlet_event_accessors[access_key].extra["k"] = "v"
         assert list(outlet_event_accessors) == [access_key]
         mock_supervisor_comms.send.assert_called_once()
@@ -1102,7 +1103,7 @@ class TestOutletEventAccessors:
         mock_supervisor_comms.send.return_value = AssetResult(
             name="mismatch_ref", uri="s3://bucket/mismatch_ref", group="asset"
         )
-        outlet_event_accessors = OutletEventAccessors([outlet])
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=[outlet]))
         with pytest.raises(ConflictingOutletError) as exc_info:
             outlet_event_accessors[access_key]
         mock_supervisor_comms.send.assert_called_once()
@@ -1114,7 +1115,9 @@ class TestOutletEventAccessors:
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
     def test__get_item__unknown_ref_outlet_raises(self, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.ASSET_NOT_FOUND)
-        outlet_event_accessors = OutletEventAccessors([Asset.ref(name="unknown_ref")])
+        outlet_event_accessors = OutletEventAccessors(
+            BaseOperator(task_id="t", outlets=[Asset.ref(name="unknown_ref")])
+        )
         with pytest.raises(UndeclaredOutletError, match="add it to the task's outlets"):
             outlet_event_accessors[Asset(name="unknown_ref", uri="s3://bucket/unknown_ref")]
 
@@ -1130,7 +1133,9 @@ class TestOutletEventAccessors:
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
     def test_ref_outlet_resolution_error_raises(self, lookup, error, mock_supervisor_comms):
         mock_supervisor_comms.send.return_value = ErrorResponse(error=error)
-        outlet_event_accessors = OutletEventAccessors([Asset.ref(name="a")])
+        outlet_event_accessors = OutletEventAccessors(
+            BaseOperator(task_id="t", outlets=[Asset.ref(name="a")])
+        )
         with pytest.raises(AirflowRuntimeError) as exc_info:
             lookup(outlet_event_accessors, Asset(name="a", uri="s3://bucket/a"))
         assert exc_info.value.error.error == error
@@ -1170,7 +1175,7 @@ class TestOutletEventAccessors:
     )
     def test_add_warns_on_asset_conflicting_with_outlet(self, asset, warning, cap_structlog):
         outlet_event_accessors = OutletEventAccessors(
-            [Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")]
+            BaseOperator(task_id="t", outlets=[Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")])
         )
         outlet_event_accessors[AssetAlias("al")].add(asset)
         assert warning in cap_structlog
@@ -1184,7 +1189,7 @@ class TestOutletEventAccessors:
     )
     def test_add_does_not_warn_without_conflict(self, asset, cap_structlog):
         outlet_event_accessors = OutletEventAccessors(
-            [Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")]
+            BaseOperator(task_id="t", outlets=[Asset(name="a", uri="s3://bucket/a"), AssetAlias("al")])
         )
         outlet_event_accessors[AssetAlias("al")].add(asset)
         assert not cap_structlog.entries
@@ -1192,14 +1197,18 @@ class TestOutletEventAccessors:
     def test_ref_outlet_resolution_error_skips_check_in_log_mode(self, mock_supervisor_comms, cap_structlog):
         mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.API_SERVER_ERROR)
         access_key = Asset(name="a", uri="s3://bucket/a")
-        outlet_event_accessors = OutletEventAccessors([Asset.ref(name="a")])
+        outlet_event_accessors = OutletEventAccessors(
+            BaseOperator(task_id="t", outlets=[Asset.ref(name="a")])
+        )
         outlet_event_accessors[access_key].extra["k"] = "v"
         assert list(outlet_event_accessors) == [access_key]
         assert not cap_structlog.entries
 
     def test_add_records_event_when_conflict_lookup_fails(self, mock_supervisor_comms, cap_structlog):
         mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.API_SERVER_ERROR)
-        outlet_event_accessors = OutletEventAccessors([Asset.ref(name="a"), AssetAlias("al")])
+        outlet_event_accessors = OutletEventAccessors(
+            BaseOperator(task_id="t", outlets=[Asset.ref(name="a"), AssetAlias("al")])
+        )
         outlet_event_accessors[AssetAlias("al")].add(Asset(name="a", uri="s3://bucket/x"))
         assert outlet_event_accessors[AssetAlias("al")].asset_alias_events == [
             AssetAliasEvent(
@@ -1230,7 +1239,7 @@ class TestOutletEventAccessors:
     )
     def test__get_item__invalid_outlet_logs(self, outlets, error, cap_structlog):
         access_key = Asset(name="a", uri="s3://bucket/a")
-        outlet_event_accessors = OutletEventAccessors(outlets)
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=outlets))
         outlet_event_accessors[access_key].extra["k"] = "v"
         assert {"event": INVALID_OUTLET_LOG_EVENT, "error": error, "log_level": "error"} in cap_structlog
         assert list(outlet_event_accessors) == [access_key]
@@ -1252,7 +1261,7 @@ class TestOutletEventAccessors:
     )
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
     def test__get_item__undeclared_outlet_raises(self, outlets, access_key):
-        outlet_event_accessors = OutletEventAccessors(outlets)
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=outlets))
         with pytest.raises(KeyError, match="is not an outlet of this task"):
             outlet_event_accessors[access_key]
         assert outlet_event_accessors.get(access_key) is None
@@ -1275,7 +1284,7 @@ class TestOutletEventAccessors:
     )
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
     def test__get_item__undeclared_outlet_message(self, access_key, expected_label):
-        outlet_event_accessors = OutletEventAccessors([])
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=[]))
         with pytest.raises(UndeclaredOutletError) as exc_info:
             outlet_event_accessors[access_key]
         expected = f"{expected_label} is not an outlet of this task; add it to the task's outlets."
@@ -1304,7 +1313,7 @@ class TestOutletEventAccessors:
     )
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
     def test__get_item__conflicting_outlet_raises(self, outlets, shared):
-        outlet_event_accessors = OutletEventAccessors(outlets)
+        outlet_event_accessors = OutletEventAccessors(BaseOperator(task_id="t", outlets=outlets))
         with pytest.raises(ConflictingOutletError) as exc_info:
             outlet_event_accessors[Asset(name="a", uri="s3://bucket/a")]
         assert isinstance(exc_info.value, InvalidOutletError)
@@ -1331,19 +1340,25 @@ class TestOutletEventAccessors:
         mock_supervisor_comms.send.return_value = AssetResult(
             name="undeclared_ref", uri="s3://bucket/undeclared_ref", group="asset"
         )
-        outlet_event_accessors = OutletEventAccessors([Asset(name="other", uri="s3://bucket/other")])
+        outlet_event_accessors = OutletEventAccessors(
+            BaseOperator(task_id="t", outlets=[Asset(name="other", uri="s3://bucket/other")])
+        )
         with pytest.raises(UndeclaredOutletError, match="is not an outlet of this task"):
             lookup(outlet_event_accessors)
         assert len(outlet_event_accessors) == 0
         mock_supervisor_comms.send.assert_called_once()
 
+    @pytest.mark.parametrize("replace_list", [False, True], ids=["append", "replace-list"])
     @conf_vars({("core", "outlet_events_check_level"): "raise"})
-    def test__get_item__outlet_added_at_runtime(self):
-        outlets: list[Asset] = []
-        outlet_event_accessors = OutletEventAccessors(outlets)
+    def test__get_item__outlet_added_at_runtime(self, replace_list):
+        task = BaseOperator(task_id="t")
+        outlet_event_accessors = OutletEventAccessors(task)
         with pytest.raises(KeyError):
             outlet_event_accessors[Asset("a")]
-        outlets.append(Asset("a"))
+        if replace_list:
+            task.outlets = [*task.outlets, Asset("a")]
+        else:
+            task.outlets.append(Asset("a"))
         assert outlet_event_accessors[Asset("a")].key == AssetUniqueKey.from_asset(Asset("a"))
 
     @mock.patch("airflow.sdk.execution_time.context.OutletEventAccessors.__getitem__")

@@ -3496,6 +3496,17 @@ class TestIndexedTaskState:
         ]
         assert len(list(target.items())) == 2
 
+    @conf_vars({("core", "outlet_events_check_level"): "raise"})
+    def test_replay_outlet_events_skips_the_parents_outlet_check(self):
+        """An indexed task's own outlets join the parent's only once the run ends, after the replay."""
+        state = IndexedTaskState(status=TaskInstanceState.SUCCESS)
+        state.record_outlet_events(self._recorded_accessors())
+        target = OutletEventAccessors(BaseOperator(task_id="parent"))
+
+        IndexedTaskState.deserialize(state.serialize()).replay_outlet_events(target)
+
+        assert len(list(target.items())) == 2
+
     def test_replay_outlet_events_without_a_snapshot_does_nothing(self):
         target = OutletEventAccessors()
         IndexedTaskState(status=TaskInstanceState.SUCCESS).replay_outlet_events(target)
@@ -3826,10 +3837,14 @@ class TestIndexedTaskRunner:
         """Siblings emitting to one asset share its event: the last extra wins, the rest accumulates."""
         parent = OutletEventAccessors()
         asset = Asset(name="a", uri="s3://bucket/a")
-        first = IndexedTaskRunner(task_instance=make_indexed_ti(index=0))
+        first = IndexedTaskRunner(
+            task_instance=make_indexed_ti(index=0), outlet_events=OutletEventAccessors()
+        )
         first.outlet_events[asset].extra = {"rows": 1, "from": "first"}
         first.outlet_events[asset].add_partitions(["p1"])
-        second = IndexedTaskRunner(task_instance=make_indexed_ti(index=1))
+        second = IndexedTaskRunner(
+            task_instance=make_indexed_ti(index=1), outlet_events=OutletEventAccessors()
+        )
         second.outlet_events[asset].extra = {"rows": 2}
         second.outlet_events[asset].add_partitions(["p2"])
         second.outlet_events[AssetAlias(name="alias")].asset_alias_events.append(

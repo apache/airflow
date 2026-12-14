@@ -1518,7 +1518,7 @@ class OutletEventAccessor(_AssetRefResolutionMixin):
         if not isinstance(self.key, AssetAliasUniqueKey):
             _report_invalid_outlet(
                 TypeError(
-                    "add() is only supported on asset alias outlet events; "
+                    f"add() is only supported on asset alias outlet events, not on {self.key}; "
                     "set extra or call add_partitions() on an asset outlet event instead."
                 )
             )
@@ -1616,15 +1616,20 @@ class OutletEventAccessors(
     """
     Lazy mapping of outlet asset event accessors.
 
-    :param outlets: The task's outlets. Looking up an asset or asset alias that is not among them
+    :param task: The running task. Looking up an asset or asset alias that is not in its outlets
         logs an error, or raises ``InvalidOutletError`` if ``[core] outlet_events_check_level`` is
-        ``raise``. Entries the task appends to this list while running are accepted. Leave it out
-        only for accessors with no running task behind them, which skips the check.
+        ``raise``. Outlets the task adds while running are accepted. Leave it out only for accessors
+        with no running task behind them, which skips the check.
     """
 
-    def __init__(self, outlets: Sequence[Any] | None = None) -> None:
+    def __init__(self, task: BaseOperator | None = None) -> None:
         self._dict: dict[BaseAssetUniqueKey, OutletEventAccessor] = {}
-        self._outlets = outlets
+        self._task = task
+
+    @property
+    def _outlets(self) -> Sequence[Any] | None:
+        # Read on each lookup: a task may replace its outlets list while running, as IterableOperator does.
+        return None if self._task is None else self._task.outlets
 
     def __str__(self) -> str:
         return f"OutletEventAccessors(_dict={self._dict})"
@@ -1638,9 +1643,19 @@ class OutletEventAccessors(
         return len(self._dict)
 
     def __getitem__(self, key: Asset | AssetAlias | AssetRef) -> OutletEventAccessor:
+        return self._get_accessor(key, check=True)
+
+    def _get_accessor(self, key: Asset | AssetAlias | AssetRef, *, check: bool) -> OutletEventAccessor:
+        """
+        Return the accessor for ``key``, creating it if needed.
+
+        :param check: Whether to check that ``key`` is an outlet. Pass ``False`` only for events
+            already checked against the task that emitted them.
+        """
         hashable_key = self._build_hashable_key(key)
         if hashable_key not in self._dict:
-            self._check_declared(hashable_key)
+            if check:
+                self._check_declared(hashable_key)
             self._dict[hashable_key] = self._build_accessor(hashable_key)
         return self._dict[hashable_key]
 
@@ -2089,7 +2104,7 @@ def context_update_for_unmapped(context: Context, task: BaseOperator) -> None:
 
     context.pop("asset_state_store", None)
     context.update(build_asset_context(ti))
-    context["outlet_events"] = OutletEventAccessors(task.outlets)
+    context["outlet_events"] = OutletEventAccessors(task)
 
 
 def build_asset_context(ti: RuntimeTaskInstanceProtocol) -> Context:
