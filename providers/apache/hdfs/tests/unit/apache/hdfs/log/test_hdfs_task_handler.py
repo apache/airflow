@@ -353,9 +353,9 @@ class TestHdfsTaskHandler:
         listing = {job_dir: [("attempt=1.log", {"type": "FILE"})]}
         stored = {"attempt=1.log": b"content"}
         self.hdfs_task_handler.io.hook.check_for_path.side_effect = lambda path: path in listing
-        self.hdfs_task_handler.io.hook.get_conn.return_value.list.side_effect = (
-            lambda path, status: listing[path]
-        )
+        self.hdfs_task_handler.io.hook.get_conn.return_value.list.side_effect = lambda path, status: listing[
+            path
+        ]
         self.hdfs_task_handler.io.hook.read_file.side_effect = lambda path: stored[os.path.basename(path)]
 
         messages, logs = self.hdfs_task_handler.io.read(
