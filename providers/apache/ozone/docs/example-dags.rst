@@ -304,6 +304,5 @@ Retry/timeout behavior is configured in provider code and per-task arguments:
   (see ``airflow.providers.apache.ozone.hooks.ozone``).
 * Operators/transfers can override ``retry_attempts`` and ``timeout`` per task
   where needed.
-* ``OzoneKeySensor.timeout`` configures one Ozone CLI existence check and is
-  stored internally as ``cli_timeout``. It is not forwarded to
-  ``BaseSensorOperator.timeout``.
+* ``OzoneKeySensor.cli_timeout`` configures one Ozone CLI existence check.
+  ``timeout`` is the sensor wait and is forwarded to ``BaseSensorOperator``.

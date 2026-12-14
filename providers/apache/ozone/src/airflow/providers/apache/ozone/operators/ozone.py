@@ -37,6 +37,13 @@ if TYPE_CHECKING:
     from airflow.providers.apache.ozone.version_compat import Context
 
 
+def _resolve_size_limit(operator_limit: int | None, snapshot_limit: int | None) -> int | None:
+    """Return an explicit size cap, or None when neither side configured one."""
+    if operator_limit is not None:
+        return operator_limit
+    return snapshot_limit
+
+
 class OzoneCreateVolumeOperator(BaseOperator):
     """Create an Ozone Volume using Native Admin CLI."""
 
@@ -300,17 +307,20 @@ class OzoneUploadContentOperator(BaseOperator):
             ozone_conn_id=self.ozone_conn_id,
             retry_attempts=self.retry_attempts,
         )
-        size_limit_bytes = self.max_content_size_bytes or hook.connection_snapshot.max_content_size_bytes
+        size_limit_bytes = _resolve_size_limit(
+            self.max_content_size_bytes,
+            hook.connection_snapshot.max_content_size_bytes,
+        )
         with tempfile.TemporaryDirectory(prefix="ozone_fs_put_") as tmp_dir:
             tmp_path = Path(tmp_dir) / "payload.txt"
             tmp_path.write_text(self.content, encoding="utf-8")
             content_size_bytes = FileHelper.get_file_size_bytes(tmp_path)
-            if content_size_bytes <= 0:
+            if content_size_bytes < 0:
                 raise OzoneProviderError(
                     "Unable to determine payload size for Ozone upload "
                     f"({content_size_bytes} bytes) from temporary file: {tmp_path}"
                 )
-            if content_size_bytes > size_limit_bytes:
+            if size_limit_bytes is not None and content_size_bytes > size_limit_bytes:
                 raise OzoneProviderError(
                     f"Content size ({content_size_bytes} bytes) exceeds configured limit "
                     f"({size_limit_bytes} bytes) for Ozone upload."
@@ -476,13 +486,16 @@ class OzoneUploadFileOperator(BaseOperator):
         if not FileHelper.is_readable_file(local_path_obj):
             raise OzoneProviderError(f"Local file not found or is not readable: {self.local_path}")
 
-        size_limit_bytes = self.max_content_size_bytes or hook.connection_snapshot.max_content_size_bytes
+        size_limit_bytes = _resolve_size_limit(
+            self.max_content_size_bytes,
+            hook.connection_snapshot.max_content_size_bytes,
+        )
         file_size_bytes = FileHelper.get_file_size_bytes(local_path_obj)
-        if file_size_bytes <= 0:
+        if file_size_bytes < 0:
             raise OzoneProviderError(
-                f"Local file size is unavailable or non-positive ({file_size_bytes} bytes): {self.local_path}"
+                f"Local file size is unavailable ({file_size_bytes} bytes): {self.local_path}"
             )
-        if file_size_bytes > size_limit_bytes:
+        if size_limit_bytes is not None and file_size_bytes > size_limit_bytes:
             raise OzoneProviderError(
                 f"Local file size ({file_size_bytes} bytes) exceeds configured limit "
                 f"({size_limit_bytes} bytes) for Ozone upload: {self.local_path}"
@@ -597,19 +610,25 @@ class OzoneDownloadFileOperator(BaseOperator):
             ozone_conn_id=self.ozone_conn_id,
             retry_attempts=self.retry_attempts,
         )
-        size_limit_bytes = self.max_content_size_bytes or hook.connection_snapshot.max_content_size_bytes
-        key_properties = hook.get_key_property(self.remote_path, timeout=self.timeout)
-        remote_size_bytes = TypeNormalizationHelper.parse_non_negative_int(key_properties.get("data_size"))
-        if remote_size_bytes is None:
-            raise OzoneProviderError(
-                f"Unable to determine remote key size for {self.remote_path}; "
-                "missing or invalid 'data_size' in key properties."
+        size_limit_bytes = _resolve_size_limit(
+            self.max_content_size_bytes,
+            hook.connection_snapshot.max_content_size_bytes,
+        )
+        if size_limit_bytes is not None:
+            key_properties = hook.get_key_property(self.remote_path, timeout=self.timeout)
+            remote_size_bytes = TypeNormalizationHelper.parse_non_negative_int(
+                key_properties.get("data_size")
             )
-        if remote_size_bytes > size_limit_bytes:
-            raise OzoneProviderError(
-                f"Remote file size ({remote_size_bytes} bytes) exceeds configured limit "
-                f"({size_limit_bytes} bytes) for Ozone download: {self.remote_path}"
-            )
+            if remote_size_bytes is None:
+                raise OzoneProviderError(
+                    f"Unable to determine remote key size for {self.remote_path}; "
+                    "missing or invalid 'data_size' in key properties."
+                )
+            if remote_size_bytes > size_limit_bytes:
+                raise OzoneProviderError(
+                    f"Remote file size ({remote_size_bytes} bytes) exceeds configured limit "
+                    f"({size_limit_bytes} bytes) for Ozone download: {self.remote_path}"
+                )
 
         hook.download_key(
             self.remote_path,

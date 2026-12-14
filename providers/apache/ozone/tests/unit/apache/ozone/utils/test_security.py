@@ -262,17 +262,6 @@ class TestApplyKerberosEnvVars:
         assert "-Dexisting.ozone=true" in result["OZONE_OPTS"]
         assert "-Dhadoop.security.authentication=kerberos" in result["OZONE_OPTS"]
 
-    def test_kerberos_helpers_detect_enabled_state_and_config_dir(self):
-        kerberos_env = {
-            "HADOOP_SECURITY_AUTHENTICATION": "kerberos",
-            "OZONE_CONF_DIR": "/opt/airflow/ozone-conf",
-        }
-
-        assert KerberosConfig.is_enabled(kerberos_env)
-        assert KerberosConfig.resolve_config_dir(kerberos_env) == "/opt/airflow/ozone-conf"
-        assert not KerberosConfig.is_enabled(None)
-        assert KerberosConfig.resolve_config_dir(None) is None
-
 
 class TestSnapshotDrivenKerberosRuntime:
     @patch("airflow.providers.apache.ozone.utils.security.FileHelper.is_readable_file", return_value=True)

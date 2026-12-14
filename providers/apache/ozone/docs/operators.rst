@@ -174,9 +174,9 @@ Size-aware upload and download
 ``OzoneUploadContentOperator``, ``OzoneUploadFileOperator``, and
 ``OzoneDownloadFileOperator`` support ``max_content_size_bytes``.
 
-If this parameter is not passed explicitly, the operator uses the
-connection-level limit from ``OzoneConnSnapshot.max_content_size_bytes``.
-This helps protect workers from unexpectedly large payloads.
+The cap applies only when the task sets it, or when the connection extra
+sets ``max_content_size_bytes``. An empty file is a valid upload. A task
+argument overrides the connection value.
 
 Design notes
 ------------

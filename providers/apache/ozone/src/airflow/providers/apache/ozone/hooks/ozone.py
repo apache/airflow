@@ -73,12 +73,12 @@ class OzoneCliHook(BaseHook):
 
     def __init__(
         self,
-        ozone_conn_id: str = default_conn_name,
+        ozone_conn_id: str | None = None,
         *,
         retry_attempts: int = RETRY_ATTEMPTS,
     ) -> None:
         super().__init__()
-        self.ozone_conn_id = ozone_conn_id
+        self.ozone_conn_id = ozone_conn_id or self.default_conn_name
         self.retry_attempts = retry_attempts
         self._kerberos_ticket_ready = False
 
@@ -748,7 +748,7 @@ class OzoneFsHook(OzoneCliHook):
                 return
 
             if not matched:
-                return
+                raise OzoneProviderError(f"Source path does not exist: {source_path}")
 
             self.make_path(dest_path, timeout=timeout)
             dest_dir = dest_path.rstrip("/")
@@ -771,8 +771,9 @@ class OzoneFsHook(OzoneCliHook):
                 self.log.info("Destination path %s already exists, treating as success.", dest_path)
                 return
             raise OzoneProviderError(f"Destination path already exists: {dest_path}")
-        if self.exists(source_path, timeout=timeout):
-            self.run_cli(self._fs_cmd(action, source_path, dest_path), timeout=timeout)
+        if not self.exists(source_path, timeout=timeout):
+            raise OzoneProviderError(f"Source path does not exist: {source_path}")
+        self.run_cli(self._fs_cmd(action, source_path, dest_path), timeout=timeout)
 
 
 class OzoneResource(str, Enum):

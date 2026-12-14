@@ -27,7 +27,7 @@ class TestOzoneBackupOperator:
     def test_template_fields_cover_runtime_params(self):
         assert OzoneBackupOperator.template_fields == ("volume", "bucket", "snapshot_name", "ozone_conn_id")
 
-    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminHook")
+    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminExtraHook")
     def test_execute_create_snapshot(self, mock_admin_hook: MagicMock):
         mock_hook_instance = mock_admin_hook.return_value
         operator = OzoneBackupOperator(
@@ -36,16 +36,17 @@ class TestOzoneBackupOperator:
         operator.execute(context={})
         mock_admin_hook.assert_called_once()
         assert mock_admin_hook.call_args.kwargs["ozone_conn_id"] == "ozone_admin_default"
-        mock_hook_instance.run_cli.assert_called_once()
-        snapshot_cmd = mock_hook_instance.run_cli.call_args.args[0]
-        assert snapshot_cmd[:4] == ["ozone", "sh", "snapshot", "create"]
-        assert "/test_vol/test_bucket" in snapshot_cmd
-        assert "snapshot_20240101" in snapshot_cmd
+        mock_hook_instance.create_snapshot.assert_called_once_with(
+            "test_vol",
+            "test_bucket",
+            "snapshot_20240101",
+            timeout=operator.timeout,
+        )
 
-    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminHook")
+    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminExtraHook")
     def test_execute_idempotent_snapshot_exists(self, mock_admin_hook: MagicMock):
         mock_hook_instance = mock_admin_hook.return_value
-        mock_hook_instance.run_cli.side_effect = OzoneCliError(
+        mock_hook_instance.create_snapshot.side_effect = OzoneCliError(
             "Command failed: snapshot already exists",
             stderr="FILE_ALREADY_EXISTS Snapshot already exists",
             returncode=255,
@@ -54,12 +55,12 @@ class TestOzoneBackupOperator:
             task_id="test_backup", volume="test_vol", bucket="test_bucket", snapshot_name="snapshot_20240101"
         )
         operator.execute(context={})
-        mock_hook_instance.run_cli.assert_called_once()
+        mock_hook_instance.create_snapshot.assert_called_once()
 
-    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminHook")
+    @patch("airflow.providers.apache.ozone.transfers.ozone_backup.OzoneAdminExtraHook")
     def test_execute_idempotent_snapshot_exists_human_message(self, mock_admin_hook: MagicMock):
         mock_hook_instance = mock_admin_hook.return_value
-        mock_hook_instance.run_cli.side_effect = OzoneCliError(
+        mock_hook_instance.create_snapshot.side_effect = OzoneCliError(
             "Command failed: snapshot already exists",
             stderr="snapshot already exists",
             returncode=255,
@@ -71,4 +72,4 @@ class TestOzoneBackupOperator:
             snapshot_name="snapshot_20240101",
         )
         operator.execute(context={})
-        mock_hook_instance.run_cli.assert_called_once()
+        mock_hook_instance.create_snapshot.assert_called_once()

@@ -46,15 +46,14 @@ class OzoneKeySensor(BaseSensorOperator):
         path: str,
         ozone_conn_id: str = OzoneFsHook.default_conn_name,
         retry_attempts: int = RETRY_ATTEMPTS,
-        timeout: int = FAST_TIMEOUT_SECONDS,  # Timeout for object existence check operation in Ozone CLI
+        cli_timeout: int = FAST_TIMEOUT_SECONDS,
         **kwargs,
     ) -> None:
         super().__init__(**kwargs)
         self.path = path
         self.ozone_conn_id = ozone_conn_id
         self.retry_attempts = retry_attempts
-        # Keep the Ozone CLI timeout separate from BaseSensorOperator.timeout.
-        self.cli_timeout = timeout
+        self.cli_timeout = cli_timeout
 
     def poke(self, context: Context) -> bool:
         """Return True when the target path appears in Ozone."""
