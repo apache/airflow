@@ -7035,6 +7035,7 @@ components:
       - running
       - failing
       - orphaned
+      - finished
       title: TriggerStatus
       description: How a trigger is doing, worked out the same way for every kind
         from its row and its triggerer's heartbeat.

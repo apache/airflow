@@ -3060,14 +3060,6 @@ export type XComUpdateBody = {
 };
 
 /**
- * Asset collection response.
- */
-export type AssetCollectionResponse1 = {
-    assets: Array<AssetResponse1>;
-    total_entries: number;
-};
-
-/**
  * Partition keys of an asset with their status.
  */
 export type AssetPartitionCollectionResponse = {
@@ -3108,43 +3100,6 @@ export type AssetPartitionStatusCounts = {
     materialized?: number;
     in_progress?: number;
     failed?: number;
-};
-
-/**
- * Asset serializer for responses.
- */
-export type AssetResponse1 = {
-    id: number;
-    name: string;
-    uri: string;
-    group: string;
-    extra?: {
-    [key: string]: JsonValue;
-} | null;
-    created_at: string;
-    updated_at: string;
-    scheduled_dags: Array<DagScheduleAssetReference>;
-    producing_tasks: Array<TaskOutletAssetReference>;
-    consuming_tasks: Array<TaskInletAssetReference>;
-    aliases: Array<AssetAliasResponse>;
-    watchers: Array<AssetWatcherResponse1>;
-    last_asset_event?: LastAssetEventResponse | null;
-};
-
-/**
- * Asset watcher serializer for responses.
- */
-export type AssetWatcherResponse1 = {
-    name: string;
-    /**
-     * The watcher's trigger; `GET /triggers/{trigger_id}` has its state.
-     */
-    trigger_id: number;
-    created_date: string;
-    /**
-     * Status of the watcher's trigger, as in `GET /triggers`.
-     */
-    status: TriggerStatus1;
 };
 
 /**
@@ -3198,7 +3153,7 @@ export type BaseNodeResponse = {
     team?: string | null;
     asset_condition_type?: 'or-gate' | 'and-gate' | null;
     trigger_id?: number | null;
-    trigger_status?: TriggerStatus1 | null;
+    trigger_status?: TriggerStatus | null;
 };
 
 export type type = 'join' | 'task' | 'asset-condition' | 'asset' | 'asset-alias' | 'asset-name-ref' | 'asset-uri-ref' | 'asset-watcher' | 'dag' | 'sensor' | 'trigger';
@@ -3853,7 +3808,7 @@ export type NodeResponse = {
     team?: string | null;
     asset_condition_type?: 'or-gate' | 'and-gate' | null;
     trigger_id?: number | null;
-    trigger_status?: TriggerStatus1 | null;
+    trigger_status?: TriggerStatus | null;
     children?: Array<NodeResponse> | null;
     is_mapped?: boolean | null;
     is_loop?: boolean | null;
@@ -4025,11 +3980,6 @@ export type ThemeColors = {
  * Type of token to generate.
  */
 export type TokenType = 'api' | 'cli';
-
-/**
- * How a trigger is doing, worked out the same way for every kind from its row and its triggerer's heartbeat.
- */
-export type TriggerStatus1 = 'pending' | 'running' | 'failing' | 'orphaned';
 
 /**
  * Optional alert to be shown at the top of the page.
@@ -4267,7 +4217,7 @@ export type GetAssetsUiData = {
     uriPrefixPattern?: string | null;
 };
 
-export type GetAssetsUiResponse = AssetCollectionResponse1;
+export type GetAssetsUiResponse = AssetCollectionResponse;
 
 export type NextRunAssetsData = {
     dagId: string;
@@ -6813,7 +6763,7 @@ export type $OpenApiTs = {
                 /**
                  * Successful Response
                  */
-                200: AssetCollectionResponse1;
+                200: AssetCollectionResponse;
                 /**
                  * Validation Error
                  */
