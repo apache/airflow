@@ -422,7 +422,7 @@ maintainer. One rule applies instead:
   review) run on GitHub-hosted runners.
 - Otherwise the runs wait for a maintainer, its head commit gets a pending `Workflow approval`
   status naming the CI files (as for every pull request whose runs wait), and the workflow posts one comment explaining that the change to the listed CI files needs a
-  maintainer to review it and approve the runs. The comment starts with the marker
+  maintainer to review it and apply `use project ci`. The monitor automatically approves eligible held runs created before the authorized label was applied. The comment starts with the marker
   `<!-- workflow-approval: ci-change -->` and is posted once per pull request; only comments by
   `github-actions[bot]` with the marker count. A change to `.github/` can remove the gate or add a
   workflow that does run, so such a run must not start without a review. The pull request does

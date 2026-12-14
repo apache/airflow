@@ -530,6 +530,11 @@ def has_job_started(job: dict[str, Any]) -> bool:
     return bool(job.get("runner_id")) or bool(job.get("steps"))
 
 
+def is_started_project_ci_job(job: dict[str, Any], expected_names: set[str] | frozenset[str]) -> bool:
+    """Whether a started, non-skipped job is outside the expected gate jobs."""
+    return job["name"] not in expected_names and has_job_started(job) and job.get("conclusion") != "skipped"
+
+
 def jobs_show_project_ci(jobs: Iterable[dict[str, Any]], now: datetime) -> bool:
     """
     Whether the jobs of a ci-amd.yml run show more than the gate deciding to skip.
@@ -555,10 +560,7 @@ def jobs_show_project_ci(jobs: Iterable[dict[str, Any]], now: datetime) -> bool:
         completed = parse_github_datetime(job.get("completed_at") or "") or now
         if started is not None and completed - started > GATE_MAX_DURATION:
             return True
-    return any(
-        job["name"] not in expected_names and has_job_started(job) and job.get("conclusion") != "skipped"
-        for job in jobs
-    )
+    return any(is_started_project_ci_job(job, expected_names) for job in jobs)
 
 
 def is_gated_skip_run(jobs: Iterable[dict[str, Any]], now: datetime) -> bool:
@@ -827,7 +829,13 @@ def classify(
             state_comment(Marker(state.value, pr.head_sha, since), run_url=None, base_ref=pr.base_ref),
         )
         checks_url = f"https://github.com/{repo}/pull/{pr.number}/checks"
-        _set_status(plan, pr, find_turn_case(state.value), checks_url)
+        _set_status(
+            plan,
+            pr,
+            find_turn_case(state.value),
+            checks_url,
+            force=state == ForkState.RELEASED,
+        )
         # The pull request must not merge on the fork result once a maintainer moves it to project
         # CI. Revoked here, in the run that sees the label, rather than only by
         # ``report_project_ci_passed``, whose search lags behind a new label by minutes. A success
@@ -1142,9 +1150,26 @@ query($q: String!, $cursor: String, $first: Int = 100) {
       author { login }
       headRepository { nameWithOwner }
       labels(first: 50) { nodes { name } }
+      timelineItems(
+        last: 100,
+        itemTypes: [UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
+      ) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          __typename
+          ... on UnlabeledEvent { createdAt label { name } }
+          ... on ReopenedEvent { createdAt }
+          ... on BaseRefChangedEvent { createdAt }
+        }
+      }
       commits(last: 1) { nodes { commit {
         oid
-        status { context(name: "%(context)s") { state description } }
+        status {
+          context(name: "%(context)s") { state description }
+          forkStatus: context(name: "%(fork_status)s") {
+            state description targetUrl createdAt
+          }
+        }
       } } }
     } }
   }
@@ -1161,6 +1186,7 @@ fragment PassTwoFields on PullRequest {
         last: 100,
         itemTypes: [CONVERT_TO_DRAFT_EVENT, UNLABELED_EVENT, REOPENED_EVENT, BASE_REF_CHANGED_EVENT]
       ) {
+        pageInfo { hasPreviousPage }
         nodes {
           __typename
           ... on ConvertToDraftEvent { createdAt actor { login } }
@@ -1446,10 +1472,7 @@ def read_project_ci_run_url(client: GitHubClient, repo: str, head_sha: str) -> s
     if _workflow_file(latest.get("path")) == CI_WORKFLOW_FILE:
         jobs = client.get_run_jobs(repo, latest["id"])
         expected_names = GATED_RUN_JOB_NAMES | {GATE_JOB_NAME}
-        if not any(
-            job["name"] not in expected_names and has_job_started(job) and job.get("conclusion") != "skipped"
-            for job in jobs
-        ):
+        if not any(is_started_project_ci_job(job, expected_names) for job in jobs):
             return None
 
     return latest["html_url"]
@@ -1631,12 +1654,12 @@ def is_unchanged_without_project_ci(client: GitHubClient, repo: str, pr: PullReq
     )
 
 
-def is_project_ci_rerun_authorized(
+def project_ci_authorized_at(
     client: GitHubClient,
     repo: str,
     pr_number: int,
-) -> bool:
-    """Require write or higher permission for the latest project CI label actor."""
+) -> datetime | None:
+    """Return the latest authorized project CI label application time."""
     events = client.rest_get(
         f"repos/{repo}/issues/{pr_number}/events?per_page=100",
         paginate=True,
@@ -1648,26 +1671,40 @@ def is_project_ci_rerun_authorized(
         and (event.get("label") or {}).get("name") == LABEL_USE_PROJECT_CI
     ]
     if not relevant:
-        return False
+        return None
 
     latest = max(
         relevant,
         key=lambda event: (event["created_at"], event["id"]),
     )
     if latest["event"] != "labeled":
-        return False
+        return None
 
     actor = (latest.get("actor") or {}).get("login")
     if not actor:
-        return False
+        return None
 
     try:
         permission = client.rest_get(f"repos/{repo}/collaborators/{quote(actor, safe='')}/permission")
     except GitHubError as error:
         if error.http_status == 404:
-            return False
+            return None
         raise
-    return permission.get("permission") in ("write", "maintain", "admin")
+    if permission.get("permission") not in ("write", "maintain", "admin"):
+        return None
+    authorized_at = parse_github_datetime(latest["created_at"])
+    if authorized_at is None:
+        raise ValueError("Invalid project CI label timestamp")
+    return authorized_at
+
+
+def is_project_ci_rerun_authorized(
+    client: GitHubClient,
+    repo: str,
+    pr_number: int,
+) -> bool:
+    """Require write or higher permission for the latest project CI label actor."""
+    return project_ci_authorized_at(client, repo, pr_number) is not None
 
 
 def find_project_ci_label_heads(client: GitHubClient, repo: str) -> set[str]:
@@ -2219,7 +2256,11 @@ def search_discovery_candidates(
         f'repo:{repo} is:pr is:open updated:>={since} -label:"{LABEL_FORK_CI_REQUIRED}"',
         f'repo:{repo} is:pr is:open label:"{LABEL_USE_FORK_CI}" -label:"{LABEL_FORK_CI_REQUIRED}"',
     ):
-        yield from _search(client, DISCOVERY_QUERY % {"context": CI_PASSED_CONTEXT}, search_query)
+        yield from _search(
+            client,
+            DISCOVERY_QUERY % {"context": CI_PASSED_CONTEXT, "fork_status": STATUS_CONTEXT},
+            search_query,
+        )
 
 
 class Discovery(NamedTuple):
@@ -2277,7 +2318,52 @@ def discover(
                 head_sha=node.get("headRefOid") or "",
             ),
         )
-        if LABEL_USE_PROJECT_CI in event.labels:
+        without_project_ci = replace(
+            event, labels=tuple(label for label in event.labels if label != LABEL_USE_PROJECT_CI)
+        )
+        if (
+            LABEL_USE_PROJECT_CI in event.labels
+            and decide(without_project_ci, config).reason in GATED_REASONS
+        ):
+            # Avoid rediscovering a released pull request.
+            commit = ((node.get("commits") or {}).get("nodes") or [{}])[0].get("commit") or {}
+            statuses = commit.get("status") or {}
+            status = statuses.get("forkStatus", statuses.get("context")) or {}
+            checks_url = f"https://github.com/{repo}/pull/{node['number']}/checks"
+            released_at = parse_github_datetime(status["createdAt"]) if status.get("createdAt") else None
+            timeline = node.get("timelineItems")
+            release_is_current = (
+                released_at is not None
+                and isinstance(timeline, dict)
+                and isinstance(timeline.get("nodes"), list)
+                and not timeline.get("pageInfo", {}).get("hasPreviousPage", True)
+            )
+            for item in (timeline or {}).get("nodes") or []:
+                kind = item.get("__typename")
+                if kind not in ("BaseRefChangedEvent", "ReopenedEvent", "UnlabeledEvent"):
+                    continue
+                if kind == "UnlabeledEvent" and (item.get("label") or {}).get("name") != LABEL_USE_PROJECT_CI:
+                    continue
+                changed_at = parse_github_datetime(item["createdAt"]) if item.get("createdAt") else None
+                if changed_at is None or released_at is None or changed_at >= released_at:
+                    release_is_current = False
+                    break
+            if (
+                release_is_current
+                and commit.get("oid") == node["headRefOid"]
+                and status.get("targetUrl") == checks_url
+                and status_state(
+                    (
+                        (status.get("state") or "").lower(),
+                        checks_url,
+                        status.get("description") or "",
+                    )
+                )
+                == ForkState.RELEASED.value
+            ):
+                discovery.ungated.append(node)
+                continue
+
             try:
                 authorized = is_project_ci_rerun_authorized(client, repo, node["number"])
             except GitHubError as e:
@@ -2293,9 +2379,11 @@ def discover(
                 node["labels"]["nodes"] = [
                     label for label in node["labels"]["nodes"] if label["name"] != LABEL_USE_PROJECT_CI
                 ]
-                from dataclasses import replace
-
                 event = replace(event, labels=_labels(node))
+            else:
+                client.add_labels(node["number"], [LABEL_FORK_CI_REQUIRED])
+                discovery.labelled.append(node["number"])
+                continue
 
         if decide(event, config).reason in GATED_REASONS:
             client.add_labels(node["number"], [LABEL_FORK_CI_REQUIRED])
@@ -3811,6 +3899,9 @@ def read_targeted_pull_requests(
         repo=repo,
         unknown=unknown,
     ).labelled
+    for node in nodes:
+        if node["number"] in labelled and LABEL_FORK_CI_REQUIRED not in _labels(node):
+            node["labels"]["nodes"].append({"name": LABEL_FORK_CI_REQUIRED})
     prs = [parse_pull_request(node) for node in nodes]
     gated = [pr for pr in prs if LABEL_FORK_CI_REQUIRED in pr.labels or pr.number in labelled]
     return TargetedPullRequests(
@@ -4285,8 +4376,17 @@ def run_reconcile(
                     raise PullRequestChangedError("base changed before the project CI rerun")
                 if LABEL_USE_PROJECT_CI not in {label["name"] for label in live["labels"]}:
                     raise PullRequestChangedError("use project ci was removed before the rerun")
-                if is_project_ci_rerun_authorized(client, repo, pr.number):
+                authorized_at = project_ci_authorized_at(client, repo, pr.number)
+                if authorized_at is not None:
                     release_run = bypass_finder.find_latest_gated_run(pr, defer_active=True)
+                    if (
+                        release_run is not None
+                        and release_run.conclusion == "action_required"
+                        and release_run.created_at >= authorized_at
+                    ):
+                        raise PullRequestChangedError(
+                            "held workflow was created at or after project CI authorization"
+                        )
                     if release_run is not None and pr.base_ref == "main":
                         cutoff = read_rebase_cutoff()
                         if cutoff is not None and release_run.created_at < _parse_time(cutoff.instant):

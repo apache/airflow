@@ -168,7 +168,7 @@ available. The full set of actions:
 | `rerun` | Rerun failed CI checks — used for transient failures or for PRs whose failures match recent main-branch flakes. |
 | `mark-ready` | Add the `ready for maintainer review` label, signalling that Stage 1 is done. **Never** applied while workflow approval is pending; the skill MUST verify zero `action_required` workflow runs before adding the label. |
 | `ping` | Ping author or stale reviewer about an unresolved thread. |
-| `approve-workflow` | Approve a first-time-contributor's pending CI workflows after a diff inspection. |
+| `approve-workflow` | Approve a first-time-contributor's pending CI workflows after a diff inspection. For otherwise-gated fork CI pull requests, a committer can instead apply `use project ci` after review; the monitor approves eligible held runs created before the label was applied. |
 | `flag-suspicious` | Close all PRs from the author and apply the `suspicious changes detected` label. Per-PR confirm always required. |
 | `skip` | Leave the PR alone this run. |
 

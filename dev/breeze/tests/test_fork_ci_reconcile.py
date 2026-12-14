@@ -2832,9 +2832,7 @@ def test_discover_posts_project_ci_success_for_an_ungated_pull_request_with_a_st
 @mock.patch(
     "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized", autospec=True, return_value=True
 )
-def test_discover_leaves_a_pull_request_with_use_project_ci_to_its_own_pass(
-    mock_authorized, mock_read, client
-):
+def test_discover_routes_early_authorized_project_ci_to_reconciliation(mock_authorized, mock_read, client):
     config = GateConfig(enabled=True, enabled_since=datetime(2026, 10, 1, tzinfo=UTC))
     node = {
         **_pr_node(1),
@@ -2848,7 +2846,11 @@ def test_discover_leaves_a_pull_request_with_use_project_ci_to_its_own_pass(
 
     discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
 
-    assert discovery == ([], [])
+    assert discovery.labelled == [1]
+    assert discovery.ci_passed_written == []
+    client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    client.remove_label.assert_not_called()
+    client.approve_run.assert_not_called()
     client.set_status.assert_not_called()
 
 
@@ -3687,6 +3689,7 @@ def _reconcile_targeted(
     jobs=(),
     same_head_others=(),
     search_error=None,
+    live_project_ci=False,
 ):
     """
     A targeted run for ``nodes``, while every search lists them, `PROJECT_CI_NODE` and ``same_head_others``.
@@ -3719,7 +3722,11 @@ def _reconcile_targeted(
         if path.endswith("/files?per_page=100") or "/status?" in path:
             return []
         if path.startswith(f"repos/{REPO}/pulls/"):
-            return {"head": {"sha": "sha1"}, "base": {"ref": "main"}, "labels": []}
+            return {
+                "head": {"sha": "sha1"},
+                "base": {"ref": "main"},
+                "labels": [{"name": "use project ci"}] if live_project_ci else [],
+            }
         if path.startswith(f"repos/{REPO}/pulls?"):
             return []
         if "/compare/" in path:
@@ -3971,21 +3978,71 @@ def test_targeted_run_leaves_a_green_pull_request_to_the_scheduled_runs(client, 
     assert _mutated_pull_requests(client) == set()
 
 
-@pytest.mark.parametrize(
-    "node",
-    [
-        pytest.param(_pr_node(1, authorAssociation="MEMBER", labels={"nodes": []}), id="trusted-author"),
-        pytest.param(_pr_node(1, labels={"nodes": [{"name": "use project ci"}]}), id="use-project-ci"),
-    ],
-)
 @mock.patch(
-    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized", autospec=True, return_value=True
+    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+    autospec=True,
+    return_value=True,
 )
-def test_targeted_run_does_nothing_for_a_pull_request_the_gate_leaves_to_project_ci(
-    mock_authorized, client, tmp_path, node
-):
+def test_targeted_run_does_nothing_for_a_trusted_author(mock_authorized, client, tmp_path):
+    node = _pr_node(1, authorAssociation="MEMBER", labels={"nodes": []})
+
     assert _reconcile_targeted(client, tmp_path, node) == []
     assert _mutated_pull_requests(client) == set()
+    mock_authorized.assert_not_called()
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+
+
+@mock.patch(
+    "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+    autospec=True,
+    return_value=True,
+)
+def test_targeted_run_preserves_early_project_ci_label_without_live_authorization(
+    mock_authorized, client, tmp_path
+):
+    node = _pr_node(1, labels={"nodes": [{"name": "use project ci"}]})
+
+    _reconcile_targeted(client, tmp_path, node)
+
+    client.add_labels.assert_any_call(1, ["fork ci required"])
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+    assert mock.call(1, "use project ci") not in client.remove_label.call_args_list
+    assert _mutated_pull_requests(client) == {1}
+
+
+def test_targeted_run_releases_early_authorized_project_ci(client, tmp_path):
+    node = _pr_node(1, labels={"nodes": [{"name": "use project ci"}]})
+    held = mock.Mock(
+        spec=["id", "conclusion", "created_at"],
+        id=77,
+        conclusion="action_required",
+        created_at=NOW - timedelta(seconds=10),
+    )
+
+    with (
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+            autospec=True,
+            return_value=True,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.project_ci_authorized_at",
+            autospec=True,
+            return_value=NOW,
+        ),
+        mock.patch(
+            "airflow_breeze.utils.fork_ci_reconcile.BypassFinder.find_latest_gated_run",
+            autospec=True,
+            return_value=held,
+        ),
+    ):
+        _reconcile_targeted(client, tmp_path, node, live_project_ci=True)
+
+    client.add_labels.assert_any_call(1, ["fork ci required"])
+    client.approve_run.assert_called_once_with(1, 77)
+    client.rerun_run.assert_not_called()
 
 
 def test_targeted_run_labels_a_new_pull_request_and_explains_the_setup(client, tmp_path):
@@ -8065,8 +8122,9 @@ def test_run_reconcile_project_ci_release_authorization(
         pytest.param(1, False, id="stale-workflow"),
     ],
 )
+@pytest.mark.parametrize("label_offset", [-1, 0, 1])
 def test_run_reconcile_approves_held_project_ci(
-    client, tmp_path, up_to_date_in_run_reconcile, cutoff_offset, should_approve
+    client, tmp_path, up_to_date_in_run_reconcile, cutoff_offset, should_approve, label_offset
 ):
     client.graphql.side_effect = [
         _search_result(),
@@ -8088,7 +8146,7 @@ def test_run_reconcile_approves_held_project_ci(
                 {
                     "id": 1,
                     "event": "labeled",
-                    "created_at": "2026-12-07T10:00:00Z",
+                    "created_at": (NOW + timedelta(seconds=label_offset)).isoformat(),
                     "label": {"name": "use project ci"},
                     "actor": {"login": "committer"},
                 }
@@ -8134,6 +8192,12 @@ def test_run_reconcile_approves_held_project_ci(
             output_file=tmp_path / "s.json",
             workflows_dir=tmp_path,
         )
+
+    if label_offset <= 0:
+        client.approve_run.assert_not_called()
+        client.rerun_run.assert_not_called()
+        client.remove_label.assert_not_called()
+        return
 
     if should_approve:
         client.approve_run.assert_called_once_with(1, 77)
@@ -8596,6 +8660,12 @@ def test_discover_validates_early_project_ci_label(client, authorization):
         client.add_labels.assert_called_once_with(1, ["fork ci required"])
         client.create_comment.assert_called_once()
         assert not unknown
+    elif authorization == "authorized":
+        assert discovery.labelled == [1]
+        client.remove_label.assert_not_called()
+        client.add_labels.assert_called_once_with(1, ["fork ci required"])
+        client.create_comment.assert_not_called()
+        assert not unknown
     else:
         assert discovery.labelled == []
         client.remove_label.assert_not_called()
@@ -9030,3 +9100,117 @@ def test_cleanup_retained_runs_safety(client, scenario, should_delete):
 
     if scenario in ("dry-run", "unrelated-target", "zero-budget"):
         client.rest_get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("status_oid", "status_pr", "expected_labelled", "event_kind"),
+    [
+        ("sha1", 1, [], None),
+        ("sha1", 2, [1], None),
+        ("old-sha", 1, [1], None),
+        ("sha1", 1, [1], "UnlabeledEvent"),
+        ("sha1", 1, [1], "BaseRefChangedEvent"),
+        ("sha1", 1, [1], "ReopenedEvent"),
+        ("sha1", 1, [1], "missing-timeline"),
+        ("sha1", 1, [1], "truncated-timeline"),
+        ("sha1", 1, [1], "missing-page-info"),
+    ],
+    ids=[
+        "already-released",
+        "different-pr",
+        "different-head",
+        "label-reapplied",
+        "base-changed",
+        "reopened",
+        "missing-timeline",
+        "truncated-timeline",
+        "missing-page-info",
+    ],
+)
+def test_discover_does_not_repeat_project_ci_release(
+    client, status_oid, status_pr, expected_labelled, event_kind
+):
+    from airflow_breeze.utils.fork_ci_messages import (
+        TurnCase,
+        status_description,
+    )
+
+    config = GateConfig(
+        enabled=True,
+        enabled_since=datetime(2026, 10, 1, tzinfo=UTC),
+    )
+    node = _pr_node(
+        1,
+        labels={"nodes": [{"name": "use project ci"}]},
+        commits={
+            "nodes": [
+                {
+                    "commit": {
+                        "oid": status_oid,
+                        "status": {
+                            "forkStatus": {
+                                "state": "SUCCESS",
+                                "createdAt": "2026-11-15T12:00:00Z",
+                                "description": status_description(TurnCase("released")),
+                                "targetUrl": f"https://github.com/{REPO}/pull/{status_pr}/checks",
+                            }
+                        },
+                    }
+                }
+            ]
+        },
+    )
+    if event_kind is not None:
+        node["timelineItems"] = {
+            "nodes": [
+                {
+                    "__typename": event_kind,
+                    "createdAt": "2026-11-16T12:00:00Z",
+                    "label": {"name": "use project ci"},
+                }
+            ]
+        }
+
+    node["timelineItems"]["pageInfo"] = {"hasPreviousPage": False}
+
+    if event_kind == "missing-timeline":
+        node.pop("timelineItems")
+    elif event_kind == "truncated-timeline":
+        node["timelineItems"] = {
+            "nodes": [],
+            "pageInfo": {"hasPreviousPage": True},
+        }
+    elif event_kind == "missing-page-info":
+        node["timelineItems"] = {"nodes": []}
+
+    client.graphql.side_effect = [
+        _search_result(node),
+        _search_result(),
+    ]
+    configs = BaseGateConfigs(
+        client,
+        repo=REPO,
+        default_branch="main",
+        default_config=config,
+    )
+    unknown = []
+
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.is_project_ci_rerun_authorized",
+        autospec=True,
+        return_value=True,
+    ) as authorize:
+        discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=unknown)
+
+    assert discovery.labelled == expected_labelled
+    assert not unknown
+    if expected_labelled:
+        authorize.assert_called_once_with(client, REPO, 1)
+        client.add_labels.assert_called_once_with(1, ["fork ci required"])
+    else:
+        authorize.assert_not_called()
+        client.add_labels.assert_not_called()
+
+    client.approve_run.assert_not_called()
+    client.rerun_run.assert_not_called()
+    client.remove_label.assert_not_called()

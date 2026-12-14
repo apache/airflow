@@ -753,13 +753,13 @@ def build_ci_file_list(ci_files: list[str]) -> str:
 def ci_change_approval_comment(*, ci_files: list[str]) -> str:
     return (
         f"{CI_CHANGE_MARKER}\n\n"
-        f"**{Owner.MAINTAINERS.value}: review the CI change before approving its workflow runs**\n\n"
+        f"**{Owner.MAINTAINERS.value}: review the CI change before authorizing project CI**\n\n"
         "CI for this pull request runs in your fork, and the workflow runs it starts in apache/airflow are "
         "approved automatically while they only run the fork CI gate. This pull request changes files that "
         "define what CI runs:\n\n"
         + build_ci_file_list(ci_files)
         + "\n\nSuch a change can make project CI run on the project's runners, so its workflow runs in "
-        "apache/airflow wait for a maintainer to review the change and approve them. CI in your fork "
+        "apache/airflow wait for a maintainer to review the change and authorize project CI. CI in your fork "
         "cannot verify this change, so a maintainer moves this pull request to project CI with the "
         "`use project ci` label after reviewing it. The monitor checks that the label was "
         "applied by a user with write permission or higher and starts eligible project CI "
@@ -896,6 +896,7 @@ def split_job_counts(description: str) -> tuple[str, JobCounts | None]:
 
 def unauthorized_project_ci_label_comment() -> str:
     return (
+        f"**{Owner.MAINTAINERS.value}: authorize project CI**\n\n"
         "The `use project ci` label was removed because its latest actor does not "
         "have write permission or higher. A project committer must apply the label "
         "to authorize project CI." + FOOTER
