@@ -17,29 +17,23 @@
  under the License.
  -->
 
-# ADR-0008: Java Object Storage and Hooks Interface
+# ADR-0015: Java Object Storage Interface
 
 ## Status
 
-Proposed. The storage library, the metadata format and the artifact layout wait for the spike in
-[ADR-0023](../../airflow-core/adr/lang-sdk/0023-object-storage-across-lang-sdks.md) and
-[ADR-0024](../../airflow-core/adr/lang-sdk/0024-hooks-operators-and-provider-packages-across-lang-sdks.md).
+Proposed. The storage library waits for the spike in core ADR-0030. Hooks and provider artifacts follow ADR-0011.
 
 ## Context
 
-ADR-0023 defines the path value, its XCom shape and the filesystem interface. ADR-0024 defines hooks, the operator
-lifecycle and provider metadata. This ADR records the Java spelling.
+Core ADR-0030 defines the path value, its XCom shape and the filesystem interface. This ADR records the Java
+spelling.
 
 ## Decision
 
 1. `org.apache.airflow.sdk.ObjectStoragePath` lives in the SDK artifact and has no storage dependency.
-2. Backends are found with `ServiceLoader` through `org.apache.airflow.sdk.storage.StorageBackend`. Provider jars are
-   optional artifacts, for example `org.apache.airflow:airflow-provider-amazon`.
-3. `Hook<C>` is an abstract class. `getConnection()` reads the connection once per task through the `Client` that
-   the SDK injects into the task. `getConn()` returns the library client.
-4. Streams are `InputStream` and `OutputStream`. Checked failures are `IOException`. A task that is killed gets
-   interrupted, and backends stop the transfer.
-5. Operator lifecycle methods are interface default methods: `preExecute`, `postExecute` and `onKill`.
+2. Backends implement `org.apache.airflow.sdk.storage.StorageBackend` and ship in provider artifacts (ADR-0011).
+3. Streams are `InputStream` and `OutputStream`. Checked failures are `IOException`. A killed task is interrupted,
+   and backends stop the transfer.
 
 ## Example
 
@@ -66,10 +60,7 @@ artifact to add.
 public final class ObjectStoragePath {
   public static ObjectStoragePath of(String url);
   public static ObjectStoragePath of(String url, String connId, Map<String, Object> storageOptions);
-  public String protocol();
   public Optional<String> connId();
-  public String container();
-  public String key();
   public ObjectStoragePath resolve(String... parts);
   public boolean exists() throws IOException;
   public FileInfo stat() throws IOException;
@@ -88,12 +79,6 @@ public interface StorageBackend {
   Set<String> schemes();
   FileSystem fileSystem(String connId, Map<String, Object> storageOptions) throws IOException;
 }
-
-public abstract class Hook<C> {
-  protected Hook(Client client, String connId);
-  protected Connection getConnection();
-  public abstract C getConn() throws IOException;
-}
 ```
 
 ## Spike
@@ -101,12 +86,7 @@ public abstract class Hook<C> {
 - Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26 MB for `linux-x86_64`) with the NIO
   providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`). Backing `FileSystem` with
   `java.nio.file` would let users pass a `Path` to libraries that accept one.
-- Check isolation: run two providers that need different AWS SDK versions in one runtime, each with its own
-  classloader.
-- Check that the bundle jar and the provider directory both serve `ServiceLoader` lookups.
 
 ## Consequences
 
 - A Dag definition adds a provider artifact to its build. Otherwise nothing changes.
-- If NIO providers are chosen, Java gets the most idiomatic interface of the three SDKs, but with a different
-  library per scheme.

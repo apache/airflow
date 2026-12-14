@@ -17,12 +17,12 @@
  under the License.
  -->
 
-# ADR-0023: Object Storage Across Lang SDKs
+# ADR-0030: Object Storage Across Lang SDKs
 
 ## Status
 
-Proposed. It builds on [ADR-0024](0024-hooks-operators-and-provider-packages-across-lang-sdks.md). The storage library
-and the package layout stay open until the spike below reports.
+Proposed. It builds on ADR-0025 (providers and hooks). The storage library and the package layout stay open until
+the spike below reports.
 
 ## Context
 
@@ -65,8 +65,8 @@ long transfers to the sidecar's lifecycle.
    `readBytes`, `writeText` and `iterdir`, call it. A copy between two stores streams through the task.
 4. **A storage backend builds a filesystem from a connection.** It plays the role of Python's
    `get_fs(conn_id, storage_options)`: it reads the connection through a hook
-   ([ADR-0024](0024-hooks-operators-and-provider-packages-across-lang-sdks.md)), maps it to its library's configuration, and
-   returns a filesystem for its schemes. `file` is built in. Other backends are found as ADR-0024 finds provider
+   (ADR-0025), maps it to its library's configuration, and
+   returns a filesystem for its schemes. `file` is built in. Other backends are found as ADR-0025 finds provider
    code, and load on the first I/O call.
 5. **A missing backend fails on the first I/O call.** The error names the scheme and the package to install.
    Building a path never fails for this reason.
