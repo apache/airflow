@@ -80,7 +80,9 @@ Below is an example of how you can configure an Airflow Dag to be triggered by a
 How it works
 ------------
 
-1. **Redis Message Queue Trigger**: The ``AwaitMessageTrigger`` listens for messages from Redis channel(s).
+1. **Redis Message Queue Trigger**: The ``AwaitMessageTrigger`` listens for messages from Redis channel(s) and
+fires an event for every message received while it is subscribed. Redis pub/sub keeps no messages, so a message
+published while no triggerer is subscribed (for example during a triggerer restart) is lost.
 
 2. **Asset and Watcher**: The ``Asset`` abstracts the external entity, the Redis queue in this example.
 The ``AssetWatcher`` associate a trigger with a name. This name helps you identify which trigger is associated to which
