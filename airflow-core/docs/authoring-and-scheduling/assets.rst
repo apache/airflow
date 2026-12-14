@@ -703,23 +703,29 @@ partition match can be produced, so the downstream Dag is not triggered for
 that key.
 
 While partitions wait for their upstream events, Airflow keeps pending
-partition-driven Dag runs for them. Each scheduler loop evaluates a bounded batch of
-pending runs and creates a Dag run for every one whose condition is met, oldest first.
-When more runs are pending than one loop evaluates, the scheduler goes through them
-in rotation over several loops, so runs that keep waiting, such as a rollup whose
-window is not complete yet, cannot hold the others back. Across those loops, Dag runs
-are created in rotation order rather than strictly oldest first. New pending runs are
-evaluated in the loop that finds them, in up to half of its batch, and the rest of the
-batch goes on with the rotation. A full rotation goes through the runs that were pending
-when it started, and the runs added since then wait for the next one, so the rotation
-keeps getting back to the older runs while new ones arrive. A pending run that receives
-the event it was waiting for, such as the last input of a rollup or an ``&`` condition,
-is not new: its Dag run is created when the rotation gets to it, which can take up to
-one full rotation. The ``scheduler.asset_partitions.pass_loops`` metric reports about how many
-loops a full rotation takes, and ``scheduler.asset_partitions.oldest_pending_age`` the
-age of the oldest pending run evaluated in the scheduler's last full rotation that
-evaluated one, or 0 once the rotation has none left to evaluate, for example because
-their Dags are paused.
+partition-driven Dag runs for them. The scheduler evaluates a pending run, and creates
+its Dag run once the condition is met, when something happens that can change the
+result: an asset event reaches the run, the Dag's timetable changes, or an asset that
+the Dag is scheduled on becomes active. A run that keeps waiting, such as a rollup whose
+window is not complete yet, is not evaluated again until then, so it cannot hold the
+others back. Each scheduler also evaluates every pending run once when it starts, and
+then once every :ref:`[scheduler] asset_partition_resync_interval
+<config:scheduler__asset_partition_resync_interval>`. These passes catch asset events
+that were recorded without a request for evaluation, for example by components that
+still run an older Airflow version during an upgrade. The
+``scheduler.asset_partitions.wake_lag`` metric reports how long the oldest request has
+waited, and ``scheduler.asset_partitions.resync_fired`` counts the Dag runs that only
+such a pass found.
+
+This relies on the evaluation of a pending run depending only on the Dag's timetable,
+the partition keys that reached the run, which assets are active, and how the Dag's
+asset references and aliases resolve. A new link from an alias to an asset that is
+already active is picked up only by the next pass. Custom partition mappers, rollup
+windows and timetables must keep to this: for example, a mapper that reads the clock,
+or fails now and then, has its runs evaluated again only by the next pass. A run whose
+evaluation fails because of the Dag itself, for example because its mapper raises, is
+not evaluated again on every loop either: only when an asset event reaches it, the Dag's
+timetable changes, an asset that the Dag is scheduled on becomes active, or a pass runs.
 
 Inside partitioned Dag runs, access the resolved partition through
 ``dag_run.partition_key``. When the consumer's partition mapper can
