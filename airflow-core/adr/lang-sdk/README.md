@@ -51,6 +51,7 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0023](0023-setup-and-teardown-across-lang-sdks.md): setup and teardown across Lang SDKs, Dag definitions write Python's setup and teardown fields and core runs them unchanged.
 - [ADR-0024](0024-dag-result-across-lang-sdks.md): Dag result across Lang SDKs: the server sends `returns_dag_result` to stub tasks, SDKs flag their XCom pushes.
 - [ADR-0027](0027-operator-interface-and-lifecycle-across-lang-sdks.md): operator interface and lifecycle across Lang SDKs. One lifecycle with `execute` required, and every normal task runs as a `TaskOperator`.
+- [ADR-0029](0029-resumable-jobs-across-lang-sdks.md): resumable jobs across Lang SDKs: a helper stores the external job ID in the task state store so a retry reconnects to the job.
 - [ADR-0029](0029-lang-sdk-tasks-cannot-defer-yet.md): Lang SDK tasks cannot defer yet; built-in operators such as `TriggerDagRun` keep deferring to a fixed Python trigger.
 - [ADR-0031](0031-object-storage-across-lang-sdks.md): object storage across Lang SDKs: an `ObjectStoragePath` in each SDK, the Python XCom envelope, and a filesystem interface for storage backends.
 
