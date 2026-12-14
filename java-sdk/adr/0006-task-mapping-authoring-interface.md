@@ -33,7 +33,7 @@ in [`airflow-core/adr/lang-sdk/0016`](../../airflow-core/adr/lang-sdk/0016-mappe
 This ADR records the Java spelling of them, on the annotation surface
 [ADR-0002](0002-native-dag-interface.md) defines: what an author writes, and what `javac` and the
 Dag read check. What the SDK then writes for the Dag processor, and what its runtime exchanges with
-the supervisor, are in [ADR-0008](0008-task-mapping-core-interface.md), proposed alongside this one.
+the supervisor, are in [ADR-0008](https://github.com/apache/airflow/pull/78959), proposed alongside this one.
 
 A Python Dag whose stub task is mapped needs no new spelling from a Java task handler's author. The
 handler receives one finished value per parameter, bound as [ADR-0001](0001-mixed-lang-dag-interface.md)
@@ -71,16 +71,18 @@ Python's `.expand(...)` does.
 ## Decision
 
 1. **A mapped call starts with `mapped()`, and `expand(...)` marks each argument that varies.**
-   `mapped()` on the generated `<Dag>Deps` view returns the mapped view, `<Dag>MappedDeps`. Inside a
+   `mapped()` on the generated `<Dag>Deps` view returns the mapped view, `<Dag>Deps.Mapped`. Inside a
    call on it, `expand(...)` marks an expanded argument in place, and every other argument is the
    same at every instance, as an argument of Python's `partial()` is. Two expanded arguments make a
    cross product, as two keys of Python's `expand()` do. Python's
    `transform.partial(region="eu").expand(row=rows)` is `mapped().transform(lit("eu"), expand(rows))`.
    `expand` and `expandEntries` are inherited from `Deps`, as `lit` is. The processor adds `mapped`,
    `expand` and `expandEntries` to the view names it reserves, as it reserves `lit`, so no task method
-   can shadow them.
+   can shadow them. The mapped view is nested in the plain one because a top-level `<Dag>MappedDeps`
+   would be the plain view of a Dag class named `<Dag>Mapped`. A task group class named `Mapped`,
+   whose view would take the same nested name, is already rejected, since its accessor is `mapped`.
 2. **The processor generates the mapped view beside the plain one.** For each task method with data
-   parameters, `<Dag>MappedDeps` has a method of the same name whose parameters take
+   parameters, `<Dag>Deps.Mapped` has a method of the same name whose parameters take
    `MapInput<? extends T>`, the sealed supertype of `Arg<T>` and of every source, and which returns a
    `MappedTaskRef<R>`. The plain view does not change: an unmapped call compiles exactly as it does
    today, and a source passed to it does not compile. So whether a task is mapped is written at the
@@ -89,7 +91,8 @@ Python's `.expand(...)` does.
    `@Airflow.Switch`, an `@Airflow.Until` gate, a task that returns a `TriggerDagRun`, or a task method
    with no data parameter; ADR-0017 (decision 3) refuses a mapped gate. A loop accessor such as
    `refine()` has a `mapped()` of its own, for a mapped task in the loop body (decision 13), and so
-   does a task group's view, for a mapped task inside the group.
+   does a task group's view, for a mapped task inside the group. Each returns a `Mapped` interface
+   nested in that view.
 3. **A `MappedTaskRef<E>` is an `Arg<XComSequence<E>>`, not a `TaskRef<E>`.** Passed plainly to a
    wiring call, it type-checks only where the parameter is `XComSequence<E>` or one of its supertypes,
    such as `Iterable<E>` or `Object`, which then receives the `XComSequence<E>`, and it serializes as
@@ -203,7 +206,8 @@ Python's `.expand(...)` does.
     `expanded_ti_count`*). It is a field of the task instance, where ADR-0018 puts what a task knows
     about itself. `TaskInstance` is a data class that shipped in `java-sdk/1.0.0`, so the field is a
     property declared in its body, not a constructor parameter: the 1.0.0 constructor, `copy` and
-    `equals` stay as they are.
+    `equals` stay as they are. The runtime sets it after the object is built, so it has an internal
+    setter, and Java reads it through `getExpandedTiCount()` rather than as a field like `mapIndex`.
 11. **`XComSequence<E>` gains `slice(start, stop)` and becomes `Iterable<E>`**, for ADR-0016's
     `GetXComSequenceSlice` and a for-each loop, beside ADR-0003's `length()` and `get(offset)`. Its
     elements are in map-index order. An instance that pushed no value is not one of them, and a null
@@ -284,7 +288,7 @@ public class MappingExample {
   public void audit(Context context, Client client, long size) {
     if (size == 0) throw new AirflowSkipException("empty file");
     client.setRenderedMapIndex("size " + size);
-    log.log(INFO, "size {0}, one of {1}", size, context.ti.expandedTiCount);
+    log.log(INFO, "size {0}, one of {1}", size, context.ti.getExpandedTiCount());
   }
 
   @Airflow.Task(id = "tag")
@@ -453,17 +457,17 @@ interface MappingExampleDeps extends Deps {
   default TaskRef<Void> summarize(Arg<? extends XComSequence<Long>> sizes) { ... }
 
   /** The mapped view: one method per task method with data parameters. */
-  default MappingExampleMappedDeps mapped() { return new MappingExampleMappedDeps() {}; }
-}
+  default Mapped mapped() { return new Mapped() {}; }
 
-interface MappingExampleMappedDeps extends Deps {
-  default MappedTaskRef<Long> measureFile(MapInput<? extends String> bucket, MapInput<? extends String> path) {
-    return Refs.callMapped("", new TaskDef("measure_file", ...), List.of("bucket", "path"), bucket, path);
+  interface Mapped extends Deps {
+    default MappedTaskRef<Long> measureFile(MapInput<? extends String> bucket, MapInput<? extends String> path) {
+      return Refs.callMapped("", new TaskDef("measure_file", ...), List.of("bucket", "path"), bucket, path);
+    }
+
+    default MappedTaskRef<Void> summarize(MapInput<? extends XComSequence<Long>> sizes) { ... }
+
+    // ... one method per task method with data parameters; none for deciders
   }
-
-  default MappedTaskRef<Void> summarize(MapInput<? extends XComSequence<Long>> sizes) { ... }
-
-  // ... one method per task method with data parameters; none for deciders
 }
 ```
 
@@ -473,15 +477,15 @@ Every type below lives in `org.apache.airflow.sdk`, the package that declares `A
 hierarchies can include it.
 
 ```java
-// Inherited by every <Dag>Deps and <Dag>MappedDeps from Deps, as lit is.
+// Inherited by every <Dag>Deps and <Dag>Deps.Mapped from Deps, as lit is.
 <E> ExpandSource<E> expand(TaskRef<? extends List<? extends E>> upstream);
 <E> ExpandSource<E> expand(MappedTaskRef<E> upstream);
 <E> LiteralSource<E> expand(List<E> items);
 <V> EntrySource<String, V> expandEntries(TaskRef<? extends Map<String, V>> upstream);
 <V> LiteralSource<Map.Entry<String, V>> expandEntries(Map<String, V> items);
 
-// Generated on every <Dag>Deps, and on every loop accessor's view.
-<Dag>MappedDeps mapped();
+// Generated on every <Dag>Deps, and on every group and loop accessor's view, each returning its own nested Mapped.
+<Dag>Deps.Mapped mapped();
 
 /** What a mapped view's parameter takes: an Arg, the same at every instance, or a source. */
 public abstract sealed class MapInput<T> permits Arg, Source {}
@@ -587,8 +591,8 @@ parameter would give an unchecked warning at every Java call site. `zip` keeps i
 
 ## Implementation notes
 
-The processor generates `<Dag>MappedDeps`, and a `mapped()` on `<Dag>Deps` and on each loop
-accessor's view that returns it. Each mapped method calls a new `Refs.callMapped`, which records the
+The processor generates a nested `Mapped` interface, and a `mapped()` that returns it, in
+`<Dag>Deps` and in each group and loop accessor's view. Each mapped method calls a new `Refs.callMapped`, which records the
 call as `Refs.call` does, marks the task mapped, adds an edge for each task a source reads, and fails
 when no argument is a source. `MappedTaskRef` joins the sealed `Arg`, and each `Arg` type carries its
 own serialization and resolution, so code that handles an `Arg` does not grow a branch per type. The
@@ -619,10 +623,11 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   - a mapped call with no `expand` in it, since every `Arg` is a `MapInput`;
   - an `expand` over a producer whose return type is boxed into a primitive parameter;
   - a literal that is not JSON, as for `lit`;
-  - a `fillValue` set twice;
+  - a `fillValue` set twice. A filled zip could be a type of its own that offers only `map`, so that
+    `javac` catches this, but that adds a public type for a rare mistake the Dag read still reports;
   - `triggerRule = "always"` with an upstream to expand over;
   - an `expand` over a loop body task from outside its loop.
-- **The processor generates a second view.** `<Dag>MappedDeps` has one method per task method with
+- **The processor generates a second view.** `<Dag>Deps.Mapped` has one method per task method with
   data parameters. The plain view, and every call written against it today, does not change.
 - **A mapped call cannot reduce a plain loop body task.** ADR-0003 reads every iteration of a body
   task through a `LoopTaskRef<E>` overload, and the mapped view's `MapInput<? extends
