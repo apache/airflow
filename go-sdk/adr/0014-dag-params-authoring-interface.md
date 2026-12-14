@@ -36,7 +36,10 @@ serialization writes `"params": []` today, and the generated `DagSpec` has no pa
 1. `DagSpec.Params` and `TaskSpec.Params` take a `[]airflow.Param`. Each `Param` carries its `Name`.
    A slice keeps the order the trigger form shows, which a map would lose. These two fields are
    hand-written, and the rest of each spec stays generated.
-2. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
+2. `Required: true` marks a param with no default, which the run's conf must supply. Without it, a nil
+   `Value` is a null default. Setting `Required` with a non-nil `Value` panics when the Dag is
+   defined, as other invalid specs do.
+3. A task reads the resolved values from `actx.TaskInstance().Params`, or decodes them with
    `UnmarshalParams`, the same way `DagRun.UnmarshalConf` decodes conf. Both work in a stub
    TaskHandler too.
 
@@ -45,8 +48,11 @@ serialization writes `"params": []` today, and the generated `DagSpec` has no pa
 ```go
 // Param is one Dag or task param, as Python's Param holds it.
 type Param struct {
-    Name        string
-    Value       any
+    Name string
+    // Value is the default. A nil Value is a null default unless Required is set.
+    Value any
+    // Required means the param has no default, so the run's conf must supply it.
+    Required    bool
     Description string
     // Schema holds JSON Schema keys, such as "type", "enum" and "minimum".
     Schema map[string]any
@@ -91,6 +97,7 @@ func main() {
         Params: []airflow.Param{
             {Name: "region", Value: "us", Schema: map[string]any{"enum": []string{"us", "eu"}}},
             {Name: "days", Value: 7, Description: "Days to report", Schema: map[string]any{"type": "integer", "minimum": 1}},
+            {Name: "owner", Required: true, Schema: map[string]any{"type": "string"}},
         },
     })
     dag.Task(report, airflow.TaskSpec{
