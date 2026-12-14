@@ -32,7 +32,7 @@ in [`airflow-core/adr/lang-sdk/0016`](../../airflow-core/adr/lang-sdk/0016-mappe
 This ADR records the Go spelling of them, for a Dag definition
 ([ADR 8](0008-native-dag-interface.md)): what an author writes, and what the compiler and `dag.MappedTask`
 check. What the SDK then writes for the Dag processor, and what its runtime exchanges with the
-supervisor, are in [ADR 14](0014-task-mapping-core-interface.md), proposed alongside this one.
+supervisor, are in [ADR 14](https://github.com/apache/airflow/pull/78958), proposed alongside this one.
 
 A Python Dag whose stub task is mapped needs no new spelling from a Go task handler's author. The
 handler receives one finished value per parameter, bound as
