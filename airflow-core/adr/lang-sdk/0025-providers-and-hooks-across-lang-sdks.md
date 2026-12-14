@@ -22,20 +22,19 @@
 
 ## Status
 
-Proposed. The metadata format and the package layout stay open until the spike below reports.
+Proposed. Package layout and isolation wait for the open spike items below.
 
 ## Context
 
-A Python provider is a pip distribution. Its `apache_airflow_provider` entry point returns
-`get_provider_info()`, which lists operators, hooks, connection types and filesystems as metadata. The providers
-manager reads that metadata at start-up and imports a module only when it is used. A hook reads a connection with
-`BaseHook.get_connection(conn_id)` and turns it into a client.
+A Python provider is a pip distribution. Its `apache_airflow_provider` entry point returns `get_provider_info()`,
+which lists operators, hooks, connection types and filesystems. `ProvidersManager` reads that list at start-up and
+imports a module only when it is used. A hook reads a connection with `BaseHook.get_connection(conn_id)` and turns it
+into a client.
 
-The Lang SDKs reach providers in two directions. [ADR-0009](0009-provider-operators-as-generated-dsl.md) lets a
-Lang SDK Dag use a Python provider operator through a generated binding, and the task runs on a Python worker. A
-draft ADR lets a provider operator be implemented in a Lang SDK and used from any Dag through a generated wrapper.
-This ADR adds what neither covers: hooks, how a Lang SDK finds a provider's code, and what a user installs.
-The operator interface is in ADR-0026 and storage backends are in ADR-0030.
+[ADR-0009](0009-provider-operators-as-generated-dsl.md) lets a Lang SDK Dag use a Python provider operator through a
+generated binding. A draft ADR lets a provider operator be implemented in a Lang SDK and used from any Dag through a
+generated Python wrapper. This ADR covers what neither does: hooks, how a runtime finds a provider's code, naming, and
+installation. The operator interface is in ADR-0026, and storage backends are in ADR-0030.
 
 ## Decision
 
@@ -48,46 +47,77 @@ The operator interface is in ADR-0026 and storage backends are in ADR-0030.
    task runs on        a Python worker                  the implementing SDK's runtime
    ```
 
-   A Lang SDK task cannot call a Python hook. A Lang SDK hook reads the same Airflow connection instead.
-2. **A hook turns a connection into a client.** It has a `connId` with a default, such as `aws_default`, the Python
-   `conn_type` values it accepts, and a method that returns the client. It reads the connection through the task's
-   client, once per task, and keeps no state between tasks.
-3. **Connection types and their UI forms stay in Python.** A Lang SDK provider that needs a new connection type
-   declares it in its Python wrapper distribution, which also carries its operator wrappers. Both are released
-   with the same version.
-4. **A provider package declares its contents as metadata that can be read without running its code.** The
-   metadata lists the provider name, its operators (class path to export), its hooks (`conn_type` to export) and
-   its storage backends (scheme to export), as `get_provider_info()` does.
-5. **Code loads on first use.** The runtime reads the metadata when it starts and loads a module only when a task
-   needs something from it.
-6. **Provider packages are optional.** An SDK's core package depends on no provider, and a provider depends on the
-   SDK as a peer, so the runtime and its providers share one copy of the SDK.
-7. **Users install a provider where its tasks run:**
+   A Lang SDK task cannot call a Python hook. It uses a Lang SDK hook that reads the same Airflow connection.
+
+2. **Names follow the language prefix of the provider ID.** A provider implemented in a Lang SDK gets the ID
+   `<lang>.<name>`, as the `ts.localfile`, `go.localfile` and `java.localfile` proofs of concept do:
+
+   | | Python wrapper | TypeScript | Go | Java |
+   |---|---|---|---|---|
+   | Package | `apache-airflow-providers-ts-amazon` | `@apache-airflow/providers-ts-amazon` | module `github.com/apache/airflow/go-sdk/providers/amazon` | `org.apache.airflow:airflow-provider-java-amazon` |
+   | Code | `airflow.providers.ts.amazon` | subpaths `hooks/s3`, `operators/s3` | packages `amazon/hooks`, `amazon/operators` | `org.apache.airflow.providers.java.amazon` |
+   | Providers path entry | | the package in `node_modules_path` | `<go_providers_path>/plugins/airflow-provider-go-amazon` | `<java_providers_path>/java-amazon/` |
+
+   Hook and operator class names match Python's, such as `S3Hook`. A provider needs the Python wrapper only when
+   Python Dags or other SDKs use its operators, or when it adds a connection type.
+
+3. **A hook turns a connection into a client.**
+
+   ```
+   Hook<Client>
+     connId           the connection ID, with a default such as "aws_default"
+     connTypes        the Python conn_type values it accepts
+     getConnection()  reads the connection through the task's client, once per hook
+     getConn()        returns the library client
+   ```
+
+   A task builds a hook when it needs one. A hook keeps no state between tasks.
+
+4. **Connection types and their UI forms stay in Python.** A Lang SDK provider that adds a connection type declares
+   it in its Python wrapper, released with the same version as the native package.
+
+5. **Each runtime has a provider registry, which plays the role of `ProvidersManager`.** It is internal, and Dag
+   authors never call it. A provider registers its ID, its Python wrapper, and three maps of lazy entries: operators
+   by Python class path, hooks by `conn_type`, and storage backends by scheme. The registry reads providers from two
+   places:
+
+   ```
+   linked into the Dag's artifact      registers when imported (TS module, Go init(), Java jar on the classpath)
+   in the coordinator providers path   listed when the runtime starts, from node_modules_path,
+                                       go_providers_path or java_providers_path
+   ```
+
+   Listing a provider loads no client or library code. A lookup loads the entry on first use. A lookup that matches
+   nothing fails the task with an error naming the package and where to install it.
+
+6. **Provider packages are optional.** An SDK's core package depends on no provider. A provider depends on the SDK
+   as a peer, so the runtime and its providers share one copy of the SDK.
+
+7. **Users install a provider where its tasks run.**
 
    | Provider | Used from | Install |
    |---|---|---|
    | Python | Python Dag | pip, into the worker image |
-   | Python | Lang SDK Dag | pip, into the worker image, plus the generated binding as a Dag dependency |
-   | Lang SDK | Dag definition in the same SDK | a dependency of the Dag, carried in its bundle |
-   | Lang SDK | Python Dag, or another SDK's Dag | pip for the wrapper, plus the native package in the coordinator's providers path (`node_modules_path`, `go_providers_path`, `java_providers_path`) |
+   | Python | Lang SDK Dag | pip into the worker image, plus the generated binding as a Dag dependency |
+   | Lang SDK | Dag definition in the same SDK | a dependency of the Dag project, built into its bundle. Workers need nothing more |
+   | Lang SDK | Python Dag, or another SDK's Dag | pip for the wrapper, plus the native package in the coordinator's providers path, set in `[sdk] coordinators` |
 
-   When a package is missing, the task fails with an error that names the package and where to install it.
+## Spike results
 
-## Spike
+Each SDK ran a local check with a fake `amazon` provider and no cloud services:
 
-Run in each SDK, using an `amazon` provider with one hook and one operator:
+| | Linked into the Dag's artifact | Coordinator providers path |
+|---|---|---|
+| TypeScript | An entry module that calls `registerProvider()` survives esbuild bundling, and its `import()` entries stay lazy | The provider runner imports the entry of each package whose `package.json` has an `airflow` field. Provider imports of `@apache-airflow/ts-sdk` resolve to the runner's copy |
+| Go | Blank imports fill the registry in `init()`, and the hook factory runs only on lookup | A built executable lists its registry from a flag without running a task |
+| Java | `META-INF/airflow/provider.json` is read from every jar on the classpath | The same resource is read through a `URLClassLoader` per provider directory. Neither the resource read nor `ServiceLoader.stream()` initializes provider classes |
 
-1. **Metadata format.** Read it from a bundle and from the providers path.
-2. **Hook access to the client.** Check that a hook built inside a task reaches the task's client.
-3. **Isolation.** Run two providers that need different versions of one library in the same runtime.
-4. **Layout.** Compare one package per Python provider, such as `amazon` with its hooks, operators and storage
-   backends, against narrower packages, such as one storage package per SDK.
-
-The per-SDK ADRs record the candidates and the results.
+Still open: two providers that need different versions of one library in one runtime, and one package per Python
+provider against narrower packages, such as one storage package per SDK.
 
 ## Consequences
 
-- A Dag author installs a provider in the language it is implemented in. The other side only gets a generated
-  wrapper or binding.
-- A Lang SDK hook cannot add a connection form on its own. It has to ship a Python wrapper distribution.
-- Each SDK keeps its own way to find code, but the metadata lists the same things in every SDK.
+- A Dag author installs a provider in the language it is implemented in. Other languages get a generated wrapper or
+  binding.
+- A Lang SDK hook cannot add a connection form on its own. It needs a Python wrapper.
+- Each SDK finds code its own way, but every registry holds the same three maps.
