@@ -24,15 +24,16 @@ import json
 import logging
 import math
 import os
+import random
 import selectors
 import signal
 import sys
 import threading
 import time
-from collections import Counter, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
 from contextlib import contextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from socket import SHUT_RD, socket
 from traceback import format_exception
@@ -365,9 +366,19 @@ log: FilteringBoundLogger = structlog.get_logger(logger_name=__name__)
 # traceback stays in the logs.
 TRIGGER_ERROR_MAX_LENGTH = 1000
 
-# A trigger that stays up this long after it was last (re-)created has recovered, so one that crashes after
-# running a while is not counted as failing ever since its first crash.
-TRIGGER_RECOVERY_UPTIME = 120.0
+# A trigger that failed waits before it is re-created, so a trigger whose failure is permanent (an expired
+# credential, an unreachable endpoint) is not re-created a few times per second. The delay doubles with the
+# trigger's consecutive failure count and is capped by ``[triggerer] trigger_failure_backoff_max``.
+FAILED_TRIGGER_BACKOFF_BASE = 5.0
+FAILED_TRIGGER_BACKOFF_MAX = 120.0
+
+# Taken off each wait so triggers that fail together, such as the watchers of one endpoint, do not come back
+# together and hit it at the same moment.
+FAILED_TRIGGER_BACKOFF_JITTER = 0.2
+
+# The shortest time a trigger must stay up to be considered recovered, so a small backoff cap cannot make
+# every failure count as a recovery before the next failure arrives.
+TRIGGER_RECOVERY_MIN_UPTIME = 3.0
 
 
 def format_trigger_error(exc: list[str] | None) -> str:
@@ -390,6 +401,21 @@ class _TriggerFailures:
     consecutive: int = 0
     # When the trigger was last (re-)created, on the monotonic clock; None until it is running again.
     started_at: float | None = None
+    # When the trigger may be re-created after failing; None until it has failed.
+    next_attempt_at: float | None = None
+    # The shared stream it reads, so a watcher that joins one already backing off takes its wait.
+    shared_key: str | None = None
+
+
+def _trigger_failure_backoff() -> tuple[float, float]:
+    """Return the configured base and maximum delay for re-creating a failed trigger."""
+    base = conf.getfloat("triggerer", "trigger_failure_backoff_base", fallback=FAILED_TRIGGER_BACKOFF_BASE)
+    cap = conf.getfloat("triggerer", "trigger_failure_backoff_max", fallback=FAILED_TRIGGER_BACKOFF_MAX)
+    if base < 0 or cap < 0:
+        raise ValueError(
+            "[triggerer] trigger_failure_backoff_base and trigger_failure_backoff_max must be at least 0"
+        )
+    return base, cap
 
 
 @attrs.define
@@ -398,28 +424,112 @@ class TriggerFailureTracker:
     Count the failures of each trigger since it last recovered, for the triggers assigned to this triggerer.
 
     A trigger recovers when it fires an event, or once it has stayed up for ``recovery_uptime`` seconds
-    since it was last (re-)created. Only triggers that failed since they last recovered are tracked.
+    since it was last (re-)created. The window defaults to the configured backoff cap, with a floor of
+    ``TRIGGER_RECOVERY_MIN_UPTIME`` seconds, so a trigger is not counted as failing ever since its first
+    crash once it has waited out the longest possible backoff.
+    Only triggers that failed since they last recovered are tracked.
     """
 
-    recovery_uptime: float = TRIGGER_RECOVERY_UPTIME
+    recovery_uptime: float = attrs.field(
+        factory=lambda: max(_trigger_failure_backoff()[1], TRIGGER_RECOVERY_MIN_UPTIME)
+    )
+    jitter: Callable[[float, float], float] = attrs.field(default=random.uniform, repr=False)
     failures: dict[int, _TriggerFailures] = attrs.field(factory=dict)
+
+    def __attrs_post_init__(self) -> None:
+        # Checked once when the triggerer starts, so a bad value cannot take the process down later from
+        # the failure path.
+        _trigger_failure_backoff()
 
     def consecutive(self, trigger_id: int) -> int:
         return state.consecutive if (state := self.failures.get(trigger_id)) is not None else 0
 
-    def continue_from(self, trigger_id: int, consecutive_failures: int | None) -> None:
-        """Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before."""
-        if consecutive_failures and trigger_id not in self.failures:
-            self.failures[trigger_id] = _TriggerFailures(consecutive=consecutive_failures)
+    def _retry_delay(self, consecutive: int) -> float:
+        """Delay before re-creating a failing trigger; doubles with the count, up to the configured cap."""
+        base, cap = _trigger_failure_backoff()
+        delay = min(base * 2 ** min(consecutive - 1, 30), cap)
+        return delay * self.jitter(1.0 - FAILED_TRIGGER_BACKOFF_JITTER, 1.0)
 
-    def record_failure(self, trigger_id: int, now: float) -> int:
+    def continue_from(
+        self,
+        trigger_id: int,
+        consecutive_failures: int | None,
+        next_attempt_at: datetime | None = None,
+    ) -> float | None:
+        """
+        Continue the count recorded on the trigger row, e.g. by the triggerer that ran it before.
+
+        A deadline recorded on the row is honoured, so a trigger handed over mid-backoff keeps the time it
+        has left instead of starting the wait again.
+
+        Return the delay it now waits, or None when it was already tracked.
+        """
+        if trigger_id in self.failures or not (consecutive_failures or next_attempt_at):
+            return None
+        if next_attempt_at is not None:
+            delay = max(0.0, (next_attempt_at - timezone.utcnow()).total_seconds())
+        else:
+            delay = self._retry_delay(consecutive_failures or 1)
+        self.failures[trigger_id] = _TriggerFailures(
+            consecutive=consecutive_failures or 0,
+            next_attempt_at=time.monotonic() + delay,
+        )
+        return delay
+
+    def attempt_ready(self, trigger_id: int, now: float) -> bool:
+        """Whether the trigger may be (re-)created now; False while it waits out its backoff."""
+        state = self.failures.get(trigger_id)
+        return state is None or state.next_attempt_at is None or now >= state.next_attempt_at
+
+    def retry_in(self, trigger_id: int, now: float) -> float | None:
+        """Seconds before the trigger may be re-created, or None when it has not failed."""
+        state = self.failures.get(trigger_id)
+        if state is None or state.next_attempt_at is None:
+            return None
+        return state.next_attempt_at - now
+
+    def record_failure(self, trigger_id: int, now: float, shared_key: str | None = None) -> int:
         """Count a failure and return the trigger's consecutive failures."""
+        joined = trigger_id not in self.failures
         state = self.failures.setdefault(trigger_id, _TriggerFailures())
         if state.started_at is not None and now - state.started_at >= self.recovery_uptime:
             state.consecutive = 0
         state.consecutive += 1
         state.started_at = None
+        state.shared_key = shared_key
+        state.next_attempt_at = now + self._retry_delay(state.consecutive)
+        if joined and shared_key is not None:
+            # A watcher added while its stream waits is created on its own and fails alone. Take the wait its
+            # stream has left, even if shorter than its own, so it is re-created with the watchers it shares
+            # the stream with instead of on its own schedule.
+            stream_deadlines = [
+                deadline
+                for other_id, other in self.failures.items()
+                if other_id != trigger_id and other.shared_key == shared_key
+                if (deadline := other.next_attempt_at) is not None and deadline > now
+            ]
+            if stream_deadlines:
+                state.next_attempt_at = max(stream_deadlines)
         return state.consecutive
+
+    def share_delay(self, trigger_ids: Iterable[int], now: float) -> float | None:
+        """
+        Give triggers that failed together the longest wait among them; return that wait.
+
+        Watchers on one stream fail together when its read fails, so they must come back together
+        rather than each after its own delay, which would reopen the stream several times.
+        """
+        trigger_ids = list(trigger_ids)
+        delays = [
+            delay for trigger_id in trigger_ids if (delay := self.retry_in(trigger_id, now)) is not None
+        ]
+        if not delays:
+            return None
+        delay = max(delays)
+        for trigger_id in trigger_ids:
+            if (state := self.failures.get(trigger_id)) is not None:
+                state.next_attempt_at = now + delay
+        return delay
 
     def record_success(self, trigger_id: int) -> int:
         """Forget the failures of a trigger that fired an event; return how many it recovered from."""
@@ -431,12 +541,14 @@ class TriggerFailureTracker:
             if (state := self.failures.get(trigger_id)) is not None:
                 state.started_at = now
 
-    def pop_recovered(self, now: float) -> dict[int, int]:
+    def pop_recovered(self, now: float, up: set[int] | None = None) -> dict[int, int]:
         """Forget the triggers that stayed up long enough; return the failures each recovered from."""
         recovered = {
             trigger_id: state.consecutive
             for trigger_id, state in self.failures.items()
-            if state.started_at is not None and now - state.started_at >= self.recovery_uptime
+            if (up is None or trigger_id in up)
+            and state.started_at is not None
+            and now - state.started_at >= self.recovery_uptime
         }
         for trigger_id in recovered:
             del self.failures[trigger_id]
@@ -477,8 +589,9 @@ class messages:
             # union :shrug:
             Field(default=None),
         ]
-        # Format of list[str] is the exc traceback format
-        failures: list[tuple[int, list[str] | None]] | None = None
+        # Format of list[str] is the exc traceback format. The third item is the shared stream the trigger
+        # reads, so the supervisor can back off the watchers on one stream together.
+        failures: list[tuple[int, list[str] | None, str | None]] | None = None
         finished: list[int] | None = None
         # Ids the runner has a live coroutine for; None when the message carries no information
         running_ids: set[int] | None = None
@@ -751,8 +864,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # sync; drained into TriggerStateSync.events_persisted.
     persisted_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
 
-    # Outbound queue of failed triggers
-    failed_triggers: deque[tuple[int, list[str] | None]] = attrs.field(factory=deque, init=False)
+    # Outbound queue of failed triggers, with the shared stream they read or None
+    failed_triggers: deque[tuple[int, list[str] | None, str | None]] = attrs.field(factory=deque, init=False)
 
     # Failures of the triggers assigned here since each last recovered, recorded on the trigger row.
     failure_tracker: TriggerFailureTracker = attrs.field(factory=TriggerFailureTracker, init=False)
@@ -849,9 +962,28 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if msg.failures:
                 self.failed_triggers.extend(msg.failures)
                 now = time.monotonic()
-                for trigger_id, _ in msg.failures:
-                    self.failure_tracker.record_failure(trigger_id, now)
-                    self.recovered_triggers.discard(trigger_id)
+                groups: dict[str | None, list[int]] = defaultdict(list)
+                for trigger_id, _, shared_key in msg.failures:
+                    groups[shared_key].append(trigger_id)
+                for shared_key, trigger_ids in groups.items():
+                    consecutive_by_id = {
+                        trigger_id: self.failure_tracker.record_failure(
+                            trigger_id, now, shared_key=shared_key
+                        )
+                        for trigger_id in trigger_ids
+                    }
+                    for trigger_id in trigger_ids:
+                        self.recovered_triggers.discard(trigger_id)
+                    if shared_key is not None and len(trigger_ids) > 1:
+                        self.failure_tracker.share_delay(trigger_ids, now)
+                    for trigger_id in trigger_ids:
+                        if self.trigger_kinds.get(trigger_id) != TriggerKind.TASK.value:
+                            log.info(
+                                "Trigger failed, re-creating it once its backoff has passed",
+                                trigger_id=trigger_id,
+                                consecutive_failures=consecutive_by_id[trigger_id],
+                                retry_in=self.failure_tracker.retry_in(trigger_id, now),
+                            )
             for id in msg.finished or ():
                 self.running_triggers.discard(id)
                 self.cancelling_triggers.discard(id)
@@ -1232,7 +1364,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """
         while self.failed_triggers:
             # Tell the model to fail this trigger's deps
-            trigger_id, exc = self.failed_triggers.popleft()
+            trigger_id, exc, _ = self.failed_triggers.popleft()
             self.on_trigger_failure(trigger_id=trigger_id, exc=exc)
             # Emit stat event
             stats.incr("triggers.failed", tags=self._trigger_kind_tags(trigger_id))
@@ -1243,9 +1375,15 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     def on_trigger_failure(self, trigger_id: int, exc: list[str] | None) -> None:
         """Record that a trigger failed, and on its row why, whatever kind of trigger it is."""
         # A deferred task's trigger fails its task and is not re-created, so it fails once.
+        next_attempt_at = None
+        if self.trigger_kinds.get(trigger_id) != TriggerKind.TASK.value:
+            retry_in = self.failure_tracker.retry_in(trigger_id, time.monotonic())
+            if retry_in is not None:
+                next_attempt_at = timezone.utcnow() + timedelta(seconds=max(retry_in, 0.0))
         failure = RecordedFailure(
             consecutive_failures=self.failure_tracker.consecutive(trigger_id) or 1,
             error=format_trigger_error(exc),
+            next_attempt_at=next_attempt_at,
         )
         Trigger.submit_failure(
             trigger_id=trigger_id,
@@ -1272,7 +1410,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def handle_recovered_triggers(self) -> None:
         """Clear the recorded failures of triggers that fired an event or have stayed up long enough."""
-        for trigger_id, after_failures in self.failure_tracker.pop_recovered(time.monotonic()).items():
+        up = self.running_triggers - self.cancelling_triggers - self.releasing_triggers
+        for trigger_id, after_failures in self.failure_tracker.pop_recovered(time.monotonic(), up).items():
             self._mark_recovered(trigger_id, after_failures)
         if self.recovered_triggers:
             trigger_ids, self.recovered_triggers = self.recovered_triggers, set()
@@ -1310,7 +1449,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             tags=tags,
         )
 
-        capacity_left = self.capacity - len(self.running_triggers)
+        # A trigger waiting out its backoff is not running but is still assigned here, as `assign_unassigned`
+        # counts it, so it does not free a slot.
+        waiting_for_retry = len(self.failure_tracker.failures.keys() - self.running_triggers)
+        capacity_left = self.capacity - len(self.running_triggers) - waiting_for_retry
         stats.gauge(
             "triggerer.capacity_left",
             capacity_left,
@@ -1368,7 +1510,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if trigger.assets
             else TriggerKind.CALLBACK
         ).value
-        self.failure_tracker.continue_from(trigger.id, trigger.consecutive_failures)
         if trigger.task_instance is None:
             watched_assets: dict[str, str] | None = None
 
@@ -1501,7 +1642,14 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return Trigger.fetch_assignments(trigger_ids, session=session)
 
     def build_trigger_workloads(self, new_trigger_ids: set[int]) -> list[workloads.RunTrigger]:
-        """Build workloads for new trigger IDs."""
+        """
+        Build workloads for new trigger IDs.
+
+        A subclass that overrides this must call ``failure_tracker.continue_from`` with the trigger row's
+        ``consecutive_failures`` and ``next_attempt_at`` and skip the trigger until
+        ``failure_tracker.attempt_ready`` returns True, or a handed-over trigger is re-created immediately
+        and its count restarts at one.
+        """
         dag_bag = DBDagBag()
         with create_session() as session:
             new_triggers = self.fetch_trigger_details(new_trigger_ids, session=session)
@@ -1528,6 +1676,24 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     continue
 
                 new_trigger_orm = new_triggers[new_trigger_id]
+
+                # A trigger handed over by another triggerer, or picked up again after a restart, carries the
+                # failures recorded on its row. Seed them before building, so the backoff also applies here.
+                if (
+                    retry_in := self.failure_tracker.continue_from(
+                        new_trigger_id,
+                        new_trigger_orm.consecutive_failures,
+                        new_trigger_orm.next_attempt_at,
+                    )
+                ) is not None:
+                    log.info(
+                        "Trigger has recorded failures, re-creating it once its backoff has passed",
+                        id=new_trigger_id,
+                        consecutive_failures=new_trigger_orm.consecutive_failures,
+                        retry_in=retry_in,
+                    )
+                if not self.failure_tracker.attempt_ready(new_trigger_id, time.monotonic()):
+                    continue
 
                 # If the trigger is not associated to a task, an asset, or a callback, this means the TaskInstance
                 # row was updated by either Trigger.submit_event or Trigger.submit_failure
@@ -1591,7 +1757,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         )
 
         if new_trigger_ids:
-            workloads_to_create = self.build_trigger_workloads(new_trigger_ids)
+            now = time.monotonic()
+            ready_ids = {tid for tid in new_trigger_ids if self.failure_tracker.attempt_ready(tid, now)}
+            new_trigger_ids = ready_ids
+            workloads_to_create = self.build_trigger_workloads(new_trigger_ids) if new_trigger_ids else []
 
             queued_at = time.monotonic()
 
@@ -1828,7 +1997,7 @@ class TriggerRunner:
     # Outbound queue of events
     events: deque[TriggerEventEntry]
 
-    # Outbound queue of failed triggers
+    # Outbound queue of failed triggers, with the shared stream they read or None
     failed_triggers: deque[tuple[int, BaseException | None]]
 
     # Team associated with this triggerer instance.
@@ -1853,6 +2022,7 @@ class TriggerRunner:
         self._cancel_delivered_at = {}
         self.events = deque()
         self.failed_triggers = deque()
+        self.shared_stream_keys = {}
         self.team_name = None
         self.job_id = None
         self._stop_event = None
@@ -2174,7 +2344,7 @@ class TriggerRunner:
     def process_trigger_events(self, finished_ids: list[int]) -> messages.TriggerStateChanges:
         # Copy out of our dequeues in threadsafe manner to sync state with parent
         events_to_send: list[TriggerEventEntry] = []
-        failures_to_send: list[tuple[int, list[str] | None]] = []
+        failures_to_send: list[tuple[int, list[str] | None, str | None]] = []
         finished_to_send = list(finished_ids)
 
         while self.events:
@@ -2183,9 +2353,12 @@ class TriggerRunner:
         while self.failed_triggers:
             trigger_id, exc = self.failed_triggers.popleft()
             tb = format_exception(type(exc), exc, exc.__traceback__) if exc else None
-            failures_to_send.append((trigger_id, tb))
+            failures_to_send.append((trigger_id, tb, self.shared_stream_keys.pop(trigger_id, None)))
             if trigger_id not in self.triggers and trigger_id not in finished_to_send:
                 finished_to_send.append(trigger_id)
+
+        for trigger_id in finished_to_send:
+            self.shared_stream_keys.pop(trigger_id, None)
 
         return messages.TriggerStateChanges(
             events=events_to_send if events_to_send else None,
@@ -2341,6 +2514,7 @@ class TriggerRunner:
                         shared_key = None
 
                 if shared_key is not None and event_trigger is not None:
+                    self.shared_stream_keys[trigger_id] = str(shared_key)
                     # subscribe() may start the group's poll task, which copies the current context but
                     # serves several triggers.
                     subscribe_ctx = contextvars.copy_context()

@@ -25,6 +25,7 @@ from itsdangerous import BadSignature, URLSafeSerializer
 from sqlalchemy import select
 from sqlalchemy.orm import contains_eager, defer, selectinload
 
+from airflow._shared.timezones import timezone
 from airflow.api_fastapi.common.db.common import SessionDep, paginated_select
 from airflow.api_fastapi.common.headers import HeaderAcceptJsonOrNdjson
 from airflow.api_fastapi.common.parameters.base import QueryLimit, QueryOffset
@@ -209,6 +210,11 @@ def _build_response(
         )
     callback = trigger.callback if kind == TriggerKind.CALLBACK else None
     job = trigger.triggerer_job
+    # The triggerer re-creates the trigger at that time and leaves the row as it is until it recovers or fails
+    # again, so after the deadline the time is no longer when it will be re-created.
+    next_attempt_at = trigger.next_attempt_at
+    if next_attempt_at is not None and next_attempt_at <= timezone.utcnow():
+        next_attempt_at = None
     return TriggerDetailResponse(
         id=trigger.id,
         kind=kind,
@@ -223,6 +229,7 @@ def _build_response(
         last_failed_at=trigger.last_failed_at,
         last_error=trigger.last_error,
         last_event_at=trigger.last_event_at,
+        next_attempt_at=next_attempt_at,
         dag_id=trigger.dag_id,
         task_instance=task_instance,
         callback=None

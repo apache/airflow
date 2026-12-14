@@ -2813,7 +2813,7 @@ export type TriggerDetailResponse = {
     queue: string | null;
     team_name: string | null;
     /**
-     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for two minutes. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it.
+     * `pending`: not picked up by a triggerer yet. `running`: on a live triggerer and not failed since it last recovered. `failing`: on a live triggerer and failed since it last recovered, that is `consecutive_failures` is above 0; it recovers when it fires an event or stays up for the configured backoff cap. `orphaned`: its triggerer stopped sending heartbeats; another triggerer will take it.
      */
     status: TriggerStatus;
     /**
@@ -2837,6 +2837,10 @@ export type TriggerDetailResponse = {
      * When the trigger last fired an event.
      */
     last_event_at: string | null;
+    /**
+     * When a failing trigger will be re-created, if it is waiting out its backoff.
+     */
+    next_attempt_at: string | null;
     /**
      * The Dag of the task instance or callback the trigger runs for.
      */
