@@ -185,8 +185,10 @@ ADR-0008 makes the same decisions for Java, under the same numbers.
     unsupported: `mapped-task-groups`, `mapped-operator-tasks` (a task from `airflow.TriggerDagRun`)
     and `mapped-deciders`, the names the Java SDK uses for the same kinds. Turning `mapped-tasks` on
     raises `min_airflow_version` to the first Airflow release with ADR-0016's Execution API version
-    and bumps `SupervisorSchemaVersion` with `supervisor_schema_version`, so a bundle that maps a task
-    declares the Airflow it needs rather than failing instance by instance on an older one.
+    and bumps `SupervisorSchemaVersion` with `supervisor_schema_version`, so a mapped task needs a
+    supported Airflow rather than failing instance by instance on an older one. Both values belong to
+    the SDK release, not to a bundle, so the new floor applies to every bundle built on that release,
+    whether or not it maps a task. A user on an older Airflow stays on the previous SDK release.
 
 ## Consequences
 
