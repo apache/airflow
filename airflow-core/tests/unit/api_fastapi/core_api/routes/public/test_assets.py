@@ -25,6 +25,7 @@ import pytest
 import time_machine
 from sqlalchemy import delete, func, select, update
 
+from airflow._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.auth.managers.models.resource_details import (
@@ -2104,6 +2105,28 @@ class TestGetAssetEndpoint(TestAssets):
             "last_asset_event": {"id": None, "timestamp": None},
         }
 
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        session.add(
+            AssetModel(
+                id=1,
+                name="asset1",
+                uri="s3://bucket/key/1",
+                extra={"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            )
+        )
+        session.commit()
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            response = test_client.get("/assets/1")
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {"note": "hunter2", "nested": [{"note": "hunter2"}]}
+
 
 class TestGetAssetAliasEndpoint(TestAssetAliases):
     @provide_session
@@ -2891,6 +2914,28 @@ class TestPostAssetEvents(TestAssets):
             "created_dagruns": [],
             "timestamp": from_datetime_to_zulu_without_ms(DEFAULT_DATE),
             "partition_key": None,
+        }
+
+    @pytest.mark.enable_redact
+    def test_should_return_extra_values_of_non_sensitive_keys_as_written(self, test_client, session):
+        (asset,) = self.create_assets(num=1, session=session)
+        masker = _secrets_masker()
+        patterns, replacer = set(masker.patterns), masker.replacer
+        mask_secret("hunter2")
+        try:
+            event_payload = {
+                "asset_id": asset.id,
+                "extra": {"note": "hunter2", "nested": [{"note": "hunter2"}]},
+            }
+            response = test_client.post("/assets/events", json=event_payload)
+        finally:
+            masker.patterns, masker.replacer = patterns, replacer
+
+        assert response.status_code == 200
+        assert response.json()["extra"] == {
+            "note": "hunter2",
+            "nested": [{"note": "hunter2"}],
+            "from_rest_api": True,
         }
 
     def test_should_update_asset_endpoint(self, test_client, session):

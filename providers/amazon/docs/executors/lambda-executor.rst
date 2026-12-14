@@ -223,7 +223,7 @@ Using the AWS Lambda Executor Docker Image
 Detailed instructions on how to use the Docker image, that you have
 created via these steps can be found :ref:`here <lambda_setup_guide>`.
 
-.. _lamba_logging:
+.. _lambda_remote_logging:
 
 .. include:: general.rst
   :start-after: .. BEGIN LOGGING
@@ -359,7 +359,7 @@ Finally create the function:
 
 - ``AIRFLOW__AWS_LAMBDA_EXECUTOR__QUEUE_URL``, with the value being the URL of the SQS queue created above.
 
-7. Add other configuration as necessary for Airflow generally (see `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__), the Lambda executor (see :ref:`here <lambda_config-options>`) or for remote logging (see :ref:`here <lamba_logging>`). Note that any configuration changes should be made across the entire Airflow environment to keep configuration consistent.
+7. Add other configuration as necessary for Airflow generally (see `here <https://airflow.apache.org/docs/apache-airflow/stable/configurations-ref.html>`__), the Lambda executor (see :ref:`here <lambda_config-options>`) or for remote logging (see :ref:`here <lambda_remote_logging>`). Note that any configuration changes should be made across the entire Airflow environment to keep configuration consistent.
 
 8. Add the dead letter queue URL to the Lambda function under Configuration > Asynchronous invocation > edit > Dead-letter queue. Select the SQS queue you created above.
 

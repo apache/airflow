@@ -40,6 +40,7 @@ from airflow.configuration import conf
 from airflow.executors.workloads import BaseWorkload
 from airflow.executors.workloads.callback import (
     CALLBACK_KWARGS_ENCODING_KEY,
+    DEADLINE_CONTEXT_KEY,
     SERDE_KWARGS_ENCODING,
     CallbackFetchMethod,
 )
@@ -194,6 +195,7 @@ class Callback(Base, BaseWorkload):
         tags = {"result": result, **self.data}
         tags.pop("prefix", None)
         tags.pop(CALLBACK_KWARGS_ENCODING_KEY, None)
+        tags.pop(DEADLINE_CONTEXT_KEY, None)
 
         if "kwargs" in tags:
             from airflow.serialization.decoders import format_encoded_value_for_display
@@ -272,7 +274,7 @@ class TriggererCallback(Callback):
 
     def queue(self, *, session: Session) -> None:
         from airflow.models.trigger import Trigger
-        from airflow.serialization.encoders import encode_queued_callback_kwargs
+        from airflow.serialization.encoders import encode_stored_callback_kwargs
         from airflow.triggers.callback import CallbackTrigger
 
         team_name: str | None = None
@@ -282,16 +284,15 @@ class TriggererCallback(Callback):
         if self.id is None:
             # Not flushed yet; the trigger records which callback it runs for.
             self.id = uuid6.uuid7()
-        dag_run = ((self.data.get("kwargs") or {}).get("context") or {}).get("dag_run") or {}
         # The kwargs stay encoded: the triggerer decodes them when it creates the CallbackTrigger.
         self.trigger = Trigger.from_serialized_kwargs(
             classpath=qualname(CallbackTrigger),
             serialized_kwargs={
                 "callback_path": self.data["path"],
-                "callback_kwargs": encode_queued_callback_kwargs(self.data["kwargs"] or {}),
+                "callback_kwargs": encode_stored_callback_kwargs(self.data["kwargs"] or {}),
             },
             queue=self.data.get("queue"),
-            dag_id=self.get_dag_id() or dag_run.get("dag_id"),
+            dag_id=self.get_dag_id(),
             used_by_ref={"callback_id": str(self.id)},
         )
         self.trigger.team_name = team_name
@@ -307,7 +308,11 @@ class TriggererCallback(Callback):
                 if self.bundle_name and conf.getboolean("core", "multi_team"):
                     team_name = DagBundleModel.get_team_name(self.bundle_name, session=session)
                 self.trigger = None
-                self.output = event.payload.get(PAYLOAD_BODY_KEY)
+                output = event.payload.get(PAYLOAD_BODY_KEY)
+                # The column is text, and an async callback can return anything, e.g. a dict.
+                self.output = (
+                    output if output is None or isinstance(output, str) else json.dumps(output, default=str)
+                )
                 stats.incr(**self.get_metric_info(status, self.output, team_name=team_name))
 
             session.add(self)
