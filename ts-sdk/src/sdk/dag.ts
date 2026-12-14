@@ -128,11 +128,7 @@ export interface DagSpec extends GeneratedDagFields {
  * The task id is here too, for a handler whose id is not given positionally.
  * Optional and record-only on the same terms as {@link DagSpec}.
  */
-export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "weightRule"> {
-  /** Maps to the schema key `trigger_rule` (schema default `"all_success"`). */
-  readonly triggerRule?: TriggerRule;
-  /** Maps to the schema key `weight_rule` (schema default `"downstream"`). */
-  readonly weightRule?: WeightRule;
+export interface TaskSpec extends GeneratedTaskFields {
   /**
    * Airflow task ID, when it should not be the handler's function name.
    *
@@ -228,16 +224,6 @@ export interface TaskGroupRef extends Node {
   readonly dagId: string;
   /** Group ID, including any enclosing group's prefix. */
   readonly groupId: string;
-  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
-  task<TArgs extends object | void = void, TResult = unknown>(
-    taskId: string,
-    operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
-  task<TArgs extends object | void = void, TResult = unknown>(
-    operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
   /** Declare a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -249,6 +235,16 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   /** Nest a group inside this one. */
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
@@ -920,22 +916,6 @@ export class Dag {
     return [...this.#tasks.keys()];
   }
 
-  // The handler overloads come last, here and on TaskGroupRef: when no overload matches, tsc
-  // reports only the last one, so a misspelled option is reported against TaskOptions rather
-  // than as a handler that is not an Operator.
-  /**
-   * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
-   * operator's own. It has no handler to take an id from, so the id is required.
-   */
-  task<TArgs extends object | void = void, TResult = unknown>(
-    taskId: string,
-    operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
-  task<TArgs extends object | void = void, TResult = unknown>(
-    operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
   /**
    * Declare a task of this Dag, and return the factory that places it.
    *
@@ -966,6 +946,19 @@ export class Dag {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
+  /**
+   * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
+   * operator's own. It has no handler to take an id from, so the id is required.
+   */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskIdOrHandler:
       string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
@@ -2115,7 +2108,7 @@ function rejectBlankQueue(queue: unknown, owner: string): void {
 
 // The Dag schema types trigger_rule and weight_rule as plain strings, so these mirror
 // airflow/task/trigger_rule.py and weight_rule.py; dag.test.ts checks they still match.
-const TRIGGER_RULE_VALUES = [
+export const TRIGGER_RULES: ReadonlySet<string> = new Set([
   "all_success",
   "all_failed",
   "all_done",
@@ -2129,18 +2122,8 @@ const TRIGGER_RULE_VALUES = [
   "always",
   "none_failed_min_one_success",
   "all_skipped",
-] as const;
-/** A rule the scheduler uses to decide when a task runs, as its upstream tasks finish. */
-export type TriggerRule = (typeof TRIGGER_RULE_VALUES)[number];
-export const TRIGGER_RULES: ReadonlySet<string> = new Set(TRIGGER_RULE_VALUES);
-export const isTriggerRule = (value: unknown): value is TriggerRule =>
-  typeof value === "string" && TRIGGER_RULES.has(value);
-const WEIGHT_RULE_VALUES = ["downstream", "upstream", "absolute"] as const;
-/** How the scheduler computes a task's effective priority weight. */
-export type WeightRule = (typeof WEIGHT_RULE_VALUES)[number];
-export const WEIGHT_RULES: ReadonlySet<string> = new Set(WEIGHT_RULE_VALUES);
-export const isWeightRule = (value: unknown): value is WeightRule =>
-  typeof value === "string" && WEIGHT_RULES.has(value);
+]);
+export const WEIGHT_RULES: ReadonlySet<string> = new Set(["downstream", "upstream", "absolute"]);
 
 // Airflow accepts an unknown rule when the Dag is saved: a trigger rule then leaves the task
 // never running and a weight rule fails every run of the Dag. A value that is not a string is

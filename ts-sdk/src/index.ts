@@ -17,7 +17,7 @@
  * under the License.
  */
 
-export { Dag, isTriggerRule, isWeightRule, Label } from "./sdk/dag.js";
+export { Dag, Label } from "./sdk/dag.js";
 export { triggerDagRun } from "./sdk/trigger-dag-run.js";
 export { Bundle } from "./sdk/bundle.js";
 export { TaskHandler } from "./sdk/task-handler.js";
@@ -47,8 +47,6 @@ export type {
   TaskOptions,
   TaskRef,
   TaskSpec,
-  TriggerRule,
-  WeightRule,
 } from "./sdk/dag.js";
 export type { TaskClient, TaskStateStore } from "./sdk/client.js";
 export type {

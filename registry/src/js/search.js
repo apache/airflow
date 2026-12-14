@@ -117,12 +117,8 @@
       const providerName = result.meta.providerName || '';
       const description = result.meta.description || result.excerpt;
       const moduleType = result.meta.moduleType || '';
-      let icon = type === 'provider' ? 'P' : (moduleType ? (typeIcons[moduleType] || moduleType[0].toUpperCase()) : 'M');
-      let resultType = type === 'provider' ? 'provider' : moduleType;
-      if (type === 'page') {
-        icon = '#';
-        resultType = 'page';
-      }
+      const icon = type === 'provider' ? 'P' : (moduleType ? (typeIcons[moduleType] || moduleType[0].toUpperCase()) : 'M');
+      const resultType = type === 'provider' ? 'provider' : moduleType;
 
       // A provider often matches because of an external service its connections
       // reach (e.g. "anthropic" -> Common AI), not the provider's own name --
@@ -185,7 +181,7 @@
       const type = result.meta.type || 'provider';
       if (type === 'provider') {
         providerCount++;
-      } else if (type === 'module') {
+      } else {
         moduleCount++;
       }
     });

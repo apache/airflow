@@ -73,4 +73,7 @@ class AwaitMessageTrigger(BaseTrigger):
                     message["data"] = message["data"].decode("utf-8")
                 yield TriggerEvent(message)
                 break
-            await asyncio.sleep(self.poll_interval)
+            # Sleep only once nothing is queued: sleeping after a subscribe confirmation
+            # would delay every message behind it by poll_interval.
+            if message is None:
+                await asyncio.sleep(self.poll_interval)

@@ -84,9 +84,7 @@ async function buildPagefindIndex() {
       ? `/providers/${module.provider_id}/${version}/#${module.id}`
       : `/providers/${module.provider_id}/#${module.id}`;
 
-    // Lets "durable" find these modules; the flag is not in their name or description.
-    const durableText = module.supports_durable_execution ? 'durable execution' : '';
-    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path} ${durableText}`;
+    const content = `${module.name} ${module.name} ${module.name} ${module.short_description} ${module.provider_name} ${module.import_path}`;
 
     await index.addCustomRecord({
       url: url,
@@ -112,20 +110,6 @@ async function buildPagefindIndex() {
     modulesAdded++;
   }
 
-  await index.addCustomRecord({
-    url: '/durable/',
-    content: 'Durable Execution durable deferrable operators sensors decorators reconnect to their job on retry',
-    language: 'en',
-    meta: {
-      type: 'page',
-      name: 'Durable Execution',
-      description: 'Operators across all providers that reconnect to their job on retry or defer to the Triggerer'
-    },
-    filters: {
-      type: ['page']
-    }
-  });
-
   await index.writeFiles({
     outputPath: './_site/pagefind'
   });
@@ -135,10 +119,9 @@ async function buildPagefindIndex() {
   // clean up once complete
   await pagefind.close();
 
-  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded + 1} custom records`);
+  console.log(`✓ Built PageFind index with ${providersAdded + modulesAdded} custom records`);
   console.log(`  - ${providersAdded} providers`);
   console.log(`  - ${modulesAdded} modules`);
-  console.log('  - 1 page');
 }
 
 buildPagefindIndex().catch(err => { console.error(err); process.exit(1); });

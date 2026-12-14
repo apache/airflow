@@ -80,7 +80,10 @@ def check_engine_version(query_execution_id: str):
 # [START howto_athena_read_query_results_arrow]
 @task
 def read_results(query_execution_id: str) -> list[dict]:
-    return AthenaHook().get_query_results_arrow(query_execution_id).to_pylist()
+    table = AthenaHook().get_query_results_arrow(query_execution_id)
+    if table is None:
+        raise ValueError(f"No results for query execution id {query_execution_id}")
+    return table.to_pylist()
 
 
 # [END howto_athena_read_query_results_arrow]
@@ -90,6 +93,8 @@ def read_results(query_execution_id: str) -> list[dict]:
 @task
 def count_rows(query_execution_id: str) -> int:
     with AthenaHook().get_query_results_arrow_reader(query_execution_id) as reader:
+        if reader is None:
+            raise ValueError(f"No results for query execution id {query_execution_id}")
         return sum(batch.num_rows for batch in reader)
 
 

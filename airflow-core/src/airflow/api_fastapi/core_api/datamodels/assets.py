@@ -110,8 +110,7 @@ class AssetResponse(BaseModel):
     @field_validator("extra", mode="after")
     @classmethod
     def redact_extra(cls, v: dict):
-        # Masked by key name only, like the asset event extra.
-        return _redact_sensitive_keys(v)
+        return redact(v)
 
     @classmethod
     def from_asset_row(
