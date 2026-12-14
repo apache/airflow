@@ -40,7 +40,9 @@ ADR records the TypeScript spelling.
 ## Example
 
 ```ts
-import { executeResumable, type ResumableJob } from "@apache-airflow/ts-sdk";
+import { Dag, executeResumable, type ResumableJob } from "@apache-airflow/ts-sdk";
+
+const dag = new Dag("spark_example");
 
 const sparkJob: ResumableJob<string, void> = {
   submitJob: () => spark.submit(appSpec),
@@ -69,9 +71,12 @@ export interface ResumableJob<TId extends NonNullable<JsonValue>, TResult> {
 }
 
 export interface ResumableOptions {
-  externalIdKey?: string; // default "remote_job_id"
-  durable?: boolean; // default true
-  resumeOnRetry?: boolean; // default true
+  /** State store key for the job ID. Default `"remote_job_id"`. */
+  externalIdKey?: string;
+  /** Write the `__airflow_durable__` history record. Default `true`. */
+  durable?: boolean;
+  /** Reconnect on retry. Default `true`. */
+  resumeOnRetry?: boolean;
 }
 
 export function executeResumable<TId extends NonNullable<JsonValue>, TResult>(

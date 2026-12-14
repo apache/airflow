@@ -40,7 +40,11 @@ ADR records the Java spelling.
 
 ## Example
 
+A job, used by both authoring styles:
+
 ```java
+import org.apache.airflow.sdk.ResumableJob;
+
 class SparkJob implements ResumableJob<String, Void> {
   public String submitJob() { return spark.submit(appSpec); }
   public String getJobStatus(String id) { return spark.status(id); }
@@ -49,11 +53,42 @@ class SparkJob implements ResumableJob<String, Void> {
   public void pollUntilComplete(String id) { spark.waitFor(id); }
   public Void getJobResult(String id) { return null; }
 }
+```
 
-@Airflow.Task
-public void runSpark(Context context, Client client) {
-  var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
-  ResumableJobs.execute(context, client, new SparkJob(), options);
+Annotation style:
+
+```java
+import org.apache.airflow.sdk.*;
+
+@Airflow.Dag(id = "spark_annotation")
+public class SparkAnnotationDag {
+  @Airflow.Task(id = "run_spark")
+  public void runSpark(Context context, Client client) throws Exception {
+    var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+    ResumableJobs.execute(context, client, new SparkJob(), options);
+  }
+}
+```
+
+Interface style:
+
+```java
+import org.apache.airflow.sdk.*;
+
+public class SparkInterfaceDag {
+  public static class RunSpark implements Task {
+    @Override
+    public void execute(Context context, Client client) throws Exception {
+      var options = ResumableOptions.builder().externalIdKey("spark_app_id").build();
+      ResumableJobs.execute(context, client, new SparkJob(), options);
+    }
+  }
+
+  public static DagDef build() {
+    var dag = new DagDef("spark_interface");
+    dag.task("run_spark", RunSpark.class);
+    return dag;
+  }
 }
 ```
 
@@ -62,24 +97,50 @@ public void runSpark(Context context, Client client) {
 ```java
 public interface ResumableJob<I, R> {
   I submitJob() throws Exception;
+
   String getJobStatus(I id) throws Exception;
+
   boolean isJobActive(String status);
+
   boolean isJobSucceeded(String status);
+
   void pollUntilComplete(I id) throws Exception;
+
   R getJobResult(I id) throws Exception;
 
   /** Returns the ID to poll, or {@code null} to submit a new job. */
-  default I resumeFailedJob(I id, String status) throws Exception { return null; }
+  default I resumeFailedJob(I id, String status) throws Exception {
+    return null;
+  }
+}
+
+public final class ResumableOptions {
+  public static Builder builder();
+
+  public String externalIdKey(); // default "remote_job_id"
+
+  public boolean durable(); // default true
+
+  public boolean resumeOnRetry(); // default true
+
+  public static final class Builder {
+    public Builder externalIdKey(String key);
+
+    public Builder durable(boolean durable);
+
+    public Builder resumeOnRetry(boolean resumeOnRetry);
+
+    public ResumableOptions build();
+  }
 }
 
 public final class ResumableJobs {
-  public static <I, R> R execute(Context context, Client client, ResumableJob<I, R> job);
-  public static <I, R> R execute(Context context, Client client, ResumableJob<I, R> job, ResumableOptions options);
+  public static <I, R> R execute(Context context, Client client, ResumableJob<I, R> job) throws Exception;
+
+  public static <I, R> R execute(
+      Context context, Client client, ResumableJob<I, R> job, ResumableOptions options) throws Exception;
 }
 ```
-
-`ResumableOptions` holds `externalIdKey` (default `remote_job_id`), `durable` (default true) and `resumeOnRetry`
-(default true).
 
 ## Consequences
 
