@@ -675,6 +675,12 @@ class TestGetDags(TestDagEndpoint):
             ({"dag_display_name_pattern": "-"}, 0, []),
             ({"dag_display_name_prefix_pattern": "-display"}, 1, [DAG2_ID]),
             ({"dag_display_name_prefix_pattern": "display|test|-test_dag2"}, 1, [DAG1_ID]),
+            # An excluded prefix with no alphanumeric character matches nothing to exclude
+            ({"dag_display_name_prefix_pattern": "-_"}, 2, [DAG1_ID, DAG2_ID]),
+            ({"dag_display_name_prefix_pattern": "--"}, 2, [DAG1_ID, DAG2_ID]),
+            ({"dag_display_name_prefix_pattern": "-@"}, 2, [DAG1_ID, DAG2_ID]),
+            ({"dag_display_name_prefix_pattern": "-_|-display"}, 1, [DAG2_ID]),
+            ({"dag_display_name_prefix_pattern": "test|-_"}, 1, [DAG2_ID]),
             # "-" is only an exclusion where the parameter opts in
             ({"dag_id_pattern": "-1"}, 0, []),
             # Bundle filters

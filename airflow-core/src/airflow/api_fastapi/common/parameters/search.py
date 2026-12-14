@@ -122,7 +122,17 @@ class _PrefixPatternParam(BaseParam[str], ABC):
         val_str = str(self.value)
         if (
             self.minus_as_not
-            and (clause := _negated_terms_clause(val_str, self.pipe_as_or, self._prefix_clause)) is not None
+            and (
+                clause := _negated_terms_clause(
+                    val_str,
+                    self.pipe_as_or,
+                    self._prefix_clause,
+                    # A term stripped down to nothing matches every row, so excluding it would
+                    # empty the result instead of excluding nothing.
+                    is_excludable=lambda term: bool(self._prefix_lower_bound(term)),
+                )
+            )
+            is not None
         ):
             return select.where(clause)
 
@@ -140,22 +150,26 @@ class _PrefixPatternParam(BaseParam[str], ABC):
 
 
 def _negated_terms_clause(
-    value: str, pipe_as_or: bool, term_clause: Callable[[str], ColumnElement[bool]]
+    value: str,
+    pipe_as_or: bool,
+    term_clause: Callable[[str], ColumnElement[bool]],
+    is_excludable: Callable[[str], bool] = bool,
 ) -> ColumnElement[bool] | None:
     """
     Build the predicate for a value containing ``-term`` exclusions, or ``None`` if it has none.
 
     Terms without ``-`` are OR-ed as usual; each ``-term`` excludes the values ``term`` matches.
     A lone ``-`` is not an exclusion, so returning ``None`` leaves such values to the plain search.
+    A ``-term`` that ``is_excludable`` rejects excludes nothing.
     """
     terms = [term.strip() for term in (value.split("|") if pipe_as_or else [value]) if term.strip()]
     excluded = [term[1:] for term in terms if term.startswith("-") and len(term) > 1]
     if not excluded:
         return None
-    clauses = [not_(term_clause(term)) for term in excluded]
+    clauses = [not_(term_clause(term)) for term in excluded if is_excludable(term)]
     if included := [term for term in terms if not term.startswith("-")]:
         clauses.append(or_(*(term_clause(term) for term in included)))
-    return and_(*clauses)
+    return and_(*clauses) if clauses else sql_true()
 
 
 def _build_minus_clause(minus_as_not: bool) -> str:
