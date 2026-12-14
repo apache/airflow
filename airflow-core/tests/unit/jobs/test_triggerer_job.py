@@ -159,7 +159,7 @@ from airflow.utils.log.trigger_log import (
     get_trigger_log_dir,
     get_trigger_log_relative_path,
 )
-from airflow.utils.log.watcher_log import WatcherLogs
+from airflow.utils.log.watcher_log import WatcherLogs, upload_watcher_log_file
 from airflow.utils.session import create_session
 from airflow.utils.state import State, TaskInstanceState
 from airflow.utils.types import DagRunType
@@ -2704,6 +2704,85 @@ class TestWatcherLogFile(WatcherLogFileHelpers):
             for t in (1, 2, 3)
         ] == [["from 1", "from 1"], ["from 2"], ["from 3"]]
         assert jobless_supervisor.watcher_logs._open_watcher_logs == {}
+
+    @pytest.mark.parametrize("delete_local_copy", [False, True])
+    @pytest.mark.parametrize("scan_before_rerun_upload", [False, True])
+    def test_callback_rerun_cleans_killed_upload_links(
+        self,
+        session,
+        jobless_supervisor,
+        tmp_path,
+        mocker,
+        request,
+        delete_local_copy,
+        scan_before_rerun_upload,
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        (alive,) = self._add_rows(session, 0)
+        callback = TriggererCallback(AsyncCallback("some.async_cb"))
+        callback.queue(session=session)
+        callback.trigger.triggerer_id = alive.id
+        session.add(callback)
+        session.commit()
+
+        rel = get_callback_log_relative_path("d", "r", str(callback.id))
+        self._write(tmp_path, rel, "before-kill\n")
+        live_file = tmp_path / rel
+        stale_dir = live_file.parent / ".upload-killed"
+        link = stale_dir / rel
+        link.parent.mkdir(parents=True)
+        os.link(live_file, link)
+        store = self.S3RemoteLogIO(tmp_path, delete_local_copy=delete_local_copy)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            if scan_before_rerun_upload:
+                jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+                assert not stale_dir.exists()
+                assert live_file.read_text() == "before-kill\n"
+                assert store.uploads == []
+            with live_file.open("a") as stream:
+                stream.write("rerun\n")
+            upload_watcher_log_file(store, rel, live_file)
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+
+        assert not stale_dir.exists()
+        assert store.objects == {rel: "before-kill\nrerun\n"}
+        assert len(store.uploads) == 1
+        if delete_local_copy:
+            assert not live_file.parent.exists()
+        else:
+            assert live_file.read_text() == ""
+
+    def test_callback_orphan_scan_preserves_upload_in_progress(
+        self,
+        session,
+        jobless_supervisor,
+        tmp_path,
+        mocker,
+        request,
+    ):
+        request.addfinalizer(clear_db_callbacks)
+        (alive,) = self._add_rows(session, 0)
+        rel = get_callback_log_relative_path("d", "r", str(uuid.uuid4()))
+        self._write(tmp_path, rel, "callback-line\n")
+        store = self.S3RemoteLogIO(tmp_path, delete_local_copy=True)
+        mocker.patch("airflow.sdk.log.load_remote_log_handler", return_value=store, autospec=True)
+        original_upload = store.__class__.upload
+
+        def scan_during_upload(handler, relative_path, ti):
+            link = handler.base_log_folder / relative_path
+            jobless_supervisor.watcher_logs.handle_orphaned_trigger_logs(alive.id + 1)
+            assert link.read_text() == "callback-line\n"
+            assert (tmp_path / rel).read_text() == "callback-line\n"
+            return original_upload(handler, relative_path, ti)
+
+        mocker.patch.object(store.__class__, "upload", autospec=True, side_effect=scan_during_upload)
+        with conf_vars({("logging", "base_log_folder"): str(tmp_path)}):
+            upload_watcher_log_file(store, rel, tmp_path / rel)
+
+        assert store.objects == {rel: "callback-line\n"}
+        assert not (tmp_path / rel).parent.exists()
 
     @pytest.mark.parametrize("to_stdout", [True, False])
     def test_watcher_lines_go_to_their_file_and_to_stdout_with_trigger_id(

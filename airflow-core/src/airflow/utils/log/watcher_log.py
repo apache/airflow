@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import copy
+import fcntl
 import os
 import shutil
 import tempfile
@@ -277,15 +278,19 @@ def _store(handler, relative_path: str, path: Path) -> bool:
     # Next to the file, so it can be linked, and so it is removed with the watcher's files if this process dies.
     root = Path(tempfile.mkdtemp(prefix=".upload-", dir=path.parent))
     try:
-        link = root / relative_path
-        link.parent.mkdir(parents=True)
-        try:
-            os.link(path, link)
-        except OSError:
-            shutil.copyfile(path, link)
-        storing.base_log_folder = root
-        storing.upload(relative_path, None)
-        return not link.exists()
+        # A callback can re-run on another triggerer while a previous upload is still in flight.
+        # Hold an OS lock so orphan cleanup can distinguish that upload from one killed mid-store.
+        with (root / _ORPHAN_UPLOAD_CLAIM).open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            link = root / relative_path
+            link.parent.mkdir(parents=True)
+            try:
+                os.link(path, link)
+            except OSError:
+                shutil.copyfile(path, link)
+            storing.base_log_folder = root
+            storing.upload(relative_path, None)
+            return not link.exists()
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -706,12 +711,20 @@ class WatcherLogs:
                     *callbacks_root.rglob(CALLBACK_LOG_FILE_NAME),
                     *callbacks_root.rglob(staged_pattern),
                 ):
-                    if any(
-                        part.startswith(".upload-") for part in candidate.relative_to(callbacks_root).parts
+                    parts = candidate.relative_to(callbacks_root).parts
+                    upload_idx = next(
+                        (i for i, part in enumerate(parts) if part.startswith(".upload-")), None
+                    )
+                    callback_dir = (
+                        callbacks_root.joinpath(*parts[:upload_idx])
+                        if upload_idx is not None
+                        else candidate.parent
+                    )
+                    if (
+                        callback_dir in seen_dirs
+                        or not callback_dir.is_dir()
+                        or (upload_idx is None and not _has_lines(candidate))
                     ):
-                        continue
-                    callback_dir = candidate.parent
-                    if callback_dir in seen_dirs or not callback_dir.is_dir() or not _has_lines(candidate):
                         continue
                     seen_dirs.add(callback_dir)
                     callback_id = parse_callback_log_id(callback_dir)
@@ -911,10 +924,20 @@ class WatcherLogs:
             keep_live_for_replace = not handler_appends(handler) and not getattr(
                 handler, "delete_local_copy", False
             )
-            if include_live and relative_path not in active_log_paths():
-                for stale_upload_dir in callback_dir.glob(".upload-*"):
-                    if stale_upload_dir.is_dir():
+            upload_in_progress = False
+            for stale_upload_dir in callback_dir.glob(".upload-*"):
+                if not stale_upload_dir.is_dir():
+                    continue
+                with suppress(FileNotFoundError):
+                    with (stale_upload_dir / _ORPHAN_UPLOAD_CLAIM).open("a") as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            upload_in_progress = True
+                            continue
                         shutil.rmtree(stale_upload_dir, ignore_errors=True)
+            if upload_in_progress:
+                return None
             if (
                 include_live
                 and live_file.is_file()
