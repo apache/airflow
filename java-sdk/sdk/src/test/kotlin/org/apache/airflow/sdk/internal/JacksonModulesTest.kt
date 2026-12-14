@@ -20,6 +20,7 @@
 package org.apache.airflow.sdk.internal
 
 import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.core.type.TypeReference
 import com.fasterxml.jackson.databind.DeserializationContext
 import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.JsonMappingException
@@ -117,9 +118,14 @@ class JacksonModulesTest {
   fun readsUntypedValuesAsJavaCollections() {
     val mapper = ObjectMapper().registerDiscoveredModules(providersOf({ UntypedAsTextModule() }))
 
-    val value = mapper.readValue("""{"rows": [{"key": "a"}]}""", Any::class.java)
+    val json = """{"rows": [{"key": "a"}]}"""
 
-    assertEquals(mapOf("rows" to listOf(mapOf("key" to "a"))), value)
+    // A top-level Object and the values of a Map<String, Object> reach the deserializer by different lookups.
+    assertEquals(mapOf("rows" to listOf(mapOf("key" to "a"))), mapper.readValue(json, Any::class.java))
+    assertEquals(
+      mapOf("rows" to listOf(mapOf("key" to "a"))),
+      mapper.readValue(json, object : TypeReference<Map<String, Any?>>() {}),
+    )
   }
 
   @Test
