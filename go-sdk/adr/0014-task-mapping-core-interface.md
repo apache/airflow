@@ -32,7 +32,7 @@ the order of a literal map's keys (decision 7), and who keeps the instance label
 
 ## Context
 
-[ADR 12](0012-task-mapping-authoring-interface.md), proposed alongside this one, defines what a Go
+[ADR 12](https://github.com/apache/airflow/pull/78022), proposed alongside this one, defines what a Go
 author writes to map a task. This ADR defines what the Go SDK exchanges with Airflow core for that
 task. [ADR-0016](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md) sets one
 contract for every SDK; this ADR records the Go side of it.
