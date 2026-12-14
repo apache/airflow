@@ -21,7 +21,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from airflow.providers.common.compat.sdk import BaseSensorOperator, conf
@@ -47,6 +47,7 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
     :param fail_on_training: Fail on Training instead of proceeding with a warning.
         Defaults to False.
     :param deferrable: Wait in the triggerer. Defaults to operators.default_deferrable.
+        With soft_fail, never_fail or silent_fail, the worker applies the base sensor failure policy.
     """
 
     template_fields: Sequence[str] = ("table_name", "databricks_conn_id")
@@ -76,14 +77,14 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
             raise DatabricksDataQualityError(f"Anomaly detection for {self.table_name} returned {status}.")
 
     def poke(self, context: Context) -> bool:
-        status = _get_anomaly_status(self.table_name, self.databricks_conn_id)
+        status = _get_anomaly_status(self.table_name, self.databricks_conn_id, self.timeout)
         if status is None:
             return False
         self._check_status(status)
         return True
 
     def execute(self, context: Context) -> Any:
-        if not self.deferrable:
+        if not self.deferrable or self.soft_fail or self.never_fail or self.silent_fail:
             return super().execute(context)
         if (3, 0, 0) <= get_base_airflow_version_tuple() < (3, 2, 2):
             self.log.warning(
@@ -96,6 +97,7 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
                     table_name=self.table_name,
                     databricks_conn_id=self.databricks_conn_id,
                     poke_interval=self.poke_interval,
+                    end_time=datetime.now(UTC).timestamp() + self.timeout,
                 ),
                 method_name="execute_complete",
                 timeout=timedelta(seconds=self.timeout),

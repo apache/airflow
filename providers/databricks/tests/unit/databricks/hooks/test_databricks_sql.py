@@ -27,6 +27,7 @@ from urllib.parse import quote_plus
 import pandas as pd
 import polars as pl
 import pytest
+from databricks.sql.client import Cursor
 from databricks.sql.types import Row
 
 from airflow.models import Connection
@@ -1022,3 +1023,13 @@ class TestDatabricksSqlHookQueryTagsParamOrder:
             # confused with query_tags (which comes after caller)
             assert mock_base_init.call_args.kwargs.get("caller") == "CustomCaller"
             assert hook.query_tags is None
+
+
+def test_statement_timeout_cancels_cursor():
+    cursor = mock.create_autospec(Cursor, instance=True, spec_set=True)
+    timer, event = create_timeout_thread(cursor, timedelta(milliseconds=1))
+    assert timer is not None
+    timer.join(timeout=5)
+    assert event is not None
+    assert event.is_set()
+    cursor.cancel.assert_called_once_with()
