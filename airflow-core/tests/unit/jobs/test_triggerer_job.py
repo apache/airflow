@@ -5629,6 +5629,33 @@ def test_update_triggers_delegates_workload_creation(supervisor_builder, mocker)
     assert supervisor.cancelling_triggers == {1}
 
 
+def test_update_triggers_drops_queued_trigger_that_left_this_triggerer(supervisor_builder, mocker):
+    """A trigger deleted or moved to another triggerer while queued is not handed to the runner."""
+    supervisor = supervisor_builder()
+    send_msg = mocker.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True)
+    left = workloads.RunTrigger(id=1, classpath="some.trigger", encrypted_kwargs="", ti=None)
+    stays = workloads.RunTrigger(id=2, classpath="some.trigger", encrypted_kwargs="", ti=None)
+    mocker.patch.object(
+        TriggerRunnerSupervisor, "build_trigger_workloads", autospec=True, return_value=[left, stays]
+    )
+    supervisor.update_triggers({1, 2})
+    # What building trigger 1's workload registers.
+    supervisor.trigger_kinds[1] = "task"
+    supervisor.logger_cache[1] = TriggerLoggingFactory(log_path="trigger-1.log", trigger_id=1)
+
+    # Trigger 1 no longer belongs to this triggerer when the runner next syncs.
+    supervisor.update_triggers({2})
+    supervisor._handle_request(
+        messages.TriggerStateChanges(), log=MagicMock(spec=FilteringBoundLogger), req_id=1
+    )
+
+    resp = send_msg.call_args.args[1]
+    assert [w.id for w in resp.to_create] == [2]
+    assert supervisor.running_triggers == {2}
+    assert 1 not in supervisor.trigger_kinds
+    assert 1 not in supervisor.logger_cache
+
+
 def test_update_triggers_uses_fetch_hooks(session, supervisor_builder, mocker):
     trigger = TimeDeltaTrigger(datetime.timedelta(days=7))
     _, _, trigger_orm, _ = create_trigger_in_db(session, trigger)
@@ -5711,12 +5738,9 @@ def test_update_triggers_prevents_duplicate_creation_queue_entries_with_multiple
     assert trigger_orm1.id in trigger_ids
     assert trigger_orm2.id in trigger_ids
 
-    # Third call with just one trigger should not add duplicates
+    # Third call with just one trigger keeps it queued once and drops the one no longer requested
     supervisor.update_triggers({trigger_orm1.id})
-    assert len(supervisor.creating_triggers) == 2
-    trigger_ids = {trigger.id for trigger in supervisor.creating_triggers}
-    assert trigger_orm1.id in trigger_ids
-    assert trigger_orm2.id in trigger_ids
+    assert [trigger.id for trigger in supervisor.creating_triggers] == [trigger_orm1.id]
 
 
 def test_update_triggers_skips_when_ti_has_no_dag_version(session, supervisor_builder, dag_maker):
