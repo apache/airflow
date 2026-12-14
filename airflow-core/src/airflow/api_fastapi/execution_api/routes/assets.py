@@ -26,6 +26,10 @@ from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.execution_api.datamodels.asset import AssetResponse
 from airflow.models.asset import AssetAliasModel, AssetModel
 
+# How many rows ``get_assets_by_alias`` reads, and turns into response models, before handing the event
+# loop back.
+_BY_ALIAS_BATCH_SIZE = 500
+
 router = APIRouter(
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Asset not found"},
@@ -65,15 +69,23 @@ async def get_assets_by_alias(
 ) -> list[AssetResponse]:
     """Get all Airflow Assets resolved from an AssetAlias by `alias_name`."""
     # Select the response columns instead of loading the alias and its ``assets`` relationship: a lazy
-    # load can't run on an async session, and the response doesn't need the entities anyway.
-    rows = await session.execute(
+    # load can't run on an async session, and the response doesn't need the entities anyway. The rows are
+    # read in bounded batches so that a large alias doesn't buffer every row, ``extra`` included, and build
+    # every response model in one uninterrupted pass on the event loop.
+    result = await session.stream(
         select(AssetModel.name, AssetModel.uri, AssetModel.group, AssetModel.extra)
         .select_from(AssetAliasModel)
         .join(AssetAliasModel.assets)
         .where(AssetAliasModel.name == alias_name)
         .order_by(AssetModel.id)
+        .execution_options(yield_per=_BY_ALIAS_BATCH_SIZE)
     )
-    return [AssetResponse(name=name, uri=uri, group=group, extra=extra) for name, uri, group, extra in rows]
+    assets: list[AssetResponse] = []
+    async for rows in result.partitions():
+        assets.extend(
+            AssetResponse(name=name, uri=uri, group=group, extra=extra) for name, uri, group, extra in rows
+        )
+    return assets
 
 
 def _raise_if_not_found(asset, msg):

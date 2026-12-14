@@ -23,6 +23,7 @@ import pytest
 from sqlalchemy import event as sa_event, select
 
 from airflow._shared.timezones import timezone
+from airflow.api_fastapi.execution_api.routes import assets as assets_routes
 from airflow.models.asset import AssetActive, AssetAliasModel, AssetModel
 
 DEFAULT_DATE = timezone.parse("2021-01-01T00:00:00")
@@ -171,6 +172,19 @@ class TestGetAssetsByAlias:
 
         assert response.status_code == 200
         assert response.json() == self._EXPECTED_BY_ALIAS
+
+    def test_get_assets_by_alias_across_several_batches(self, client, session, monkeypatch):
+        monkeypatch.setattr(assets_routes, "_BY_ALIAS_BATCH_SIZE", 2)
+        alias = AssetAliasModel(name="big_alias", group="asset")
+        # Created in reverse so that only the ORDER BY gives the id order in the response.
+        alias.assets = [self._asset(f"asset_{i}", id=100 + i) for i in reversed(range(5))]
+        session.add(alias)
+        session.commit()
+
+        response = client.get("/execution/assets/by-alias", params={"alias_name": "big_alias"})
+
+        assert response.status_code == 200
+        assert [asset["name"] for asset in response.json()] == [f"asset_{i}" for i in range(5)]
 
     def test_alias_without_assets(self, client, session):
         session.add(AssetAliasModel(name="empty_alias", group="asset"))
