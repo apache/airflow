@@ -30,4 +30,8 @@ def bundle_storage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
         "airflow.dag_processing.bundles.base.get_bundle_storage_root_path",
         lambda: storage,
     )
+    monkeypatch.setattr(
+        "airflow.dag_processing.bundles.base.STALE_BUNDLE_TRACKING_FOLDER",
+        storage / "_tracking",
+    )
     return storage

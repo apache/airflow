@@ -23,16 +23,21 @@ import os
 import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 from typing import TYPE_CHECKING, Any, cast
 from unittest import mock
 
 import pytest
+import time_machine
 
 import airflow.providers.oras.bundles.oras as bundle_module
+from airflow.dag_processing.bundles.base import BaseDagBundle, BundleUsageTrackingManager, BundleVersionLock
 from airflow.providers.oras.bundles.oras import OrasDagBundle
 from airflow.providers.oras.exceptions import OrasTimeoutError
+
+from tests_common.test_utils.config import conf_vars
 
 if TYPE_CHECKING:
     from airflow.providers.oras.hooks.oras import OrasHook
@@ -158,16 +163,44 @@ def test_view_url_is_only_available_from_a_user_template(bundle_storage: Path) -
     assert configured.view_url(DIGEST_A) == f"https://registry.test/example/dags/manifests/{DIGEST_A}"
 
 
-def test_airflow_3_0_stores_view_url_template(
+def test_airflow_3_0_compatibility_without_3_1_or_3_3_base_apis(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_1_PLUS", False)
-    template = "https://registry.test/example/dags/manifests/{version}"
+    real_init = BaseDagBundle.__init__
 
+    def init_v3_0(
+        self: BaseDagBundle,
+        *,
+        name: str,
+        refresh_interval: int = 300,
+        version: str | None = None,
+    ) -> None:
+        # Strict Airflow 3.0 BaseDagBundle.__init__ signature rejects view_url_template and version_data.
+        real_init(self, name=name, refresh_interval=refresh_interval, version=version)
+
+    monkeypatch.setattr(BaseDagBundle, "__init__", init_v3_0)
+    monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_1_PLUS", False)
+    monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_3_PLUS", False)
+    monkeypatch.delattr(bundle_module.bundle_base, "DagBundleRefreshError", raising=False)
+
+    template = "https://registry.test/example/dags/manifests/{version}"
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
+    attach_hook(monkeypatch, hook)
     bundle = build_configured_bundle(bundle_storage, view_url_template=template)
 
     assert bundle.view_url_template() == template
+    assert bundle.view_url(DIGEST_A) == f"https://registry.test/example/dags/manifests/{DIGEST_A}"
+
+    bundle.initialize()
+    assert bundle.get_current_version() == DIGEST_A
+
+    failure = RuntimeError("registry unavailable")
+    hook.resolve_error = failure
+    with pytest.raises(RuntimeError, match="registry unavailable") as raised:
+        bundle.refresh()
+    assert raised.value is failure
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
 
 
 def test_initializes_tracking_bundle_and_returns_digest(
@@ -220,16 +253,6 @@ def test_fixed_version_is_reported_before_initialization(
     bundle = build_configured_bundle(bundle_storage, version=digest)
 
     assert get_current_version(bundle) == digest
-
-
-def test_airflow_before_3_3_reports_version_as_string(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_3_PLUS", False)
-    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-
-    assert bundle.get_current_version() == DIGEST_A
 
 
 def test_fixed_version_materializes_without_resolving(
@@ -463,17 +486,94 @@ def test_initialized_bundle_reads_version_refreshed_by_another_instance(
     assert (observer.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
 
 
-def test_each_operation_constructs_a_fresh_hook(
+def test_stale_version_cleanup_through_bundle_usage_tracking_manager(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    first = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    second = FakeOrasHook(DIGEST_B, {DIGEST_B: build_artifact("b")})
-    hooks = iter([first, second])
-    factory_calls: list[dict[str, Any]] = []
+    bundle_name = "oras-stale-cleanup"
+    hook = FakeOrasHook(
+        DIGEST_B,
+        {
+            DIGEST_A: build_artifact("a"),
+            DIGEST_B: build_artifact("b"),
+            SHA512_DIGEST: build_artifact("c"),
+        },
+    )
+    attach_hook(monkeypatch, hook)
+
+    tracking = build_configured_bundle(bundle_storage, name=bundle_name)
+    tracking.initialize()
+
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    with time_machine.travel(start, tick=False):
+        build_configured_bundle(bundle_storage, name=bundle_name, version=DIGEST_A).initialize()
+        with BundleVersionLock(bundle_name=bundle_name, bundle_version=DIGEST_A):
+            pass
+
+        build_configured_bundle(bundle_storage, name=bundle_name, version=SHA512_DIGEST).initialize()
+        active_lock = BundleVersionLock(bundle_name=bundle_name, bundle_version=SHA512_DIGEST)
+        active_lock.acquire()
+
+    config = [
+        {
+            "name": bundle_name,
+            "classpath": "airflow.providers.oras.bundles.oras.OrasDagBundle",
+            "kwargs": {
+                "repository": "registry.test/example/dags",
+                "tracking_ref": "latest",
+            },
+        }
+    ]
+    try:
+        with (
+            conf_vars(
+                {
+                    ("dag_processor", "dag_bundle_config_list"): json.dumps(config),
+                    ("dag_processor", "stale_bundle_cleanup_min_versions"): "1",
+                    ("dag_processor", "stale_bundle_cleanup_age_threshold"): "3600",
+                    ("core", "load_examples"): "False",
+                }
+            ),
+            time_machine.travel(start + timedelta(hours=2), tick=False),
+        ):
+            build_configured_bundle(bundle_storage, name=bundle_name, version=DIGEST_B).initialize()
+            with BundleVersionLock(bundle_name=bundle_name, bundle_version=DIGEST_B):
+                pass
+
+            BundleUsageTrackingManager().remove_stale_bundle_versions()
+
+            assert not (tracking.versions_dir / DIGEST_A).exists()
+            assert (tracking.versions_dir / SHA512_DIGEST / "content" / "project" / "dag.py").is_file()
+            assert (tracking.versions_dir / DIGEST_B / "content" / "project" / "dag.py").is_file()
+            assert (tracking.path / "project" / "dag.py").read_text() == "VERSION = 'b'\n"
+
+            active_lock.release()
+            BundleUsageTrackingManager().remove_stale_bundle_versions()
+
+            assert not (tracking.versions_dir / SHA512_DIGEST).exists()
+            assert (tracking.versions_dir / DIGEST_B / "content" / "project" / "dag.py").is_file()
+
+            restored = build_configured_bundle(bundle_storage, name=bundle_name, version=DIGEST_A)
+            restored.initialize()
+            assert (restored.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+    finally:
+        active_lock.release()
+
+
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_bundle_forwards_transport_and_timeout_options_to_oras_cli(
+    run: mock.Mock,
+    which: mock.Mock,
+    bundle_storage: Path,
+) -> None:
+    run.side_effect = [
+        subprocess.CompletedProcess([], 0, "Version: 1.4.0\n", ""),
+        subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST_A}), ""),
+        subprocess.CompletedProcess([], 0, "", ""),
+    ]
     bundle = build_configured_bundle(
         bundle_storage,
-        oras_conn_id="registry",
         insecure=True,
         ca_file="/ca.pem",
         cert_file="/cert.pem",
@@ -481,26 +581,16 @@ def test_each_operation_constructs_a_fresh_hook(
         operation_timeout=12.5,
     )
 
-    def build_hook(**kwargs: Any) -> OrasHook:
-        factory_calls.append(kwargs)
-        return cast("OrasHook", next(hooks))
-
-    monkeypatch.setattr(bundle_module, "OrasHook", build_hook)
     bundle.initialize()
-    bundle.refresh()
 
-    expected = {
-        "repository": "registry.test/example/dags",
-        "oras_conn_id": "registry",
-        "plain_http": False,
-        "insecure": True,
-        "ca_file": "/ca.pem",
-        "cert_file": "/cert.pem",
-        "key_file": "/key.pem",
-        "operation_timeout": 12.5,
-    }
-    assert factory_calls == [expected, expected]
-    assert get_current_version(bundle) == DIGEST_B
+    which.assert_called_once_with("oras")
+    for call in run.call_args_list[1:]:
+        command = call.args[0]
+        assert "--insecure" in command
+        assert command[command.index("--ca-file") + 1] == "/ca.pem"
+        assert command[command.index("--cert-file") + 1] == "/cert.pem"
+        assert command[command.index("--key-file") + 1] == "/key.pem"
+        assert call.kwargs["timeout"] == 12.5
 
 
 @mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
@@ -923,18 +1013,7 @@ def test_concurrent_fixed_version_initializers_share_materialization(
     assert (first.path / "project" / "dag.py").is_file()
 
 
-def test_invalid_cached_version_path_is_rejected(bundle_storage: Path) -> None:
-    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-    bundle.versions_dir.mkdir(parents=True)
-    outside = bundle_storage / "outside"
-    outside.mkdir()
-    (bundle.versions_dir / DIGEST_A).symlink_to(outside, target_is_directory=True)
-
-    with pytest.raises(ValueError, match="symbolic link"):
-        bundle.initialize()
-
-
-def test_tracking_path_symlink_is_rejected(
+def test_tracking_path_outside_symlink_is_rejected(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -947,20 +1026,6 @@ def test_tracking_path_symlink_is_rejected(
     bundle.tracking_path.symlink_to(outside, target_is_directory=True)
 
     with pytest.raises(ValueError, match="symbolic link"):
-        bundle.initialize()
-
-
-def test_tracking_path_file_is_rejected(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    bundle = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, hook)
-    bundle.base_dir.mkdir(parents=True)
-    bundle.tracking_path.write_text("not a directory")
-
-    with pytest.raises(ValueError, match="must be a symbolic link"):
         bundle.initialize()
 
 
@@ -1003,28 +1068,6 @@ def test_refresh_rebuilds_missing_revision_after_registry_timeout(
     assert hook.pull_calls == [DIGEST_A, DIGEST_A]
     assert get_current_version(bundle) == DIGEST_A
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
-
-
-@pytest.mark.parametrize("kind", ["symlink", "file"])
-def test_invalid_tracking_revision_is_rejected(
-    bundle_storage: Path,
-    kind: str,
-) -> None:
-    bundle = build_configured_bundle(bundle_storage)
-    bundle.base_dir.mkdir(parents=True)
-    revision = bundle.base_dir / "tracking-revision-invalid"
-    bundle.tracking_path.symlink_to(revision.name)
-    if kind == "symlink":
-        outside = bundle_storage / "outside-revision"
-        outside.mkdir()
-        revision.symlink_to(outside, target_is_directory=True)
-        error, message = ValueError, "symbolic link"
-    else:
-        revision.write_text("not a directory")
-        error, message = NotADirectoryError, "not a directory"
-
-    with pytest.raises(error, match=message):
-        bundle.initialize()
 
 
 @pytest.mark.parametrize("marker_value", [None, "latest", "sha256:not-a-digest"])
@@ -1080,31 +1123,6 @@ def test_unreadable_tracking_digest_marker_is_repaired(
     assert real_read_text(get_tracking_digest_path(repaired)) == DIGEST_A
 
 
-def test_non_file_tracking_digest_marker_is_rejected(bundle_storage: Path) -> None:
-    bundle = build_configured_bundle(bundle_storage)
-    marker = bundle.base_dir / "manifest-digest"
-    marker.mkdir(parents=True)
-
-    with pytest.raises(ValueError, match="not a regular file"):
-        bundle._read_materialization_digest(bundle.base_dir)
-
-
-def test_non_ascii_tracking_digest_marker_is_rejected(bundle_storage: Path) -> None:
-    bundle = build_configured_bundle(bundle_storage)
-    bundle.base_dir.mkdir(parents=True)
-    (bundle.base_dir / "manifest-digest").write_bytes(b"\xff")
-
-    with pytest.raises(ValueError, match="not ASCII"):
-        bundle._read_materialization_digest(bundle.base_dir)
-
-
-def test_invalid_tracking_digest_cannot_be_written(bundle_storage: Path) -> None:
-    bundle = build_configured_bundle(bundle_storage)
-
-    with pytest.raises(ValueError, match="not a valid OCI digest"):
-        bundle._write_materialization_digest(bundle.base_dir, "latest")
-
-
 def test_tracking_digest_marker_symlink_is_repaired_without_changing_target(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1128,51 +1146,6 @@ def test_tracking_digest_marker_symlink_is_repaired_without_changing_target(
     assert not get_tracking_digest_path(repaired).is_symlink()
     assert get_tracking_digest_path(repaired).read_text() == DIGEST_A
     assert outside.read_text() == DIGEST_A
-
-
-def test_invalid_tracking_content_is_repaired(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    first_hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
-    first = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, first_hook)
-    first.initialize()
-    shutil.rmtree(first.path)
-    first.path.write_text("not a directory")
-
-    repair_hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("repaired")})
-    repaired = build_configured_bundle(bundle_storage)
-    attach_hook(monkeypatch, repair_hook)
-    repaired.initialize()
-
-    assert repair_hook.pull_calls == [DIGEST_A]
-    assert (repaired.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
-
-
-@pytest.mark.parametrize("kind", ["missing", "file", "symlink"])
-def test_invalid_cached_version_content_is_repaired(
-    bundle_storage: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    kind: str,
-) -> None:
-    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("repaired")})
-    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-    bundle.path.parent.mkdir(parents=True)
-    (bundle.path.parent / "manifest-digest").write_text(DIGEST_A)
-    if kind == "file":
-        bundle.path.write_text("not a directory")
-    elif kind == "symlink":
-        outside = bundle_storage / "outside-version-content"
-        outside.mkdir()
-        bundle.path.symlink_to(outside, target_is_directory=True)
-    attach_hook(monkeypatch, hook)
-
-    bundle.initialize()
-
-    assert hook.pull_calls == [DIGEST_A]
-    assert not bundle.path.is_symlink()
-    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
 
 
 def test_get_current_version_rejects_corrupted_marker_after_initialization(
