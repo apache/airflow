@@ -24,8 +24,9 @@
 Proposed.
 
 Amends [ADR-0016](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md) in three
-places that apply to every SDK: how `fillvalue` is written (decision 6), the order of a literal
-dict's keys (decision 7), and who keeps the instance label when the task ends (decision 15).
+places that apply to every SDK: how `fillvalue` is written (this ADR's decision 6), the order of a
+literal dict's keys (decision 7), and who keeps the instance label when the task ends (decision 15).
+The last is a change to the supervisor, tracked as its own implementation issue.
 
 ## Context
 
@@ -68,8 +69,11 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
    the parameter. No entry carries `default`, since a Java method declares none, and none carries
    `value_schema`, which the SDK does not write today; the runtime decodes into the parameter's own
    type. An unmapped task that reduces a mapped one writes a `sequence` entry for that parameter,
-   naming the producer's `task_id`, beside its `literal` and `xcom` entries. A `sequence` entry
-   needs the Execution API version ADR-0016 adds, like every other part of mapping.
+   naming the producer's `task_id`, beside its `literal` and `xcom` entries. A mapped task that
+   takes a mapped task's whole output as an argument that does not vary, as `report` does in
+   ADR-0006's example, writes it as an `xcomref` under `partial_kwargs.op_kwargs` (decision 3), and
+   the sidecar returns it as a `sequence` binding (ADR-0016, *What the sidecar resolves*). A
+   `sequence` entry needs the Execution API version ADR-0016 adds, like every other part of mapping.
 5. **A `map` callable is written as a name, for display only.** ADR-0016 stores each callable as text
    that the UI shows and core never reads. A compiled lambda keeps no source, so the SDK writes the
    method a `MapFn` runs, such as `java.lang.String::strip` or a lambda's synthetic method name, read
@@ -89,8 +93,9 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
    wrapper such as `Collections.unmodifiableMap` hides whether the map under it keeps an order. The
    SDK cannot know an insertion order, so it writes the keys sorted, whatever map it gets. This ADR
    changes ADR-0016's rule to one every SDK can keep: an SDK writes one order on every
-   serialization, its declaration or insertion order where the language keeps one, otherwise sorted
-   by key.
+   serialization, its declaration or insertion order where the language keeps one, otherwise one
+   fixed order of its own. The order only has to be the same across this SDK's instances, so
+   `String.compareTo`'s UTF-16 order and Go's byte order need not agree.
 8. **What a task expands over is checked where Python checks it.** A literal is a `List` or a `Map`
    by its type (ADR-0006, decision 4), so `javac` rejects any other. An upstream task's value is
    checked at run time by the supervisor, which fails the producer when the value is not a list or a
@@ -98,31 +103,37 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
 
 ### At run time: what the runtime does
 
-9. **A mapped task takes its arguments from `ResolveArgBindings`.** For a task with a map index of
-   0 or more and `_arg_bindings`, the runtime sends `ResolveArgBindings` with the serialized Dag it
+9. **A mapped task takes its arguments from `ResolveArgBindings`.** For a task of a Java Dag
+   definition with a map index of 0 or more and `_arg_bindings`, the runtime sends `ResolveArgBindings` with the serialized Dag it
    writes for the Dag processor, before it binds anything, and binds the bindings that come back,
    not its own wiring. [ADR-0007](../../airflow-core/adr/lang-sdk/0007-taskflow-across-language-boundary.md)
    decision G lets a runtime that holds its own Dag resolve call arguments itself, which `ArgValues`
    does for a wired task today. ADR-0016 decision 5 has no runtime resolve an expand input itself, so
    that stops at a mapped task, and a Java and a Python instance of the same expansion receive the
-   same element. An unmapped task keeps resolving its wired arguments locally. On
+   same element. An unmapped task keeps resolving its wired arguments locally. A task handler of a
+   Python Dag's mapped stub sends nothing: the supervisor has already resolved its bindings before
+   `StartupDetails`, as `literal` and `sequence` only (ADR-0016, *Runtime steps*). On
    `ArgBindingsFailed`, the runtime ends the task as its `outcome` says. A binding kind or field it
    does not know fails the task before the handler runs, without retry.
 10. **`apply_map` runs the Dag's own callables.** For a binding with `apply_map`, the runtime finds
     the source that fills that binding's parameter in its own Dag and applies its callables in order,
     once per instance. It decodes the element into the class that
     `SerializedLambda.getInstantiatedMethodType()` gives for the first callable's parameter, and hands
-    each later callable the previous one's result as it is. That class is erased: a record, an
-    `Integer` or a `String` decodes fully, but a parameterized type such as `List<Row>` decodes with
-    Jackson's untyped defaults.
+    each later callable the previous one's result as it is. For a named class that implements
+    `MapFn`, it reads the class from the class's `MapFn<T, U>` supertype instead, and where neither
+    names one, as for a lambda in a module not opened to the SDK, the element decodes with Jackson's
+    untyped defaults. The class is erased either way: a record, an `Integer` or a `String` decodes
+    fully, but a parameterized type such as `List<Row>` decodes with Jackson's untyped defaults.
 11. **A failure in a callable follows the task's retries.** An `AirflowSkipException` from a task method or a
     callable ends the instance with `TaskState` skipped. Any other exception from a callable, and an
     element that does not decode into the callable's or the parameter's type, fails the instance with
     the task's retries, as ADR-0016's runtime step 4 has it and as the same error does in a Python
     task. Only `ArgBindingsFailed` with `fail_without_retry` and an unknown binding kind fail without
-    retry. The callables run in the task process after `ResolveArgBindings` has answered, so the
-    sidecar's limits do not apply to them; they run under whatever limits the task itself runs
-    under.
+    retry. The callables run in the task process after `ResolveArgBindings` has answered and before
+    the task method, so the sidecar's limits do not cover them, and neither does `execution_timeout`,
+    which covers the task method only. That is Python's behaviour too: its `map()` callables run while
+    the task's arguments are rendered (`_prepare` in `task_runner.py`), before `execution_timeout` is
+    armed.
 12. **Bindings decode into Java types.** A dict element's two-item array decodes into a `Map.Entry`,
     which Jackson does not do by itself. A `zip` element's array decodes as any `List` parameter
     does. A `TaskInput` parameter of a mapped task of a Dag definition decodes its one binding as a
@@ -136,7 +147,9 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
     then map index. `slice` follows the server: `stop` is exclusive, and a bound past the end is
     clamped, as a Python slice is, so a slice never needs a count first. `get` with an offset the
     server has no row for throws `IndexOutOfBoundsException`. A negative offset or bound throws
-    `IllegalArgumentException` before any request, since no `List` takes one.
+    `IllegalArgumentException` before any request, since no `List` takes one. A for-each reads
+    through `GetXComSequenceSlice` in pages, not one `GetXComSequenceItem` per element, so reading a
+    large fan-out costs one round trip per page.
 14. **A null return is an element.** A Java task method with a return type pushes a row whenever it
     returns normally, a null result included
     ([#77281](https://github.com/apache/airflow/pull/77281)). ADR-0016 (*Read path*) makes a null the
@@ -153,6 +166,8 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
     the last label `SetRenderedMapIndex` sent and reports it however the task ends, and a terminal
     message replaces it only with a label of its own. The runtime keeps no label state, and a Python
     task, which reports its rendered template in the terminal message, behaves as it does today.
+    Until that supervisor change ships, a label is cleared when the task ends, which is how it
+    behaves today.
 16. **`expanded_ti_count` is passed through, read-only.** The runtime reads
     `ti_context.expanded_ti_count` from `StartupDetails` into `context.ti.expandedTiCount` (ADR-0006,
     decision 10). It is null for a task that is not mapped, and the runtime never uses it to resolve
@@ -164,8 +179,11 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
     unsupported in both authoring modes until the serializer and the runtime above ship. Each kind of
     task that ADR-0006 decision 15 leaves unmapped gets its own flag at the same time, declared
     unsupported: `mapped-task-groups`, `mapped-operator-tasks` (a task that returns a
-    `TriggerDagRun`), `mapped-deciders` and, for Java only, `mapped-interface-tasks`. The Go and
-    TypeScript SDKs use the same names for the kinds they share.
+    `TriggerDagRun`), `mapped-deciders` and, for Java only, `mapped-interface-tasks`. The Go SDK uses
+    the same names for the kinds it shares. Turning `mapped-tasks` on raises `min_airflow_version` to
+    the first Airflow release with ADR-0016's Execution API version and bumps
+    `supervisor_schema_version`, so a bundle that maps a task declares the Airflow it needs rather
+    than failing instance by instance on an older one.
 
 ## Consequences
 
@@ -173,8 +191,9 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
   scheduler need nothing Java-specific.
 - **A mapped Java task stops resolving its own arguments.** Local resolution still serves every
   unmapped task. A mapped one reads the bindings resolution returns, at the cost of one
-  `ResolveArgBindings` round trip per instance, which starts the supervisor's Python sidecar for
-  that instance (ADR-0016, *Consequences*).
+  `ResolveArgBindings` round trip per instance, which sends the whole serialized Dag and starts the
+  supervisor's Python sidecar for that instance (ADR-0016, *Consequences*). At a large fan-out that
+  cost grows with the Dag's size times its instance count.
 - **A literal map's order is not the author's.** The keys are written sorted, so a `LinkedHashMap`'s
   order is not kept, though a Python dict's is. An author who needs an order expands over a list.
 - **A null result reaches its consumer, where Python's `None` does not.** A downstream instance
@@ -184,6 +203,8 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
 - **The label survives the end of the task, however it ends.** The supervisor reports the last label
   on success, failure, retry, a crash and a timeout alike. Fixing it needs a small change in the
   supervisor, which every SDK, the TypeScript SDK included, gets at once.
+- **`map` callables are not bounded by `execution_timeout`.** As in Python, a callable that hangs
+  holds the instance until the task is killed some other way.
 - **`slice` clamps where `List.subList` throws.** A Java author reading a sequence gets Python's
   slice behaviour, which the server already has, rather than `List`'s.
 

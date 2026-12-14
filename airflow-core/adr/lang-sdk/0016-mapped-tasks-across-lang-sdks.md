@@ -400,7 +400,7 @@ The supervisor waits for the answer inside its usual loop, so heartbeats keep ru
 The Dag-file import is bounded by the file's import timeout, `[core] dagbag_import_timeout` or the `get_dagbag_import_timeout` policy, as a Python task's own parse is, since `execution_timeout` does not cover Dag parsing. The rest of the resolution is bounded by the 60 s limit on a backend call the supervisor makes before the task starts. Passing either limit stops the sidecar and fails the task, with retries, as `fail` does, and so does a sidecar that exits before it answers.
 
 Resolution reads key order from the Dag the worker runs, never from storage, where MySQL may sort JSON keys.
-So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes one order, the same on every serialization: declaration or insertion order where the language keeps one, otherwise sorted by key, as the Go and Java SDKs do for a map.
+So the order of a multi-key `expand()` and of a literal dict is the order the SDK writes, and an SDK writes one order, the same on every serialization: declaration or insertion order where the language keeps one, otherwise one fixed order of its own, such as sorted by key. The order only has to agree between instances of the same SDK.
 Two instances that saw different orders could otherwise pick the same combination of a cross product.
 
 The sidecar turns each resolved value into a binding with the JSON rules of a `literal`: a tuple becomes an array, and a `LazyXComSequence` becomes a `sequence` binding.
