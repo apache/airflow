@@ -2351,6 +2351,24 @@ def test_disable_image_cache_label_also_stops_using_the_pinned_os_deps_images(
 
 
 @pytest.mark.parametrize(
+    ("pr_labels", "expected"),
+    [
+        pytest.param((), "false", id="default"),
+        pytest.param(("diagnose test stalls",), "true", id="diagnose-test-stalls-label"),
+    ],
+)
+def test_diagnose_test_stalls_label(pr_labels, expected):
+    stderr = SelectiveChecks(
+        files=("airflow-core/src/airflow/models/dag.py",),
+        commit_ref=NEUTRAL_COMMIT,
+        github_event=GithubEvents.PULL_REQUEST,
+        pr_labels=pr_labels,
+        default_branch="main",
+    )
+    assert get_outputs_from_stderr(str(stderr))["diagnose-test-stalls"] == expected
+
+
+@pytest.mark.parametrize(
     ("changed_file", "use_pinned_os_deps_images"),
     [
         pytest.param("scripts/docker/install_os_dependencies.sh", "false", id="install-os-dependencies"),
