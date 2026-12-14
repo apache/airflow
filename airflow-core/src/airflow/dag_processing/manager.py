@@ -2579,8 +2579,9 @@ class DagFileProcessorManager(LoggingMixin):
 
     def _get_logger_for_dag_file(self, dag_file: DagFileInfo):
         if conf.get("logging", "dag_processor_log_target") == "stdout":
-            # Every parsing process shares stdout, so tag each line with the file it came from.
-            logger = structlog.get_logger(logger_name="processor").bind(
+            # Every parsing process shares stdout, so tag each line with the file it came from. The lines go
+            # through the supervisor's logger, so its level filters them, not the "processor" level.
+            logger = structlog.get_logger(logger_name="supervisor").bind(
                 dag_file=str(dag_file.rel_path), bundle_name=dag_file.bundle_name
             )
             return logger, None
