@@ -21,71 +21,184 @@
 
 ## Status
 
-Proposed. The storage library waits for the spike in ADR-0030. Hooks and provider packages follow ADR-0011.
+Proposed. The library and the packaging option wait for the spike in core ADR-0030.
 
 ## Context
 
-Core ADR-0030 defines the path value, its XCom shape and the filesystem interface. This ADR records the TypeScript
-spelling.
+Core ADR-0030 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
+ADR records the TypeScript spelling.
 
 ## Decision
 
-1. `ObjectStoragePath` is exported from `@apache-airflow/ts-sdk`. Its I/O methods return promises and stream with
-   web streams (`ReadableStream`, `WritableStream`).
-2. A storage backend exports `schemes` and `getFs(connId, storageOptions)`, as a Python fs module does. It ships in a
-   provider package (ADR-0011) and reads the connection through that provider's hook.
-
-## Example
-
-```ts
-import { ObjectStoragePath } from "@apache-airflow/ts-sdk";
-
-const base = new ObjectStoragePath("s3://aws_default@airflow-tutorial-data/");
-
-dag.task("get_air_quality_data", async () => {
-  const path = base.join("air_quality.parquet");
-  await base.mkdir({ existOk: true });
-  await path.writeBytes(await toParquet(rows));
-  return path; // pushed as the Python ObjectStoragePath envelope
-});
-```
-
-With no backend installed for `s3`, `writeBytes` throws:
-`No storage backend for scheme "s3". Install @apache-airflow/providers-amazon.`
+1. `ObjectStoragePath`, `FileSystem`, `StorageBackend` and `registerStorageBackend` are exported from
+   `@apache-airflow/ts-sdk`. I/O methods return promises and stream with web streams. A path reads connections
+   through `getClient()`, so its methods take no client argument.
+2. On the first I/O call for a scheme, the SDK uses a backend registered with `registerStorageBackend`. If there is
+   none, it loads the package of the chosen option with `await import()`: `@apache-airflow/ts-sdk-storage` for
+   option A, or the provider named in ADR-0025 metadata for option B.
+3. `toJSON()` writes the Python envelope, so a returned path is pushed as one. The runtime decodes envelopes in XCom
+   pulls and argument bindings.
 
 ## Signature
 
 ```ts
+export interface ObjectStoragePathOptions {
+  connId?: string;
+  storageOptions?: Record<string, unknown>;
+}
+
+export interface ObjectStoragePathEnvelope {
+  __classname__: "airflow.sdk.io.path.ObjectStoragePath";
+  __version__: 1;
+  __data__: { path: string; conn_id: string | null; kwargs: Record<string, unknown> };
+}
+
 export class ObjectStoragePath {
-  constructor(url: string, options?: { connId?: string; storageOptions?: Record<string, unknown> });
+  constructor(url: string, options?: ObjectStoragePathOptions);
   readonly protocol: string;
   readonly connId: string | null;
+  readonly container: string;
+  readonly key: string;
+  readonly storageOptions: Readonly<Record<string, unknown>>;
+  get name(): string;
+  get parent(): ObjectStoragePath;
   join(...parts: string[]): ObjectStoragePath;
+  toString(): string;
+  toJSON(): ObjectStoragePathEnvelope;
+  static fromJSON(envelope: ObjectStoragePathEnvelope): ObjectStoragePath;
   exists(): Promise<boolean>;
   stat(): Promise<FileInfo>;
   iterdir(): AsyncIterable<ObjectStoragePath>;
   readBytes(): Promise<Uint8Array>;
   writeBytes(data: Uint8Array): Promise<void>;
+  readText(): Promise<string>;
+  writeText(text: string): Promise<void>;
   openRead(): Promise<ReadableStream<Uint8Array>>;
   openWrite(): Promise<WritableStream<Uint8Array>>;
   mkdir(options?: { existOk?: boolean }): Promise<void>;
-  unlink(): Promise<void>;
+  unlink(options?: { recursive?: boolean }): Promise<void>;
   copy(dst: ObjectStoragePath): Promise<void>;
   move(dst: ObjectStoragePath): Promise<void>;
 }
 
+export interface FileInfo {
+  readonly path: string;
+  readonly size: number | null;
+  readonly isDir: boolean;
+  readonly lastModified: Date | null;
+}
+
+/** Paths are `container/key`, as in fsspec. */
+export interface FileSystem {
+  stat(path: string): Promise<FileInfo>;
+  exists(path: string): Promise<boolean>;
+  list(path: string): AsyncIterable<FileInfo>;
+  openRead(path: string): Promise<ReadableStream<Uint8Array>>;
+  openWrite(path: string): Promise<WritableStream<Uint8Array>>;
+  delete(path: string, options?: { recursive?: boolean }): Promise<void>;
+  mkdir(path: string, options?: { existOk?: boolean }): Promise<void>;
+  copy(src: string, dst: string): Promise<void>;
+  move(src: string, dst: string): Promise<void>;
+}
+
+/** Serves one storage service; `schemes` lists its aliases, such as s3, s3a and s3n. */
 export interface StorageBackend {
   readonly schemes: readonly string[];
-  getFs(connId: string | null, storageOptions: Record<string, unknown>): Promise<FileSystem>;
+  getFs(connId: string | null, storageOptions: Readonly<Record<string, unknown>>): Promise<FileSystem>;
 }
+
+export function registerStorageBackend(backend: StorageBackend): void;
+
+export class NoStorageBackendError extends Error {
+  readonly scheme: string;
+}
+```
+
+## Example
+
+```ts
+import { Dag, ObjectStoragePath } from "@apache-airflow/ts-sdk";
+
+const base = new ObjectStoragePath("s3://aws_default@airflow-tutorial-data/");
+
+export const dag = new Dag("air_quality", { schedule: "@daily", queue: "typescript" });
+
+const getAirQualityData = dag.task("get_air_quality_data", async (): Promise<ObjectStoragePath> => {
+  const path = base.join("air_quality.json");
+  await base.mkdir({ existOk: true });
+  await path.writeText(JSON.stringify(await fetchRows()));
+  return path; // pushed as the Python ObjectStoragePath envelope
+});
+
+getAirQualityData();
+```
+
+With no backend for `s3`, `writeText` throws `NoStorageBackendError`, which names the package to install.
+
+## Options
+
+Option A, `@apache-airflow/ts-sdk-storage`: one generic backend per OpenDAL service.
+
+```ts
+import type { ConnectionResult, StorageBackend } from "@apache-airflow/ts-sdk";
+
+/** Maps Airflow connections to one OpenDAL service. */
+export interface OpenDalService {
+  readonly schemes: readonly string[];
+  /** OpenDAL scheme, such as "s3", "gcs" or "azdls". */
+  readonly service: string;
+  readonly connTypes: readonly string[];
+  config(
+    conn: ConnectionResult | null,
+    container: string,
+    storageOptions: Readonly<Record<string, unknown>>,
+  ): Record<string, string>;
+}
+
+export function openDalBackend(service: OpenDalService): StorageBackend;
+```
+
+```ts
+import type { OpenDalService } from "@apache-airflow/ts-sdk-storage";
+
+export const s3: OpenDalService = {
+  schemes: ["s3", "s3a", "s3n"],
+  service: "s3",
+  connTypes: ["aws"],
+  config: (conn, container) => {
+    const extra = JSON.parse(conn?.extra ?? "{}");
+    return {
+      bucket: container,
+      region: extra.region_name ?? "",
+      access_key_id: conn?.login ?? "",
+      secret_access_key: conn?.password ?? "",
+    };
+  },
+};
+```
+
+Option B, `@apache-airflow/providers-ts-amazon`: a backend built on the provider's hook (ADR-0011) and
+`@aws-sdk/client-s3`.
+
+```ts
+import type { StorageBackend } from "@apache-airflow/ts-sdk";
+import { S3Hook } from "@apache-airflow/providers-ts-amazon";
+
+export const s3Backend: StorageBackend = {
+  schemes: ["s3", "s3a", "s3n"],
+  async getFs(connId, storageOptions) {
+    const client = await new S3Hook(connId ?? undefined).getConn();
+    return new S3FileSystem(client, storageOptions);
+  },
+};
 ```
 
 ## Spike
 
-- Compare `opendal` with the cloud SDKs for `s3`, `gcs` and `abfs`. The `opendal` package for `linux-x64-gnu` is
-  about 95 MB unpacked.
+- Build both options for `s3`, `gcs` and `abfs`. The `opendal` package for `linux-x64-gnu` is about 95 MB unpacked.
 - Check that the task's `AbortSignal` stops a running transfer.
+- Check that `airflow-ts-pack` keeps the dynamic import of the storage or provider package.
 
 ## Consequences
 
-- A Dag definition that writes to S3 adds a provider package to its dependencies. One that doesn't pays nothing.
+- A Dag definition that writes to S3 adds one package to its dependencies. One that doesn't pays nothing.

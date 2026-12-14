@@ -21,72 +21,206 @@
 
 ## Status
 
-Proposed. The storage library waits for the spike in core ADR-0030. Hooks and provider artifacts follow ADR-0011.
+Proposed. The library and the packaging option wait for the spike in core ADR-0030.
 
 ## Context
 
-Core ADR-0030 defines the path value, its XCom shape and the filesystem interface. This ADR records the Java
-spelling.
+Core ADR-0030 defines the path value, its XCom shape, the filesystem interface and the two packaging options. This
+ADR records the Java spelling.
 
 ## Decision
 
-1. `org.apache.airflow.sdk.ObjectStoragePath` lives in the SDK artifact and has no storage dependency.
-2. Backends implement `org.apache.airflow.sdk.storage.StorageBackend` and ship in provider artifacts (ADR-0011).
-3. Streams are `InputStream` and `OutputStream`. Checked failures are `IOException`. A killed task is interrupted,
-   and backends stop the transfer.
-
-## Example
-
-```java
-static final ObjectStoragePath BASE = ObjectStoragePath.of("s3://aws_default@airflow-tutorial-data/");
-
-@Airflow.Task
-public ObjectStoragePath getAirQualityData(Client client) throws IOException {
-  var path = BASE.resolve("air_quality.parquet");
-  BASE.mkdir(MkdirOption.EXIST_OK);
-  try (var out = path.openOutputStream()) {
-    writeParquet(rows, out);
-  }
-  return path; // pushed as the Python ObjectStoragePath envelope
-}
-```
-
-Without a backend for `s3` on the classpath, `openOutputStream` throws `NoStorageBackendException`, which names the
-artifact to add.
+1. `ObjectStoragePath`, `FileSystem` and `StorageBackend` live in `org.apache.airflow.sdk`. I/O methods take the
+   task's `Client`, because Java has no ambient client to read connections from.
+2. Backends are found with `ServiceLoader` through `org.apache.airflow.sdk.StorageBackend`, from the
+   `org.apache.airflow:airflow-sdk-storage` artifact for option A or a provider artifact such as
+   `org.apache.airflow:airflow-provider-java-amazon` for option B.
+3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. A killed task is interrupted, and
+   backends stop the transfer.
+4. The runtime writes a returned or pushed path as the Python envelope, and decodes envelopes in XCom pulls and
+   argument bindings.
 
 ## Signature
 
+Method bodies are omitted.
+
 ```java
 public final class ObjectStoragePath {
+  private ObjectStoragePath() {}
   public static ObjectStoragePath of(String url);
   public static ObjectStoragePath of(String url, String connId, Map<String, Object> storageOptions);
+  public String protocol();
   public Optional<String> connId();
+  public String container();
+  public String key();
+  public Map<String, Object> storageOptions();
+  public String name();
+  public ObjectStoragePath parent();
   public ObjectStoragePath resolve(String... parts);
-  public boolean exists() throws IOException;
-  public FileInfo stat() throws IOException;
-  public Stream<ObjectStoragePath> list() throws IOException;
-  public InputStream openInputStream() throws IOException;
-  public OutputStream openOutputStream() throws IOException;
-  public byte[] readBytes() throws IOException;
-  public void writeBytes(byte[] data) throws IOException;
-  public void mkdir(MkdirOption... options) throws IOException;
-  public void delete() throws IOException;
-  public void copyTo(ObjectStoragePath dst) throws IOException;
-  public void moveTo(ObjectStoragePath dst) throws IOException;
+  @Override public String toString();
+  public boolean exists(Client client) throws IOException;
+  public FileInfo stat(Client client) throws IOException;
+  public Stream<ObjectStoragePath> list(Client client) throws IOException;
+  public InputStream openInputStream(Client client) throws IOException;
+  public OutputStream openOutputStream(Client client) throws IOException;
+  public byte[] readBytes(Client client) throws IOException;
+  public void writeBytes(Client client, byte[] data) throws IOException;
+  public void mkdir(Client client, boolean existOk) throws IOException;
+  public void delete(Client client, boolean recursive) throws IOException;
+  public void copyTo(Client client, ObjectStoragePath dst) throws IOException;
+  public void moveTo(Client client, ObjectStoragePath dst) throws IOException;
 }
 
+public final class FileInfo {
+  public FileInfo(String path, OptionalLong size, boolean isDir, Optional<Instant> lastModified);
+  public String path();
+  public OptionalLong size();
+  public boolean isDir();
+  public Optional<Instant> lastModified();
+}
+
+/** Paths are container/key, as in fsspec. */
+public interface FileSystem {
+  FileInfo stat(String path) throws IOException;
+  boolean exists(String path) throws IOException;
+  Stream<FileInfo> list(String path) throws IOException;
+  InputStream openInputStream(String path) throws IOException;
+  OutputStream openOutputStream(String path) throws IOException;
+  void delete(String path, boolean recursive) throws IOException;
+  void mkdir(String path, boolean existOk) throws IOException;
+  void copy(String src, String dst) throws IOException;
+  void move(String src, String dst) throws IOException;
+}
+
+/** Serves one storage service; found with ServiceLoader. schemes() lists its aliases, such as s3, s3a and s3n. */
 public interface StorageBackend {
   Set<String> schemes();
-  FileSystem fileSystem(String connId, Map<String, Object> storageOptions) throws IOException;
+  FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
+}
+
+public final class NoStorageBackendException extends IOException {
+  public NoStorageBackendException(String scheme);
+  public String scheme();
+}
+```
+
+## Example
+
+Annotation style:
+
+```java
+import java.io.IOException;
+import org.apache.airflow.sdk.*;
+
+@Airflow.Dag(id = "air_quality", schedule = "@daily", queue = "java")
+public class AirQuality {
+  static final ObjectStoragePath BASE = ObjectStoragePath.of("s3://aws_default@airflow-tutorial-data/");
+
+  @Airflow.Task(id = "get_air_quality_data")
+  public ObjectStoragePath getAirQualityData(Client client) throws IOException {
+    var path = BASE.resolve("air_quality.json");
+    BASE.mkdir(client, true);
+    path.writeBytes(client, Rows.fetch());
+    return path; // pushed as the Python ObjectStoragePath envelope
+  }
+}
+```
+
+Interface style:
+
+```java
+import org.apache.airflow.sdk.*;
+
+public class AirQualityInterface {
+  static final ObjectStoragePath BASE = ObjectStoragePath.of("s3://aws_default@airflow-tutorial-data/");
+
+  public static class GetAirQualityData implements Task {
+    @Override
+    public void execute(Context context, Client client) throws Exception {
+      var path = BASE.resolve("air_quality.json");
+      BASE.mkdir(client, true);
+      path.writeBytes(client, Rows.fetch());
+      client.setXCom(path);
+    }
+  }
+
+  public static DagDef build() {
+    var dag = new DagDef("air_quality").config("schedule", "@daily").config("queue", "java");
+    dag.task("get_air_quality_data", GetAirQualityData.class);
+    return dag;
+  }
+}
+```
+
+Without a backend for `s3` on the classpath, `writeBytes` throws `NoStorageBackendException`, which names the
+artifact to add.
+
+## Options
+
+Option A, `org.apache.airflow:airflow-sdk-storage`: one generic backend per OpenDAL service, each listed in
+`META-INF/services/org.apache.airflow.sdk.StorageBackend`.
+
+```java
+/** Maps Airflow connections to one OpenDAL service. */
+public abstract class OpenDalBackend implements StorageBackend {
+  /** OpenDAL scheme, such as "s3", "gcs" or "azblob". */
+  protected abstract String service();
+  protected abstract Set<String> connTypes();
+  protected abstract Map<String, String> config(Connection conn, String container, Map<String, Object> storageOptions);
+  @Override
+  public final FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) throws IOException;
+}
+```
+
+```java
+public final class S3Backend extends OpenDalBackend {
+  @Override
+  public Set<String> schemes() {
+    return Set.of("s3", "s3a", "s3n");
+  }
+
+  @Override
+  protected String service() {
+    return "s3";
+  }
+
+  @Override
+  protected Set<String> connTypes() {
+    return Set.of("aws");
+  }
+
+  @Override
+  protected Map<String, String> config(Connection conn, String container, Map<String, Object> storageOptions) {
+    return Map.of(
+        "bucket", container,
+        "access_key_id", Objects.toString(conn.login, ""),
+        "secret_access_key", Objects.toString(conn.password, ""));
+  }
+}
+```
+
+Option B, `org.apache.airflow:airflow-provider-java-amazon`: a backend built on the provider's hook (ADR-0011).
+
+```java
+public final class S3StorageBackend implements StorageBackend {
+  @Override
+  public Set<String> schemes() {
+    return Set.of("s3", "s3a", "s3n");
+  }
+
+  @Override
+  public FileSystem fileSystem(Client client, String connId, Map<String, Object> storageOptions) {
+    return S3FileSystem.create(new S3Hook(client, connId).getConn(), storageOptions);
+  }
 }
 ```
 
 ## Spike
 
 - Compare OpenDAL (`org.apache.opendal:opendal` with a jar per platform, about 26 MB for `linux-x86_64`) with the NIO
-  providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`). Backing `FileSystem` with
-  `java.nio.file` would let users pass a `Path` to libraries that accept one.
+  providers (`aws-java-nio-spi-for-s3`, `google-cloud-nio`, `azure-storage-blob-nio`).
+- Check that the bundle jar and the provider directory both serve `ServiceLoader` lookups.
 
 ## Consequences
 
-- A Dag definition adds a provider artifact to its build. Otherwise nothing changes.
+- A Dag definition adds one artifact to its build. Otherwise nothing changes.
