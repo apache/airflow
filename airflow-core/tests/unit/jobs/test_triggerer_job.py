@@ -6258,15 +6258,11 @@ class TestTriggererJobRunner:
         runner.trigger_runner = MagicMock(spec=TriggerRunnerSupervisor)
         runner.trigger_runner.stop = True
 
-        with (
-            patch("airflow.jobs.triggerer_job_runner.os._exit", autospec=True) as hard_exit,
-            pytest.raises(SystemExit) as exc_info,
-        ):
+        with pytest.raises(SystemExit) as exc_info:
             runner._exit_gracefully(signal.SIGTERM, None)
 
         assert exc_info.value.code == os.EX_SOFTWARE
         runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
-        hard_exit.assert_not_called()
 
     def test_second_exit_signal_exits_even_if_kill_raises(self):
         runner = TriggererJobRunner(Job())
@@ -6275,17 +6271,14 @@ class TestTriggererJobRunner:
         runner.trigger_runner.kill.side_effect = ValueError("generator already executing")
 
         with (
-            patch(
-                "airflow.jobs.triggerer_job_runner.os._exit",
-                autospec=True,
-                side_effect=SystemExit,
-            ) as hard_exit,
-            pytest.raises(SystemExit),
+            patch.object(runner.log, "exception", autospec=True) as mock_log_exception,
+            pytest.raises(SystemExit) as exc_info,
         ):
             runner._exit_gracefully(signal.SIGTERM, None)
 
+        assert exc_info.value.code == os.EX_SOFTWARE
         runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
-        hard_exit.assert_called_once_with(os.EX_SOFTWARE)
+        mock_log_exception.assert_called_once()
 
     @patch("airflow.jobs.triggerer_job_runner.stats.initialize")
     @patch.object(TriggerRunnerSupervisor, "start")
