@@ -334,9 +334,8 @@ metrics:
 
   - name: "scheduler.dagrun_creation_discarded"
     description: "Number of scheduler loops that stopped creating or starting Dag runs because a deadline
-    alert broke the scheduler's session, discarding the Dag runs created or started so far in that loop. A
-    count that keeps rising
-    means the alert ends every loop. Metric with dag_id tagging."
+    alert broke the scheduler's session, discarding the Dag runs created or started so far in that loop.
+    A count that keeps rising means the alert ends every loop. Metric with dag_id tagging."
     type: "counter"
     legacy_name: "-"
     name_variables: []

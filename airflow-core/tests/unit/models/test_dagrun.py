@@ -2261,10 +2261,12 @@ class TestDagRun:
     def test_dagrun_deadline_failure_that_detaches_orm_objects_still_skips(
         self, mock_variable_get, _, mock_stats_incr, session, deadline_test_dag
     ):
-        """A reference that gets hold of the scheduler's session can roll back and close it underneath
-        the handler, detaching every ORM instance. The skip path must still log and count without touching
-        ORM state, and the discarded Dag run must surface as an error rather than being returned as
-        created."""
+        """
+        Count the failure without touching detached ORM state, and raise for the discarded Dag run.
+
+        A reference that gets hold of the scheduler's session can roll back and close it underneath the
+        handler, detaching every ORM instance.
+        """
         scheduler_dag = deadline_test_dag(
             deadline=DeadlineAlert(
                 reference=DeadlineReference.FIXED_DATETIME(
@@ -2536,6 +2538,24 @@ class TestDagRun:
         counted = [call.args[0] for call in mock_stats_incr.call_args_list]
         assert "deadline_alerts.deadline_created" not in counted
         assert "deadline_alerts.deadline_creation_failed" in counted
+
+    @staticmethod
+    def _roll_back_savepoint_on_callers_session(callers_session, key, session):
+        callers_session.begin_nested().rollback()
+        return "60"
+
+    @mock.patch.object(Variable, "get", autospec=True)
+    def test_dagrun_deadline_alert_rolling_back_only_a_savepoint_keeps_the_dagrun(
+        self, mock_variable_get, session, deadline_test_dag
+    ):
+        scheduler_dag = self._create_dag_with_variable_interval_alert(deadline_test_dag)
+        session.commit()
+        mock_variable_get.side_effect = partial(self._roll_back_savepoint_on_callers_session, session)
+
+        dag_run = self.create_dag_run(dag=scheduler_dag, session=session)
+
+        session.flush()
+        assert [deadline.dagrun_id for deadline in session.scalars(select(Deadline))] == [dag_run.id]
 
     @pytest.mark.parametrize(
         "roll_back_callers_session",

@@ -628,15 +628,16 @@ followed by a more urgent escalation if the Dag is still running.
   parameters your ``_evaluate_with()`` needs instead.
 * **Database Access**: Use the ``session`` parameter for read-only Airflow database queries if needed.
   When a Dag run is created or starts running, the session is separate from the scheduler's own, shared
-  by the Dag run's deadline alerts, and discarded once they are evaluated. It is read-only on PostgreSQL, MySQL and
-  SQLite, so writing through it, or on PostgreSQL and MySQL locking rows (``SELECT ... FOR UPDATE``),
-  raises an error and the alert is skipped. Do not do either: the scheduler holds locks on the Dag's rows
-  while it creates the Dag run, so a write or a row lock would wait for the scheduler, which in turn
-  waits for your reference. The session uses a second connection from the database connection pool, so
-  size the pool for it. Being a separate connection, it cannot see the Dag run being created or its task
-  instances, which are not committed yet: use the ``dagrun`` parameter for the Dag run's fields instead of
-  looking the Dag run up. With an in-memory SQLite database, which has a single connection, the session is
-  the scheduler's own and is not read-only.
+  by the Dag run's deadline alerts, and discarded once they are evaluated. It is read-only on PostgreSQL,
+  MySQL and SQLite, so writing through it, or on PostgreSQL and MySQL locking rows
+  (``SELECT ... FOR UPDATE``), raises an error and the alert is skipped. Do not do either: the scheduler
+  holds locks on the Dag's rows while it creates the Dag run, so a write or a row lock would wait for the
+  scheduler, which in turn waits for your reference. The session uses a second connection from the
+  database connection pool, so size the pool for it. Being a separate connection, it cannot see the Dag run
+  being created or its task instances, which are not committed yet: use the ``dagrun`` parameter for the
+  Dag run's fields instead of looking the Dag run up. With an in-memory SQLite database, which has a single
+  connection, the session is the scheduler's own and is not read-only. Being read-only guards against
+  mistakes, not deliberate misuse: a reference runs in the scheduler, with the scheduler's database access.
 
   While the alerts are evaluated, ``provide_session``, ``create_session`` and ``settings.Session()``
   return this same session. A reference that gets hold of the scheduler's own session some other way

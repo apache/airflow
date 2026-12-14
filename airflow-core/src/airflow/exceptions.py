@@ -161,7 +161,7 @@ class InvalidPartitionKeyError(ValueError):
 
 
 class DagRunDiscardedError(RuntimeError):
-    """Raise when a deadline alert rolled back, committed or broke the transaction creating or starting a Dag run."""
+    """Raise when a deadline alert broke the transaction creating or starting a Dag run."""
 
     def __init__(
         self,

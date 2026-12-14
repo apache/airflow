@@ -947,9 +947,11 @@ class SerializedDAG:
 
         caller_rolled_back = False
 
-        def note_caller_rollback(_session: Session) -> None:
+        def note_caller_rollback(_session: Session, previous_transaction: SessionTransaction) -> None:
             nonlocal caller_rolled_back
-            caller_rolled_back = True
+            # A savepoint rolled back on its own leaves the outer transaction, and the Dag run, in place.
+            if previous_transaction.parent is None:
+                caller_rolled_back = True
 
         def is_dagrun_discarded() -> bool:
             if caller_rolled_back:
@@ -977,8 +979,8 @@ class SerializedDAG:
 
         exit_stack = contextlib.ExitStack()
         try:
-            event.listen(session, "after_rollback", note_caller_rollback)
-            exit_stack.callback(event.remove, session, "after_rollback", note_caller_rollback)
+            event.listen(session, "after_soft_rollback", note_caller_rollback)
+            exit_stack.callback(event.remove, session, "after_soft_rollback", note_caller_rollback)
             try:
                 alert_session = exit_stack.enter_context(_create_alert_session(session=session))
             except Exception:
