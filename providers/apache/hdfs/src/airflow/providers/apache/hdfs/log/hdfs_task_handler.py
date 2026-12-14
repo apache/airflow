@@ -21,7 +21,6 @@ import inspect
 import logging
 import os
 import re
-import shutil
 from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -90,7 +89,12 @@ class HdfsRemoteLogIO(LoggingMixin):  # noqa: D101
         if local_loc.is_file():
             self.hook.load_file(local_loc, remote_loc)
             if self.delete_local_copy:
-                shutil.rmtree(os.path.dirname(local_loc))
+                local_loc.unlink(missing_ok=True)
+                if local_loc.parent != self.base_log_folder:
+                    try:
+                        local_loc.parent.rmdir()
+                    except OSError:
+                        pass
 
     @cached_property
     def hook(self):

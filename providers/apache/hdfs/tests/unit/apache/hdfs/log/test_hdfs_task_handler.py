@@ -296,8 +296,7 @@ class TestHdfsTaskHandler:
         assert messages == ["No logs found on hdfs for ti=dummy_ti"]
         assert logs == []
 
-    @mock.patch("shutil.rmtree")
-    def test_upload_absolute_path(self, mock_rmtree, ti):
+    def test_upload_absolute_path(self, ti):
         base_path = Path(self.local_log_location)
         base_path.mkdir(parents=True, exist_ok=True)
         test_file = base_path / "test.log"
@@ -310,10 +309,9 @@ class TestHdfsTaskHandler:
         self.hdfs_task_handler.io.hook.load_file = mock.MagicMock()
         self.hdfs_task_handler.io.upload(absolute_path, ti)
         self.hdfs_task_handler.io.hook.load_file.assert_called_once_with(test_file, expected_remote_loc)
-        mock_rmtree.assert_called_once_with(os.path.dirname(str(test_file)))
+        assert not test_file.exists()
 
-    @mock.patch("shutil.rmtree")
-    def test_upload_relative_path(self, mock_rmtree, ti):
+    def test_upload_relative_path(self, ti):
         base_path = Path(self.local_log_location)
         base_path.mkdir(parents=True, exist_ok=True)
         test_file = base_path / "relative.log"
@@ -324,7 +322,23 @@ class TestHdfsTaskHandler:
         self.hdfs_task_handler.io.hook.load_file = mock.MagicMock()
         self.hdfs_task_handler.io.upload(relative_path, ti)
         self.hdfs_task_handler.io.hook.load_file.assert_called_once_with(test_file, expected_remote_loc)
-        mock_rmtree.assert_called_once_with(os.path.dirname(str(test_file)))
+        assert not test_file.exists()
+
+    def test_upload_delete_local_copy_preserves_sibling_attempt_logs(self, ti):
+        base_path = Path(self.local_log_location)
+        attempt_dir = base_path / "dag" / "run" / "task"
+        attempt_dir.mkdir(parents=True, exist_ok=True)
+        attempt1 = attempt_dir / "attempt=1.log"
+        attempt2 = attempt_dir / "attempt=2.log"
+        attempt1.write_text("try 1")
+        attempt2.write_text("try 2")
+
+        self.hdfs_task_handler.io.hook = mock.MagicMock(spec=WebHDFSHook)
+        self.hdfs_task_handler.io.hook.load_file = mock.MagicMock()
+        self.hdfs_task_handler.io.upload(attempt1, ti)
+        assert not attempt1.exists()
+        assert attempt2.exists()
+        assert attempt2.read_text() == "try 2"
 
     def test_close_uploads_once(self, ti):
         self.hdfs_task_handler.set_context(ti)
