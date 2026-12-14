@@ -344,8 +344,11 @@ class ObjectStoragePath(ProxyUPath):
     def _join_contained(self, dst_dir: ObjectStoragePath) -> ObjectStoragePath:
         """Return ``dst_dir / self.key``, refusing object keys that resolve outside ``dst_dir``."""
         target = dst_dir / self.key
-        base = os.path.normcase(os.path.abspath(dst_dir.path))
-        resolved = os.path.normcase(os.path.abspath(target.path))
+        # Symlinks that already exist in a local destination must be followed, or a key
+        # going through one would pass the check and land wherever the link points.
+        resolve = os.path.realpath if dst_dir.protocol in ("", "file", "local") else os.path.abspath
+        base = os.path.normcase(resolve(dst_dir.path))
+        resolved = os.path.normcase(resolve(target.path))
         if resolved != base and not resolved.startswith(base.rstrip(os.sep) + os.sep):
             raise ValueError(f"Object key {self.key!r} resolves outside the destination directory {dst_dir}")
         return target
@@ -354,8 +357,9 @@ class ObjectStoragePath(ProxyUPath):
         """Copy a single file from this path to another location by streaming the data."""
         # create the directory or bucket if required
         if dst.key.endswith(self.sep) or not dst.key:
+            target = self._join_contained(dst)
             dst.mkdir(exist_ok=True, parents=True)
-            dst = self._join_contained(dst)
+            dst = target
         elif dst.is_dir():
             dst = self._join_contained(dst)
 
@@ -409,10 +413,9 @@ class ObjectStoragePath(ProxyUPath):
             if dst.is_file():
                 raise ValueError("Cannot copy directory to a file.")
 
-            dst.mkdir(exist_ok=True, parents=True)
-
             out = self.fs.expand_path(self.path, recursive=True, **kwargs)
 
+            src_files = []
             for path in out:
                 # this check prevents one extra call to is_dir() as
                 # glob returns self as well
@@ -429,6 +432,14 @@ class ObjectStoragePath(ProxyUPath):
                 if src_obj.is_dir():
                     continue
 
+                src_files.append(src_obj)
+
+            # Check every key before writing anything, so a bad key does not leave a partial copy.
+            for src_obj in src_files:
+                src_obj._join_contained(dst)
+
+            dst.mkdir(exist_ok=True, parents=True)
+            for src_obj in src_files:
                 src_obj._cp_file(dst)
             return
 
