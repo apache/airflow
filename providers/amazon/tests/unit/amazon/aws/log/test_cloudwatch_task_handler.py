@@ -537,7 +537,7 @@ class TestCloudRemoteLogIO:
                 instance=True,
                 state=state,
                 next_method=next_method,
-                triggerer_job=mock.Mock(spec=Job, id=4, is_alive=mock.Mock(return_value=True)),
+                triggerer_job=mock.Mock(spec=Job, id=4, is_alive=lambda: True),
                 end_date=None,
             )
         )
@@ -574,8 +574,7 @@ class TestCloudRemoteLogIO:
             state=state,
             next_method="resume",
             try_number=1,
-            triggerer_job=triggerer_job
-            or mock.Mock(spec=Job, id=job_id, is_alive=mock.Mock(return_value=True)),
+            triggerer_job=triggerer_job or mock.Mock(spec=Job, id=job_id, is_alive=lambda: True),
             end_date=None,
         )
 
