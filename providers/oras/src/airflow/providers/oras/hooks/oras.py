@@ -20,7 +20,6 @@
 from __future__ import annotations
 
 import json
-import math
 import os
 import re
 import shutil
@@ -132,10 +131,8 @@ class OrasHook(BaseHook):
         super().__init__(**kwargs)
         self.oras_conn_id = oras_conn_id
         self.repository, self.registry = validate_repository(repository)
-        if isinstance(operation_timeout, bool) or not isinstance(operation_timeout, (int, float)):
-            raise TypeError("operation_timeout must be a number of seconds")
-        if not math.isfinite(operation_timeout) or operation_timeout <= 0:
-            raise ValueError("operation_timeout must be finite and positive")
+        if not operation_timeout > 0:
+            raise ValueError("operation_timeout must be positive")
         self.operation_timeout = operation_timeout
 
         self.username: str | None = None
@@ -144,9 +141,9 @@ class OrasHook(BaseHook):
         self.insecure = self._validate_bool(insecure, "insecure")
         if self.plain_http and self.insecure:
             raise ValueError("plain_http and insecure are mutually exclusive")
-        self.ca_file = self._validate_path(ca_file, "ca_file")
-        self.cert_file = self._validate_path(cert_file, "cert_file")
-        self.key_file = self._validate_path(key_file, "key_file")
+        self.ca_file = ca_file
+        self.cert_file = cert_file
+        self.key_file = key_file
         if (self.cert_file is None) != (self.key_file is None):
             raise ValueError("cert_file and key_file must be provided together")
 
@@ -207,16 +204,6 @@ class OrasHook(BaseHook):
     def _validate_bool(value: bool, name: str) -> bool:
         if not isinstance(value, bool):
             raise TypeError(f"{name} must be a boolean")
-        return value
-
-    @staticmethod
-    def _validate_path(value: str | None, name: str) -> str | None:
-        if value is None:
-            return None
-        if not isinstance(value, str):
-            raise TypeError(f"{name} must be a path string")
-        if not value:
-            raise ValueError(f"{name} must be a non-empty path")
         return value
 
     def _build_target(self, reference: str) -> str:

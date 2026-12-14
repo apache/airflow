@@ -19,14 +19,11 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from urllib.parse import urlsplit
 
 _DIGEST = re.compile(r"(?:sha256:[0-9a-f]{64}|sha512:[0-9a-f]{128})")
 _TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
-_HOST_LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
-_REPOSITORY_COMPONENT = re.compile(r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*")
 
 
 def is_digest(value: str) -> bool:
@@ -52,15 +49,17 @@ def validate_reference(value: str) -> str:
 
 
 def normalize_registry_authority(value: str, *, port: int | None = None) -> str:
-    """Normalize a registry host and optional port for safe comparison."""
+    """Normalize a registry host and optional port for exact credential matching."""
     authority = value.strip().rstrip("/")
+    if not authority or any(c.isspace() for c in authority):
+        raise ValueError("registry host must contain only a hostname and optional port")
     parsed = urlsplit(authority) if "://" in authority else urlsplit(f"//{authority}")
     if parsed.scheme and parsed.scheme.lower() not in {"http", "https"}:
         raise ValueError("registry host has an unsupported URL scheme")
     if (
-        parsed.username
-        or parsed.password
-        or not parsed.hostname
+        not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.netloc.startswith("-")
         or parsed.path
         or parsed.query
         or parsed.fragment
@@ -73,42 +72,26 @@ def normalize_registry_authority(value: str, *, port: int | None = None) -> str:
     if port is not None and parsed_port is not None and port != parsed_port:
         raise ValueError("registry host contains a port different from the Connection port")
     effective_port = port if port is not None else parsed_port
-    if effective_port is not None and not 1 <= effective_port <= 65535:
-        raise ValueError("registry host has an invalid port")
-    hostname = parsed.hostname.lower()
-    try:
-        address = ipaddress.ip_address(hostname)
-    except ValueError:
-        labels = hostname.split(".")
-        if len(hostname) > 253 or not all(_HOST_LABEL.fullmatch(label) for label in labels):
-            raise ValueError("registry host has an invalid hostname") from None
-    else:
-        hostname = address.compressed
-    if ":" in hostname:
-        hostname = f"[{hostname}]"
+    hostname = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
     return f"{hostname}:{effective_port}" if effective_port is not None else hostname
 
 
 def validate_repository(repository: str) -> tuple[str, str]:
     """Validate a tagless repository and return it with its registry authority."""
-    value = repository.strip().rstrip("/")
-    if not value or value != repository or "://" in value or "@" in value or any(c.isspace() for c in value):
+    if (
+        not repository
+        or repository != repository.strip()
+        or repository.startswith("-")
+        or repository.endswith("/")
+        or "://" in repository
+        or "@" in repository
+        or any(c.isspace() for c in repository)
+    ):
         raise ValueError("repository must be a tagless OCI repository without a URL scheme")
-    registry, separator, name = value.partition("/")
+    registry, separator, name = repository.partition("/")
     if not separator or not name:
         raise ValueError("repository must include an explicit registry and repository name")
     if ":" in name:
         raise ValueError("repository must not include a tag")
     authority = normalize_registry_authority(registry)
-    parsed_authority = urlsplit(f"//{authority}")
-    authority_hostname = parsed_authority.hostname
-    if authority_hostname is None or (
-        "." not in authority_hostname
-        and ":" not in authority_hostname
-        and parsed_authority.port is None
-        and authority_hostname != "localhost"
-    ):
-        raise ValueError("repository registry must be localhost or contain a dot or port")
-    if len(name) > 255 or not all(_REPOSITORY_COMPONENT.fullmatch(part) for part in name.split("/")):
-        raise ValueError("repository contains an invalid repository-name component")
-    return value, authority
+    return repository, authority

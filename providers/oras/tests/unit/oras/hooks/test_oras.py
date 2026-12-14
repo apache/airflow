@@ -168,9 +168,8 @@ def test_rejects_connection_extras(
     ("kwargs", "exception_type", "message"),
     [
         ({"plain_http": "false"}, TypeError, "plain_http must be a boolean"),
+        ({"plain_http": "true"}, TypeError, "plain_http must be a boolean"),
         ({"insecure": 1}, TypeError, "insecure must be a boolean"),
-        ({"ca_file": 1}, TypeError, "ca_file must be a path string"),
-        ({"ca_file": ""}, ValueError, "ca_file must be a non-empty path"),
         ({"cert_file": "/cert.pem"}, ValueError, "cert_file and key_file"),
         ({"key_file": "/key.pem"}, ValueError, "cert_file and key_file"),
         ({"plain_http": True, "insecure": True}, ValueError, "mutually exclusive"),
@@ -488,9 +487,9 @@ def test_version_check_timeout(run: mock.Mock, which: mock.Mock) -> None:
     assert run.call_args.kwargs["timeout"] == 5
 
 
-@pytest.mark.parametrize("timeout", [True, "60", 0, -1, float("inf"), float("nan")])
-def test_invalid_operation_timeout(timeout: Any) -> None:
-    with pytest.raises((TypeError, ValueError), match="operation_timeout"):
+@pytest.mark.parametrize("timeout", [0, -1, float("nan")])
+def test_invalid_operation_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="operation_timeout must be positive"):
         OrasHook(repository="registry.test/example/dags", oras_conn_id=None, operation_timeout=timeout)
 
 

@@ -76,6 +76,7 @@ def test_validate_reference_returns_valid_reference(reference: str) -> None:
     "reference",
     [
         "",
+        "-latest",
         "bad:tag",
         "a" * 129,
         "sha256:bad",
@@ -100,7 +101,8 @@ def test_validate_reference_rejects_malformed_reference(reference: str) -> None:
         ("registry.example.com:5000", None, "registry.example.com:5000"),
         ("registry.example.com", 5000, "registry.example.com:5000"),
         ("127.0.0.1", 5000, "127.0.0.1:5000"),
-        ("[2001:0db8::1]", None, "[2001:db8::1]"),
+        ("[2001:DB8::1]", None, "[2001:db8::1]"),
+        ("[2001:db8::1]", 5000, "[2001:db8::1]:5000"),
     ],
 )
 def test_normalize_registry_authority(
@@ -117,13 +119,13 @@ def test_normalize_registry_authority(
         ("", None, "hostname"),
         ("ftp://registry.example.com", None, "unsupported URL scheme"),
         ("user@registry.example.com", None, "only a hostname"),
+        ("@registry.example.com", None, "only a hostname"),
+        ("-registry.example.com", None, "only a hostname"),
         ("registry.example.com/path", None, "only a hostname"),
         ("registry.example.com?query", None, "only a hostname"),
-        ("registry_example.com", None, "invalid hostname"),
+        ("registry.example.com\nother", None, "only a hostname"),
         ("registry.example.com:bad", None, "invalid port"),
         ("registry.example.com:5000", 5001, "different from the Connection port"),
-        ("registry.example.com", 0, "invalid port"),
-        ("registry.example.com", 65536, "invalid port"),
     ],
 )
 def test_normalize_registry_authority_rejects_invalid_authority(
@@ -139,6 +141,7 @@ def test_normalize_registry_authority_rejects_invalid_authority(
     ("repository", "expected_authority"),
     [
         ("registry.example.com/airflow/dags", "registry.example.com"),
+        ("oras-registry/airflow/dags", "oras-registry"),
         ("localhost:5000/airflow/dags", "localhost:5000"),
         ("[2001:db8::1]:5000/airflow/dags", "[2001:db8::1]:5000"),
         ("registry.example.com/team_name/dag-bundle.v1", "registry.example.com"),
@@ -155,15 +158,13 @@ def test_validate_repository_returns_repository_and_authority(
     ("repository", "message"),
     [
         ("", "tagless OCI repository"),
+        ("-registry.example.com/airflow/dags", "tagless OCI repository"),
         (" registry.example.com/airflow/dags", "tagless OCI repository"),
         ("registry.example.com/airflow/dags/", "tagless OCI repository"),
         ("https://registry.example.com/airflow/dags", "tagless OCI repository"),
         (f"registry.example.com/airflow/dags@{SHA256_DIGEST}", "tagless OCI repository"),
         ("registry.example.com", "explicit registry"),
         ("registry.example.com/airflow/dags:latest", "must not include a tag"),
-        ("dags/airflow", "localhost or contain a dot or port"),
-        ("registry.example.com/Airflow/dags", "invalid repository-name component"),
-        ("registry.example.com/airflow//dags", "invalid repository-name component"),
     ],
 )
 def test_validate_repository_rejects_invalid_repository(
