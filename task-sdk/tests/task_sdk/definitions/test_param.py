@@ -16,6 +16,7 @@
 # under the License.
 from __future__ import annotations
 
+import datetime
 from contextlib import nullcontext
 from typing import Literal
 from unittest import mock
@@ -563,3 +564,95 @@ class TestProcessParams:
 
         assert resolved["one_time_code"] == "super-secret-value"
         mock_mask_secret.assert_any_call("super-secret-value")
+
+
+AFTER_START = {"formatExclusiveMinimum": {"$data": "1/start"}}
+ON_OR_AFTER_START = {"formatMinimum": {"$data": "1/start"}}
+
+
+def _date_range(start, end, bound, fmt="date", suppress_exception=False):
+    nullable = {"type": ["null", "string"], "format": fmt}
+    return ParamsDict(
+        {"start": Param(start, **nullable), "end": Param(end, **nullable, **bound)},
+        suppress_exception=suppress_exception,
+    )
+
+
+class TestParamsDictDateBounds:
+    @pytest.mark.parametrize(
+        ("start", "end", "bound", "fmt"),
+        [
+            pytest.param("2026-10-01", "2026-10-01", ON_OR_AFTER_START, "date", id="on-or-after-equal"),
+            pytest.param(
+                "2026-10-01T10:00:00+02:00",
+                "2026-10-01T09:00:00+00:00",
+                AFTER_START,
+                "date-time",
+                id="later-in-utc",
+            ),
+            pytest.param("2026-10-02", None, AFTER_START, "date", id="end-empty"),
+            pytest.param(None, "2026-10-01", AFTER_START, "date", id="start-empty"),
+        ],
+    )
+    def test_validate_passes(self, start, end, bound, fmt):
+        assert _date_range(start, end, bound, fmt).validate() == {"start": start, "end": end}
+
+    @pytest.mark.parametrize(
+        ("start", "end", "bound", "fmt", "match"),
+        [
+            pytest.param(
+                "2026-10-01T00:00:00+00:00",
+                "2026-10-01T00:00:00+00:00",
+                AFTER_START,
+                "date-time",
+                "must be after start",
+                id="after-equal",
+            ),
+            pytest.param(
+                "2026-10-02",
+                "2026-10-01",
+                ON_OR_AFTER_START,
+                "date",
+                "must be on or after start",
+                id="before",
+            ),
+            pytest.param(
+                "2026-10-01",
+                "2026-10-02",
+                {"formatMinimum": {"$data": "1/missing"}},
+                "date",
+                "formatMinimum must be",
+                id="unknown-param",
+            ),
+        ],
+    )
+    def test_validate_fails(self, start, end, bound, fmt, match):
+        with pytest.raises(ParamValidationError, match=f"Invalid input for param end: .*{match}"):
+            _date_range(start, end, bound, fmt).validate()
+
+    def test_validate_skips_bounds_when_suppressing_exceptions(self):
+        params = _date_range("2026-10-02", "2026-10-01", ON_OR_AFTER_START, suppress_exception=True)
+        assert params.validate() == {"start": "2026-10-02", "end": "2026-10-01"}
+
+    def test_scheduled_dag_rejects_defaults_that_break_a_bound(self):
+        with pytest.raises(ValueError, match="is not allowed to define a Schedule") as ctx:
+            DAG(
+                "my-dag",
+                schedule="@daily",
+                start_date=datetime.datetime(2026, 1, 1, tzinfo=datetime.UTC),
+                params={
+                    "start": Param("2026-10-02", type="string", format="date"),
+                    "end": Param("2026-10-01", type="string", format="date", **ON_OR_AFTER_START),
+                },
+            )
+        assert "must be on or after start" in str(ctx.value.__cause__)
+
+    def test_unscheduled_dag_accepts_defaults_that_break_a_bound(self):
+        DAG(
+            "my-dag",
+            schedule=None,
+            params={
+                "start": Param("2026-10-02", type="string", format="date"),
+                "end": Param("2026-10-01", type="string", format="date", **ON_OR_AFTER_START),
+            },
+        )

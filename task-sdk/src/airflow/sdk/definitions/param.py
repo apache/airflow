@@ -18,12 +18,16 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import datetime
+import functools
 import json
 import logging
+import operator
 import warnings
 from collections.abc import ItemsView, Iterable, Mapping, MutableMapping, ValuesView
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
+from airflow.sdk._shared.timezones import timezone
 from airflow.sdk._shared.timezones.rfc3339 import is_iso8601_datetime, is_rfc3339_datetime
 from airflow.sdk.definitions._internal.mixins import ResolveMixin
 from airflow.sdk.definitions._internal.types import NOTSET, is_arg_set
@@ -31,11 +35,24 @@ from airflow.sdk.exceptions import ParamValidationError, RemovedInAirflow4Warnin
 from airflow.sdk.log import mask_secret
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
     from airflow.sdk.types import Operator
 
 logger = logging.getLogger(__name__)
+
+# The ajv-formats keywords that bound a date param by another param, given as {"$data": "1/<param>"}.
+# Keep in sync with airflow-core/src/airflow/serialization/definitions/param.py.
+_DATE_BOUNDS: dict[str, tuple[Callable[[Any, Any], bool], str]] = {
+    "formatMinimum": (operator.ge, "on or after"),
+    "formatExclusiveMinimum": (operator.gt, "after"),
+}
+_DATE_PARSERS: dict[str, Callable[[str], Any]] = {
+    "date": datetime.date.fromisoformat,
+    "date-time": functools.partial(timezone.parse, strict=True),
+}
 
 
 def _check_date_time(value: Any) -> bool:
@@ -286,6 +303,9 @@ class ParamsDict(MutableMapping[str, Any]):
         except ParamValidationError as ve:
             raise ParamValidationError(f"Invalid input for param {k}: {ve}") from None
 
+        if not self.suppress_exception:
+            for k, v in self.items():
+                _check_date_bounds(k, v.schema, resolved_dict)
         return resolved_dict
 
     def serialize(self) -> dict[str, Any]:
@@ -311,6 +331,32 @@ class ParamsDict(MutableMapping[str, Any]):
         return ParamsDict(
             {key: param for key, param in params.__dict.items() if param.source == source},
         )
+
+
+def _check_date_bounds(name: str, schema: Mapping[str, Any], resolved: Mapping[str, Any]) -> None:
+    """Check a date param against the params its date bounds reference; an empty value on either side passes."""
+    parse = _DATE_PARSERS.get(schema.get("format", ""))
+    if parse is None or (value := resolved[name]) is None:
+        return
+    for keyword, (compare, relation) in _DATE_BOUNDS.items():
+        if keyword not in schema:
+            continue
+        pointer = schema[keyword].get("$data", "") if isinstance(schema[keyword], dict) else ""
+        other = pointer.removeprefix("1/")
+        if not pointer.startswith("1/") or other not in resolved:
+            raise ParamValidationError(
+                f'Invalid input for param {name}: {keyword} must be {{"$data": "1/<param>"}}, not {schema[keyword]!r}'
+            )
+        if (bound := resolved[other]) is None:
+            continue
+        try:
+            holds = compare(parse(value), parse(bound))
+        except (TypeError, ValueError) as e:
+            raise ParamValidationError(f"Invalid input for param {name}: {e}") from None
+        if not holds:
+            raise ParamValidationError(
+                f"Invalid input for param {name}: {value!r} must be {relation} {other} ({bound!r})"
+            )
 
 
 class DagParam(ResolveMixin):
