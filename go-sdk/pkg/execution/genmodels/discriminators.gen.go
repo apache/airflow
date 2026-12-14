@@ -36,6 +36,8 @@ const (
 	TypeCreateHITLDetailPayload     = "CreateHITLDetailPayload"
 	TypeDRCount                     = "DRCount"
 	TypeDagCallbackRequest          = "DagCallbackRequest"
+	TypeDagCallbacksNotFound        = "DagCallbacksNotFound"
+	TypeDagCallbacksStarted         = "DagCallbacksStarted"
 	TypeDagFileParseRequest         = "DagFileParseRequest"
 	TypeDagFileParsingResult        = "DagFileParsingResult"
 	TypeDagResult                   = "DagResult"
@@ -77,6 +79,7 @@ const (
 	TypeGetXComSequenceItem         = "GetXComSequenceItem"
 	TypeGetXComSequenceSlice        = "GetXComSequenceSlice"
 	TypeHITLDetailRequestResult     = "HITLDetailRequestResult"
+	TypeHITLDetailResponseResult    = "HITLDetailResponseResult"
 	TypeInactiveAssetsResult        = "InactiveAssetsResult"
 	TypeMaskSecret                  = "MaskSecret"
 	TypeOKResponse                  = "OKResponse"
@@ -90,12 +93,12 @@ const (
 	TypeSentFDs                     = "SentFDs"
 	TypeSetAssetStateStoreByName    = "SetAssetStateStoreByName"
 	TypeSetAssetStateStoreByURI     = "SetAssetStateStoreByUri"
+	TypeSetExecutionTimeout         = "SetExecutionTimeout"
 	TypeSetRenderedFields           = "SetRenderedFields"
 	TypeSetRenderedMapIndex         = "SetRenderedMapIndex"
 	TypeSetTaskStateStore           = "SetTaskStateStore"
 	TypeSetXCom                     = "SetXCom"
 	TypeSkipDownstreamTasks         = "SkipDownstreamTasks"
-	TypeStartExecutionTimeout       = "StartExecutionTimeout"
 	TypeStartupDetails              = "StartupDetails"
 	TypeSucceedTask                 = "SucceedTask"
 	TypeTICount                     = "TICount"
@@ -158,6 +161,12 @@ func EnsureType(m any) any {
 		return b
 	case DagCallbackRequest:
 		b.Type = TypeDagCallbackRequest
+		return b
+	case DagCallbacksNotFound:
+		b.Type = TypeDagCallbacksNotFound
+		return b
+	case DagCallbacksStarted:
+		b.Type = TypeDagCallbacksStarted
 		return b
 	case DagFileParseRequest:
 		b.Type = TypeDagFileParseRequest
@@ -282,6 +291,9 @@ func EnsureType(m any) any {
 	case HITLDetailRequestResult:
 		b.Type = TypeHITLDetailRequestResult
 		return b
+	case HITLDetailResponseResult:
+		b.Type = TypeHITLDetailResponseResult
+		return b
 	case InactiveAssetsResult:
 		b.Type = TypeInactiveAssetsResult
 		return b
@@ -321,6 +333,9 @@ func EnsureType(m any) any {
 	case SetAssetStateStoreByURI:
 		b.Type = TypeSetAssetStateStoreByURI
 		return b
+	case SetExecutionTimeout:
+		b.Type = TypeSetExecutionTimeout
+		return b
 	case SetRenderedFields:
 		b.Type = TypeSetRenderedFields
 		return b
@@ -335,9 +350,6 @@ func EnsureType(m any) any {
 		return b
 	case SkipDownstreamTasks:
 		b.Type = TypeSkipDownstreamTasks
-		return b
-	case StartExecutionTimeout:
-		b.Type = TypeStartExecutionTimeout
 		return b
 	case StartupDetails:
 		b.Type = TypeStartupDetails

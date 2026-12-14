@@ -27,6 +27,7 @@ from pydantic import (
     Discriminator,
     Field,
     JsonValue,
+    PositiveInt,
     Tag,
     TypeAdapter,
     WithJsonSchema,
@@ -123,6 +124,15 @@ class TITerminalStatePayload(StrictBaseModel):
     loop_decision: LoopDecisionPayload | None = None
 
 
+class ExternalClearTargetPayload(StrictBaseModel):
+    """A task in another Dag that clearing the reporting task also clears, as resolved when it ran."""
+
+    dag_id: Annotated[str, Field(min_length=1)]
+    task_id: Annotated[str, Field(min_length=1)]
+    logical_date: UtcDateTime
+    recursion_depth: PositiveInt
+
+
 class TISuccessStatePayload(StrictBaseModel):
     """Schema for updating TaskInstance to success state."""
 
@@ -145,12 +155,8 @@ class TISuccessStatePayload(StrictBaseModel):
     outlet_events: Annotated[list[dict[str, Any]], Field(default_factory=list)]
     rendered_map_index: str | None = None
     loop_decision: LoopDecisionPayload | None = None
-
-
-class TITargetStatePayload(StrictBaseModel):
-    """Schema for updating TaskInstance to a target state, excluding terminal and running states."""
-
-    state: IntermediateTIState
+    external_clear_target: ExternalClearTargetPayload | None = None
+    """A task in another Dag to clear whenever this attempt is cleared with its downstream tasks."""
 
 
 class TIDeferredStatePayload(StrictBaseModel):
@@ -168,23 +174,15 @@ class TIDeferredStatePayload(StrictBaseModel):
         ),
     ]
     classpath: str
-    trigger_kwargs: Annotated[dict[str, JsonValue] | str, Field(default_factory=dict)]
-    """
-    Kwargs to pass to the trigger constructor, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the trigger, the server will not handle either.
-    """
+    trigger_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
+    """Serde-encoded kwargs to pass to the trigger constructor. The server encrypts them before storing."""
 
     trigger_timeout: timedelta | None = None
     queue: str | None = None
     next_method: str
     """The name of the method on the operator to call in the worker after the trigger has fired."""
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
-    """
-    Kwargs to pass to the above method, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the TaskSDK upon resume, the server will not handle either.
-    """
+    """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
 
 
@@ -225,11 +223,7 @@ class TIAwaitingInputStatePayload(StrictBaseModel):
     next_method: str
     """The name of the method on the operator to call in the worker after input is received."""
     next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
-    """
-    Kwargs to pass to the above method, either a plain dict or an encrypted string.
-
-    Both forms will be passed along to the TaskSDK upon resume, the server will not handle either.
-    """
+    """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
     rendered_map_index: str | None = None
 
 
@@ -285,15 +279,13 @@ def ti_state_discriminator(v: dict[str, str] | StrictBaseModel) -> str:
         return "awaiting_input"
     if state == TIState.UP_FOR_RETRY:
         return "up_for_retry"
-    return "_other_"
+    return "__unsupported__"
 
 
 # It is called "_terminal_" to avoid future conflicts if we added an actual state named "terminal"
-# and "_other_" is a catch-all for all other states that are not covered by the other schemas.
 TIStateUpdate = Annotated[
     Annotated[TITerminalStatePayload, Tag("_terminal_")]
     | Annotated[TISuccessStatePayload, Tag("success")]
-    | Annotated[TITargetStatePayload, Tag("_other_")]
     | Annotated[TIDeferredStatePayload, Tag("deferred")]
     | Annotated[TIRescheduleStatePayload, Tag("up_for_reschedule")]
     | Annotated[TIAwaitingInputStatePayload, Tag("awaiting_input")]
@@ -556,13 +548,15 @@ class TIRunContext(BaseModel):
     ``None`` for regular tasks and for stub tasks that declare no parameters.
     """
 
-    execution_timeout: float | None = None
-    """
-    The ``execution_timeout`` in seconds of a task a language SDK runs, from its serialized Dag.
-
-    The supervisor enforces the timeout with this value. A Python task runs its own timer in the task
-    runner instead, and gets no value here. ``None`` when no timeout is set.
-    """
+    execution_timeout: float | None = Field(
+        default=None,
+        description=(
+            "The execution_timeout in seconds set on a task a language SDK runs, from its serialized Dag. "
+            "Unset when the task sets none. Zero means no timeout and a negative value has already "
+            "elapsed, as for a Python task. A Python task runs its own timer in the task runner instead, "
+            "and gets no value here."
+        ),
+    )
 
     multi_team: bool = False
     """

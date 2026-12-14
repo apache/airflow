@@ -24,7 +24,7 @@ import itertools
 import operator
 import re
 import weakref
-from typing import TYPE_CHECKING, TypedDict, cast, overload
+from typing import TYPE_CHECKING, Literal, TypedDict, cast, overload
 
 import attrs
 import structlog
@@ -47,7 +47,13 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
-from airflow.models.deadline import Deadline
+from airflow.models.deadline import (
+    DAGRUN_CREATED_TIMING,
+    DAGRUN_EXECUTION_STARTED_TIMING,
+    DAGRUN_QUEUED_TIMING,
+    EVALUATION_TIMING_FIELD,
+    Deadline,
+)
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.task_coordinates import public_map_index_expression
 from airflow.models.tasklog import LogTemplate
@@ -89,6 +95,7 @@ log = structlog.get_logger(__name__)
 _DAGRUN_REFERENCE_REQUIRED_COLUMNS = {
     SerializedReferenceModels.DagRunLogicalDateDeadline: "logical_date",
     SerializedReferenceModels.DagRunQueuedAtDeadline: "queued_at",
+    SerializedReferenceModels.DagRunExecutionStartedDeadline: "start_date",
 }
 
 
@@ -230,6 +237,7 @@ class SerializedDAG:
         dags: Collection[DAG | LazyDeserializedDAG],
         parse_duration: float | None = None,
         *,
+        enforce_bundle_ownership: bool = False,
         session: Session = NEW_SESSION,
     ) -> None:
         """
@@ -249,6 +257,7 @@ class SerializedDAG:
             bundle_name=bundle_name,
             bundle_version=bundle_version,
             dags={d.dag_id: LazyDeserializedDAG.from_dag(d) for d in dags},
+            enforce_bundle_ownership=enforce_bundle_ownership,
         )
 
         orm_dags = dag_op.add_dags(session=session)
@@ -745,7 +754,18 @@ class SerializedDAG:
         )
 
         if params_dag.deadline:
-            self._process_dagrun_deadline_alerts(orm_dagrun, session)
+            evaluation_timings: tuple[str, ...] = (
+                DAGRUN_CREATED_TIMING,
+                DAGRUN_QUEUED_TIMING,
+            )
+            if orm_dagrun.state == DagRunState.RUNNING:
+                evaluation_timings += (DAGRUN_EXECUTION_STARTED_TIMING,)
+
+            self._process_dagrun_deadline_alerts(
+                orm_dagrun,
+                session,
+                evaluation_timings=evaluation_timings,
+            )
 
         return orm_dagrun
 
@@ -753,34 +773,39 @@ class SerializedDAG:
         self,
         orm_dagrun: DagRun,
         session: Session,
+        *,
+        evaluation_timings: Collection[str],
     ) -> None:
         """
-        Process deadline alerts for a newly created DagRun.
+        Create deadline records for the supplied evaluation timings.
 
-        Creates Deadline records for any DeadlineAlerts that reference DAGRUN.
-
-        :param orm_dagrun: The newly created DagRun
-        :param session: Database session
+        :param orm_dagrun: DagRun whose deadline alerts should be evaluated.
+        :param session: Database session.
+        :param evaluation_timings: Lifecycle timings eligible for evaluation.
         """
-        # Import here to avoid circular dependency
+        # Import here to avoid circular dependency.
         from airflow.models.serialized_dag import SerializedDagModel
 
-        # Get the serialized_dag ID for this DAG
-        serialized_dag_id = session.scalar(
-            select(SerializedDagModel.id).where(
-                SerializedDagModel.dag_version_id == orm_dagrun.created_dag_version_id
+        reference_timing = DeadlineAlertModel.reference[EVALUATION_TIMING_FIELD].as_string()
+        stored_alerts = session.execute(
+            select(
+                DeadlineAlertModel.id,
+                DeadlineAlertModel.name,
+                DeadlineAlertModel.reference,
+                DeadlineAlertModel.interval,
+                DeadlineAlertModel.callback_def,
             )
-        )
-
-        if not serialized_dag_id:
-            return
-
-        # Query deadline alerts by serialized_dag_id
-        deadline_alert_records = session.scalars(
-            select(DeadlineAlertModel).where(DeadlineAlertModel.serialized_dag_id == serialized_dag_id)
+            .join(
+                SerializedDagModel,
+                SerializedDagModel.id == DeadlineAlertModel.serialized_dag_id,
+            )
+            .where(
+                SerializedDagModel.dag_version_id == orm_dagrun.created_dag_version_id,
+                func.coalesce(reference_timing, DAGRUN_CREATED_TIMING).in_(evaluation_timings),
+            )
         ).all()
 
-        if not deadline_alert_records:
+        if not stored_alerts:
             return
 
         team_name = (
@@ -797,11 +822,6 @@ class SerializedDAG:
         dagrun_id = orm_dagrun.id
         dagrun_dag_id = orm_dagrun.dag_id
         bundle_name = orm_dagrun.dag_model.bundle_name
-        stored_alerts = [
-            (alert.id, alert.name, alert.reference, alert.interval, alert.callback_def)
-            for alert in deadline_alert_records
-            if alert
-        ]
 
         for alert_id, alert_name, alert_reference, alert_interval, alert_callback_def in stored_alerts:
             # Deadline creation is best-effort. Catch per alert so one bad alert cannot starve the rest or abort the DagRun.
@@ -814,14 +834,20 @@ class SerializedDAG:
                         DeadlineAlertFields.CALLBACK: alert_callback_def,
                     }
                 )
-                interval = resolve_deadline_alert_interval(deserialized_deadline_alert, session=session)
+                interval = resolve_deadline_alert_interval(
+                    deserialized_deadline_alert,
+                    session=session,
+                )
 
-                if isinstance(deserialized_deadline_alert.reference, SerializedReferenceModels.TYPES.DAGRUN):
+                if isinstance(
+                    deserialized_deadline_alert.reference,
+                    SerializedReferenceModels.TYPES.DAGRUN,
+                ):
                     deadline_time = deserialized_deadline_alert.reference.evaluate_with(
                         session=session,
                         interval=interval,
                         dagrun=orm_dagrun,
-                        dag_id=self.dag_id,
+                        dag_id=dagrun_dag_id,
                         run_id=run_id,
                     )
 
@@ -842,7 +868,7 @@ class SerializedDAG:
                     ):
                         log.warning(
                             "skipping deadline alert because the deadline reference evaluated to None",
-                            dag_id=self.dag_id,
+                            dag_id=dagrun_dag_id,
                             run_id=run_id,
                             deadline_alert_id=alert_id,
                             reference_type=deserialized_deadline_alert.reference.reference_name,
@@ -853,9 +879,10 @@ class SerializedDAG:
                     # A rejected commit means the scheduler's HA locking is already broken. Recording
                     # that as a skipped alert would hide it, so let it escape instead.
                     raise
+
                 log.exception(
                     "skipping deadline alert because creating its deadline failed",
-                    dag_id=self.dag_id,
+                    dag_id=dagrun_dag_id,
                     run_id=run_id,
                     deadline_alert_id=alert_id,
                 )
@@ -1146,11 +1173,13 @@ class SerializedDAG:
         only_failed: bool = False,
         only_running: bool = False,
         only_new: Literal[True],
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> set[str]: ...  # pragma: no cover
 
     @overload
@@ -1163,11 +1192,13 @@ class SerializedDAG:
         only_failed: bool = False,
         only_running: bool = False,
         only_new: Literal[False] = False,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> list[TaskInstance]: ...  # pragma: no cover
 
     @overload
@@ -1180,11 +1211,13 @@ class SerializedDAG:
         only_failed: bool = False,
         only_running: bool = False,
         only_new: bool,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> set[str] | list[TaskInstance]: ...  # pragma: no cover
 
     @overload
@@ -1196,12 +1229,14 @@ class SerializedDAG:
         only_failed: bool = False,
         only_running: bool = False,
         only_new: bool = False,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: Literal[False] = False,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> int: ...  # pragma: no cover
 
     @overload
@@ -1214,11 +1249,13 @@ class SerializedDAG:
         end_date: datetime.datetime | None = None,
         only_failed: bool = False,
         only_running: bool = False,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> list[TaskInstance]: ...  # pragma: no cover
 
     @overload
@@ -1230,12 +1267,14 @@ class SerializedDAG:
         end_date: datetime.datetime | None = None,
         only_failed: bool = False,
         only_running: bool = False,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: Literal[False] = False,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> int: ...  # pragma: no cover
 
     @provide_session
@@ -1249,12 +1288,14 @@ class SerializedDAG:
         only_failed: bool = False,
         only_running: bool = False,
         only_new: bool = False,
-        dag_run_state: DagRunState = DagRunState.QUEUED,
+        dag_run_state: DagRunState | Literal[False] = DagRunState.QUEUED,
         dry_run: bool = False,
         session: Session = NEW_SESSION,
         exclude_task_ids: frozenset[str] | frozenset[tuple[str, int]] | None = frozenset(),
         exclude_run_ids: frozenset[str] | None = frozenset(),
         run_on_latest_version: bool = False,
+        keep_task_state: bool = False,
+        prevent_running_task: bool | None = None,
     ) -> int | Iterable[TaskInstance] | set[str]:
         """
         Clear a set of task instances associated with the current dag for a specified date range.
@@ -1270,6 +1311,8 @@ class SerializedDAG:
             be changed.
         :param dry_run: Find the tasks to clear but don't clear them.
         :param run_on_latest_version: whether to run on latest serialized DAG and Bundle version
+        :param keep_task_state: keep the ``task_state_store`` entries so cleared tasks resume from them
+        :param prevent_running_task: raise instead of clearing a task instance that is running
         :param session: The sqlalchemy session to use
         :param exclude_task_ids: A set of ``task_id`` or (``task_id``, ``map_index``)
             tuples that should not be cleared. A task excluded here is still archived when it sits in
@@ -1368,6 +1411,8 @@ class SerializedDAG:
             session=session,
             dag_run_state=dag_run_state,
             run_on_latest_version=run_on_latest_version,
+            keep_task_state=keep_task_state,
+            prevent_running_task=prevent_running_task,
             later_loop_iterations=not (only_failed or only_running),
             whole_task_keys={
                 (ti.dag_id, ti.run_id, ti.task_id)
@@ -1396,6 +1441,7 @@ class SerializedDAG:
         only_running=False,
         dag_run_state=DagRunState.QUEUED,
         dry_run: bool = False,
+        keep_task_state: bool = False,
     ):
         if dry_run:
             tis = itertools.chain.from_iterable(
@@ -1419,6 +1465,7 @@ class SerializedDAG:
                 only_running=only_running,
                 dag_run_state=dag_run_state,
                 dry_run=False,
+                keep_task_state=keep_task_state,
             )
             for dag in dags
         )

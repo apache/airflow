@@ -19,23 +19,16 @@
 # Runs the common.ai adapter tests for agent frameworks that cannot join the workspace lock.
 #
 # Strands Agents caps mcp, and Google ADK caps opentelemetry and websockets, below the versions
-# uv.lock resolves; the OpenAI Agents SDK needs openai>=3 from 0.21.0, while the workspace holds
-# openai below 3, so only its older releases could join the lock. Their adapter tests are skipped
-# everywhere else in CI. This installs one
-# framework into the CI image and runs the tests of the framework-neutral tools and their adapters,
-# and of durable execution for Strands; the other frameworks' tests skip themselves. One framework
-# per invocation, so a bad release of one cannot mask the others.
+# uv.lock resolves. No workspace package depends on the OpenAI Agents SDK, so it is not locked
+# either. Their tests are skipped everywhere else in CI. This installs one framework into the CI
+# image and runs the tests of the framework-neutral tools and their adapters, and of durable
+# execution for Strands and the OpenAI Agents SDK; the other frameworks' tests skip themselves.
+# One framework per invocation, so a bad release of one cannot mask the others.
 #
 # By default every package already in the image is held at its installed version with uv's
 # --override, so the framework is tested against the same dependencies as the rest of Airflow and
 # its caps on them are overridden. With --framework-pins the framework's own requirements win
 # instead, which is the environment a user who installs it gets.
-#
-# An override replaces a requirement rather than relaxing a cap, so the OpenAI Agents SDK's own
-# openai>=3 would be replaced too, and its newest release would be tested against the image's
-# openai 2.x, a pairing no user gets. While the image has openai 2.x, holding its packages
-# therefore installs the newest release that accepts it, which is what Airflow's constraints
-# resolve to.
 #
 # The newest framework release older than the repository's uv exclude-newer window is installed.
 set -euo pipefail
@@ -44,20 +37,16 @@ TEST_PATHS=(
     "providers/common/ai/tests/unit/common/ai/tools"
     "providers/common/ai/tests/unit/common/ai/durable/test_strands.py"
     "providers/common/ai/tests/unit/common/ai/durable/test_strands_storage.py"
+    "providers/common/ai/tests/unit/common/ai/durable/test_openai_agents.py"
 )
 
+cd "${AIRFLOW_SOURCES:-/opt/airflow}"
+
 framework="${1:-}"
-# What to install when the image's packages are held; with --framework-pins the newest release.
-held_requirement="${framework}"
 case "${framework}" in
     strands-agents) import_check="import strands" ;;
     google-adk) import_check="import google.adk" ;;
-    openai-agents)
-        import_check="import agents"
-        if python -c 'import sys; from importlib.metadata import version; sys.exit(int(version("openai").split(".")[0]) >= 3)'; then
-            held_requirement="openai-agents<0.21"
-        fi
-        ;;
+    openai-agents) import_check="import agents" ;;
     *)
         echo "Usage: $0 <strands-agents|google-adk|openai-agents> [--framework-pins]" >&2
         exit 1
@@ -72,13 +61,10 @@ elif [[ -n ${2:-} ]]; then
     exit 1
 fi
 
-cd "${AIRFLOW_SOURCES:-/opt/airflow}"
-
 if [[ ${framework_pins} == "true" ]]; then
     echo "Installing ${framework} with its own dependency pins"
-    # The workspace's [tool.uv] overrides and constraints, such as its openai<3, shape uv.lock, not
-    # what a user who installs the framework gets, so leave them out and keep only its
-    # exclude-newer window.
+    # The workspace's [tool.uv] settings shape uv.lock, not what a user who installs the framework
+    # gets, so leave them out and keep only its exclude-newer window.
     exclude_newer=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["tool"]["uv"]["exclude-newer"])')
     uv pip install --no-config --exclude-newer "${exclude_newer}" "${framework}"
 else
@@ -91,8 +77,8 @@ else
     # and the frameworks do not depend on any of them. Overriding the rest means nothing the
     # image ships should change; the check below is there in case something still does.
     grep -E '^[A-Za-z0-9_.-]+==' "${before}" > "${overrides}"
-    echo "Installing ${held_requirement}, holding the image's $(wc -l < "${overrides}") installed packages"
-    uv pip install --override "${overrides}" "${held_requirement}"
+    echo "Installing ${framework}, holding the image's $(wc -l < "${overrides}") installed packages"
+    uv pip install --override "${overrides}" "${framework}"
     uv pip freeze | sort > "${after}"
     changed=$(comm -23 "${before}" "${after}")
     if [[ -n ${changed} ]]; then

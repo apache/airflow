@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import datetime
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
@@ -156,7 +156,7 @@ class UnknownActiveBackfills(AirflowException):
         super().__init__(f"Unable to determine the number of active backfills for DAG {dag_id}")
 
 
-class ReprocessBehavior(str, Enum):
+class ReprocessBehavior(StrEnum):
     """
     Internal enum for setting reprocess behavior in a backfill.
 
@@ -242,7 +242,7 @@ class Backfill(Base):
         return case(when_condition, else_=None)
 
 
-class BackfillDagRunExceptionReason(str, Enum):
+class BackfillDagRunExceptionReason(StrEnum):
     """
     Enum for storing reasons why Dag run not created.
 
@@ -354,11 +354,10 @@ def _validate_backfill_params(
                 "Dag has tasks for which depends_on_past=True. "
                 "You must set reprocess behavior to reprocess completed or reprocess failed."
             )
-    if dag_run_conf is not None:
-        try:
-            dag.params.deep_merge(dag_run_conf).validate()
-        except ValueError as e:
-            raise InvalidBackfillConf(str(e)) from e
+    try:
+        dag.params.deep_merge(dag_run_conf).validate()
+    except ValueError as e:
+        raise InvalidBackfillConf(str(e)) from e
 
 
 def _do_dry_run(
@@ -622,22 +621,15 @@ def _handle_clear_run(
     run_on_latest: bool = False,
     dag_run_conf: dict | None = None,
 ) -> None:
-    """Clear the existing Dag run and update backfill metadata."""
+    """Update backfill metadata on the existing Dag run, then clear it."""
     from sqlalchemy.sql import update
 
     from airflow.models import DagRun
     from airflow.utils.state import DagRunState
     from airflow.utils.types import DagRunType
 
-    dag.clear(
-        run_id=dr.run_id,
-        dag_run_state=DagRunState.QUEUED,
-        session=session,
-        dry_run=False,
-        run_on_latest_version=run_on_latest,
-    )
-
-    # Update backfill_id, run_type, and optionally conf in DagRun table
+    # Update backfill_id, run_type, and optionally conf in DagRun table before clearing, so the
+    # task_instance_mutation_hook that the clear re-runs sees the backfill's run_type and conf.
     stmt = (
         update(DagRun)
         .where(DagRun.logical_date == info.logical_date, DagRun.dag_id == dag.dag_id)
@@ -650,6 +642,13 @@ def _handle_clear_run(
     if dag_run_conf is not None:
         stmt = stmt.values(conf=dag_run_conf)
     session.execute(stmt)
+    dag.clear(
+        run_id=dr.run_id,
+        dag_run_state=DagRunState.QUEUED,
+        session=session,
+        dry_run=False,
+        run_on_latest_version=run_on_latest,
+    )
     session.add(
         BackfillDagRun(
             backfill_id=backfill_id,

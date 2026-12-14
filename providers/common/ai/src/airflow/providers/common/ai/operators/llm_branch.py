@@ -43,6 +43,8 @@ from airflow.providers.standard.exceptions import HITLRejectException
 from airflow.providers.standard.operators.branch import BranchMixIn
 
 if TYPE_CHECKING:
+    from pydantic_ai import Agent
+
     from airflow.sdk import Context
 
 __all__ = ["BranchOption", "DecisionPolicy", "LLMBranchOperator"]
@@ -83,7 +85,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
 
     :param prompt: The prompt to send to the LLM.
     :param llm_conn_id: Connection ID for the LLM provider.
-    :param model_id: Model identifier (e.g. ``"openai:gpt-5"``).
+    :param model_id: Model identifier (e.g. ``"openai:gpt-6.1-sol"``).
         Overrides the model stored in the connection's extra field.
     :param fallback_conn_ids: Connection IDs to fail over to, in order, when
         the primary provider is unavailable. Overrides the ``fallback_conn_ids``
@@ -118,11 +120,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
     :param fail_on_reject: If ``True``, a rejected review fails the task
         instead of skipping the downstream tasks. Generally discouraged,
         as for :class:`~airflow.providers.standard.operators.hitl.ApprovalOperator`.
-        Only takes effect when a review is opened. Default ``False``.
-    :param ignore_downstream_trigger_rules: If ``True``, a rejected review skips
-        every downstream task rather than only the direct ones, so a task whose
-        trigger rule would still run it is skipped too. Only takes effect when a
-        review is opened. Default ``False``.
+        Only takes effect when a review is opened. Default ``False``, unlike
+        :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
     :param model_settings: Pydantic AI ``ModelSettings`` for the model call, such as
         ``temperature`` or ``max_tokens``. See :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`.
     :param output_retries: How many times the model is asked again when its output
@@ -134,7 +133,8 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
     Human-in-the-Loop approval parameters are inherited from
     :class:`~airflow.providers.common.ai.operators.llm.LLMOperator`
     (``require_approval``, ``approval_timeout``, ``on_approval_timeout``,
-    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``).
+    ``allow_modifications``, ``approval_notifiers``, ``approval_assigned_users``,
+    ``ignore_downstream_trigger_rules``).
     The task pauses after the LLM chooses the branch(es) and only skips the
     unselected downstream tasks once a reviewer approves. Rejecting the
     review skips the direct downstream tasks except teardowns, matching
@@ -159,7 +159,6 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         branches: Mapping[str, BranchOption | str] | None = None,
         allow_multiple_branches: bool = False,
         fail_on_reject: bool = False,
-        ignore_downstream_trigger_rules: bool = False,
         **kwargs: Any,
     ) -> None:
         if "output_type" in kwargs:
@@ -167,11 +166,9 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
                 "LLMBranchOperator does not accept 'output_type'; it builds the output type "
                 "itself from the downstream task IDs."
             )
-        super().__init__(**kwargs)
+        super().__init__(fail_on_reject=fail_on_reject, **kwargs)
         self.branches = self._normalize_branches(branches)
         self.allow_multiple_branches = allow_multiple_branches
-        self.fail_on_reject = fail_on_reject
-        self.ignore_downstream_trigger_rules = ignore_downstream_trigger_rules
 
     def _normalize_branches(
         self, branches: Mapping[str, BranchOption | str] | None
@@ -209,21 +206,28 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             name: option.description for name, option in (self.branches or {}).items() if option.description
         }
 
-    def execute(self, context: Context) -> str | Iterable[str] | None:
-        if self._may_review:
-            self.validate_approval_prompt()  # type: ignore[misc]
-
+    def _check_has_downstream_tasks(self) -> None:
         if not self.downstream_task_ids:
             raise ValueError(
                 f"{self.task_id!r} has no downstream tasks. "
                 "LLMBranchOperator requires at least one downstream task to branch into."
             )
 
-        descriptions = self._descriptions
+    def build_agent(self) -> Agent[object, Any]:
+        """Build the agent this task runs, whose output type is one of the downstream task IDs."""
+        self._check_has_downstream_tasks()
         choice_type = _branch_choices(
-            self.task_id, self.downstream_task_ids, descriptions, configured=self.branches or ()
+            self.task_id, self.downstream_task_ids, self._descriptions, configured=self.branches or ()
         )
         output_type: Any = list[choice_type] if self.allow_multiple_branches else choice_type  # type: ignore[valid-type]
+        return self._create_agent(output_type=output_type, instructions=self.system_prompt)
+
+    def execute(self, context: Context) -> str | Iterable[str] | None:
+        if self._may_review:
+            self.validate_approval_prompt()  # type: ignore[misc]
+
+        self._check_has_downstream_tasks()
+        descriptions = self._descriptions
         if self.branches:
             undescribed = sorted(set(self.downstream_task_ids) - set(descriptions))
             if undescribed:
@@ -232,10 +236,7 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
         # Coerced first so a bad rendered value fails before the expensive setup below.
         usage_limits = coerce_usage_limits(self.usage_limits)
 
-        agent = self._create_agent(
-            output_type=output_type,
-            instructions=self.system_prompt,
-        )
+        agent = self.build_agent()
         result = self._run_llm(context, agent, self.prompt, usage_limits=usage_limits)
         output = result.output
 
@@ -317,20 +318,10 @@ class LLMBranchOperator(LLMOperator, BranchMixIn):
             # the branches that ran, and there is no Pydantic output to rehydrate. The helper still
             # finalizes a rejection or timeout before the exception leaves.
             output = self._resume_after_review(context, generated_output, event, decision)
-        except HITLRejectException:
+        except HITLRejectException as e:
             if self.fail_on_reject:
                 raise
-            self.log.info("Rejected by %s. Skipping downstream tasks...", self._describe_responder(event))
-            # The record was finalized before the exception; skip() hands the skip to the supervisor
-            # by raising, so nothing after it runs.
-            self._clear_usage_budget(context)
-            task = context["task"]
-            tasks = (
-                task.get_flat_relatives(upstream=False)
-                if self.ignore_downstream_trigger_rules
-                else task.get_direct_relatives(upstream=False)
-            )
-            self.skip(ti=context["ti"], tasks=(t for t in tasks if not t.is_teardown))
+            self._skip_downstream_on_reject(context, e)
             return None
         branches = self._parse_reviewed_branches(output)
         selected = {branches} if isinstance(branches, str) else set(branches)

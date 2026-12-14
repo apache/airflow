@@ -20,18 +20,23 @@
 from __future__ import annotations
 
 import contextvars
+import copy
 import functools
 import inspect
+import logging
 import os
 import sys
+import threading
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from asyncio import CancelledError, create_task
+from collections.abc import Callable, Coroutine, Generator, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager, suppress
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from itertools import product
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NoReturn, Protocol, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
@@ -52,28 +57,37 @@ from airflow.sdk.api.client import get_hostname, getuser
 from airflow.sdk.api.datamodels._generated import (
     AssetProfile,
     DagRun,
+    ExternalClearTargetPayload,
     LoopDecisionPayload,
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
     TIRunContext,
 )
-from airflow.sdk.bases.operator import BaseOperator, ExecutorSafeguard
-from airflow.sdk.bases.skipmixin import XCOM_SKIPMIXIN_KEY
-from airflow.sdk.bases.xcom import BaseXCom, _is_legacy_xcom_backend
+from airflow.sdk.bases.operator import BaseAsyncOperator, BaseOperator, ExecutorSafeguard
+from airflow.sdk.bases.xcom import (
+    BaseXCom,
+    XComIterable,
+    build_loop_error,
+    is_legacy_xcom_backend,
+    is_stored_through_backend,
+)
 from airflow.sdk.configuration import conf
 from airflow.sdk.coordinators._dag_importer import find_claiming_importer
 from airflow.sdk.definitions._internal.dag_parsing_context import _airflow_parsing_context_manager
+from airflow.sdk.definitions._internal.logging_mixin import LoggingMixin
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, is_loop_task_read_from_outside
 from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet, is_arg_set
 from airflow.sdk.definitions.asset import (
     Asset,
     AssetAlias,
+    AssetAliasEvent,
     AssetNameRef,
     AssetUniqueKey,
     AssetUriRef,
 )
-from airflow.sdk.definitions.context import render_template_to_string
+from airflow.sdk.definitions.context import clone_context, render_template_to_string
+from airflow.sdk.definitions.external_clear import SupportsExternalClearTarget
 from airflow.sdk.definitions.loop import LoopDecision
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.param import process_params
@@ -85,6 +99,7 @@ from airflow.sdk.exceptions import (
     AirflowRescheduleException,
     AirflowRuntimeError,
     AirflowSensorTimeout,
+    AirflowSkipException,
     AirflowTaskTerminated,
     AirflowTaskTimeout,
     ErrorType,
@@ -119,10 +134,10 @@ from airflow.sdk.execution_time.comms import (
     ResendLoggingFD,
     RetryTask,
     SentFDs,
+    SetExecutionTimeout,
     SetRenderedFields,
     SetRenderedMapIndex,
     SkipDownstreamTasks,
-    StartExecutionTimeout,
     StartupDetails,
     SucceedTask,
     TaskBreadcrumbsResult,
@@ -137,8 +152,9 @@ from airflow.sdk.execution_time.comms import (
     ValidateInletsAndOutlets,
 )
 from airflow.sdk.execution_time.context import (
-    AssetStateStoreAccessors,
+    _CURRENT_TEAM_NAME_ENV_VAR,
     ConnectionAccessor,
+    IndexedTaskStateStoreAccessor,
     InletEventsAccessors,
     MacrosAccessor,
     OutletEventAccessors,
@@ -146,10 +162,14 @@ from airflow.sdk.execution_time.context import (
     TriggeringAssetEventsAccessor,
     VariableAccessor,
     _get_worker_state_store_backend,
+    build_state_store_stats_tags,
     context_get_outlet_events,
     context_to_airflow_vars,
+    create_asset_state_store,
     get_previous_dagrun_success,
     set_current_context,
+    set_current_team_name,
+    set_indexed_context,
 )
 from airflow.sdk.execution_time.email_backend import (
     _DEFAULT_EMAIL_BACKEND,
@@ -163,7 +183,12 @@ from airflow.sdk.execution_time.tracing import detail_span
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.listener import get_listener_manager
 from airflow.sdk.observability.metrics import stats_utils
-from airflow.sdk.serde import allow_class, iter_pydantic_models
+from airflow.sdk.serde import (
+    allow_class,
+    deserialize as serde_deserialize,
+    iter_pydantic_models,
+    serialize as serde_serialize,
+)
 from airflow.sdk.state import TaskScope
 from airflow.sdk.timezone import coerce_datetime
 
@@ -236,6 +261,9 @@ class RuntimeTaskInstance(TaskInstance):
     _terminal_state_send_failed: bool = False
     """True when the supervisor IPC send for a non-success terminal state raised; signals main() to sys.exit(1) after finalize() so the supervisor doesn't misclassify the run as SUCCESS via exit code 0."""
 
+    _state_store_clear_owed: bool = False
+    """True once a successful task has been reported to the supervisor and ``clear_on_success`` still owes the custom backend a delete; finalize() does it last, after every callback and listener, so a slow remote delete cannot eat the task_success_overtime budget ahead of them. finalize() is the seam both the subprocess and the in-process (dag.test()) paths cross."""
+
     _failure_metrics_emitted: bool = False
     """True once the failure counters have been recorded, so a second pass through the failure path (one attempt raised part-way through) does not count the same failure twice."""
 
@@ -244,6 +272,9 @@ class RuntimeTaskInstance(TaskInstance):
 
     _loop_decision: LoopDecisionPayload | None = None
     """A loop gate's evaluation of ``until``, reported with its terminal state."""
+
+    _external_clear_target: ExternalClearTargetPayload | None = None
+    """The cross-Dag clear target resolved after a successful run, reported with its success."""
 
     max_tries: int = 0
     """The maximum number of retries for the task."""
@@ -318,6 +349,28 @@ class RuntimeTaskInstance(TaskInstance):
 
     __rich_repr__.angular = True  # type: ignore[attr-defined]
 
+    @cached_property
+    def task_state_store(self) -> TaskStateStoreAccessor:
+        return TaskStateStoreAccessor(
+            ti_id=self.id,
+            stats_tags=build_state_store_stats_tags(self),
+            scope=TaskScope(
+                dag_id=self.dag_id,
+                run_id=self.run_id,
+                task_id=self.task_id,
+                map_index=self.region_index if self.region_index is not None else -1,
+                region_id=self.region_id or UUID(int=0),
+            ),
+        )
+
+    def export_context_to_env(self, context: Context) -> None:
+        """Export ``context`` to ``os.environ`` as ``AIRFLOW_CTX_*``, for operators that read it there."""
+        os.environ.update(context_to_airflow_vars(context, in_env_var_format=True))
+
+    def enforces_execution_timeout(self) -> bool:
+        """Whether running this task instance applies its operator's ``execution_timeout``."""
+        return True
+
     @detail_span("get_template_context")
     def get_template_context(self) -> Context:
         # TODO: Move this to `airflow.sdk.execution_time.context`
@@ -339,7 +392,6 @@ class RuntimeTaskInstance(TaskInstance):
         # Cache the context object, which ensures that all calls to get_template_context
         # are operating on the same context object.
         if self._cached_template_context is None:
-            state_store_stats_tags = {**self.stats_tags, "operator": self.task.task_type}
             self._cached_template_context = {
                 # From the Task Execution interface
                 "dag": self.task.dag,
@@ -361,26 +413,10 @@ class RuntimeTaskInstance(TaskInstance):
                     "value": VariableAccessor(deserialize_json=False),
                 },
                 "conn": ConnectionAccessor(),
-                "task_state_store": TaskStateStoreAccessor(
-                    ti_id=self.id,
-                    stats_tags=state_store_stats_tags,
-                    scope=TaskScope(
-                        dag_id=self.dag_id,
-                        run_id=self.run_id,
-                        task_id=self.task_id,
-                        map_index=self.region_index if self.region_index is not None else -1,
-                        region_id=self.region_id or UUID(int=0),
-                    ),
-                ),
+                "task_state_store": self.task_state_store,
             }
-            _asset_types = (Asset, AssetNameRef, AssetUriRef, AssetAlias)
-            if any(isinstance(i, _asset_types) for i in self.task.inlets + self.task.outlets):
-                self._cached_template_context["asset_state_store"] = AssetStateStoreAccessors(
-                    self.task.inlets, self.task.outlets, stats_tags=state_store_stats_tags
-                )
-                # AssetAlias inlets are resolved to their concrete assets at context build time via
-                # GetAssetsByAlias comms. If an alias maps to no active assets, it doesn't contribute to
-                # asset_state. AssetAlias outlets are skipped downstream in context.py
+            if (asset_state_store := create_asset_state_store(self)) is not None:
+                self._cached_template_context["asset_state_store"] = asset_state_store
         if TYPE_CHECKING:
             assert self._cached_template_context is not None
         if from_server:
@@ -437,11 +473,6 @@ class RuntimeTaskInstance(TaskInstance):
                         ),
                     }
                 )
-
-            # Backward compatibility: old servers may still send upstream_map_indexes
-            upstream_map_indexes = getattr(from_server, "upstream_map_indexes", None)
-            if upstream_map_indexes is not None:
-                setattr(self, "_upstream_map_indexes", upstream_map_indexes)
 
         return self._cached_template_context
 
@@ -543,6 +574,20 @@ class RuntimeTaskInstance(TaskInstance):
             return None
         return LazyXComSequence(xcom_arg=PlainXComArg(producer, key), ti=self)
 
+    def _is_task_mapped(self, dag_id: str, run_id: str, task_id: str) -> bool:
+        """
+        Whether a task of this Dag run is mapped, by this task's Dag.
+
+        A task of another run or Dag reads False, since its Dag version may
+        differ; the server decides for those.
+        """
+        if not (dag_id == self.dag_id and run_id == self.run_id):
+            return False
+        try:
+            return self.task.dag.get_task(task_id).get_needs_expansion()
+        except TaskNotFound:
+            return False
+
     def xcom_pull(
         self,
         task_ids: str | Iterable[str] | None = None,
@@ -569,8 +614,8 @@ class RuntimeTaskInstance(TaskInstance):
         :param dag_id: If provided, only pulls XComs from this Dag. If *None*
             (default), the Dag of the calling task is used.
         :param map_indexes: If provided, only pull XComs with matching indexes.
-            If *None* (default), this is inferred from the task(s) being pulled
-            (see below for details).
+            If not provided (default), every instance of the task(s) being pulled
+            is pulled (see below for details).
         :param include_prior_dates: If False, only XComs from the current
             logical_date are returned. If *True*, XComs from previous dates
             are returned as well.
@@ -578,14 +623,15 @@ class RuntimeTaskInstance(TaskInstance):
             If *None* (default), the run_id of the calling task is used.
 
         When pulling one single task (``task_id`` is *None* or a str) without
-        specifying ``map_indexes``, the return value is a single XCom entry
-        (map_indexes is set to map_index of the calling task instance).
+        specifying ``map_indexes``, the XComs of all its instances are pulled. If
+        exactly one is found, it is returned on its own; otherwise they are
+        returned as a list.
 
-        When pulling task is mapped the specified ``map_index`` is used, so by default
-        pulling on mapped task will result in no matching XComs if the task instance
-        of the method call is not mapped. Otherwise, the map_index of the calling task
-        instance is used. Setting ``map_indexes`` to *None* will pull XCom as it would
-        from a non mapped task.
+        Setting ``map_indexes`` to *None* pulls the task's result: the XCom of a
+        non-mapped task, or for a mapped task the XComs of all its instances as a
+        list. A mapped task with no XComs, or one pulled with
+        ``include_prior_dates``, matches no XCom. A map index the task has no
+        instance at matches no XCom either.
 
         In either case, ``default`` (*None* if not specified) is returned if no
         matching XComs are found.
@@ -620,21 +666,27 @@ class RuntimeTaskInstance(TaskInstance):
                     dag_id=dag_id,
                     include_prior_dates=include_prior_dates,
                 )
-                xcoms.append(None) if values is None else xcoms.extend(values)
+                if values is None:
+                    xcoms.append(default)
+                else:
+                    xcoms.extend(values)
             # For a single task pulling from an unmapped task, return a single value
             if single_task_requested and len(xcoms) == 1:
                 return xcoms[0]
             return xcoms
 
         for t_id, m_idx in product(task_ids, map_indexes_iterable):
-            value = XCom.get_one(
-                run_id=run_id,
-                key=key,
-                task_id=t_id,
-                dag_id=dag_id,
-                map_index=m_idx,
-                include_prior_dates=include_prior_dates,
-            )
+            if m_idx is None and not include_prior_dates and self._is_task_mapped(dag_id, run_id, t_id):
+                value = XCom.get_all(run_id=run_id, key=key, task_id=t_id, dag_id=dag_id)
+            else:
+                value = XCom.get_one(
+                    run_id=run_id,
+                    key=key,
+                    task_id=t_id,
+                    dag_id=dag_id,
+                    map_index=m_idx,
+                    include_prior_dates=include_prior_dates,
+                )
             xcoms.append(default if value is None else value)
 
         if single_task_requested and single_map_index_requested:
@@ -680,21 +732,27 @@ class RuntimeTaskInstance(TaskInstance):
                     dag_id=dag_id,
                     include_prior_dates=include_prior_dates,
                 )
-                xcoms.append(None) if values is None else xcoms.extend(values)
+                if values is None:
+                    xcoms.append(default)
+                else:
+                    xcoms.extend(values)
             # For a single task pulling from an unmapped task, return a single value
             if single_task_requested and len(xcoms) == 1:
                 return xcoms[0]
             return xcoms
 
         for t_id, m_idx in product(task_ids, map_indexes_iterable):
-            value = await XCom.aget_one(
-                run_id=run_id,
-                key=key,
-                task_id=t_id,
-                dag_id=dag_id,
-                map_index=m_idx,
-                include_prior_dates=include_prior_dates,
-            )
+            if m_idx is None and not include_prior_dates and self._is_task_mapped(dag_id, run_id, t_id):
+                value = await XCom.aget_all(run_id=run_id, key=key, task_id=t_id, dag_id=dag_id)
+            else:
+                value = await XCom.aget_one(
+                    run_id=run_id,
+                    key=key,
+                    task_id=t_id,
+                    dag_id=dag_id,
+                    map_index=m_idx,
+                    include_prior_dates=include_prior_dates,
+                )
             xcoms.append(default if value is None else value)
 
         if single_task_requested and single_map_index_requested:
@@ -981,6 +1039,797 @@ class RuntimeTaskInstance(TaskInstance):
         return self.log_url
 
 
+class CheckpointDeserializationError(Exception):
+    """An indexed task's checkpoint holds a value serde refuses to restore, such as a class off the allow-list."""
+
+
+class CheckpointSerializationError(Exception):
+    """An indexed task's result or pushed XCom is a value serde has no way to put in a checkpoint."""
+
+
+@dataclass
+class IndexedTaskState:
+    status: TaskInstanceState
+    result: Any | None = None
+    # Outlet asset events the indexed task recorded on a previous successful attempt. Outlet events
+    # only reach the server on the parent's success payload (_handle_current_task_success), so an
+    # attempt that fails never registers what its succeeded indexed tasks emitted. An indexed task skipped
+    # on retry (because it already succeeded) never re-executes, so it never re-emits into the
+    # fresh OutletEventAccessors created for the new attempt; persisting a snapshot here lets
+    # IndexedTaskLifecycle replay it, which is the only way those events survive, and it
+    # cannot double-emit because the failed attempt sent nothing.
+    outlet_events: list[dict[str, Any]] | None = None
+    # Digest of the input the indexed task ran with. An index only means the same work while its input
+    # is the same, so a checkpoint is honoured on a later attempt only when this still matches:
+    # after the upstream was cleared and produced other values, the indexed task runs again.
+    fingerprint: str | None = None
+    # The attempt that wrote the checkpoint. After a manual clear only the checkpoints written since
+    # are resumed from (see Checkpoints), which this tells apart from those left by the run before.
+    try_number: int = 0
+    # The other XComs the indexed task pushed, by their key before the index suffix. The runner deletes
+    # every XCom before an attempt, so an indexed task skipped on retry has them pushed again from here,
+    # next to its result, as a mapped task instance that succeeded keeps its own.
+    xcoms: dict[str, Any] | None = None
+    # The outlets the indexed operator has that the iterated task does not declare, as the profiles
+    # the runner reports: an operator may add them in ``__init__`` or while it runs, as a ``@task``
+    # returning an Asset does. The runner reports a task's outlets on success only, so an indexed task
+    # replayed on the attempt that succeeds must bring them along, or its Asset gets no event.
+    outlets: list[dict[str, str]] | None = None
+    # Whether the indexed task's success or skip callback has still to run. The outcome is recorded
+    # before the callback, so that finished work is never run again; an attempt that ends between
+    # the two (a failed result push, a cancellation, a kill) leaves it set, and the retry that
+    # replays the indexed task runs the callback then. Only ever set for an operator that has such a
+    # callback, so the checkpoint of any other is as it would be without this.
+    unreported: bool = False
+
+    #: The asset-like outlets the runner reports, by the type name their profile carries.
+    _OUTLET_TYPES: ClassVar[dict[str, Callable[..., Any]]] = {
+        cls.__name__: cls for cls in (Asset, AssetNameRef, AssetUriRef, AssetAlias)
+    }
+
+    def record_outlets(self, outlets: Iterable[Any]) -> None:
+        """Keep the profiles of the asset-like ``outlets``; other lineage objects are not reported either."""
+        profiles = [profile.model_dump(exclude_none=True) for profile in _build_asset_profiles(list(outlets))]
+        if profiles:
+            self.outlets = profiles
+
+    def rebuild_outlets(self) -> list[Any]:
+        """Return the outlets recorded, built again from their profiles: what the runner reports of them."""
+        return [
+            self._OUTLET_TYPES[profile["type"]](
+                **{name: value for name, value in profile.items() if name != "type"}
+            )
+            for profile in self.outlets or ()
+        ]
+
+    def record_outlet_events(self, accessors: OutletEventAccessors) -> None:
+        """
+        Keep a JSON-safe snapshot of the outlet asset events the indexed task recorded.
+
+        Persisted with the checkpoint so a later attempt can :meth:`replay_outlet_events` when
+        the indexed task is skipped because it already succeeded.
+        """
+        events: list[dict[str, Any]] = []
+        for _asset_or_alias, accessor in accessors.items():
+            if isinstance(accessor.key, AssetUniqueKey):
+                events.append(
+                    {
+                        "kind": "asset",
+                        "name": accessor.key.name,
+                        "uri": accessor.key.uri,
+                        "extra": accessor.extra,
+                        "partition_keys": sorted(accessor.partition_keys),
+                    }
+                )
+            for alias_event in accessor.asset_alias_events:
+                events.append(
+                    {
+                        "kind": "asset_alias",
+                        "source_alias_name": alias_event.source_alias_name,
+                        "dest_asset_key": {
+                            "name": alias_event.dest_asset_key.name,
+                            "uri": alias_event.dest_asset_key.uri,
+                        },
+                        "dest_asset_extra": alias_event.dest_asset_extra,
+                        "extra": alias_event.extra,
+                    }
+                )
+        if events:
+            self.outlet_events = events
+
+    def add_outlet_events(self, accessors: OutletEventAccessors) -> None:
+        """
+        Add the events ``accessors`` hold to the ones recorded, for what a callback emitted.
+
+        The callback of an indexed task that just ran writes to the accessors its run wrote to, so
+        they hold everything; on a replay they hold what the callback emitted alone. Either way
+        nothing recorded is dropped: an asset recorded before keeps its ``extra`` and partitions
+        with the new ones merged in, the callback's values winning, and anything else is appended.
+        """
+        emitted = IndexedTaskState(status=self.status)
+        emitted.record_outlet_events(accessors)
+        merged = list(self.outlet_events or ())
+        for event in emitted.outlet_events or ():
+            earlier = next(
+                (
+                    recorded
+                    for recorded in merged
+                    if event["kind"] == recorded["kind"] == "asset"
+                    and (event["name"], event["uri"]) == (recorded["name"], recorded["uri"])
+                ),
+                None,
+            )
+            if earlier is not None:
+                merged[merged.index(earlier)] = {
+                    **event,
+                    "extra": {**earlier["extra"], **event["extra"]},
+                    "partition_keys": sorted({*earlier["partition_keys"], *event["partition_keys"]}),
+                }
+            elif event not in merged:
+                merged.append(event)
+        if merged:
+            self.outlet_events = merged
+
+    def replay_outlet_events(self, target: OutletEventAccessorsProtocol) -> None:
+        """
+        Re-emit into ``target`` the events the indexed task recorded on a previous attempt.
+
+        An indexed task skipped on retry (because it already succeeded) never re-executes, so it
+        never re-emits into the fresh ``OutletEventAccessors`` created for the new attempt. The
+        failed attempt sent nothing to the server either (outlet events travel only on the success
+        payload), so replaying cannot emit an event twice; without it the events would be lost.
+        They land in the parent's accessors as :meth:`IndexedTaskRunner.merge_outlet_events_into`
+        lands the live ones: one event per asset per task instance.
+        """
+        for event in self.outlet_events or ():
+            if event["kind"] == "asset":
+                accessor = target[Asset(name=event["name"], uri=event["uri"])]
+                accessor.extra.update(event["extra"])
+                if event["partition_keys"]:
+                    accessor.add_partitions(event["partition_keys"])
+            else:
+                target[AssetAlias(name=event["source_alias_name"])].asset_alias_events.append(
+                    AssetAliasEvent(
+                        source_alias_name=event["source_alias_name"],
+                        dest_asset_key=AssetUniqueKey(**event["dest_asset_key"]),
+                        dest_asset_extra=event["dest_asset_extra"],
+                        extra=event["extra"],
+                    )
+                )
+
+    def serialize(self) -> dict[str, Any]:
+        # The checkpoint travels to the supervisor as a JsonValue, which rejects anything that is not
+        # plain JSON (tuples, datetimes, models, ...). Serde turns those into JSON-compatible
+        # structures and restores them on read, exactly as XCom does with the same result.
+        #
+        # Raises CheckpointSerializationError for a value serde refuses, which a custom XCom backend
+        # may still take: whatever serde raises is taken as a refusal, as in deserialize().
+        data: dict[str, Any] = {"status": self.status.value}
+        try:
+            values = self._serialize_values()
+        except Exception as e:
+            raise CheckpointSerializationError(str(e)) from e
+        data.update(values)
+        if self.outlet_events:
+            data["outlet_events"] = self.outlet_events
+        if self.fingerprint:
+            data["fingerprint"] = self.fingerprint
+        if self.try_number:
+            data["try_number"] = self.try_number
+        if self.outlets:
+            data["outlets"] = self.outlets
+        if self.unreported:
+            data["unreported"] = True
+        return data
+
+    @staticmethod
+    def build_reported_marker(try_number: int) -> dict[str, Any]:
+        """
+        Return the entry that says an indexed task's callback has run since its outcome was written.
+
+        Written when the outcome is already in a batch: an entry of its own, with no status, which a
+        read applies to the outcome of that attempt instead of taking it for a later outcome.
+        """
+        return {"reported": True, "try_number": try_number}
+
+    @staticmethod
+    def marks_reported(raw: Any) -> bool:
+        """Whether the stored entry ``raw`` is a :meth:`build_reported_marker`, not an outcome."""
+        return isinstance(raw, Mapping) and "status" not in raw and raw.get("reported") is True
+
+    def _serialize_values(self) -> dict[str, Any]:
+        values: dict[str, Any] = {}
+        if self.result is not None:
+            values["result"] = serde_serialize(self.result)
+        if self.xcoms:
+            values["xcoms"] = {key: serde_serialize(value) for key, value in self.xcoms.items()}
+        return values
+
+    @staticmethod
+    def holds_values(raw: Any) -> bool:
+        """Whether the stored checkpoint ``raw`` carries pushed values: a result or other XComs."""
+        return isinstance(raw, Mapping) and ("result" in raw or "xcoms" in raw)
+
+    @staticmethod
+    def read_try_number(raw: Any) -> int:
+        """Return the attempt that wrote the stored checkpoint ``raw``, 0 when it does not say."""
+        try_number = raw.get("try_number", 0) if isinstance(raw, Mapping) else 0
+        return try_number if isinstance(try_number, int) else 0
+
+    @classmethod
+    def deserialize(cls, raw: Any) -> IndexedTaskState | None:
+        """
+        Restore a checkpoint, or None when there is none.
+
+        A status missing or unknown, or a result or XCom value serde fails to restore, raises
+        :class:`CheckpointDeserializationError`: a class off the allow-list (``ImportError``), one it
+        has no deserializer for or whose constructor refuses the data (``TypeError``), a pydantic
+        model that changed since the checkpoint was written (``ValidationError``, a ``ValueError``),
+        or whatever else a class raises. Refused once, it is refused on every retry. ``raw`` is
+        already read, so nothing transient can fail here, and every failure is taken as a refusal.
+        """
+        if not isinstance(raw, Mapping):
+            return None
+        try:
+            status = TaskInstanceState(raw["status"])
+            result = serde_deserialize(raw.get("result"))
+            xcoms = (
+                {key: serde_deserialize(value) for key, value in raw["xcoms"].items()}
+                if raw.get("xcoms")
+                else None
+            )
+        except Exception as e:
+            raise CheckpointDeserializationError(str(e)) from e
+        return cls(
+            status=status,
+            result=result,
+            outlet_events=raw.get("outlet_events"),
+            fingerprint=raw.get("fingerprint"),
+            try_number=raw.get("try_number", 0),
+            xcoms=xcoms,
+            outlets=raw.get("outlets"),
+            unreported=raw.get("unreported") is True,
+        )
+
+
+class IndexedTaskInstance(RuntimeTaskInstance):
+    """
+    Indexed task instance to run a mapped operator.
+
+    It shares the parent task instance's identity, so what an iteration pushes or stores lands in
+    the parent's scope, suffixed with the index so that iterations never overwrite each other:
+    XComs through :meth:`xcom_push`, task state through :attr:`task_state_store`. Reading back
+    follows the same rule: :meth:`xcom_pull` of the iteration's own XComs adds the index, a pull
+    from another task does not, as the store's accessor adds it to every key of its own. The
+    operator's own checkpoints go to the parent's store unsuffixed, a round at a time (see
+    ``CheckpointBatches`` in ``airflow.sdk.definitions.iterableoperator``).
+    """
+
+    index: int
+    parent_task_state_store: TaskStateStoreAccessor
+    input_fingerprint: str | None = None
+    # The XComs the indexed task pushed other than its return value, by their key before the index
+    # suffix: kept in memory while it runs and written once, with its SUCCESS checkpoint.
+    pushed_xcoms: dict[str, Any] = Field(default_factory=dict)
+    # The return value the indexed task pushed itself (``ti.xcom_push("return_value", ...)``): the
+    # checkpoint keeps it when execute returns None, as nothing else would push it again on a retry.
+    pushed_return_value: Any = None
+    # The params processed for this index's operator when they differ from the iterated task's:
+    # the index iterates ``params``, or the operator set its own. None when the parent's apply.
+    own_params: dict[str, Any] | None = None
+    # The asset keys of the context (inlets, outlets and their accessors, built) for this index's
+    # operator when its ``__init__`` changed the iterated task's inlets or outlets. None when the
+    # parent's apply.
+    own_assets: dict[str, Any] | None = None
+
+    @classmethod
+    def create_indexed_task(
+        cls, *, context: Context, index: int, operator: BaseOperator, input_fingerprint: str | None = None
+    ) -> IndexedTaskInstance:
+        """
+        Create the runtime instance for one index of an iterated task from the parent's context.
+
+        The instance shares the parent task instance's identity (id, run, map index, try number and
+        retry budget), so XComs and task state land in the parent's scope, and carries the unmapped
+        operator for that index. The budget is the parent's ``max_tries`` rather than the operator's
+        ``retries``: a manual clear raises it, and it is the parent Airflow retries. The parent's
+        state store comes from the context, the same accessor the operator's
+        checkpoints use. ``model_construct`` skips Pydantic validation on purpose: one instance is built per
+        indexed task, and the parent was validated already, so only the index needs checking here.
+        """
+        if index < 0:
+            raise ValueError(f"IndexedTaskInstance requires index >= 0, got {index}")
+        parent = context["ti"]
+        # Every field the parent holds: its identity (an iteration's XComs and state belong to the task
+        # instance that runs it), and whatever a field added to the task instance later carries, such as
+        # the bundle the virtualenv operators put on the path. Only what an iteration has of its own
+        # is set here.
+        inherited: dict[str, Any] = {
+            name: value
+            for name in RuntimeTaskInstance.model_fields
+            if (value := getattr(parent, name, NOTSET)) is not NOTSET
+        }
+        own: dict[str, Any] = {
+            "parent_task_state_store": context["task_state_store"],
+            "dag_id": operator.dag_id,
+            "index": index,
+            "input_fingerprint": input_fingerprint,
+            "state": TaskInstanceState.SCHEDULED.value,
+            "end_date": None,
+            "rendered_map_index": None,
+            # Its task comes from a MappedOperator, as a mapped task instance's does. ``map_index`` is
+            # not set: it stays the parent's, the task instance the server knows, under which the
+            # iteration's XComs and state are kept; ``index`` tells the iterations apart.
+            "is_mapped": True,
+            "task": operator,
+        }
+        return cls.model_construct(
+            **(inherited | own),
+            # The dag run, logical date and the rest the server sent for the task instance that
+            # runs this iteration: its template context, get_previous_ti() and the like read them.
+            _ti_context_from_server=getattr(parent, "_ti_context_from_server", None),
+        )
+
+    def xcom_push(
+        self,
+        key: str,
+        value: Any,
+    ):
+        super().xcom_push(key=f"{key}_{self.index}", value=value)
+        self._record_push(key, value)
+
+    async def axcom_push(
+        self,
+        key: str,
+        value: Any,
+    ):
+        await super().axcom_push(key=f"{key}_{self.index}", value=value)
+        self._record_push(key, value)
+
+    def _record_push(self, key: str, value: Any) -> None:
+        # The return value has its own slot on the checkpoint and is published by the operator.
+        if key == BaseXCom.XCOM_RETURN_KEY:
+            self.pushed_return_value = value
+        else:
+            self.pushed_xcoms[key] = value
+
+    def _own_key(self, task_ids: str | Iterable[str] | None, dag_id: str | None, key: str) -> str:
+        """
+        Suffix ``key`` with the index for a pull of this iteration's own XComs.
+
+        What :meth:`xcom_push` wrote under ``<key>_<index>`` is read back under the same name when
+        the pull names no task or this task instance's own (in its own DAG); a pull from another
+        task, or from several, keeps its key, since those XComs carry no index.
+        """
+        own_task = task_ids is None or task_ids == self.task_id
+        own_dag = dag_id is None or dag_id == self.dag_id
+        return f"{key}_{self.index}" if own_task and own_dag else key
+
+    def xcom_pull(
+        self,
+        task_ids: str | Iterable[str] | None = None,
+        dag_id: str | None = None,
+        key: str = BaseXCom.XCOM_RETURN_KEY,
+        include_prior_dates: bool = False,
+        *,
+        map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
+        default: Any = None,
+        run_id: str | None = None,
+    ) -> Any:
+        return super().xcom_pull(
+            task_ids=task_ids,
+            dag_id=dag_id,
+            key=self._own_key(task_ids, dag_id, key),
+            include_prior_dates=include_prior_dates,
+            map_indexes=map_indexes,
+            default=default,
+            run_id=run_id,
+        )
+
+    async def axcom_pull(
+        self,
+        task_ids: str | Iterable[str] | None = None,
+        dag_id: str | None = None,
+        key: str = BaseXCom.XCOM_RETURN_KEY,
+        include_prior_dates: bool = False,
+        *,
+        map_indexes: int | Iterable[int] | None | ArgNotSet = NOTSET,
+        default: Any = None,
+        run_id: str | None = None,
+    ) -> Any:
+        return await super().axcom_pull(
+            task_ids=task_ids,
+            dag_id=dag_id,
+            key=self._own_key(task_ids, dag_id, key),
+            include_prior_dates=include_prior_dates,
+            map_indexes=map_indexes,
+            default=default,
+            run_id=run_id,
+        )
+
+    @cached_property
+    def task_state_store(self) -> TaskStateStoreAccessor:  # type: ignore[override]
+        """The parent's store seen from this iteration: keys are suffixed with the index."""
+        return IndexedTaskStateStoreAccessor(self.parent_task_state_store, self.index)
+
+    def context_for(self, context: Context, *, outlet_events: OutletEventAccessors | None = None) -> Context:
+        """
+        Return the parent's context as this indexed task sees it.
+
+        A clone of ``context`` with this task instance under ``ti`` and ``task_instance``, its
+        unmapped operator under ``task``, its :attr:`own_params` under ``params`` and its
+        :attr:`own_assets` under the asset keys when it has them, and its indexed view of the store
+        under ``task_state_store``: the keys ``context_update_for_unmapped`` sets for a mapped task
+        instance, and the store next to them, so that a template and ``execute`` read the same
+        values. Without params or assets of its own, the parent's, copied by ``clone_context``,
+        are this task's. The one
+        place these keys are listed: :meth:`IndexedTaskRunner.indexed_context` builds the context
+        the task runs in from it, and ``IndexedTaskUnmapper.unmap`` the one its
+        templates are rendered against. ``outlet_events`` is swapped when given, for the run;
+        before it, nothing is emitted and the parent's accessor stays.
+        """
+        if self.own_params is not None:
+            # Its own params replace the parent's, so clone_context need not deep-copy those first.
+            context = cast("Context", {**context, "params": {}})
+        indexed: Context = {
+            **clone_context(context),
+            "ti": self,
+            "task_instance": self,
+            "task": self.task,
+            "task_state_store": self.task_state_store,
+        }
+        if self.own_params is not None:
+            indexed["params"] = copy.deepcopy(self.own_params)
+        if self.own_assets is not None:
+            indexed.pop("asset_state_store", None)
+            indexed.update(cast("Context", self.own_assets))
+        if outlet_events is not None:
+            indexed["outlet_events"] = outlet_events
+        return indexed
+
+    @property
+    def is_async(self) -> bool:
+        return self.task.is_async
+
+    @property
+    def is_eligible_to_retry(self) -> bool:
+        """
+        Whether Airflow runs the parent again after this attempt fails.
+
+        The API server's own answer for the parent when it sent one (``should_retry``), which is what
+        the runner goes by, so the callbacks of an iteration agree with what happens to the task
+        instance. Without it, the rule the server applies in the common case: attempts left.
+        """
+        if (from_server := self._ti_context_from_server) is not None:
+            return bool(from_server.should_retry)
+        return self.max_tries != 0 and self.try_number <= self.max_tries
+
+    @property
+    def do_xcom_push(self) -> bool:
+        return self.task.do_xcom_push
+
+    def export_context_to_env(self, context: Context) -> None:
+        """
+        Leave ``os.environ`` alone.
+
+        The indexed tasks of an iterated task run concurrently in one process, so their updates
+        would race, and the iterated task exported the same values before they started.
+        """
+
+    def enforces_execution_timeout(self) -> bool:
+        """
+        Do not: the iterated task's own ``execution_timeout`` caps every indexed task.
+
+        An indexed task runs in a worker thread, where ``TimeoutPosix`` cannot fire, and the
+        iterated task already set the supervisor's timeout; sending ``SetExecutionTimeout``
+        again per indexed task would restart the supervisor's deadline at the last one started.
+        """
+        return False
+
+
+class IndexedOperatorRegister(Protocol):
+    """Where an indexed task's operator is noted while its code runs, so that a kill reaches it."""
+
+    def register(self, operator: BaseOperator) -> None: ...
+
+    def unregister(self, operator: BaseOperator) -> None: ...
+
+
+class IndexedTaskRunner(LoggingMixin):
+    """
+    Run one indexed task of an iterated task: its operator, against its own view of the context.
+
+    Named apart from Airflow's executors, which schedule task instances, and from the task runner
+    process, which runs the parent: this runs one index inside that process, sync or async.
+    """
+
+    def __init__(
+        self,
+        task_instance: IndexedTaskInstance,
+        register: IndexedOperatorRegister | None = None,
+        outlet_events: OutletEventAccessors | None = None,
+    ):
+        """
+        Run the operator of one indexed task.
+
+        :param outlet_events: The accessor the indexed task's asset events are collected in, its own
+            so they can be checkpointed and merged apart from its siblings'. Created here when not
+            given; the caller reads it back through :attr:`outlet_events` after the run.
+        :param register: Optional register the operator is entered in while its code runs (see
+            :meth:`in_flight`), so that IterableOperator.on_kill() can reach whichever indexed
+            tasks are in flight; the iterated task's ``IterationState``.
+        """
+        super().__init__()
+        self.task_instance = task_instance
+        self.outlet_events = outlet_events if outlet_events is not None else OutletEventAccessors()
+        self._result: Any | None = None
+        self._start_time: float | None = None
+        self._context: Context | None = None
+        self._register = register
+        #: The exception this indexed task failed with, noted by __exit__ and reported by
+        #: :meth:`report_failure` once the whole task's fate is known.
+        self.failure: BaseException | None = None
+        #: Whether the ``AirflowTaskTimeout`` this indexed task ended with was raised by its operator
+        #: off the main thread, where the parent's limit never strikes; see :meth:`in_flight`.
+        self.timed_out_on_its_own = False
+        self._cancelled = False
+
+    def merge_outlet_events_into(self, target: OutletEventAccessorsProtocol) -> None:
+        """
+        Fold the outlet asset events this indexed task recorded into the parent's ``target``.
+
+        Called right after the indexed task succeeds, on the IterableOperator's shared
+        ``context["outlet_events"]``. A task instance sends one event per asset, so indexed tasks
+        that emit to the same asset end up in that one event: ``extra`` keeps what the last one to
+        finish wrote, while partition keys and alias events accumulate. ``.expand()`` sends one
+        event per mapped task instance instead; the docs page says so in its comparison table.
+        """
+        for asset_or_alias, accessor in self.outlet_events.items():
+            target_accessor = target[asset_or_alias]
+            target_accessor.extra.update(accessor.extra)
+            target_accessor.asset_alias_events.extend(accessor.asset_alias_events)
+            target_accessor.partition_keys.update(accessor.partition_keys)
+
+    def cancel(self) -> None:
+        """
+        Note that the coroutine waiting for this sync indexed task was cancelled.
+
+        Its thread may go on, but the task gets no checkpoint from here on, and no report either:
+        the next attempt runs it again and reports it then. Best effort: a thread already past the
+        check in its exit still notes a failure.
+        """
+        self._cancelled = True
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether :meth:`cancel` was called: the indexed task's exit then notes nothing."""
+        return self._cancelled
+
+    @property
+    def dag_id(self) -> str:
+        return self.task_instance.dag_id
+
+    @property
+    def task_id(self) -> str:
+        return self.task_instance.task_id
+
+    @property
+    def task_index(self) -> int:
+        return self.task_instance.index
+
+    @property
+    def operator(self) -> BaseOperator:
+        return self.task_instance.task
+
+    @property
+    def is_async(self) -> bool:
+        return self.task_instance.is_async
+
+    @contextmanager
+    def indexed_context(self, context: Context) -> Generator[Context, None, None]:
+        """
+        Enter the parent's context as this indexed task sees it.
+
+        Yields the task instance's :meth:`IndexedTaskInstance.context_for` view of the parent's
+        context with this runner's own outlet events, remembered on the runner and made the
+        current context for the duration of the block, so user code reads the indexed task's
+        unmapped operator under ``context["task"]``, not the IterableOperator. The parent's
+        context is left untouched: every indexed task shares it, so each one reads and changes a
+        copy of its own.
+        """
+        indexed_context = self.task_instance.context_for(context, outlet_events=self.outlet_events)
+        self._context = indexed_context
+        with set_indexed_context(indexed_context):
+            yield indexed_context
+
+    @contextmanager
+    def in_flight(self) -> Generator[None, None, None]:
+        """
+        Register the operator as running for exactly as long as its code runs.
+
+        Entered by :meth:`run` and :meth:`arun`, so in the worker thread or coroutine that executes
+        the operator: a sync operator stays registered while its thread is still inside ``execute``,
+        even after the coroutine waiting for it was cancelled, and ``IterableOperator.on_kill`` can
+        reach it. The operator the parent's execution timeout strikes stays registered as well:
+        the timeout lands on the main thread, where the loop runs async operators, and its
+        ``on_kill`` must not run there, where a synchronous SDK call would hold up the loop, and every
+        indexed task on it, for its round trip, so ``IterationRun.run`` kills it off the loop
+        thread with the others once the timeout has unwound. ``TimeoutPosix`` raises on the main
+        thread only, so an ``AirflowTaskTimeout`` on a worker thread was raised by the operator
+        itself (a hook that gave up waiting): that is this indexed task's own failure, noted as
+        :attr:`timed_out_on_its_own`, and the operator is unregistered like any other. An async
+        operator runs on the main thread, so one that raises ``AirflowTaskTimeout`` itself cannot be
+        told apart from the parent's timeout and is taken for it, a limitation the docs name.
+        """
+        if self._register is not None:
+            self._register.register(self.operator)
+        struck_by_the_parent = False
+        try:
+            yield
+        except AirflowTaskTimeout:
+            self.timed_out_on_its_own = threading.current_thread() is not threading.main_thread()
+            struck_by_the_parent = not self.timed_out_on_its_own
+            raise
+        finally:
+            if self._register is not None and not struck_by_the_parent:
+                self._register.unregister(self.operator)
+
+    def run(self, context: Context):
+        """Run the operator synchronously against this indexed task's own view of ``context``."""
+        with self.in_flight(), self.indexed_context(context) as indexed_context:
+            return _TaskRunner.run(self.task_instance, indexed_context, self.log)
+
+    async def arun(self, context: Context):
+        """Run the async operator against this indexed task's own view of ``context``."""
+        with self.in_flight(), self.indexed_context(context) as indexed_context:
+            return await _execute_async_task(indexed_context, self.task_instance, self.log)
+
+    @property
+    def elapsed(self) -> float:
+        """Seconds since this indexed task started running, 0.0 before it has."""
+        if self._start_time is None:
+            return 0.0
+        return time.monotonic() - self._start_time
+
+    def __enter__(self):
+        self._start_time = time.monotonic()
+
+        if self.log.isEnabledFor(logging.INFO):
+            self.log.info(
+                "Running attempt %s of %s for %s with index %s in %s mode.",
+                self.task_instance.try_number,
+                self.task_instance.max_tries + 1,
+                self.task_instance.task_id,
+                self.task_index,
+                "async" if self.is_async else "sync",
+            )
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        if self._cancelled:
+            return None
+        if exc_value:
+            # Cancelled because the task is stopping, for a reason another iteration raised: this
+            # iteration neither failed nor will be retried on its own account, so it gets no state
+            # and no callback. The iteration that stopped the task reports its own outcome.
+            if isinstance(exc_value, CancelledError):
+                raise exc_value
+            # A skip is reported by report_skip() once its checkpoint is written, like a success.
+            if isinstance(exc_value, AirflowSkipException):
+                raise exc_value
+            # A failure is only noted here. Whether it is retried is the whole task's fate, which
+            # the other iterations decide too (a sibling's AirflowFailException fails it without a
+            # retry), so IterableOperator reports it through report_failure() once all have run.
+            self.log.error(
+                "Task instance %s for %s failed on attempt %s in %.2f seconds due to: %s",
+                self.task_index,
+                self.task_instance.task_id,
+                self.task_instance.try_number,
+                self.elapsed,
+                exc_value,
+            )
+            self.failure = exc_value
+            raise exc_value
+
+        # The state and the success callback follow once the checkpoint is written: report_success().
+        if self.log.isEnabledFor(logging.INFO):
+            self.log.info(
+                "Task instance %s for %s finished successfully on attempt %s in %.2f seconds",
+                self.task_index,
+                self.task_instance.task_id,
+                self.task_instance.try_number,
+                self.elapsed,
+            )
+
+    def fail_after_its_run(self, exception: BaseException) -> None:
+        """
+        Note a failure that came after the operator returned, such as a result that cannot be pushed.
+
+        ``__exit__`` saw no exception then, so nothing was noted for :meth:`report_failure`, and the
+        indexed task would get neither a retry nor a failure callback.
+        """
+        self.failure = exception
+
+    def adopt_context(self, context: Context) -> None:
+        """
+        Give a replayed indexed task the context its callbacks run against.
+
+        A retry replays an indexed task from its checkpoint without running it, so the runner never
+        entered :meth:`indexed_context`. When its callback has still to run, it gets the same view
+        of the parent's context the run would have given it.
+        """
+        self._context = self.task_instance.context_for(context, outlet_events=self.outlet_events)
+
+    def report_success(self) -> None:
+        """
+        Report this indexed task as succeeded: its state, ``end_date`` and ``on_success_callback``.
+
+        Called by ``IndexedTaskLifecycle`` once the SUCCESS outcome is recorded and the result is
+        pushed, where the indexed task's code ran: the callback speaks for work a retry will not
+        run again, and can read the result. An attempt that ends before the callback ran leaves the
+        outcome marked as not reported (see ``IndexedTaskState.unreported``), and the retry that
+        replays the indexed task reports it.
+        """
+        self.task_instance.end_date = datetime.now(tz=UTC)
+        self.task_instance.state = TaskInstanceState.SUCCESS
+        self._run_callbacks("on_success_callback")
+
+    def report_skip(self) -> None:
+        """Report this indexed task as skipped: its state, ``end_date`` and ``on_skipped_callback``, once its SKIPPED checkpoint is written."""
+        self.task_instance.end_date = datetime.now(tz=UTC)
+        self.task_instance.state = TaskInstanceState.SKIPPED
+        self._run_callbacks("on_skipped_callback")
+
+    def report_failure(self, task_will_retry: bool) -> None:
+        """
+        Report this indexed task's failure as what happens to the whole task.
+
+        Called once every iteration has run, so the state and the callback agree with the task:
+        ``UP_FOR_RETRY`` and ``on_retry_callback`` when it is retried, ``FAILED`` and
+        ``on_failure_callback`` otherwise.
+        """
+        self.task_instance.end_date = datetime.now(tz=UTC)
+        if task_will_retry:
+            self.task_instance.state = TaskInstanceState.UP_FOR_RETRY
+        else:
+            self.task_instance.state = TaskInstanceState.FAILED
+        if self._context is not None:
+            # The indexed context was cloned before the runner set the task's own "exception", so it
+            # is set here: each callback gets its indexed task's error, as each mapped task
+            # instance's does under .expand().
+            self._context["exception"] = self.failure
+        self._run_callbacks("on_retry_callback" if task_will_retry else "on_failure_callback")
+
+    def report_reschedule(self) -> None:
+        """
+        Report this indexed task's failure as a reschedule of the whole task, by its retry policy.
+
+        ``UP_FOR_RESCHEDULE`` and no callback: the runner fires none for a task it reschedules, and
+        the task runs again under the same try number.
+        """
+        self.task_instance.end_date = datetime.now(tz=UTC)
+        self.task_instance.state = TaskInstanceState.UP_FOR_RESCHEDULE
+
+    def _run_callbacks(
+        self,
+        kind: Literal[
+            "on_failure_callback", "on_success_callback", "on_retry_callback", "on_skipped_callback"
+        ],
+    ) -> None:
+        """
+        Run the indexed task's ``kind`` callbacks against its own context, made the current one.
+
+        The reports run after :meth:`indexed_context` was left, so without this ``get_current_context()``
+        inside a callback would give the parent's context, not the one the callback is handed. Nothing
+        runs for an indexed task that never entered its context, and nothing is set up for an operator
+        without a callback of that ``kind``, which is every indexed task of most runs.
+        """
+        if self._context is None or not getattr(self.task_instance.task, kind):
+            return
+        with set_indexed_context(self._context):
+            _run_task_state_change_callbacks(self.task_instance.task, kind, self._context, self.log)
+
+
 def _xcom_push(
     ti: RuntimeTaskInstance,
     key: str,
@@ -992,11 +1841,11 @@ def _xcom_push(
     # Private function, as we don't want to expose the ability to manually set `mapped_length` to SDK
     # consumers
 
-    if key == XCOM_SKIPMIXIN_KEY:
-        # The branch/skip decision is control-plane data the scheduler reads (via
-        # NotPreviouslySkippedDep) to skip mapped or cleared downstream tasks. It must
-        # bypass any custom XCom backend, which could externalize it into a pointer the
-        # scheduler cannot interpret, silently leaving those tasks unskipped (#50491).
+    if isinstance(value, XComIterable) and not value.is_produced_by(ti):
+        # Passed on by a task that received it: see XComIterable.is_produced_by.
+        value = list(value)
+
+    if not is_stored_through_backend(key):
         _xcom_push_to_db(ti, key, value)
         return
 
@@ -1013,6 +1862,10 @@ async def _axcom_push(
     """Push a XCom for ``ti`` through the configured XCom backend."""
     # Private function, as we don't want to expose the ability to manually set `mapped_length` to SDK
     # consumers
+
+    if isinstance(value, XComIterable) and not value.is_produced_by(ti):
+        # Passed on by a task that received it: see XComIterable.is_produced_by.
+        value = [item async for item in value]
 
     await XCom._apush(ti, key, value, dag_result=ti.task.returns_dag_result, mapped_length=mapped_length)
 
@@ -1062,23 +1915,18 @@ def _register_deserialization_allowed_classes(dag, log: Logger) -> None:
 
     Runs once per task-run startup, walking the whole DAG, so a consumer task can
     deserialize a producer's structured output even though only the producer
-    constructs the value. Reads the declared classes off real operators
-    (``getattr``) and off not-yet-expanded mapped operators (``partial_kwargs``),
-    and works regardless of how the DAG was loaded -- a fresh parse, or a cache
-    that reconstructs operators without running ``__init__``.
+    constructs the value. Each operator returns the values of the fields it declares
+    (``deserialization_allowed_values``): a plain operator reads its attributes, a
+    mapped one its partial kwargs, an iterated one asks the operator it iterates.
+    That works regardless of how the Dag was loaded -- a fresh parse, or a cache that
+    reconstructs operators without running ``__init__``.
 
     Failures to register a single class are logged and skipped rather than failing
     task startup; a genuinely undeserializable declaration surfaces later as the
     normal allow-list ImportError at consume time.
     """
     for op in dag.tasks:
-        if isinstance(op, MappedOperator):
-            fields = getattr(op.operator_class, "deserialization_allowed_class_fields", ())
-            values = [op.partial_kwargs.get(field) for field in fields]
-        else:
-            fields = getattr(op, "deserialization_allowed_class_fields", ())
-            values = [getattr(op, field, None) for field in fields]
-        for value in values:
+        for value in op.deserialization_allowed_values():
             if value is None:
                 continue
             for model_cls in iter_pydantic_models(value):
@@ -1117,21 +1965,15 @@ def _fail_lang_sdk_task(what: StartupDetails, coordinator_classpath: str, log: L
     except Exception:
         log.exception("Failed to report terminal task state to supervisor", state=TaskInstanceState.FAILED)
         sys.exit(1)
-    # The supervisor keeps the reported state only when the process exits with 0.
     sys.exit(0)
 
 
 def check_xcom_backend_supports_loops(dag) -> None:
-    if not _is_legacy_xcom_backend(XCom):
+    if not is_legacy_xcom_backend(XCom):
         return
     if not any(isinstance(group, LoopTaskGroup) for group in dag.task_group.get_task_group_dict().values()):
         return
-    raise TypeError(
-        f"Dag {dag.dag_id!r} uses a loop, but XCom backend {XCom.__module__}.{XCom.__qualname__} stores "
-        "values through serialize_value rather than store_value, so every iteration of a task could store "
-        "its XCom in the same place. Implement store_value and include ti.id in the storage location; for "
-        "XComObjectStorageBackend, upgrade apache-airflow-providers-common-io."
-    )
+    raise build_loop_error(XCom, f"Dag {dag.dag_id!r}")
 
 
 @detail_span("parse")
@@ -1236,6 +2078,34 @@ def parse(what: StartupDetails, log: Logger) -> RuntimeTaskInstance:
 #   accessible wherever needed during task execution without modifying every layer of the call stack.
 SUPERVISOR_COMMS: CommsDecoder[ToTask, ToSupervisor]
 
+# True while code serves an in-process supervisor request (dag.test()). That code acts as
+# the server side, so get_supervisor_comms() returns None there. Other task threads are unaffected.
+_supervisor_comms_hidden: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "_supervisor_comms_hidden", default=False
+)
+
+
+def get_supervisor_comms() -> CommsDecoder[ToTask, ToSupervisor] | None:
+    """
+    Return the comms to the supervisor, or ``None``.
+
+    ``None`` outside a task execution context and inside :func:`hide_supervisor_comms`. Code that
+    decides whether it runs inside a task should ask this instead of checking for ``SUPERVISOR_COMMS``.
+    """
+    if _supervisor_comms_hidden.get():
+        return None
+    return globals().get("SUPERVISOR_COMMS")
+
+
+@contextmanager
+def hide_supervisor_comms() -> Iterator[None]:
+    """Hide the comms from the code run inside this block, and only from it."""
+    token = _supervisor_comms_hidden.set(True)
+    try:
+        yield
+    finally:
+        _supervisor_comms_hidden.reset(token)
+
 
 # State machine!
 # 1. Start up (receive details from supervisor)
@@ -1294,7 +2164,9 @@ def startup(msg: StartupDetails) -> tuple[RuntimeTaskInstance, Context, Logger]:
     try:
         get_listener_manager().hook.on_starting(component=TaskRunnerMarker())
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="on_starting")
+
+    set_current_team_name(msg.ti_context.dag_run.team_name)
 
     with _airflow_parsing_context_manager(dag_id=msg.ti.dag_id, task_id=msg.ti.task_id):
         ti = parse(msg, log)
@@ -1507,6 +2379,12 @@ def _prepare(ti: RuntimeTaskInstance, log: Logger, context: Context) -> ToSuperv
     jinja_env = ti.task.dag.get_template_env()
     ti.render_templates(context=context, jinja_env=jinja_env)
 
+    # Build the asset lookups now. This makes sync supervisor calls, which may
+    # deadlock if they are first made from async task code instead.
+    context["inlet_events"].build_lookups()
+    if (asset_state_store := context.get("asset_state_store")) is not None:
+        asset_state_store.build_lookups()
+
     if rendered_fields := _serialize_rendered_fields(ti.task):
         # so that we do not call the API unnecessarily
         SUPERVISOR_COMMS.send(msg=SetRenderedFields(rendered_fields=rendered_fields))
@@ -1532,7 +2410,7 @@ def _prepare(ti: RuntimeTaskInstance, log: Logger, context: Context) -> ToSuperv
             previous_state=TaskInstanceState.QUEUED, task_instance=ti
         )
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="on_task_instance_running")
 
     # No error, carry on and execute the task
     return None
@@ -1562,10 +2440,11 @@ def _defer_task(
     queue: str | None = None
     # Only inherit the deferring task's queue when triggerer.queues_enabled conf is True
     # and the trigger doesn't already manage its own queue (e.g. BaseEventTrigger, CallbackTrigger).
+    # ti.queue, not ti.task.queue: a cluster policy may have moved the task off its Dag file's queue.
     if conf.getboolean("triggerer", "queues_enabled", fallback=False) and getattr(
         defer.trigger, "trigger_queue_inherited_from_task", True
     ):
-        queue = ti.task.queue
+        queue = ti.queue
 
     from airflow.sdk.serde import serialize as serde_serialize
 
@@ -1670,7 +2549,7 @@ def _run_task_and_map_outcome(
                 return state, msg, error
 
             try:
-                result = _execute_task(context=context, ti=ti, log=log)
+                result = _TaskRunner.run(ti, context, log)
                 log.info("::group::Post Execute")
             except Exception:
                 import jinja2
@@ -1693,6 +2572,7 @@ def _run_task_and_map_outcome(
                     SUPERVISOR_COMMS.send(msg=SetRenderedMapIndex(rendered_map_index=ti.rendered_map_index))
 
         _push_xcom_if_needed(result, ti, log)
+        _resolve_external_clear_target(context, ti, log)
 
         msg, state = _handle_current_task_success(context, ti)
     except DownstreamTasksSkipped as skip:
@@ -1829,18 +2709,60 @@ def run(
                 # finalize() at the call site would be skipped.
                 #
                 # SKIPPED / UP_FOR_RESCHEDULE / DEFERRED are intentionally
-                # not fail-closed: supervisor's final_state would misclassify
-                # them too, but exiting non-zero would map them to FAILED,
-                # which is strictly worse than the default. Those need a
-                # separate fix in supervisor's final_state. Whenever the task
-                # raised, though, FAILED beats a silent SUCCESS, including when
-                # a retry policy turned the exception into a reschedule.
+                # not fail-closed: without the report, supervisor's final_state
+                # would misclassify them too, but exiting non-zero would map
+                # them to FAILED, which is strictly worse than the default.
+                # Whenever the task raised, though, FAILED beats a silent
+                # SUCCESS, including when a retry policy turned the exception
+                # into a reschedule.
                 if error is not None or state in (TaskInstanceState.FAILED, TaskInstanceState.UP_FOR_RETRY):
                     ti._terminal_state_send_failed = True
+            else:
+                if state == TaskInstanceState.SUCCESS:
+                    ti._state_store_clear_owed = True
 
     # Return the message to make unit tests easier too
     ti.state = state
     return state, msg, error
+
+
+def _clear_task_state_store_on_success(context: Context, log: Logger) -> None:
+    """
+    Clear the custom state store backend once the task is recorded as successful.
+
+    Called at the end of finalize(), never before the terminal state is reported: the
+    backend is remote storage, so a failure deleting from it must not turn a task that
+    succeeded into a failed one, and a slow delete must not spend the task_success_overtime
+    budget that the success callbacks and listeners need.
+    """
+    if not conf.getboolean("state_store", "clear_on_success"):
+        return
+    try:
+        # Inside the try: the backend is built on first use, so a bad [workers]
+        # state_store_backend class path raises here for a task that never touched
+        # task_state_store, and @cache does not cache the raise.
+        if _get_worker_state_store_backend() is None:
+            return
+        scope = context["task_state_store"]._scope
+        # Logged before the delete: if it hangs past task_success_overtime, the supervisor
+        # kills the task and this line is the only record of which entries were left.
+        log.info(
+            "Clearing task state as clear_on_success is enabled.",
+            dag_id=scope.dag_id,
+            run_id=scope.run_id,
+            task_id=scope.task_id,
+            region_id=str(scope.region_id),
+            region_index=scope.region_index,
+        )
+        # clear() rather than a backend-only delete: success callbacks and listeners run
+        # before this and can set() new keys, whose DB refs must go before the objects do.
+        context["task_state_store"].clear()
+    except Exception:
+        log.exception(
+            "Failed to clear task state from custom backend; the task stays successful. Nothing in Airflow "
+            "reclaims these entries -- the database references are already gone and the next run uses a "
+            "different run_id -- so only the storage's own lifecycle or TTL policy will remove them."
+        )
 
 
 def _handle_current_task_success(
@@ -1860,18 +2782,13 @@ def _handle_current_task_success(
     task_outlets = list(_build_asset_profiles(ti.task.outlets))
     outlet_events = list(_serialize_outlet_events(context["outlet_events"]))
 
-    if conf.getboolean("state_store", "clear_on_success") and _get_worker_state_store_backend() is not None:
-        log.info(
-            "Clearing task state from custom backend as clear_on_success is enabled. The database references will be cleared by the API server."
-        )
-        context["task_state_store"]._clear_backend_only()
-
     msg = SucceedTask(
         end_date=end_date,
         task_outlets=task_outlets,
         outlet_events=outlet_events,
         rendered_map_index=ti.rendered_map_index,
         loop_decision=ti._loop_decision,
+        external_clear_target=ti._external_clear_target,
     )
     return msg, TaskInstanceState.SUCCESS
 
@@ -2222,6 +3139,9 @@ def _run_task_state_change_callbacks(
     context: Context,
     log: Logger,
 ) -> None:
+    from airflow.sdk.definitions.context import CallbackMeta, CallbackSource
+
+    context["callback"] = CallbackMeta(source=CallbackSource.TASK)
     callback: Callable[[Context], None]
     for i, callback in enumerate(getattr(task, kind)):
         try:
@@ -2328,6 +3248,8 @@ def _run_execute_callable(
     context: Context,
     execute: Callable[..., Any] | functools.partial[Any],
     task: BaseOperator,
+    *,
+    enforce_timeout: bool = True,
 ) -> Any:
     """
     Run the task's execute callable, applying the execution timeout if one is set.
@@ -2337,10 +3259,13 @@ def _run_execute_callable(
     than under the caller. ``ExecutorSafeguard``'s tracker is set into that copy
     so the operator's ``execute`` passes the safeguard check, while the copy keeps
     the change from leaking into the surrounding context.
+
+    ``enforce_timeout`` is what the task instance answers to ``enforces_execution_timeout()``:
+    False for the indexed tasks of an iterated task (see ``IndexedTaskInstance``).
     """
     ctx = contextvars.copy_context()
     ctx.run(ExecutorSafeguard.tracker.set, task)
-    if task.execution_timeout:
+    if task.execution_timeout and enforce_timeout:
         from airflow.sdk.execution_time.timeout import timeout
 
         # TODO: handle timeout in case of deferral
@@ -2349,7 +3274,7 @@ def _run_execute_callable(
             # It's possible we're already timed out, so fast-fail if true
             if timeout_seconds <= 0:
                 raise AirflowTaskTimeout()
-            SUPERVISOR_COMMS.send(StartExecutionTimeout())
+            SUPERVISOR_COMMS.send(SetExecutionTimeout(timeout_seconds=timeout_seconds))
             # Run task in timeout wrapper
             with timeout(timeout_seconds):
                 result = ctx.run(execute, context=context)
@@ -2361,33 +3286,139 @@ def _run_execute_callable(
     return result
 
 
-@detail_span("_execute_task")
-def _execute_task(context: Context, ti: RuntimeTaskInstance, log: Logger):
-    """Execute Task (optionally with a Timeout) and push Xcom results."""
-    task = ti.task
-    execute = task.execute
+class _TaskRunner:
+    """
+    Run a task instance and return its result.
 
-    if ti._ti_context_from_server and (next_method := ti._ti_context_from_server.next_method):
-        from airflow.sdk.serde import deserialize
+    Only :meth:`run` is meant to be called from outside. It selects how the task
+    runs and delegates. A stub task goes to its registered handler; a concrete
+    operator to its ``execute`` lifecycle (:meth:`_run_operator`).
 
-        next_kwargs_data = ti._ti_context_from_server.next_kwargs or {}
-        try:
+    .. note::
+
+        Ideally, the stub-or-not dispatching should live with the coordinator
+        dispatch. A coordinator is picked by queue, then either runs the handler
+        (if stub) or the (non-stub) task. This requires a larger refactor and is
+        deferred to a future PR.
+
+    .. seealso:: Language SDK ADR-0002.
+    """
+
+    @classmethod
+    @detail_span("_execute_task")
+    def run(cls, ti: RuntimeTaskInstance, context: Context, log: Logger):
+        """Run the task specified by *ti* with *context*."""
+        if ti.task.is_stub:
+            return cls._run_handler(ti, context, log)
+        return cls._run_operator(ti, context, log)
+
+    @classmethod
+    def _run_operator(cls, ti: RuntimeTaskInstance, context: Context, log: Logger):
+        """Execute a concrete operator."""
+        task = ti.task
+        execute = task.execute
+
+        if ti._ti_context_from_server and (next_method := ti._ti_context_from_server.next_method):
+            from airflow.sdk.serde import deserialize
+
+            next_kwargs_data = ti._ti_context_from_server.next_kwargs or {}
+            try:
+                if TYPE_CHECKING:
+                    assert isinstance(next_kwargs_data, dict)
+                kwargs = deserialize(next_kwargs_data)
+            except (ImportError, KeyError, AttributeError, TypeError):
+                from airflow.serialization.serialized_objects import BaseSerialization
+
+                kwargs = BaseSerialization.deserialize(next_kwargs_data)
+
             if TYPE_CHECKING:
-                assert isinstance(next_kwargs_data, dict)
-            kwargs = deserialize(next_kwargs_data)
-        except (ImportError, KeyError, AttributeError, TypeError):
-            from airflow.serialization.serialized_objects import BaseSerialization
+                assert isinstance(kwargs, dict)
+            execute = functools.partial(task.resume_execution, next_method=next_method, next_kwargs=kwargs)
 
-            kwargs = BaseSerialization.deserialize(next_kwargs_data)
+        ti.export_context_to_env(context)
 
-        if TYPE_CHECKING:
-            assert isinstance(kwargs, dict)
-        execute = functools.partial(task.resume_execution, next_method=next_method, next_kwargs=kwargs)
+        outlet_events = _run_pre_execute(task, context, log)
 
-    # Export context in os.environ to make it available for operators to use.
-    airflow_context_vars = context_to_airflow_vars(context, in_env_var_format=True)
-    os.environ.update(airflow_context_vars)
+        if ti.enforces_execution_timeout():
+            # An indexed task logs from a worker thread, after the iterated task closed its group.
+            log.info("::endgroup::")
 
+        result = _run_execute_callable(
+            context, execute, task, enforce_timeout=ti.enforces_execution_timeout()
+        )
+
+        _run_post_execute(task, context, outlet_events, result, log)
+        return result
+
+    @classmethod
+    def _run_handler(cls, ti: RuntimeTaskInstance, context: Context, log: Logger):
+        """Run a stub task's registered Python task handler."""
+        from airflow.sdk.coordinators.python import PythonCoordinator
+        from airflow.sdk.definitions._internal.abstractoperator import DEFAULT_QUEUE
+        from airflow.sdk.definitions.task_handlers import call_handler
+        from airflow.sdk.execution_time.coordinator import get_coordinator_manager
+
+        coordinator = get_coordinator_manager().for_queue(ti.queue or DEFAULT_QUEUE)
+        if not isinstance(coordinator, PythonCoordinator):
+            raise RuntimeError(
+                f"No task handler for ({ti.dag_id!r}, {ti.task_id!r}); "
+                f"{type(coordinator).__name__} does not run Python task handlers."
+            )
+        if (handler := coordinator.resolve_handler(ti.dag_id, ti.task_id, bundle=ti.bundle_instance)) is None:
+            raise RuntimeError(
+                f"No task handler for ({ti.dag_id!r}, {ti.task_id!r}); check the "
+                "coordinator's task_handler_bundle_name bundle."
+            )
+
+        def _invoke(context: Context) -> Any:
+            return call_handler(
+                handler,
+                ctx.arg_bindings if (ctx := ti._ti_context_from_server) else None,
+                lambda task_id, key: ti.xcom_pull(task_ids=task_id, key=key),
+            )
+
+        log.info("Running Python task handler", dag_id=ti.dag_id, task_id=ti.task_id)
+        return _run_execute_callable(context, _invoke, ti.task)
+
+
+async def _execute_async_task(context: Context, ti: RuntimeTaskInstance, log: Logger):
+    """Async counterpart of :meth:`_TaskRunner.run` for :class:`BaseAsyncOperator` indexed tasks."""
+    task = cast("BaseAsyncOperator", ti.task)
+    # Async tasks cannot be resuming a deferral, so next_method never applies here.
+    outlet_events = _run_pre_execute(task, context, log)
+
+    ctx = contextvars.copy_context()
+    ctx.run(ExecutorSafeguard.tracker.set, task)
+    # Under the parent's execution_timeout only, as a sync indexed task is: the operator's own limit
+    # is the same value, started later, so enforcing it here too would never fire first and would
+    # race the parent's kill when the two coincide. A task of its own, so that the body runs in
+    # ctx: ctx.run() around the call would only create the coroutine there, and the body would run
+    # in the awaiting task's context, without the tracker.
+    result, exit_ = await create_task(_contain_exit(task.aexecute(context=context)), context=ctx)
+    if exit_ is not None:
+        raise exit_
+
+    _run_post_execute(task, context, outlet_events, result, log)
+    return result
+
+
+async def _contain_exit(execution: Coroutine[Any, Any, Any]) -> tuple[Any, BaseException | None]:
+    """
+    Await ``execution`` and return its result, or the exit it raised, without raising it.
+
+    asyncio re-raises a ``SystemExit`` or ``KeyboardInterrupt`` that leaves a task straight out of
+    the running loop, past everything that awaits the task. Returned instead, the caller raises it
+    where it is awaited, so an async indexed task that exits is judged like a sync one, whose
+    exception arrives that way.
+    """
+    try:
+        return await execution, None
+    except (SystemExit, KeyboardInterrupt) as exit_:
+        return None, exit_
+
+
+def _run_pre_execute(task: BaseOperator, context: Context, log: Logger) -> OutletEventAccessorsProtocol:
+    """Run the pre-execute hooks and the on_execute callback; shared by the sync and async paths."""
     outlet_events = context_get_outlet_events(context)
 
     if (pre_execute_hook := task._pre_execute_hook) is not None:
@@ -2396,17 +3427,21 @@ def _execute_task(context: Context, ti: RuntimeTaskInstance, log: Logger):
         create_executable_runner(pre_execute_hook, outlet_events, logger=log).run(context)
 
     _run_task_state_change_callbacks(task, "on_execute_callback", context, log)
+    return outlet_events
 
-    log.info("::endgroup::")
 
-    result = _run_execute_callable(context, execute, task)
-
+def _run_post_execute(
+    task: BaseOperator,
+    context: Context,
+    outlet_events: OutletEventAccessorsProtocol,
+    result: Any,
+    log: Logger,
+) -> None:
+    """Run the post-execute hooks; shared by the sync and async paths."""
     if (post_execute_hook := task._post_execute_hook) is not None:
         create_executable_runner(post_execute_hook, outlet_events, logger=log).run(context, result)
     if getattr(post_execute_hook := task.post_execute, "__func__", None) is not BaseOperator.post_execute:
         create_executable_runner(post_execute_hook, outlet_events, logger=log).run(context)
-
-    return result
 
 
 def _render_map_index(context: Context, ti: RuntimeTaskInstance, log: Logger) -> str | None:
@@ -2418,6 +3453,23 @@ def _render_map_index(context: Context, ti: RuntimeTaskInstance, log: Logger) ->
     rendered_map_index = render_template_to_string(jinja_env.from_string(template), context)
     log.debug("Map index rendered", length=len(rendered_map_index))
     return rendered_map_index
+
+
+def _resolve_external_clear_target(context: Context, ti: RuntimeTaskInstance, log: Logger) -> None:
+    """Resolve the task's cross-Dag clear target for this run, to report with its success."""
+    if not isinstance(ti.task, SupportsExternalClearTarget):
+        return
+    if (target := ti.task.get_external_clear_target(context)) is None:
+        return
+    if (logical_date := target.logical_date or context.get("logical_date")) is None:
+        log.debug("Not recording an external clear target in a run without a logical date")
+        return
+    ti._external_clear_target = ExternalClearTargetPayload(
+        dag_id=target.dag_id,
+        task_id=target.task_id,
+        logical_date=logical_date,
+        recursion_depth=target.recursion_depth,
+    )
 
 
 def _push_xcom_if_needed(result: Any, ti: RuntimeTaskInstance, log: Logger):
@@ -2509,7 +3561,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_success", task_state=state)
     elif state == TaskInstanceState.SKIPPED:
         _run_task_state_change_callbacks(task, "on_skipped_callback", context, log)
         try:
@@ -2517,7 +3569,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_skipped", task_state=state)
     elif state == TaskInstanceState.UP_FOR_RETRY:
         _run_task_state_change_callbacks(task, "on_retry_callback", context, log)
         try:
@@ -2525,7 +3577,7 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_failed", task_state=state)
         if error and task.email_on_retry and task.email:
             _send_error_email_notification(task, ti, context, error, log)
     elif state == TaskInstanceState.FAILED:
@@ -2535,14 +3587,24 @@ def finalize(
                 previous_state=TaskInstanceState.RUNNING, task_instance=ti, error=error
             )
         except Exception:
-            log.exception("error calling listener")
+            log.exception("error calling listener", hook="on_task_instance_failed", task_state=state)
         if error and task.email_on_failure and task.email:
             _send_error_email_notification(task, ti, context, error, log)
+    elif state == TaskInstanceState.AWAITING_INPUT:
+        try:
+            get_listener_manager().hook.on_task_instance_awaiting_input(
+                previous_state=TaskInstanceState.RUNNING, task_instance=ti
+            )
+        except Exception:
+            log.exception("error calling listener", hook="on_task_instance_awaiting_input", task_state=state)
 
     try:
         get_listener_manager().hook.before_stopping(component=TaskRunnerMarker())
     except Exception:
-        log.exception("error calling listener")
+        log.exception("error calling listener", hook="before_stopping")
+
+    if ti._state_store_clear_owed:
+        _clear_task_state_store_on_success(context, log)
 
     log.info("::endgroup::")
 
@@ -2644,6 +3706,8 @@ def reinit_supervisor_comms() -> None:
     can continue to access variables etc.
     """
     import socket
+
+    set_current_team_name(os.environ.get(_CURRENT_TEAM_NAME_ENV_VAR))
 
     if "SUPERVISOR_COMMS" not in globals():
         global SUPERVISOR_COMMS

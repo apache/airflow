@@ -36,8 +36,10 @@ from airflow.api_fastapi.common.parameters import (
     RangeFilter,
     SortParam,
     _DagIdTeamsFilter,
+    _SearchParam,
     datetime_range_filter_factory,
     filter_param_factory,
+    search_param_factory,
     teams_filter_factory,
 )
 from airflow.api_fastapi.common.router import AirflowRouter
@@ -60,6 +62,7 @@ from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.utils.log.path_log_reader import read_logs_at_path, validate_log_path_component
+from airflow.utils.log.trigger_log import get_callback_log_relative_path
 
 deadlines_router = AirflowRouter(prefix="/dags/{dag_id}", tags=["Deadlines"])
 
@@ -160,7 +163,7 @@ def get_deadlines(
                 f"DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
             )
 
-    return DeadlineCollectionResponse(deadlines=deadlines, total_entries=total_entries)
+    return DeadlineCollectionResponse(deadlines=list(deadlines), total_entries=total_entries)
 
 
 @deadlines_router.get(
@@ -182,6 +185,10 @@ def get_dag_deadline_alerts(
     dag_id: str,
     session: SessionDep,
     limit: QueryLimit,
+    name_pattern: Annotated[
+        _SearchParam,
+        Depends(search_param_factory(DeadlineAlert.name, "name_pattern")),
+    ],
     offset: QueryOffset,
     order_by: Annotated[
         SortParam,
@@ -194,7 +201,7 @@ def get_dag_deadline_alerts(
     ],
     version_number: int | None = None,
 ) -> DeadlineAlertCollectionResponse:
-    """Get all deadline alerts defined on a Dag."""
+    """Get deadline alerts defined on a Dag, optionally filtered by name pattern."""
     serialized_dag_select = (
         select(SerializedDagModel.id)
         .join(DagVersion, SerializedDagModel.dag_version_id == DagVersion.id)
@@ -221,7 +228,7 @@ def get_dag_deadline_alerts(
 
     alerts_select, total_entries = paginated_select(
         statement=query,
-        filters=None,
+        filters=[name_pattern],
         order_by=order_by,
         offset=offset,
         limit=limit,
@@ -277,11 +284,10 @@ def get_callback_logs(
     # Executor callbacks log to ``executor_callbacks/...`` (see ``ExecuteCallback.make()``) and
     # triggerer callbacks to ``triggerer_callbacks/...`` (see ``TriggerLoggingFactory``). Read only the
     # path for this callback's type: CloudWatch reports a missing log stream as a log line, not as no logs.
-    callback_path = f"{dag_id}/{dag_run_id}/{callback_id}"
     if callback_type == CallbackType.TRIGGERER:
-        log_stream = read_logs_at_path(f"triggerer_callbacks/{callback_path}/callback.log")
+        log_stream = read_logs_at_path(get_callback_log_relative_path(dag_id, dag_run_id, callback_id))
     else:
-        log_stream = read_logs_at_path(f"executor_callbacks/{callback_path}")
+        log_stream = read_logs_at_path(f"executor_callbacks/{dag_id}/{dag_run_id}/{callback_id}")
 
     if accept == Mimetype.NDJSON:
         return StreamingResponse(

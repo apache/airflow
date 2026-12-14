@@ -114,25 +114,13 @@ class TestBaseStoreBackend:
         expected = {"get", "set", "delete", "clear", "aget", "aset", "adelete", "aclear"}
         assert BaseStoreBackend.__abstractmethods__ == expected
 
-    def test_task_state_store_serialize_deserialize_round_trip(self, backend):
-        original = "app_1234"
+    def test_task_state_store_default_serialize_keeps_value_inline(self, backend):
         scope = TaskScope(dag_id="d", run_id="r", task_id="t", map_index=-1)
-        serialized = backend.serialize_task_state_store_to_ref(value=original, key="job_id", scope=scope)
-        deserialized = backend.deserialize_task_state_store_from_ref(serialized)
-        assert deserialized == original
+        assert backend.serialize_task_state_store_to_ref(value={"status": "ok"}, key="k", scope=scope) is None
 
-    def test_task_state_store_serialize_deserialize_typed_values(self, backend):
-        """Default backend passes typed values through unchanged (custom backends handle storage)."""
-        scope = TaskScope(dag_id="d", run_id="r", task_id="t", map_index=-1)
-        assert (
-            backend.deserialize_task_state_store_from_ref(
-                backend.serialize_task_state_store_to_ref(value=42, key="count", scope=scope)
-            )
-            == 42
-        )
-        assert backend.deserialize_task_state_store_from_ref(
-            backend.serialize_task_state_store_to_ref(value={"status": "ok"}, key="result", scope=scope)
-        ) == {"status": "ok"}
+    def test_task_state_store_default_deserialize_decodes_legacy_inline_json(self, backend):
+        """Rows written before inline storage existed hold the JSON-encoded value as the reference."""
+        assert backend.deserialize_task_state_store_from_ref('{"status": "ok"}') == {"status": "ok"}
 
     def test_custom_backend_overrides_task_state_store_ser_deser(self):
         class MyBackend(BaseStoreBackend):
@@ -161,26 +149,13 @@ class TestBaseStoreBackend:
             == "fetched:s3://bucket/my_dag/my_task/job_id"
         )
 
-    def test_asset_state_store_serialize_deserialize_round_trip(self, backend):
-        original = "2026-05-01"
+    def test_asset_state_store_default_serialize_keeps_value_inline(self, backend):
         scope = AssetScope(name="my_asset")
-        serialized = backend.serialize_asset_state_store_to_ref(
-            value="2026-05-01", key="watermark", scope=scope
-        )
-        deserialized = backend.deserialize_asset_state_store_from_ref(serialized)
-        assert deserialized == original
+        assert backend.serialize_asset_state_store_to_ref(value="2026-05-01", key="k", scope=scope) is None
 
-    def test_asset_state_store_serialize_deserialize_typed_values(self, backend):
-        scope = AssetScope(name="my_asset")
-        assert (
-            backend.deserialize_asset_state_store_from_ref(
-                backend.serialize_asset_state_store_to_ref(value=5, key="total_runs", scope=scope)
-            )
-            == 5
-        )
-        assert backend.deserialize_asset_state_store_from_ref(
-            backend.serialize_asset_state_store_to_ref(value={"rows": 1234}, key="last_run", scope=scope)
-        ) == {"rows": 1234}
+    def test_asset_state_store_default_deserialize_decodes_legacy_inline_json(self, backend):
+        """Rows written before inline storage existed hold the JSON-encoded value as the reference."""
+        assert backend.deserialize_asset_state_store_from_ref('"2026-05-01"') == "2026-05-01"
 
     def test_custom_backend_overrides_asset_state_store_ser_deser(self):
         class MyBackend(BaseStoreBackend):
@@ -208,3 +183,48 @@ class TestBaseStoreBackend:
             b.deserialize_asset_state_store_from_ref("s3://bucket/assets/my_asset/watermark")
             == "resolved:s3://bucket/assets/my_asset/watermark"
         )
+
+
+class _StoredValueBackend(BaseStoreBackend):
+    """Backend whose ``get`` and ``aget`` return one fixed stored string."""
+
+    def __init__(self, stored: str | None):
+        self.stored = stored
+
+    def get(self, scope, key, *, session=None):
+        return self.stored
+
+    def set(self, scope, key, value, *, expires_at=None, session=None): ...
+    def delete(self, scope, key, *, session=None): ...
+    def clear(self, scope, *, all_map_indices=False, session=None): ...
+
+    async def aget(self, scope, key, *, session=None):
+        return self.stored
+
+    async def aset(self, scope, key, value, *, expires_at=None, session=None): ...
+    async def adelete(self, scope, key, *, session=None): ...
+    async def aclear(self, scope, *, all_map_indices=False, session=None): ...
+
+
+_GET_VALUE_CASES = [
+    pytest.param(None, None, id="missing"),
+    pytest.param("null", None, id="stored-null"),
+    pytest.param('"x"', "x", id="string"),
+    pytest.param("0", 0, id="falsy-number"),
+    pytest.param('{"a": [1]}', {"a": [1]}, id="object"),
+]
+
+
+class TestBaseStoreBackendGetValue:
+    @pytest.mark.parametrize(("stored", "expected"), _GET_VALUE_CASES)
+    def test_get_value(self, stored, expected):
+        backend = _StoredValueBackend(stored)
+
+        assert backend.get_value(TaskScope("dag", "run", "task"), "key") == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("stored", "expected"), _GET_VALUE_CASES)
+    async def test_aget_value(self, stored, expected):
+        backend = _StoredValueBackend(stored)
+
+        assert await backend.aget_value(AssetScope(name="asset"), "key") == expected

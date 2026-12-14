@@ -20,6 +20,13 @@ name: Unit tests
 on:  # yamllint disable-line rule:truthy
   workflow_call:
     inputs:
+      merge-with:
+        description: >-
+          The base branch commit and merge base to merge the pushed commit with, space-separated;
+          empty outside fork CI runs.
+        required: false
+        default: ""
+        type: string
       runners:
         description: "The array of labels (in json form) determining public AMD runners."
         required: true
@@ -73,10 +80,6 @@ on:  # yamllint disable-line rule:truthy
         description: "Whether to run migration tests or not (true/false)"
         required: false
         default: "false"
-        type: string
-      run-coverage:
-        description: "Whether to run coverage or not (true/false)"
-        required: true
         type: string
       debug-resources:
         description: "Whether to debug resources or not (true/false)"
@@ -136,12 +139,23 @@ on:  # yamllint disable-line rule:truthy
         required: false
         default: 65
         type: number
+      diagnose-test-stalls:
+        description: >
+          Whether the tests report stalled tests, slow garbage collections and leaks (true/false).
+          Measuring the heap after every test module slows the tests down, so the job then gets
+          180 minutes instead of job-timeout-minutes.
+        required: false
+        default: "false"
+        type: string
 permissions:
   contents: read
 jobs:
   tests:
     # run_unit_tests.sh derives the tests' own timeout from what is left of this budget.
-    timeout-minutes: ${{ fromJSON(inputs.job-timeout-minutes) }}
+    # Expressions cannot multiply, so a diagnosis run gets a fixed budget; keep it in sync with
+    # JOB_TIMEOUT_MINUTES below.
+    timeout-minutes: >-
+      ${{ inputs.diagnose-test-stalls == 'true' && 180 || fromJSON(inputs.job-timeout-minutes) }}
     # yamllint disable rule:line-length
     name: "\
       ${{ case(inputs.test-scope == 'Quarantined', 'Qrnt', inputs.test-scope == 'All', '', inputs.test-scope) }}\
@@ -152,7 +166,9 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runners) }}
     strategy:
       fail-fast: false
-      max-parallel: 20
+      # 20 keeps runs on GitHub-hosted runners within the ASF limit of 20 concurrent jobs. The RunsOn
+      # runners are the project's own capacity, so a run there starts the whole matrix at once.
+      max-parallel: ${{ contains(inputs.runners, 'runs-on=') && 256 || 20 }}
       matrix:
         python-version: "${{fromJSON(inputs.python-versions)}}"
         backend-version: "${{fromJSON(inputs.backend-versions)}}"
@@ -165,7 +181,6 @@ jobs:
       DEBUG_RESOURCES: "${{ inputs.debug-resources }}"
       DOWNGRADE_SQLALCHEMY: "${{ inputs.downgrade-sqlalchemy }}"
       DOWNGRADE_PENDULUM: "${{ inputs.downgrade-pendulum }}"
-      ENABLE_COVERAGE: "${{ inputs.run-coverage }}"
       EXCLUDED_PROVIDERS: "${{ inputs.excluded-providers-as-string }}"
       FORCE_LOWEST_DEPENDENCIES: "${{ inputs.force-lowest-dependencies }}"
       GITHUB_REPOSITORY: ${{ github.repository }}
@@ -184,7 +199,9 @@ jobs:
       AIRFLOW_MONITOR_DELAY_TIME_IN_SECONDS: "${{inputs.monitor-delay-time-in-seconds}}"
       VERBOSE: "true"
       DEFAULT_BRANCH: "${{ inputs.default-branch }}"
-      JOB_TIMEOUT_MINUTES: "${{ inputs.job-timeout-minutes }}"
+      JOB_TIMEOUT_MINUTES: >-
+        ${{ inputs.diagnose-test-stalls == 'true' && 180 || inputs.job-timeout-minutes }}
+      DIAGNOSE_TEST_STALLS: "${{ inputs.diagnose-test-stalls }}"
     if: inputs.test-group == 'core' || inputs.skip-providers-tests != 'true'
     steps:
       - name: "Record job start time"
@@ -197,6 +214,11 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: "Merge with the base branch"
+        if: inputs.merge-with != ''
+        uses: ./.github/actions/merge-with-base
+        with:
+          merge-with: ${{ inputs.merge-with }}
       - name: "Make /mnt writeable"
         run: ./scripts/ci/make_mnt_writeable.sh
       - name: "Move docker to /mnt"
@@ -227,11 +249,16 @@ jobs:
           TEST_GROUP: "${{ inputs.test-group }}"
           TEST_SCOPE: "${{ inputs.test-scope }}"
         run: ./scripts/ci/testing/run_unit_tests.sh "${TEST_GROUP}" "${TEST_SCOPE}"
+      - name: "Upload test stall diagnostics"
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        if: always() && inputs.diagnose-test-stalls == 'true'
+        with:
+          name: test-stalls-${{ env.JOB_ID }}
+          path: ./files/test-stalls-*.txt
+          retention-days: 14
+          if-no-files-found: warn
       - name: "Post Tests success"
         uses: ./.github/actions/post_tests_success
-        with:
-          codecov-token: ${{ secrets.CODECOV_TOKEN }}
-          python-version: ${{ matrix.python-version }}
         if: success()
       - name: "Post Tests failure"
         uses: ./.github/actions/post_tests_failure

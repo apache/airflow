@@ -290,7 +290,7 @@ def _get_ti(
 
     # we do refresh_from_task so that if TI has come back via RPC, we ensure that ti.task
     # is the original task object and not the result of the round trip
-    ti.refresh_from_task(task, pool_override=pool)
+    ti.refresh_from_task(task, pool_override=pool, dag_run=dag_run)
 
     ti.dag_model  # we must ensure dag model is loaded eagerly for bundle info
     # eagerly load consumed_asset_events for template rendering (needed for triggering_asset_events context)
@@ -625,15 +625,19 @@ def task_clear(args) -> None:
             dry_run=True,
         )
         if not tis:
+            print("Nothing to clear.")
             return
         if not ask_yesno(f"You are about to delete these {len(tis)} tasks:\n{tis}\n\nAre you sure? [y/n]"):
             print("Cancelled, nothing was cleared.")
             return
 
-    SerializedDAG.clear_dags(
+    cleared = SerializedDAG.clear_dags(
         dags,
         start_date=args.start_date,
         end_date=args.end_date,
         only_failed=args.only_failed,
         only_running=args.only_running,
+        keep_task_state=args.keep_task_state,
     )
+    if not cleared:
+        print("Nothing to clear.")

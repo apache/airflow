@@ -296,9 +296,32 @@ class TestLLMSchemaCompareOperator:
             retries=None,
         )
         mock_agent.run_sync.assert_called_once_with(
-            "user_prompt", usage_limits=None, cancellation_token=mock.ANY
+            "user_prompt", usage=mock.ANY, usage_limits=None, cancellation_token=mock.ANY
         )
         assert result == {"compatible": True, "mismatches": [], "summary": "All good"}
+
+    @pytest.mark.parametrize("model_name", ["gpt-5", None])
+    @mock.patch.object(LLMSchemaCompareOperator, "_build_schema_context", return_value="schema_context")
+    def test_run_usage_run_id_and_model_name_pushed_to_xcom(
+        self, mock_build_schema_context, make_reporting_agent, reporting_task_instance, model_name
+    ):
+        mock_agent, expected_pushes = make_reporting_agent(
+            SchemaCompareResult(compatible=True, mismatches=[], summary="All good"), model_name=model_name
+        )
+        op = LLMSchemaCompareOperator(
+            task_id="test",
+            prompt="Compare",
+            llm_conn_id="llm_conn",
+            db_conn_ids=["a", "b"],
+            table_names=["t"],
+        )
+        op.llm_hook = MagicMock(spec=PydanticAIHook)
+        op.llm_hook.create_agent.return_value = mock_agent
+        ti = reporting_task_instance
+
+        op.execute(context={"task_instance": ti})
+
+        assert {c.kwargs["key"]: c.kwargs["value"] for c in ti.xcom_push.call_args_list} == expected_pushes
 
     @mock.patch(
         "airflow.providers.common.ai.operators.llm_schema_compare.LLMSchemaCompareOperator._build_schema_context"
@@ -415,6 +438,7 @@ class TestLLMSchemaCompareOperator:
 
         mock_agent.run_sync.assert_called_once_with(
             "Compare S3 Parquet schema against the Postgres table and flag breaking changes",
+            usage=mock.ANY,
             usage_limits=None,
             cancellation_token=mock.ANY,
         )
@@ -579,7 +603,8 @@ class TestLLMSchemaCompareOperator:
     def test_introspect_schema_from_datafusion_success(self):
         """When a DataFusion engine is available, it should register the datasource and return schema text."""
         df_mock_engine = MagicMock(spec=DataFusionEngine)
-        df_mock_engine.get_schema.return_value = "id int, name varchar"
+        mock_schema = [{"name": "id", "type": "int"}, {"name": "name", "type": "varchar"}]
+        df_mock_engine.get_table_schema.return_value = mock_schema
 
         ds = DataSourceConfig(
             conn_id="s3_conn", table_name="test_table", uri="s3://bucket/key", format="parquet"
@@ -592,7 +617,7 @@ class TestLLMSchemaCompareOperator:
         result = op._introspect_schema_from_datafusion(ds)
 
         df_mock_engine.register_datasource.assert_called_once_with(ds)
-        df_mock_engine.get_schema.assert_called_once_with("test_table")
+        df_mock_engine.get_table_schema.assert_called_once_with("test_table")
 
         assert "Source: s3_conn" in result
         assert "Format: (parquet)" in result

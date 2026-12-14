@@ -25,8 +25,10 @@ import ast
 import datetime
 import inspect
 import json
+import math
 import os
 import sys
+import typing
 from argparse import Namespace
 from collections.abc import Callable, Iterable
 from enum import Enum
@@ -36,18 +38,16 @@ from typing import Any, NamedTuple
 
 import httpx
 import rich
+from pydantic import BaseModel, ValidationError
+from rich.markup import escape
 
 import airflowctl.api.datamodels.generated as generated_datamodels
-from airflowctl.api.client import NEW_API_CLIENT, Client, ClientKind, provide_api_client
+from airflowctl.api.client import NEW_API_CLIENT, Client, ClientKind, _request_method, provide_api_client
 from airflowctl.api.operations import BaseOperations, ServerResponseError
 from airflowctl.ctl.console_formatting import AirflowConsole, is_data_sequence
+from airflowctl.ctl.utils.validation import split_validation_errors
 from airflowctl.ctl.utils.yaml import safe_load
-from airflowctl.exceptions import (
-    AirflowCtlConnectionException,
-    AirflowCtlCredentialNotFoundException,
-    AirflowCtlKeyringException,
-    AirflowCtlNotFoundException,
-)
+from airflowctl.exceptions import AirflowCtlException
 from airflowctl.utils.module_loading import import_string
 
 BUILD_DOCS = "BUILDING_AIRFLOW_DOCS" in os.environ
@@ -66,6 +66,24 @@ def lazy_load_command(import_path: str) -> Callable:
     return command
 
 
+_WRITE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def _warn_if_write_may_have_applied(error: httpx.HTTPError) -> None:
+    """Warn that a failed write is not retried because the server may already have applied it."""
+    if isinstance(error, httpx.HTTPStatusError) and error.response.status_code < 500:
+        return
+    if isinstance(error, (httpx.ConnectTimeout, httpx.PoolTimeout)):
+        return
+    method = _request_method(error)
+    if method in _WRITE_METHODS:
+        rich.print(
+            f"[yellow]The {method} request failed, but it may already have been applied on the server. "
+            "Check the server state before retrying.[/yellow]",
+            file=sys.stderr,
+        )
+
+
 def safe_call_command(function: Callable, args: Iterable[Arg]) -> None:
     if os.getenv("AIRFLOW_CLI_DEBUG_MODE") == "true":
         rich.print(
@@ -76,46 +94,72 @@ def safe_call_command(function: Callable, args: Iterable[Arg]) -> None:
 
     try:
         function(args)
-    except (
-        AirflowCtlCredentialNotFoundException,
-        AirflowCtlConnectionException,
-        AirflowCtlKeyringException,
-        AirflowCtlNotFoundException,
-    ) as e:
-        rich.print(f"command failed due to {e}")
+    except AirflowCtlException as e:
+        # The base class, so a new AirflowCtl error never regresses to a raw traceback.
+        rich.print(f"command failed due to {escape(str(e))}", file=sys.stderr)
         sys.exit(1)
-    except (httpx.RemoteProtocolError, httpx.ReadError) as e:
-        rich.print(f"[red]Remote protocol error: {e}[/red]")
+    except (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError) as e:
+        rich.print(f"[red]Remote protocol error: {escape(str(e))}[/red]", file=sys.stderr)
         if "Server disconnected without sending a response." in str(e):
             rich.print(
-                f"[red]Server response error: {e}. "
-                "Please check if the server is running and the API URL is correct.[/red]"
+                f"[red]Server response error: {escape(str(e))}. "
+                "Please check if the server is running and the API URL is correct.[/red]",
+                file=sys.stderr,
             )
+        _warn_if_write_may_have_applied(e)
         sys.exit(1)
-    except httpx.ReadTimeout as e:
-        rich.print(f"[red]Read timeout error: {e}[/red]")
+    except httpx.TimeoutException as e:
+        rich.print(f"[red]Request timeout error: {escape(str(e))}[/red]", file=sys.stderr)
         if "timed out" in str(e):
-            rich.print("[red]Please check if the server is running and the API ready to accept calls.[/red]")
+            rich.print(
+                "[red]Please check if the server is running and the API ready to accept calls.[/red]",
+                file=sys.stderr,
+            )
+        _warn_if_write_may_have_applied(e)
         sys.exit(1)
     except ServerResponseError as e:
-        rich.print(f"Server response error: {e}")
+        rich.print(f"Server response error: {escape(str(e))}", file=sys.stderr)
         if "Client error message:" in str(e):
             rich.print(
                 "[red]Client error, [/red] "
                 "Please check the command and its parameters. "
-                "If you need help, run the command with --help."
+                "If you need help, run the command with --help.",
+                file=sys.stderr,
             )
+        _warn_if_write_may_have_applied(e)
         sys.exit(1)
     # Must stay below ``ServerResponseError``, which subclasses it. Responses the client could not
     # turn into a ``ServerResponseError`` -- a 3xx, or a 4xx/5xx whose body is not JSON -- reach us
     # as the bare httpx error.
     except httpx.HTTPStatusError as e:
-        rich.print(f"[red]Server response error: {e}[/red]")
+        rich.print(f"[red]Server response error: {escape(str(e))}[/red]", file=sys.stderr)
         if e.response.is_redirect:
             rich.print(
                 "[red]The server answered with a redirect, which airflowctl does not follow. "
-                "Please check that the API URL you logged in with points at the Airflow API server.[/red]"
+                "Please check that the API URL you logged in with points at the Airflow API server.[/red]",
+                file=sys.stderr,
             )
+        _warn_if_write_may_have_applied(e)
+        sys.exit(1)
+    except ValidationError as e:
+        errors = e.errors()
+        first: dict[str, Any] = dict(errors[0]) if errors else {}
+        title = escape(e.title)
+        location = escape(".".join(str(part) for part in first.get("loc", ())) or "<root>")
+        detail = f"{title} (invalid '{location}': {escape(first.get('msg', ''))})"
+        if first.get("type") == "json_invalid":
+            message = (
+                f"Server returned a non-JSON response for {title}; "
+                "check that the API URL points at the Airflow API server."
+            )
+        elif e.title.endswith("Body"):
+            message = f"Input did not match the airflowctl model {detail}."
+        else:
+            message = (
+                f"Response did not match the airflowctl model {detail}. "
+                "If the server is newer than this client, try upgrading airflowctl."
+            )
+        rich.print(f"[red]{message}[/red]", file=sys.stderr)
         sys.exit(1)
 
 
@@ -191,6 +235,17 @@ def positive_int(*, allow_zero):
     return _check
 
 
+def positive_finite_float(value):
+    """Parse a float argument that must be positive and finite."""
+    try:
+        parsed = float(value)
+    except ValueError:
+        parsed = None
+    if parsed is None or not math.isfinite(parsed) or parsed <= 0:
+        raise argparse.ArgumentTypeError(f"invalid positive number: '{value}'")
+    return parsed
+
+
 def string_list_type(val):
     """Parse comma-separated list and returns list of string (strips whitespace)."""
     return [x.strip() for x in val.split(",")]
@@ -262,11 +317,12 @@ ARG_OUTPUT = Arg(
     type=str,
 )
 
+
 # Authentication arguments
 ARG_AUTH_URL = Arg(
     flags=("--api-url",),
     type=str,
-    default="http://localhost:8080",
+    default=None,
     dest="api_url",
     help="The URL of the Airflow API server",
 )
@@ -300,6 +356,45 @@ ARG_AUTH_PASSWORD = Arg(
     type=str,
     dest="password",
     help="The password to use for authentication",
+)
+ARG_AUTH_SSO = Arg(
+    flags=("--sso",),
+    dest="sso",
+    default=False,
+    action="store_true",
+    help="Log in through the browser with the identity provider of the API server, if it offers it",
+)
+ARG_AUTH_NO_BROWSER = Arg(
+    flags=("--no-browser",),
+    dest="no_browser",
+    default=False,
+    action="store_true",
+    help=(
+        "With --sso, print the login URL instead of opening a browser. "
+        "The browser must run on this machine, because the login redirects to 127.0.0.1; "
+        "use --device-code otherwise"
+    ),
+)
+ARG_AUTH_DEVICE_CODE = Arg(
+    flags=("--device-code",),
+    dest="device_code",
+    default=False,
+    action="store_true",
+    help=(
+        "Log in with the identity provider of the API server by entering a code on any device, "
+        "for example over SSH or in a container, where the browser login of --sso cannot reach this machine. "
+        "Takes precedence over --sso when both are passed"
+    ),
+)
+ARG_AUTH_TIMEOUT = Arg(
+    flags=("--timeout",),
+    type=positive_finite_float,
+    default=None,
+    dest="timeout",
+    help=(
+        "With --sso or --device-code, seconds to wait for the login to complete (default: 300). "
+        "With --device-code, the wait also ends when the code expires"
+    ),
 )
 
 # Dag Commands Args
@@ -346,6 +441,12 @@ ARG_DAG_CLEAR_ONLY_RUNNING = Arg(
     action="store_true",
     help="Only clear running task instances",
 )
+ARG_DAG_CLEAR_KEEP_TASK_STATE = Arg(
+    flags=("--keep-task-state",),
+    default=False,
+    action="store_true",
+    help="Keep the task state store entries of cleared tasks so they resume from them",
+)
 ARG_DAG_CLEAR_YES = Arg(
     flags=("-y", "--yes"),
     default=False,
@@ -375,6 +476,20 @@ ARG_MAP_INDEX = Arg(
     type=int,
     default=-1,
     help="Mapped task index",
+)
+
+# Task logs command args. Required primitive parameters stay positional per the
+# airflowctl parameter style consensus (#66768).
+ARG_TASKS_LOGS_DAG_RUN_ID = Arg(
+    flags=("dag_run_id",),
+    type=str,
+    help="The run ID of the Dag run",
+)
+ARG_TRY_NUMBER = Arg(
+    flags=("--try-number",),
+    type=int,
+    required=True,
+    help="The try number of the task instance logs to fetch",
 )
 
 ARG_ACTION_ON_EXISTING_KEY = Arg(
@@ -449,6 +564,19 @@ ARG_CONFIG_VERBOSE = Arg(
     action="store_true",
 )
 
+# Provider arguments
+ARG_PROVIDER_NAME = Arg(
+    flags=("provider_name",),
+    type=str,
+    help="The package name of the provider",
+)
+ARG_PROVIDER_FULL = Arg(
+    flags=("-f", "--full"),
+    help="Show the complete provider metadata",
+    default=False,
+    action="store_true",
+)
+
 # Version Command Args
 ARG_REMOTE = Arg(
     flags=("--remote",),
@@ -476,33 +604,11 @@ class GroupCommand(NamedTuple):
     name: str
     help: str
     subcommands: Iterable
-    api_operation: dict | None = None
     description: str | None = None
     epilog: str | None = None
 
 
-class GroupCommandParser(NamedTuple):
-    """ClI command with subcommands."""
-
-    name: str
-    help: str
-    subcommands: Iterable
-    description: str | None = None
-    epilog: str | None = None
-
-    @classmethod
-    def from_group_command(cls, group_command: GroupCommand) -> GroupCommandParser:
-        """Create GroupCommandParser from GroupCommand."""
-        return cls(
-            name=group_command.name,
-            help=group_command.help,
-            subcommands=group_command.subcommands,
-            description=group_command.description,
-            epilog=group_command.epilog,
-        )
-
-
-CLICommand = ActionCommand | GroupCommand | GroupCommandParser
+CLICommand = ActionCommand | GroupCommand
 
 
 class CommandFactory:
@@ -543,10 +649,6 @@ class CommandFactory:
             "set",
             "clear",
         ]
-        # Datamodels whose generated bool flags follow the datamodel field defaults instead of
-        # defaulting to False, so the CLI keeps the API semantics (e.g. a bare ``tasks clear``
-        # must keep ``dry_run=True`` and preview instead of clearing).
-        self.field_bool_default_datamodels = ["ClearTaskInstancesBody"]
         self.exclude_operation_names = ["LoginOperations", "VersionOperations", "BaseOperations"]
         self.exclude_method_names = [
             "error",
@@ -563,6 +665,7 @@ class CommandFactory:
         # (hyphenated into the subcommand name).
         # e.g. list_state_store -> "taskinstances state-store list".
         self.subgroups: dict[str, set[str]] = {
+            "AssetsOperations": {"state_store"},
             "TaskInstancesOperations": {"state_store"},
         }
 
@@ -700,6 +803,7 @@ class CommandFactory:
         arg_action: argparse.BooleanOptionalAction | None,
         arg_dest: str | None = None,
         arg_default: Any | None = None,
+        arg_required: bool = False,
     ) -> Arg:
         return Arg(
             flags=arg_flags,
@@ -708,6 +812,7 @@ class CommandFactory:
             help=arg_help,
             default=arg_default,
             action=arg_action,
+            required=True if arg_required else _UNSET,
         )
 
     @staticmethod
@@ -730,6 +835,11 @@ class CommandFactory:
             help=arg_help,
         )
 
+    @staticmethod
+    def _allows_none(annotation: Any) -> bool:
+        """Return True if the annotation accepts None, e.g. ``str | None``."""
+        return type(None) in typing.get_args(annotation)
+
     def _find_subgroup_suffix(self, operation_group_name: str, operation_name: str) -> str | None:
         """Find the subgroup suffix an operation belongs to, if one exists."""
         for suffix in self.subgroups.get(operation_group_name, set()):
@@ -737,11 +847,16 @@ class CommandFactory:
                 return suffix
         return None
 
-    def _get_bool_arg_default(self, parameter_type: str, field_default: Any) -> bool | None:
-        """Get default for a generated bool flag: the datamodel field default for datamodels in ``field_bool_default_datamodels``, otherwise False."""
-        if parameter_type in self.field_bool_default_datamodels and (
-            field_default is None or isinstance(field_default, bool)
-        ):
+    @staticmethod
+    def _get_bool_arg_default(field_default: Any) -> bool | None:
+        """
+        Get the default for a generated bool flag from its datamodel field default.
+
+        An omitted flag must keep the API semantics: a bare ``tasks clear`` keeps ``dry_run=True``,
+        and an optional field such as ``is_paused`` or ``include_deferred`` stays ``None`` so it is
+        not sent at all instead of overwriting the stored value with ``False``.
+        """
+        if field_default is None or isinstance(field_default, bool):
             return field_default
         return False
 
@@ -773,9 +888,14 @@ class CommandFactory:
                     arg_type=self._python_type_from_string(annotation),
                     arg_action=argparse.BooleanOptionalAction if annotation is bool else None,  # type: ignore
                     arg_help=f"{field} for {parameter_key} operation",
-                    arg_default=self._get_bool_arg_default(parameter_type, field_type.default)
-                    if annotation is bool
-                    else None,
+                    arg_default=(
+                        self._get_bool_arg_default(field_type.default) if annotation is bool else None
+                    ),
+                    arg_required=(
+                        field_type.is_required()  # no default?
+                        and annotation is not bool  # not a bool flag
+                        and not self._allows_none(field_type.annotation)  # None not acceptable
+                    ),
                 )
             )
         return commands
@@ -837,7 +957,7 @@ class CommandFactory:
 
     def _apply_datamodel_defaults(self, datamodel: type, params: dict) -> dict:
         """
-        Apply datamodel-specific default values.
+        Apply datamodel-specific default values and checks.
 
         Centralizes special handling for different datamodels to keep
         CLI parameter processing logic clean and maintainable.
@@ -876,7 +996,36 @@ class CommandFactory:
                 else:
                     params[field] = [item.strip() for item in raw_value.split(",") if item.strip()]
 
+        # The server requires exactly one of these, so fail early instead of showing its raw validation error
+        if datamodel.__name__ == "DAGPatchBody":
+            provided = [field for field in ("is_paused", "scheduling_state") if params.get(field) is not None]
+            if len(provided) != 1:
+                raise SystemExit("Provide exactly one of --is-paused / --no-is-paused or --scheduling-state.")
+
+        # The server requires include_deferred on a pool PATCH without an update mask
+        if datamodel.__name__ == "PoolPatchBody" and params.get("include_deferred") is None:
+            raise SystemExit("Provide --include-deferred or --no-include-deferred.")
+
         return params
+
+    def _validate_datamodel(self, datamodel: type[BaseModel], params: dict) -> Any:
+        """
+        Validate CLI input against ``datamodel`` and exit with a readable message when it is invalid.
+
+        Optional CLI flags default to ``None``, so a required datamodel field the user did not pass
+        reaches pydantic as ``None``. Report those as missing flags instead of a raw traceback.
+        """
+        try:
+            return datamodel.model_validate(params)
+        except ValidationError as e:
+            missing, invalid = split_validation_errors(
+                datamodel, e, lambda field: f"--{self._sanitize_arg_parameter_key(field)}"
+            )
+            messages = []
+            if missing:
+                messages.append(f"the following arguments are required: {', '.join(missing)}")
+            messages.extend(invalid)
+            raise SystemExit("Invalid arguments: " + "; ".join(messages))
 
     def _create_func_map_from_operation(self):
         """Create function map from Operation Method checking for parameters and return types."""
@@ -922,11 +1071,11 @@ class CommandFactory:
                     method_params[datamodel_param_name] = self._apply_datamodel_defaults(
                         datamodel, method_params[datamodel_param_name]
                     )
-                    method_params[datamodel_param_name] = datamodel.model_validate(
-                        method_params[datamodel_param_name]
+                    method_params[datamodel_param_name] = self._validate_datamodel(
+                        datamodel, method_params[datamodel_param_name]
                     )
                 else:
-                    method_params = datamodel.model_validate(method_params)
+                    method_params = self._validate_datamodel(datamodel, method_params)
                 method_output = operation_method_object(**method_params)
             else:
                 method_output = operation_method_object(**method_params)
@@ -980,6 +1129,11 @@ class CommandFactory:
                 ),
                 output=args.output,
             )
+            if (
+                isinstance(method_output, generated_datamodels.ConnectionTestResponse)
+                and not method_output.status
+            ):
+                raise SystemExit(1)
 
         for operation in self.operations:
             self.func_map[(operation.get("name"), operation.get("parent").name)] = partial(
@@ -1075,7 +1229,9 @@ def merge_commands(
     base_commands: list[CLICommand], commands_will_be_merged: list[CLICommand]
 ) -> list[CLICommand]:
     """
-    Merge group commands with existing commands which extends base_commands with will_be_merged commands.
+    Merge custom commands into generated commands.
+
+    Custom subcommands replace generated subcommands with the same name.
 
     Args:
         base_commands: List of base commands to be extended.
@@ -1097,15 +1253,18 @@ def merge_commands(
         if command.name in merge_command_map.keys():
             merged_command = merge_command_map[command.name]
             if isinstance(command, GroupCommand):
-                # Merge common group command with existing group command
-                current_subcommands = list(command.subcommands)
+                replacement_names = {subcommand.name for subcommand in merged_command.subcommands}
+                current_subcommands = [
+                    subcommand
+                    for subcommand in command.subcommands
+                    if subcommand.name not in replacement_names
+                ]
                 current_subcommands.extend(list(merged_command.subcommands))
                 new_commands.append(
                     GroupCommand(
                         name=command.name,
                         help=command.help,
                         subcommands=current_subcommands,
-                        api_operation=merged_command.api_operation,
                         description=merged_command.description,
                         epilog=command.epilog,
                     )
@@ -1135,7 +1294,9 @@ AUTH_COMMANDS = (
         description=(
             "Log in to the Airflow API server and store the credentials for the selected environment. "
             "Pass --api-token (or set AIRFLOW_CLI_TOKEN), or --username and --password; "
-            "missing credentials are prompted for when running in a terminal."
+            "missing credentials are prompted for when running in a terminal. "
+            "Pass --sso to log in through the browser when the API server offers it, "
+            "or --device-code to log in with a code on another device instead."
         ),
         func=lazy_load_command("airflowctl.ctl.commands.auth_command.login"),
         args=(
@@ -1144,6 +1305,10 @@ AUTH_COMMANDS = (
             ARG_AUTH_USERNAME,
             ARG_AUTH_PASSWORD,
             ARG_AUTH_SKIP_KEYRING,
+            ARG_AUTH_SSO,
+            ARG_AUTH_NO_BROWSER,
+            ARG_AUTH_DEVICE_CODE,
+            ARG_AUTH_TIMEOUT,
         ),
     ),
     ActionCommand(
@@ -1157,14 +1322,22 @@ AUTH_COMMANDS = (
         name="token",
         help="Generate and print a JWT token for the given credentials",
         description=(
-            "Authenticate with username and password and print the access token to stdout. "
-            "Username and password are prompted interactively if not provided."
+            "Authenticate with username and password, or through the identity provider with --sso "
+            "or --device-code, "
+            "and print the access token to stdout. "
+            "Username and password are prompted interactively if not provided. "
+            "In non-interactive runs, pass --username and either pass --password "
+            "or pipe the password on stdin."
         ),
         func=lazy_load_command("airflowctl.ctl.commands.auth_command.get_token"),
         args=(
             ARG_AUTH_URL,
             ARG_AUTH_USERNAME,
             ARG_AUTH_PASSWORD,
+            ARG_AUTH_SSO,
+            ARG_AUTH_NO_BROWSER,
+            ARG_AUTH_DEVICE_CODE,
+            ARG_AUTH_TIMEOUT,
         ),
     ),
 )
@@ -1210,6 +1383,7 @@ DAG_COMMANDS = (
             ARG_DAG_PARTITION_DATE_END,
             ARG_DAG_CLEAR_ONLY_FAILED,
             ARG_DAG_CLEAR_ONLY_RUNNING,
+            ARG_DAG_CLEAR_KEEP_TASK_STATE,
             ARG_DAG_CLEAR_YES,
         ),
     ),
@@ -1329,6 +1503,19 @@ TASK_COMMANDS = (
             ARG_OUTPUT,
         ),
     ),
+    ActionCommand(
+        name="logs",
+        help="Get the logs of a task instance",
+        description="Get the logs of a task instance for a given try number.",
+        func=lazy_load_command("airflowctl.ctl.commands.task_command.logs"),
+        args=(
+            ARG_DAG_ID,
+            ARG_TASKS_LOGS_DAG_RUN_ID,
+            ARG_TASK_ID,
+            ARG_MAP_INDEX,
+            ARG_TRY_NUMBER,
+        ),
+    ),
 )
 
 VARIABLE_COMMANDS = (
@@ -1351,6 +1538,19 @@ JOB_COMMANDS = (
             ARG_JOB_LOCAL_FILTER,
             ARG_JOB_LIMIT,
             ARG_JOB_ALLOW_MULTIPLE,
+        ),
+    ),
+)
+
+PROVIDER_COMMANDS = (
+    ActionCommand(
+        name="get",
+        help="Retrieve an installed provider by its package name",
+        func=lazy_load_command("airflowctl.ctl.commands.provider_command.get_provider"),
+        args=(
+            ARG_PROVIDER_NAME,
+            ARG_PROVIDER_FULL,
+            ARG_OUTPUT,
         ),
     ),
 )
@@ -1386,6 +1586,11 @@ core_commands: list[CLICommand] = [
         name="pools",
         help="Manage Airflow pools",
         subcommands=POOL_COMMANDS,
+    ),
+    GroupCommand(
+        name="providers",
+        help="Manage installed Airflow providers",
+        subcommands=PROVIDER_COMMANDS,
     ),
     GroupCommand(
         name="tasks",

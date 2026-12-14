@@ -19,14 +19,22 @@ from __future__ import annotations
 
 from datetime import datetime
 
+import httpx2
 import pytest
+from sqlalchemy import delete
+from sqlalchemy.orm import Session
 
 from airflow._shared.timezones import timezone
-from airflow.models.asset import AssetActive, AssetAliasModel, AssetEvent, AssetModel
+from airflow.api_fastapi.execution_api.routes.asset_events import _get_asset_events_through_sql_clauses
+from airflow.models.asset import AssetActive, AssetAliasModel, AssetEvent, AssetModel, AssetWatcherModel
 from airflow.models.dagrun import DagRun
+from airflow.models.trigger import Trigger
+from airflow.sdk.api.client import Client as ExecutionAPIClient
+from airflow.triggers.base import AssetTriggerEvent
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 
 DEFAULT_DATE = timezone.parse("2021-01-01T00:00:00")
@@ -95,7 +103,91 @@ def test_asset_alias(session, test_asset_events, test_asset):
     session.commit()
 
 
+@pytest.fixture
+def test_asset_event_created_dagrun(session, test_asset_events):
+    created_dagrun = DagRun(
+        dag_id="created_dag",
+        run_id="queued_run",
+        logical_date=DEFAULT_DATE,
+        state=DagRunState.QUEUED,
+        run_type=DagRunType.ASSET_TRIGGERED,
+        data_interval=(DEFAULT_DATE, DEFAULT_DATE),
+    )
+    test_asset_events[0].created_dagruns.append(created_dagrun)
+    session.commit()
+    yield created_dagrun
+    session.delete(created_dagrun)
+    session.commit()
+
+
+@pytest.mark.parametrize("by_alias", [False, True], ids=["asset", "alias"])
+@pytest.mark.parametrize(("ascending", "limit"), [(True, 1), (True, None), (False, 2)])
+@pytest.mark.usefixtures("test_asset_alias", "test_asset_event_created_dagrun")
+def test_get_asset_events_loads_response_relationships(session, by_alias, ascending, limit):
+
+    with Session(session.get_bind()) as read_session, assert_queries_count(2, session=read_session):
+        response = _get_asset_events_through_sql_clauses(
+            join_clause=AssetEvent.source_aliases if by_alias else AssetEvent.asset,
+            where_clause=AssetAliasModel.id == 1 if by_alias else AssetModel.id == 1,
+            session=read_session,
+            ascending=ascending,
+            limit=limit,
+        )
+
+    expected_ids = sorted([1, 2, 3], reverse=not ascending)[:limit]
+    assert [event.id for event in response.asset_events] == expected_ids
+    for event in response.asset_events:
+        assert event.asset.name == "test_get_asset_by_name"
+        if event.id == 1:
+            assert [run.run_id for run in event.created_dagruns] == ["queued_run"]
+            assert event.created_dagruns[0].start_date is None
+        else:
+            assert event.created_dagruns == []
+
+
 class TestGetAssetEventByAsset:
+    @pytest.mark.parametrize("partition_key", [None, "2026-10-16"])
+    def test_get_watcher_event_through_task_sdk(self, client, session, test_asset, partition_key, request):
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+
+        def cleanup():
+            session.execute(delete(AssetEvent).where(AssetEvent.asset_id == test_asset.id))
+            session.execute(delete(AssetWatcherModel).where(AssetWatcherModel.trigger_id == trigger.id))
+            session.execute(delete(Trigger).where(Trigger.id == trigger.id))
+            session.commit()
+
+        request.addfinalizer(cleanup)
+        test_asset.add_trigger(trigger, "partition_watcher")
+        session.flush()
+        payload = {"partition_key": "payload-only", "changed": True}
+        event = AssetTriggerEvent(payload, partition_key=partition_key)
+        Trigger.submit_event(trigger.id, event, session=session)
+        session.commit()
+        session.expire_all()
+
+        def read_event(request: httpx2.Request) -> httpx2.Response:
+            response = client.get(
+                request.url.path,
+                params=list(request.url.params.multi_items()),
+                headers=dict(request.headers),
+            )
+            return httpx2.Response(response.status_code, headers=response.headers, content=response.content)
+
+        with ExecutionAPIClient(
+            base_url="http://testserver/execution/",
+            token="fake",
+            transport=httpx2.MockTransport(read_event),
+        ) as sdk_client:
+            result = sdk_client.asset_events.get(name=test_asset.name)
+
+        assert len(result.asset_events) == 1
+        returned_event = result.asset_events[0]
+        assert returned_event.partition_key == partition_key
+        assert returned_event.extra == {"from_trigger": True, "payload": payload}
+        assert isinstance(returned_event.timestamp, datetime)
+
     @pytest.mark.usefixtures("test_asset")
     def test_get_by_asset_with_created_dagrun_without_start_date(self, client, session, test_asset_events):
         created_dagrun = DagRun(
