@@ -25,7 +25,6 @@ from airbyte_api.models import JobCreateRequest, JobResponse, JobStatusEnum, Job
 
 from airflow.models import Connection
 from airflow.providers.airbyte.operators.airbyte import AirbyteTriggerSyncOperator
-from airflow.providers.common.compat.sdk import AirflowException
 
 
 class TestAirbyteTriggerSyncOp:
@@ -125,7 +124,6 @@ class TestAirbyteTriggerSyncOp:
             conn_id=self.airbyte_conn_id,
             job_id=self.job_id,
             end_time=1000.0 + self.timeout,
-            execution_deadline=None,
             poll_interval=60,
         )
 
@@ -172,14 +170,13 @@ class TestAirbyteTriggerSyncOp:
         mock_defer.assert_called_once_with(
             method_name="execute_complete",
             trigger=mock_airbyte_trigger.return_value,
-            timeout=timedelta(seconds=180),  # 60s timeout + 120s buffer
+            timeout=execution_timeout,
         )
 
         mock_airbyte_trigger.assert_called_once_with(
             conn_id=self.airbyte_conn_id,
             job_id=self.job_id,
             end_time=1000.0 + self.timeout,
-            execution_deadline=1060.0,
             poll_interval=60,
         )
 
@@ -257,64 +254,3 @@ class TestAirbyteTriggerSyncOp:
         op.on_kill()
 
         mock_get_job_status.assert_called_once_with(self.job_id)
-
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job")
-    def test_execute_complete_timeout_cancels_job(self, mock_cancel_job, create_connection_without_db):
-
-        conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
-        create_connection_without_db(conn)
-
-        op = AirbyteTriggerSyncOperator(
-            task_id="test_Airbyte_op",
-            airbyte_conn_id=self.airbyte_conn_id,
-            connection_id=self.connection_id,
-            wait_seconds=self.wait_seconds,
-            timeout=self.timeout,
-            deferrable=True,
-        )
-
-        timeout_event = {
-            "status": "timeout",
-            "message": "Job run 1 has reached execution timeout.",
-            "job_id": self.job_id,
-        }
-
-        with pytest.raises(RuntimeError, match="has reached execution timeout"):
-            op.execute_complete(
-                context={},
-                event=timeout_event,
-            )
-
-        mock_cancel_job.assert_called_once_with(
-            job_id=self.job_id,
-        )
-
-    @mock.patch("airflow.providers.airbyte.operators.airbyte.AirbyteHook.cancel_job")
-    def test_execute_complete_timeout_cancel_job_does_not_mask_original_error(
-        self, mock_cancel_job, create_connection_without_db
-    ):
-        conn = Connection(conn_id=self.airbyte_conn_id, conn_type="airbyte", host="airbyte.com")
-        create_connection_without_db(conn)
-
-        op = AirbyteTriggerSyncOperator(
-            task_id="test_airbyte_op",
-            airbyte_conn_id=self.airbyte_conn_id,
-            connection_id=self.connection_id,
-            wait_seconds=self.wait_seconds,
-            timeout=self.timeout,
-            deferrable=True,
-        )
-
-        mock_cancel_job.side_effect = AirflowException("Cancellation failed")
-
-        timeout_event = {
-            "status": "timeout",
-            "message": "Job run 1 has reached execution timeout.",
-            "job_id": self.job_id,
-        }
-
-        # Task should still fail due to timeout.
-        with pytest.raises(RuntimeError, match="has reached execution timeout"):
-            op.execute_complete(context={}, event=timeout_event)
-
-        mock_cancel_job.assert_called_once_with(job_id=self.job_id)
