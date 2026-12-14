@@ -45,6 +45,7 @@ PARALLEL_PRIORITY = 1000
 PARALLEL_HOOKS = frozenset(
     {
         "bandit",
+        "check-agent-skills",
         "check-apache-license-rat",
         "check-builtin-literals",
         "check-contextmanager-class-decorators",

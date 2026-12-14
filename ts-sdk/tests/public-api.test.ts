@@ -19,9 +19,12 @@
 
 import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { AIRFLOW_METADATA_FLAG } from "../src/coordinator/manifest.js";
+import type { DagRunType as SupervisorDagRunType } from "../src/generated/supervisor.js";
 import type {
   ArgNameMap,
   ConnectionResult,
+  DagRun,
+  DagRunType,
   DagSpec,
   GetXComOpts,
   JsonValue,
@@ -45,6 +48,8 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  TriggerRule,
+  WeightRule,
   XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
@@ -55,10 +60,13 @@ import {
   getClient,
   getContext,
   getLoop,
+  isTriggerRule,
+  isWeightRule,
   Label,
   NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
   TaskHandler,
+  TaskTimeoutError,
   VariableNotFoundError,
   withArgNames,
 } from "../src/index.js";
@@ -89,6 +97,28 @@ describe("public API", () => {
     // serve() hands the bundle to the runtime, which needs the supervisor's
     // socket addresses that Airflow puts on argv.
     await expect(new Bundle(dag).serve()).rejects.toThrow("Missing --comm");
+  });
+
+  it("exports guards that narrow a rule only known at run time", () => {
+    const triggerRule: unknown = "one_failed";
+    const weightRule: unknown = "upstream";
+    if (!isTriggerRule(triggerRule) || !isWeightRule(weightRule)) throw new Error("not a rule");
+    expectTypeOf(triggerRule).toEqualTypeOf<TriggerRule>();
+    expectTypeOf(weightRule).toEqualTypeOf<WeightRule>();
+    const dag = new Dag("public_api_rules");
+    dag.task("t", async () => undefined, { triggerRule, weightRule });
+    expect(dag.taskIds).toEqual(["t"]);
+  });
+
+  it.each([
+    ["isTriggerRule", "one_succes", isTriggerRule],
+    ["isTriggerRule", "upstream", isTriggerRule],
+    ["isTriggerRule", 1, isTriggerRule],
+    ["isWeightRule", "upward", isWeightRule],
+    ["isWeightRule", "all_success", isWeightRule],
+    ["isWeightRule", 1, isWeightRule],
+  ])("%s rejects %j", (_name, value, guard) => {
+    expect(guard(value)).toBe(false);
   });
 
   // A detached `const { serve } = bundle` must say so here rather than fail
@@ -337,6 +367,11 @@ describe("public API", () => {
     expect(connErr).toBeInstanceOf(Error);
     expect(connErr.name).toBe("ConnectionNotFoundError");
     expect(connErr.connId).toBe("missing_conn");
+
+    const timeoutErr = new TaskTimeoutError(30);
+    expect(timeoutErr).toBeInstanceOf(Error);
+    expect(timeoutErr.name).toBe("TaskTimeoutError");
+    expect(timeoutErr.timeoutSeconds).toBe(30);
   });
 
   it("reaches the runtime only through bundle.serve(), which takes nothing", () => {
@@ -388,8 +423,15 @@ describe("public API", () => {
     expectTypeOf<Dag["taskGroup"]>().toEqualTypeOf<
       (groupId: string, options?: TaskGroupOptions) => TaskGroupRef
     >();
-    // Python's prefix_group_id, and the only option a group takes so far.
-    expectTypeOf<TaskGroupOptions>().toEqualTypeOf<{ readonly prefixGroupId?: boolean }>();
+    // The options of Python's TaskGroup, spelled in camelCase.
+    expectTypeOf<TaskGroupOptions>().toEqualTypeOf<{
+      readonly prefixGroupId?: boolean;
+      readonly groupDisplayName?: string;
+      readonly tooltip?: string;
+      readonly docMd?: string;
+      readonly uiColor?: string;
+      readonly uiFgColor?: string;
+    }>();
     expectTypeOf<TaskGroupRef["before"]>().toEqualTypeOf<
       (...downstream: readonly Node[]) => TaskGroupRef
     >();
@@ -458,9 +500,28 @@ describe("public API", () => {
       readonly runId: string;
       readonly tryNumber: number;
       readonly mapIndex: number;
-      readonly conf: Readonly<Record<string, JsonValue>>;
+      readonly dagRun: DagRun;
       readonly signal: AbortSignal;
     }>();
+    expectTypeOf<DagRun>().toEqualTypeOf<{
+      readonly dagId: string;
+      readonly runId: string;
+      readonly logicalDate: Date | null;
+      readonly dataIntervalStart: Date | null;
+      readonly dataIntervalEnd: Date | null;
+      readonly runAfter: Date;
+      readonly runType: DagRunType;
+      readonly conf: Readonly<Record<string, JsonValue>>;
+    }>();
+    expectTypeOf<DagRunType>().toEqualTypeOf<
+      | "backfill"
+      | "scheduled"
+      | "manual"
+      | "operator_triggered"
+      | "asset_triggered"
+      | "asset_materialization"
+    >();
+    expectTypeOf<DagRunType>().toEqualTypeOf<SupervisorDagRunType>();
     expectTypeOf<GetXComOpts>().toEqualTypeOf<{
       key?: string;
       dagId?: string | null;

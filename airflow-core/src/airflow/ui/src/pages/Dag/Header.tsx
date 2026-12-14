@@ -16,6 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
+import { HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { FiBookOpen } from "react-icons/fi";
 import { useParams } from "react-router-dom";
@@ -28,6 +29,7 @@ import { BackfillInProgressBadge } from "src/components/BackfillInProgressBadge"
 import { DeleteDagButton } from "src/components/DagActions/DeleteDagButton";
 import { FavoriteDagButton } from "src/components/DagActions/FavoriteDagButton";
 import { ParseDagButton } from "src/components/DagActions/ParseDagButton";
+import { DagBundleVersion } from "src/components/DagBundleVersion";
 import DagRunInfo from "src/components/DagRunInfo";
 import { DagVersion } from "src/components/DagVersion";
 import DisplayMarkdownButton from "src/components/DisplayMarkdownButton";
@@ -72,6 +74,7 @@ export const Header = ({
   const showTeam = useShowTeam(dag?.team_name);
   const pluginActions = usePluginActions("dag");
   const isStale = dag?.is_stale;
+  const dagVersion = dag?.latest_dag_version;
 
   const nextRunStat = isStale
     ? []
@@ -146,7 +149,18 @@ export const Header = ({
     },
     {
       label: translate("dagDetails.latestDagVersion"),
-      value: <DagVersion version={dag?.latest_dag_version} />,
+      value: (
+        <HStack alignItems="baseline" gap={2}>
+          <DagVersion version={dagVersion} />
+          {dagVersion?.bundle_version !== undefined && dagVersion.bundle_version !== null ? (
+            <DagBundleVersion
+              bundleUrl={dagVersion.bundle_url}
+              shortenOnlySha
+              version={dagVersion.bundle_version}
+            />
+          ) : undefined}
+        </HStack>
+      ),
     },
   ];
 

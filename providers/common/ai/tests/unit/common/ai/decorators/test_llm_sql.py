@@ -40,6 +40,50 @@ class TestLLMSQLDecoratedOperator:
         ):
             my_prompt_fn()
 
+    @pytest.mark.parametrize(
+        ("db_conn_id", "schema_context"),
+        [
+            pytest.param(None, "{{ params.schema_context }}", id="manual_schema"),
+            pytest.param(None, None, id="missing_connection"),
+            pytest.param("{{ params.db_conn_id }}", None, id="rendered_empty_connection"),
+        ],
+    )
+    @patch(
+        "airflow.providers.common.ai.operators.llm_sql.LLMSQLQueryOperator._introspect_schemas", autospec=True
+    )
+    @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
+    def test_schema_context_override_and_connection_validation_after_rendering(
+        self, mock_hook_cls, mock_introspect, make_mock_run_result, schema_context, db_conn_id
+    ):
+        schema = "Table: users\nColumns: id INTEGER"
+        mock_agent = MagicMock(spec=["run_sync", "instrument"])
+        mock_agent.run_sync.return_value = make_mock_run_result("SELECT id FROM users")
+        mock_hook_cls.get_hook.return_value.create_agent.return_value = mock_agent
+
+        @task.llm_sql(
+            llm_conn_id="my_llm",
+            db_conn_id=db_conn_id,
+            table_names=["users"],
+            schema_context=schema_context,
+        )
+        def build_query():
+            return "Get user IDs"
+
+        with DAG(dag_id="sql_schema"):
+            op = build_query().operator
+        context = {"params": {"db_conn_id": "", "schema_context": schema}}
+        op.render_template_fields(context)
+
+        if schema_context:
+            assert op.execute(context=context) == "SELECT id FROM users"
+            instructions = mock_hook_cls.get_hook.return_value.create_agent.call_args.kwargs["instructions"]
+            assert schema in instructions
+        else:
+            with pytest.raises(ValueError, match="'db_conn_id' is required when using 'table_names'"):
+                op.execute(context=context)
+            mock_hook_cls.get_hook.assert_not_called()
+        mock_introspect.assert_not_called()
+
     @patch("airflow.providers.common.ai.operators.llm.PydanticAIHook", autospec=True)
     def test_execute_calls_callable_and_uses_result_as_prompt(self, mock_hook_cls, make_mock_run_result):
         """The user's callable return value becomes the LLM prompt."""

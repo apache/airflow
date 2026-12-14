@@ -28,12 +28,12 @@ permissions:
 env:
   GITHUB_REPOSITORY: ${{ github.repository }}
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-  SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
 
 jobs:
 
   monitor-ci-durations:
     name: "Monitor CI durations on main"
+    environment: slack-notify
     if: github.event_name != 'schedule' || github.repository == 'apache/airflow'
     runs-on: ubuntu-slim
     steps:
@@ -77,7 +77,7 @@ jobs:
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
-          token: ${{ env.SLACK_BOT_TOKEN }}
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
           payload-file-path: "slack-message.json"
 
       - name: "Upload duration analysis"
