@@ -65,6 +65,7 @@ def get_oras_executable() -> str:
         result = subprocess.run(
             [executable, "version"],
             stdin=subprocess.DEVNULL,
+            env=_build_oras_env(),
             capture_output=True,
             text=True,
             check=False,

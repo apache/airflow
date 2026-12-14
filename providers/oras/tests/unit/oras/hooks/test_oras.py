@@ -227,17 +227,17 @@ def test_resolve_uses_password_stdin_and_isolated_config(
     assert not captured["config_path"].exists()
 
 
-@pytest.mark.usefixtures("mock_oras_executable")
-@mock.patch.object(
-    subprocess,
-    "run",
-    autospec=True,
-    return_value=subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST}), ""),
-)
-def test_run_oras_strips_non_allowlisted_oras_env_vars(
+@mock.patch.object(shutil, "which", autospec=True, return_value="/usr/bin/oras")
+@mock.patch.object(subprocess, "run", autospec=True)
+def test_oras_subprocesses_strip_non_allowlisted_oras_env_vars(
     run: mock.Mock,
+    which: mock.Mock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    run.side_effect = [
+        subprocess.CompletedProcess([], 0, "Version: 1.4.0\n", ""),
+        subprocess.CompletedProcess([], 0, json.dumps({"digest": DIGEST}), ""),
+    ]
     monkeypatch.setenv("ORAS_EXPERIMENTAL_CONTAINERS_CONFIG", "1")
     monkeypatch.setenv("ORAS_CUSTOM_SETTING", "unexpected")
     monkeypatch.setenv("ORAS_CACHE", "/var/cache/oras")
@@ -246,11 +246,14 @@ def test_run_oras_strips_non_allowlisted_oras_env_vars(
     hook = OrasHook(repository="registry.test/example/dags", oras_conn_id=None)
     hook.resolve("latest")
 
-    env = run.call_args.kwargs["env"]
-    assert "ORAS_EXPERIMENTAL_CONTAINERS_CONFIG" not in env
-    assert "ORAS_CUSTOM_SETTING" not in env
-    assert env["ORAS_CACHE"] == "/var/cache/oras"
-    assert env["HTTPS_PROXY"] == "https://proxy.example.test:8443"
+    which.assert_called_once_with("oras")
+    assert len(run.call_args_list) == 2
+    for call in run.call_args_list:
+        env = call.kwargs["env"]
+        assert "ORAS_EXPERIMENTAL_CONTAINERS_CONFIG" not in env
+        assert "ORAS_CUSTOM_SETTING" not in env
+        assert env["ORAS_CACHE"] == "/var/cache/oras"
+        assert env["HTTPS_PROXY"] == "https://proxy.example.test:8443"
 
 
 @pytest.mark.usefixtures("mock_oras_executable")
@@ -461,6 +464,7 @@ def test_hook_rejects_unsupported_versions_before_registry_commands(
     run.assert_called_once_with(
         ["/usr/bin/oras", "version"],
         stdin=subprocess.DEVNULL,
+        env=mock.ANY,
         capture_output=True,
         text=True,
         check=False,
