@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from airflow.providers.apache.ozone.hooks.ozone import (
     RETRY_ATTEMPTS,
     SLOW_TIMEOUT_SECONDS,
-    OzoneAdminHook,
+    OzoneAdminExtraHook,
 )
 from airflow.providers.apache.ozone.utils.errors import (
     SNAPSHOT_ALREADY_EXISTS_MARKERS,
@@ -46,7 +46,7 @@ class OzoneBackupOperator(BaseOperator):
         volume: str,
         bucket: str,
         snapshot_name: str,  # Please, don't forget add date and time to the snapshot name.
-        ozone_conn_id: str = OzoneAdminHook.default_conn_name,
+        ozone_conn_id: str = OzoneAdminExtraHook.default_conn_name,
         retry_attempts: int = RETRY_ATTEMPTS,
         timeout: int = SLOW_TIMEOUT_SECONDS,
         **kwargs,
@@ -61,16 +61,23 @@ class OzoneBackupOperator(BaseOperator):
 
     def execute(self, context: Context) -> None:
         """Create snapshot and treat existing snapshot as success."""
-        path = f"/{self.volume}/{self.bucket}"
-        cmd = ["ozone", "sh", "snapshot", "create", path, self.snapshot_name]
-
-        hook = OzoneAdminHook(
+        hook = OzoneAdminExtraHook(
             ozone_conn_id=self.ozone_conn_id,
             retry_attempts=self.retry_attempts,
         )
         try:
-            hook.run_cli(cmd, timeout=self.timeout)
-            self.log.info("Snapshot created: %s (path=%s)", self.snapshot_name, path)
+            hook.create_snapshot(
+                self.volume,
+                self.bucket,
+                self.snapshot_name,
+                timeout=self.timeout,
+            )
+            self.log.info(
+                "Snapshot created: %s (volume=%s, bucket=%s)",
+                self.snapshot_name,
+                self.volume,
+                self.bucket,
+            )
         except OzoneCliError as e:
             error_stderr = (e.stderr or "").strip()
             stderr_upper = error_stderr.upper()

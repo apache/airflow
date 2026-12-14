@@ -509,20 +509,6 @@ class KerberosConfig:
         log.debug("Kerberos ticket is ready for connection '%s'", conn_id)
         return True
 
-    @staticmethod
-    def is_enabled(kerberos_env: dict[str, str] | None) -> bool:
-        """Return True if Kerberos is effectively enabled."""
-        if not kerberos_env:
-            return False
-        return str(kerberos_env.get("HADOOP_SECURITY_AUTHENTICATION", "")).lower() == "kerberos"
-
-    @staticmethod
-    def resolve_config_dir(kerberos_env: dict[str, str] | None) -> str | None:
-        """Return effective config dir for Kerberos-enabled Ozone CLI."""
-        if not kerberos_env:
-            return None
-        return kerberos_env.get("OZONE_CONF_DIR")
-
     @classmethod
     def has_valid_ticket(cls, *, snapshot: OzoneConnSnapshot) -> bool:
         """Return True when current default Kerberos ticket cache has non-expired credentials."""

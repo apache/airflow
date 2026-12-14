@@ -265,62 +265,6 @@ class CliRunner:
             log.warning("Force-killed process after graceful timeout: %s", masked_command)
 
     @classmethod
-    def run_streaming(
-        cls,
-        command: Sequence[str],
-        *,
-        env: EnvOverridesMapping | None = None,
-        cwd: str | None = None,
-        check: bool = True,
-        on_start: Callable[[subprocess.Popen[str]], None] | None = None,
-        on_output: Callable[[str], None] | None = None,
-    ) -> str:
-        """Run command via ``Popen`` and stream combined output line-by-line."""
-        cmd = list(command)
-        masked_command = redact(shlex.join(cmd))
-        log.debug("Executing streaming command: %s", masked_command)
-
-        try:
-            sub_process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                cwd=cwd,
-                close_fds=True,
-                env=None if env is None else {str(k): str(v) for k, v in env.items()},
-                text=True,
-            )
-        except FileNotFoundError:
-            log.error("Executable not found: %s", redact(cmd[0] if cmd else "<empty-command>"))
-            raise
-        except OSError as err:
-            log.error("OS error while running command %s: %s", masked_command, redact(str(err)))
-            raise
-
-        if on_start is not None:
-            on_start(sub_process)
-
-        if sub_process.stdout is None:
-            raise RuntimeError("Subprocess has no stdout")
-
-        stdout_lines: list[str] = []
-        for line in sub_process.stdout:
-            stdout_lines.append(line)
-            if on_output is not None:
-                on_output(line.rstrip("\n"))
-
-        sub_process.wait()
-        stdout = "".join(stdout_lines)
-        if check and sub_process.returncode:
-            raise subprocess.CalledProcessError(
-                returncode=sub_process.returncode,
-                cmd=cmd,
-                output=stdout,
-                stderr=stdout,
-            )
-        return stdout
-
-    @classmethod
     def retry_for(
         cls,
         *,

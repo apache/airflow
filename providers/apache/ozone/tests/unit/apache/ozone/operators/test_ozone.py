@@ -209,12 +209,23 @@ class TestOzoneFileOperators:
         hook.upload_key.assert_called_once()
         assert hook.upload_key.call_args.kwargs["if_exists"] == "error"
 
+    @patch("airflow.providers.apache.ozone.operators.ozone.OzoneFsHook")
+    def test_upload_content_allows_empty_payload(self, mock_ozone_fs_hook: MagicMock):
+        hook = mock_ozone_fs_hook.return_value
+        hook.connection_snapshot.max_content_size_bytes = None
+        operator = OzoneUploadContentOperator(
+            task_id="upload_empty",
+            content="",
+            remote_path="ofs://vol1/b1/_SUCCESS",
+        )
+        operator.execute(context={})
+        hook.upload_key.assert_called_once()
+
     @pytest.mark.parametrize(
         ("is_readable", "file_size", "expected_error"),
         [
             (False, 1, "Local file not found or is not readable"),
-            (True, -1, "size is unavailable or non-positive"),
-            (True, 0, "size is unavailable or non-positive"),
+            (True, -1, "size is unavailable"),
             (True, 1025, "exceeds configured limit"),
         ],
     )
@@ -272,6 +283,48 @@ class TestOzoneFileOperators:
             if_exists="error",
         )
 
+    @patch("airflow.providers.apache.ozone.operators.ozone.OzoneFsHook")
+    @patch("airflow.providers.apache.ozone.operators.ozone.FileHelper.get_file_size_bytes")
+    @patch("airflow.providers.apache.ozone.operators.ozone.FileHelper.is_readable_file")
+    def test_upload_file_allows_empty_file_without_default_cap(
+        self,
+        mock_is_readable_file: MagicMock,
+        mock_get_file_size_bytes: MagicMock,
+        mock_ozone_fs_hook: MagicMock,
+    ):
+        hook = mock_ozone_fs_hook.return_value
+        hook.connection_snapshot.max_content_size_bytes = None
+        mock_is_readable_file.return_value = True
+        mock_get_file_size_bytes.return_value = 0
+        operator = OzoneUploadFileOperator(
+            task_id="upload_empty_file",
+            local_path="/tmp/src.txt",
+            remote_path="ofs://vol1/b1/_SUCCESS",
+        )
+        operator.execute(context={})
+        hook.upload_key.assert_called_once()
+
+    @patch("airflow.providers.apache.ozone.operators.ozone.OzoneFsHook")
+    @patch("airflow.providers.apache.ozone.operators.ozone.FileHelper.get_file_size_bytes")
+    @patch("airflow.providers.apache.ozone.operators.ozone.FileHelper.is_readable_file")
+    def test_upload_file_without_configured_limit(
+        self,
+        mock_is_readable_file: MagicMock,
+        mock_get_file_size_bytes: MagicMock,
+        mock_ozone_fs_hook: MagicMock,
+    ):
+        hook = mock_ozone_fs_hook.return_value
+        hook.connection_snapshot.max_content_size_bytes = None
+        mock_is_readable_file.return_value = True
+        mock_get_file_size_bytes.return_value = 2 * 1024 * 1024 * 1024
+        operator = OzoneUploadFileOperator(
+            task_id="upload_large_file",
+            local_path="/tmp/src.txt",
+            remote_path="ofs://vol1/b1/src.txt",
+        )
+        operator.execute(context={})
+        hook.upload_key.assert_called_once()
+
     @pytest.mark.parametrize(
         ("data_size", "expected_error"),
         [
@@ -318,3 +371,16 @@ class TestOzoneFileOperators:
             overwrite=True,
             timeout=operator.timeout,
         )
+
+    @patch("airflow.providers.apache.ozone.operators.ozone.OzoneFsHook")
+    def test_download_file_without_configured_limit(self, mock_ozone_fs_hook: MagicMock):
+        hook = mock_ozone_fs_hook.return_value
+        hook.connection_snapshot.max_content_size_bytes = None
+        operator = OzoneDownloadFileOperator(
+            task_id="download_file_uncapped",
+            remote_path="ofs://vol1/b1/src.txt",
+            local_path="/tmp/dst.txt",
+        )
+        operator.execute(context={})
+        hook.get_key_property.assert_not_called()
+        hook.download_key.assert_called_once()

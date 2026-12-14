@@ -316,15 +316,15 @@ Recommended Kerberos extra (password from secrets backend):
 Upload/download size limit
 --------------------------
 
-The provider supports a connection-level limit for payload/file transfers:
-
-* ``max_content_size_bytes`` (default: ``1073741824`` = 1 GiB)
+The provider can limit payload and file transfers when ``max_content_size_bytes``
+is set in the connection extra. There is no default cap. A value that is not a
+positive integer is an error.
 
 This value is read from ``OzoneConnSnapshot`` and is used by:
 
 * ``OzoneUploadContentOperator``
 * ``OzoneUploadFileOperator``
-* ``OzoneDownloadFileOperator`` (via ``OzoneFsHook.get_key_property(...)[\"data_size\"]``)
+* ``OzoneDownloadFileOperator`` checks ``data_size`` only when a cap is set
 
 Each of these operators also accepts an optional ``max_content_size_bytes`` parameter
 to override the connection-level value for that task.

@@ -42,13 +42,11 @@ Behavior notes
 --------------
 
 * ``path`` is templated, so Jinja expressions can be used in DAGs.
-* ``timeout`` is the timeout in seconds for a single Ozone CLI existence check.
-  The sensor stores this value internally as ``cli_timeout`` before calling
-  ``OzoneFsHook.key_exists(...)``.
-* ``timeout`` is intentionally not forwarded to ``BaseSensorOperator`` and does
-  not control the overall waiting horizon of the sensor. Use standard Airflow
-  sensor arguments, such as ``poke_interval`` and other ``BaseSensorOperator``
-  options, for sensor scheduling behavior.
+* ``cli_timeout`` is the timeout in seconds for a single Ozone CLI existence
+  check. It is passed to ``OzoneFsHook.key_exists(...)``.
+* ``timeout`` is the ``BaseSensorOperator`` wait, from the first poke until the
+  sensor fails. It is separate from ``cli_timeout`` and from
+  ``execution_timeout``.
 * retryable CLI errors are treated as "not yet ready" and do not fail the task
   immediately;
 * non-retryable CLI errors are raised to Airflow as task failures.
@@ -63,6 +61,7 @@ Example:
         task_id="wait_for_marker",
         path="ofs://om-service/analytics/landing/{{ ds_nodash }}/_SUCCESS",
         ozone_conn_id="ozone_default",
-        timeout=60,
+        cli_timeout=60,
+        timeout=600,
         poke_interval=30,
     )

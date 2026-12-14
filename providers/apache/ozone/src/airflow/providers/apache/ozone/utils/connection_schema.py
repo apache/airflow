@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 from airflow.providers.apache.ozone.utils.errors import OzoneProviderError
 from airflow.providers.apache.ozone.utils.helpers import (
     JsonDict,
+    JsonValue,
     TypeNormalizationHelper,
 )
 
@@ -43,8 +44,6 @@ if TYPE_CHECKING:
 KINIT_TIMEOUT_SECONDS = 5 * 60
 CORE_SITE_XML = "core-site.xml"
 OZONE_SITE_XML = "ozone-site.xml"
-MAX_CONTENT_SIZE_BYTES = 1024 * 1024 * 1024
-
 OZONE_CONNECTION_UI_FIELD_BEHAVIOUR: JsonDict = {
     "hidden_fields": ["schema"],
     "relabeling": {"host": "Ozone OM Host", "port": "Ozone OM Port"},
@@ -60,6 +59,19 @@ OZONE_CONNECTION_UI_FIELD_BEHAVIOUR: JsonDict = {
         ),
     },
 }
+
+
+def _parse_optional_size_limit(value: JsonValue) -> int | None:
+    """Return a positive size cap, or None when the connection does not set one."""
+    if value is None:
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        parsed = 0
+    if parsed <= 0:
+        raise OzoneProviderError("max_content_size_bytes must be a positive integer.")
+    return parsed
 
 
 @dataclass(frozen=True)
@@ -156,7 +168,7 @@ class OzoneConnSnapshot:
     kinit_timeout_seconds: int = KINIT_TIMEOUT_SECONDS
     core_site_xml: str = CORE_SITE_XML
     ozone_site_xml: str = OZONE_SITE_XML
-    max_content_size_bytes: int = MAX_CONTENT_SIZE_BYTES
+    max_content_size_bytes: int | None = None
     # Raw connection extra is exposed for DAG-level custom extensions when
     # developers need to read additional non-provider keys directly.
     raw_extra: JsonDict = field(default_factory=dict)
@@ -258,9 +270,6 @@ class OzoneConnSnapshot:
             ),
             core_site_xml=(normalize_optional_str(extra.get(cls.CORE_SITE_XML_KEY)) or CORE_SITE_XML),
             ozone_site_xml=(normalize_optional_str(extra.get(cls.OZONE_SITE_XML_KEY)) or OZONE_SITE_XML),
-            max_content_size_bytes=parse_positive_int(
-                extra.get(cls.MAX_CONTENT_SIZE_BYTES_KEY),
-                MAX_CONTENT_SIZE_BYTES,
-            ),
+            max_content_size_bytes=_parse_optional_size_limit(extra.get(cls.MAX_CONTENT_SIZE_BYTES_KEY)),
             raw_extra=dict(extra),
         )

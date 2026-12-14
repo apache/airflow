@@ -70,6 +70,12 @@ def ozone_fs_hook():
         yield hook
 
 
+def test_hook_uses_its_own_default_connection_name() -> None:
+    assert OzoneCliHook().ozone_conn_id == "ozone_default"
+    assert OzoneFsHook().ozone_conn_id == "ozone_default"
+    assert OzoneAdminHook().ozone_conn_id == "ozone_admin_default"
+
+
 class TestOzoneCliHookConnectionSnapshot:
     def test_connection_snapshot_requires_host(self):
         conn = MagicMock()
@@ -531,6 +537,25 @@ class TestOzoneFsHook:
             ozone_fs_hook.copy_path("ofs://vol1/bucket1/src.txt", "ofs://vol1/bucket1/dst.txt")
 
         assert mock_run_cli.call_count == 2
+
+    def test_copy_path_missing_source_fails(self, ozone_fs_hook: OzoneFsHook):
+        def _exists(path: str, **kwargs: object) -> bool:
+            return path == "ofs://vol1/bucket1"
+
+        with (
+            patch.object(ozone_fs_hook, "exists", side_effect=_exists),
+            patch.object(ozone_fs_hook, "run_cli") as mock_run_cli,
+            pytest.raises(AirflowException, match="Source path does not exist"),
+        ):
+            ozone_fs_hook.copy_path("ofs://vol1/bucket1/src.txt", "ofs://vol1/bucket1/dst.txt")
+        mock_run_cli.assert_not_called()
+
+    def test_copy_path_missing_wildcard_source_fails(self, ozone_fs_hook: OzoneFsHook):
+        with (
+            patch.object(ozone_fs_hook, "list_wildcard_matches", return_value=[]),
+            pytest.raises(AirflowException, match="Source path does not exist"),
+        ):
+            ozone_fs_hook.copy_path("ofs://vol1/bucket1/*.csv", "ofs://vol1/bucket1/incoming/")
 
     @patch(MOCK_RUN_RETRY_PATH)
     def test_test_connection_failure(self, mock_run_cli_check: MagicMock, ozone_fs_hook: OzoneFsHook):

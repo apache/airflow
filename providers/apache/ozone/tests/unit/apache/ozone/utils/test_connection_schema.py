@@ -25,7 +25,6 @@ from airflow.exceptions import AirflowException
 from airflow.providers.apache.ozone.utils.connection_schema import (
     CORE_SITE_XML,
     KINIT_TIMEOUT_SECONDS,
-    MAX_CONTENT_SIZE_BYTES,
     OZONE_SITE_XML,
     OzoneConnSnapshot,
 )
@@ -70,7 +69,7 @@ def test_from_connection_relaxed_mode_defaults_and_non_dict_extra() -> None:
     assert snapshot.kinit_timeout_seconds == KINIT_TIMEOUT_SECONDS
     assert snapshot.core_site_xml == CORE_SITE_XML
     assert snapshot.ozone_site_xml == OZONE_SITE_XML
-    assert snapshot.max_content_size_bytes == MAX_CONTENT_SIZE_BYTES
+    assert snapshot.max_content_size_bytes is None
 
 
 def test_from_connection_parses_security_contract_and_runtime_overrides() -> None:
@@ -124,13 +123,12 @@ def test_from_connection_parses_security_contract_and_runtime_overrides() -> Non
     ("extra", "expected_timeout", "expected_size_limit"),
     [
         ({"kinit_timeout_seconds": "not-int", "max_content_size_bytes": "2048"}, KINIT_TIMEOUT_SECONDS, 2048),
-        ({"kinit_timeout_seconds": "15", "max_content_size_bytes": "-1"}, 15, MAX_CONTENT_SIZE_BYTES),
     ],
 )
 def test_from_connection_invalid_numeric_overrides_fall_back_to_defaults(
     extra: dict[str, str],
     expected_timeout: int,
-    expected_size_limit: int,
+    expected_size_limit: int | None,
 ) -> None:
     snapshot = OzoneConnSnapshot.from_connection(
         _conn("om", 9862, extra),
@@ -139,3 +137,13 @@ def test_from_connection_invalid_numeric_overrides_fall_back_to_defaults(
     )
     assert snapshot.kinit_timeout_seconds == expected_timeout
     assert snapshot.max_content_size_bytes == expected_size_limit
+
+
+@pytest.mark.parametrize("raw_limit", ["-1", "0", "abc"])
+def test_from_connection_rejects_invalid_size_limit(raw_limit: str) -> None:
+    with pytest.raises(AirflowException, match="max_content_size_bytes must be a positive integer"):
+        OzoneConnSnapshot.from_connection(
+            _conn("om", 9862, {"kinit_timeout_seconds": "15", "max_content_size_bytes": raw_limit}),
+            conn_id="ozone_default",
+            require_host_port=True,
+        )
