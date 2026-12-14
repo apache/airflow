@@ -23,6 +23,9 @@
 
 Proposed.
 
+Amends [ADR-0003](0003-task-loop-authoring-interface.md): `XComSequence<E>` gains `slice` and becomes
+`Iterable<E>` (decision 11).
+
 ## Context
 
 What a mapped task is, what each process does with it, and the authoring rules every SDK follows are
@@ -85,7 +88,8 @@ Python's `.expand(...)` does.
    with no `expand` in it fails when the Dag is read. The mapped view has no method for `@Airflow.If`,
    `@Airflow.Switch`, an `@Airflow.Until` gate, a task that returns a `TriggerDagRun`, or a task method
    with no data parameter; ADR-0017 (decision 3) refuses a mapped gate. A loop accessor such as
-   `refine()` has a `mapped()` of its own, for a mapped task in the loop body (decision 13).
+   `refine()` has a `mapped()` of its own, for a mapped task in the loop body (decision 13), and so
+   does a task group's view, for a mapped task inside the group.
 3. **A `MappedTaskRef<E>` is an `Arg<XComSequence<E>>`, not a `TaskRef<E>`.** Passed plainly to a
    wiring call, it type-checks only where the parameter is `XComSequence<E>` or one of its supertypes,
    such as `Iterable<E>` or `Object`, which then receives the `XComSequence<E>`, and it serializes as
@@ -163,7 +167,9 @@ Python's `.expand(...)` does.
    with a shape annotation on the record. `fillValue(v)` makes the zip as long as its longest part, with
    `v` standing in for the missing items, as Python's `fillvalue` does; without it the zip is as long
    as its shortest part. `v` is a JSON value, as for `lit` (ADR-0008, decision 6).
-   `fillValue(null)` pads with null.
+   `fillValue(null)` pads with null. The parts arrive as Jackson's untyped values, so a number is an
+   `Integer`, a `Long` or a `Double` by its size; a handler reads one as a `Number`, or a `map`
+   callable turns the element into a typed value first.
 8. **There is no `expandKwargs`.** ADR-0016 lets an SDK that binds by position offer `expandKwargs`
    for a handler whose parameter names it can read, and the processor can read a task method's, so
    Java could offer it. A `kwargs` entry exists so that a runtime can spread each instance's dict into
@@ -173,8 +179,11 @@ Python's `.expand(...)` does.
    from an XCom, not by `javac`. A parameter whose type is a record, a class Jackson decodes into, or a
    `TaskInput` ([ADR-0001](0001-mixed-lang-dag-interface.md)) already takes a whole object field by
    field, and `javac` checks its type. So `expand` over a list of objects into such a parameter is the
-   Java spelling: each instance gets one object, decoded as any structured argument is today. A
-   Python Dag that calls `expand_kwargs()` on a stub with a Java task handler needs nothing here: the
+   Java spelling: each instance gets one object, decoded as any structured argument is today, except
+   that a key the object leaves out fails the instance, as Python fails a missing argument, and so
+   does null for a primitive field. The runtime decodes this path with Jackson's
+   `FAIL_ON_MISSING_CREATOR_PROPERTIES` and `FAIL_ON_NULL_FOR_PRIMITIVES`, so a record, or any class
+   Jackson builds through its constructor, gets the check. A Python Dag that calls `expand_kwargs()` on a stub with a Java task handler needs nothing here: the
    handler receives one value per stub parameter, as for any stub.
 9. **The instance label is a client call, and `mapIndexTemplate` is deprecated until 2.0.**
    `client.setRenderedMapIndex(label)` labels the instance (ADR-0016, decision 7), and the label
@@ -192,13 +201,16 @@ Python's `.expand(...)` does.
     [ADR-0018](../../airflow-core/adr/lang-sdk/0018-task-execution-context-across-lang-sdks.md) gives
     `mapIndex`. It is never used to resolve arguments (ADR-0016, *Acting on
     `expanded_ti_count`*). It is a field of the task instance, where ADR-0018 puts what a task knows
-    about itself.
+    about itself. `TaskInstance` is a data class that shipped in `java-sdk/1.0.0`, so the field is a
+    property declared in its body, not a constructor parameter: the 1.0.0 constructor, `copy` and
+    `equals` stay as they are.
 11. **`XComSequence<E>` gains `slice(start, stop)` and becomes `Iterable<E>`**, for ADR-0016's
     `GetXComSequenceSlice` and a for-each loop, beside ADR-0003's `length()` and `get(offset)`. Its
     elements are in map-index order. An instance that pushed no value is not one of them, and a null
     result is one. `slice` takes `stop` exclusive, as `List.subList` does, but clamps a bound past the
     end, as a Python slice and the server do; `get` past the end throws `IndexOutOfBoundsException`,
-    and neither takes a negative offset (ADR-0008, decision 13). A for-each into a
+    and neither takes a negative offset (ADR-0008, decision 13). A for-each reads through `slice` in pages, not one
+    `get` per element. A for-each into a
     primitive, such as `for (long s : seq)`, throws on a null element, so a sequence that can hold
     null is read as `Long`. It is valid only in the task call that received it, because it reads
     through that call's client.
@@ -472,10 +484,10 @@ hierarchies can include it.
 <Dag>MappedDeps mapped();
 
 /** What a mapped view's parameter takes: an Arg, the same at every instance, or a source. */
-public sealed interface MapInput<T> permits Arg, Source {}
+public abstract sealed class MapInput<T> permits Arg, Source {}
 
 /** Arg, today a sealed class of TaskRef and LiteralArg, implements MapInput and gains MappedTaskRef. */
-public abstract sealed class Arg<T> implements MapInput<T> permits TaskRef, LiteralArg, MappedTaskRef {}
+public abstract sealed class Arg<T> extends MapInput<T> permits TaskRef, LiteralArg, MappedTaskRef {}
 
 /** A mapped task. It goes on edges and into expand; passed plainly, only as a reduce. */
 public final class MappedTaskRef<E> extends Arg<XComSequence<E>> implements Deps.Flow {
@@ -484,19 +496,19 @@ public final class MappedTaskRef<E> extends Arg<XComSequence<E>> implements Deps
 }
 
 /** A source of elements of type E, accepted only by the mapped view. */
-public abstract sealed class Source<E> implements MapInput<E>
+public abstract sealed class Source<E> extends MapInput<E>
     permits ExpandSource, MapSource, ZipSource, ConcatSource, EntrySource, LiteralSource {}
 
 /** What zip and concat take: a source over a task's list, or a concat of such sources. */
-public sealed interface ListSource<E> permits ExpandSource, ConcatSource {}
+public abstract sealed class ListSource<E> extends Source<E> permits ExpandSource, ConcatSource {}
 
 /** A literal list or map to expand over. It offers no map, zip or concat, and is not a ListSource. */
 public final class LiteralSource<E> extends Source<E> {}
 
-public final class ExpandSource<E> extends Source<E> implements ListSource<E> {
+public final class ExpandSource<E> extends ListSource<E> {
   public <U> MapSource<U> map(MapFn<? super E, ? extends U> fn);
   public ZipSource zip(ListSource<?>... others);
-  @SafeVarargs public final ConcatSource<E> concat(ListSource<? extends E>... others);
+  public ConcatSource<E> concat(ListSource<? extends E> other);
 }
 
 public final class MapSource<E> extends Source<E> {
@@ -511,9 +523,9 @@ public final class ZipSource extends Source<List<Object>> {
   public ZipSource fillValue(Object value);
 }
 
-public final class ConcatSource<E> extends Source<E> implements ListSource<E> {
+public final class ConcatSource<E> extends ListSource<E> {
   public <U> MapSource<U> map(MapFn<? super E, ? extends U> fn);
-  @SafeVarargs public final ConcatSource<E> concat(ListSource<? extends E>... others);
+  public ConcatSource<E> concat(ListSource<? extends E> other);
 }
 
 public final class EntrySource<K, V> extends Source<Map.Entry<K, V>> {
@@ -540,12 +552,13 @@ public interface XComSequence<E> extends Iterable<E> {
   List<E> slice(int start, int stop);
 }
 
+// Kotlin: a property in the data class body, outside the 1.0.0 constructor.
 public final class TaskInstance {
   // ...
   public final Integer mapIndex;
 
   /** How many instances this task's expansion has; null for a task that is not mapped. */
-  public final Integer expandedTiCount;
+  public Integer getExpandedTiCount();
 }
 
 public class Client {
@@ -565,11 +578,12 @@ public class SwitchRef {
 }
 ```
 
-The SDK is written in Kotlin, so the sealed hierarchies above are Kotlin `sealed` types. They are
-shown in Java because that is what an author compiles against. A Java call to `concat`, whose
-varargs element type is generic, must compile without an unchecked warning under `-Xlint:unchecked`,
-whether through `@SafeVarargs` on the Kotlin method or another signature; a test with a Java caller
-settles which. `zip` takes `ListSource<?>`, which needs neither.
+The SDK is written in Kotlin and targets JVM 11, where `javac` does not enforce a Kotlin `sealed`
+type: a Java class could implement a sealed interface. So every sealed type above is an abstract
+class whose constructor is internal to the SDK, which no Java class can call, rather than an
+interface. `concat` takes one source and chains, `a.concat(b).concat(c)`, because a generic varargs
+parameter would give an unchecked warning at every Java call site. `zip` keeps its varargs, since
+`ListSource<?>` is reifiable.
 
 ## Implementation notes
 
@@ -614,11 +628,10 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   task through a `LoopTaskRef<E>` overload, and the mapped view's `MapInput<? extends
   XComSequence<E>>` parameter does not take one. Reading it there needs one more method per such
   parameter, left out until a Dag needs it, as ADR-0003 narrows its own pair.
-- **A structured parameter replaces `expandKwargs`, with two differences from Python.** A key that the
+- **A structured parameter replaces `expandKwargs`, with one difference from Python.** A key that the
   parameter's type does not declare fails the instance, as the SDK's decode fails any unknown field
-  today, and as Python fails an unknown keyword. But a key the object leaves out gives its field the
-  Java default, where Python's `expand_kwargs()` fails a missing argument that has no default. And no
-  `partial` value can fill one of the object's fields, so there is no merge with `partial()` and no
+  today, and a key the object leaves out fails it too, as Python fails an unknown keyword or a
+  missing argument. But no `partial` value can fill one of the object's fields, so there is no merge with `partial()` and no
   "mapping already partial" error: a value that every instance shares goes into each object, or into
   a parameter of its own.
 - **Maps take a second marker name.** Type erasure forces `expandEntries` for an upstream's map, and the
@@ -668,6 +681,10 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   `mapped()` and `expand` already cover `partial` and `expand` with every argument checked by `javac`,
   and a structured parameter covers `expand_kwargs` (decision 8). It would also give each task a
   second spelling of a mapped call.
+- **Wrapping each argument instead of the task, with no marker on the call**, such as
+  `expand().getSize(each(files), "eu")`, as proposed in review. Taken in part: the marker sits on each
+  argument that varies, as there, with core's name for it, `expand`, and `mapped()` in front of the
+  call says the task is mapped.
 - **Mapping on the interface surface now**, such as a `dag.mapped(id, Class)` that takes the
   `Args.of` form above, whose names `InputTask<I>` would bind to a `TaskInput`'s fields as it does
   today. Rejected: `DagDef.task(id, Class)` wires no data, so a mapped task there would need data
