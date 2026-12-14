@@ -385,6 +385,7 @@ TRIGGER_RECOVERY_UPTIME = 120.0
 
 TRIGGER_BATCH_SIZE = 50
 TRIGGER_BATCH_BUDGET_SECONDS = 0.5
+RUNNER_SOCKET_DRAIN_BUDGET_SECONDS = 0.05
 
 _T = TypeVar("_T")
 
@@ -1177,9 +1178,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.load_triggers()
 
         if self.events or self.failed_triggers:
-            # Keep servicing ready sockets, but don't wait for the runner between batches.
-            if self.selector.select(timeout=0):
+            # Each read takes at most 4 KiB per socket. Make room for blocking log writes
+            # without waiting for input or letting a busy runner starve the heartbeat.
+            deadline = time.monotonic() + RUNNER_SOCKET_DRAIN_BUDGET_SECONDS
+            while self.selector.select(timeout=0):
                 self._service_subprocess(0)
+                if not self.is_alive() or time.monotonic() >= deadline:
+                    break
             else:
                 self._check_subprocess_exit()
         else:
