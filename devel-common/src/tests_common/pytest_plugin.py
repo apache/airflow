@@ -59,6 +59,7 @@ if TYPE_CHECKING:
 
     from tests_common._internals.capture_warnings import CaptureWarningsPlugin  # noqa: F401
     from tests_common._internals.forbidden_warnings import ForbiddenWarningsPlugin  # noqa: F401
+    from tests_common._internals.stall_diagnostics import StallDiagnosticsPlugin  # noqa: F401
 
 Dag = TypeVar("Dag", "DAG", "SerializedDAG", covariant=True)
 Op = TypeVar("Op", bound="BaseOperator")
@@ -83,6 +84,7 @@ assert "airflow" not in sys.modules, (
 # https://docs.pytest.org/en/stable/reference/reference.html#stash
 capture_warnings_key = pytest.StashKey["CaptureWarningsPlugin"]()
 forbidden_warnings_key = pytest.StashKey["ForbiddenWarningsPlugin"]()
+stall_diagnostics_key = pytest.StashKey["StallDiagnosticsPlugin"]()
 
 keep_env_variables = "--keep-env-variables" in sys.argv
 
@@ -415,6 +417,43 @@ def pytest_addoption(parser: pytest.Parser):
             "Path for resulting captured warnings. Absolute or relative to the `tests` directory. "
             "If not provided or environment variable `CAPTURE_WARNINGS_OUTPUT` not set "
             "then 'warnings.txt' will be used."
+        ),
+    )
+    group.addoption(
+        "--diagnose-test-stalls",
+        action="store_true",
+        dest="diagnose_test_stalls",
+        help=(
+            "Dump the threads of a test that runs too long, time garbage collections and report the "
+            "objects, threads and leak root paths that each test module leaves behind. Also enabled by "
+            "DIAGNOSE_TEST_STALLS=true. See 'Diagnosing test stalls and leaks' in "
+            "contributing-docs/testing/unit_tests.rst."
+        ),
+    )
+    group.addoption(
+        "--diagnose-test-stalls-output",
+        action="store",
+        dest="diagnose_test_stalls_output",
+        metavar="PATH",
+        help="Where --diagnose-test-stalls writes its report. Defaults to files/test-stalls.txt in the sources.",
+    )
+    group.addoption(
+        "--diagnose-test-stalls-after",
+        action="store",
+        dest="diagnose_test_stalls_after",
+        type=float,
+        default=30.0,
+        metavar="SECONDS",
+        help="How long a test runs before --diagnose-test-stalls dumps its threads.",
+    )
+    group.addoption(
+        "--diagnose-test-stalls-track",
+        action="append",
+        dest="diagnose_test_stalls_track",
+        metavar="MODULE.CLASS",
+        help=(
+            "Also find the leak root paths of this class, in addition to FastAPI apps and SQLAlchemy "
+            "engines. Can be given several times."
         ),
     )
     parser.addini(
@@ -754,6 +793,27 @@ def pytest_configure(config: pytest.Config) -> None:
         config.pluginmanager.register(capture_warnings_plugin)
         config.stash[capture_warnings_key] = capture_warnings_plugin
 
+    from tests_common._internals.stall_diagnostics import (
+        DEFAULT_TRACKED_TYPES,
+        StallDiagnosticsPlugin,
+        is_enabled,
+    )
+
+    if is_enabled(config.getoption("diagnose_test_stalls", default=False), os.environ):
+        output = config.getoption("diagnose_test_stalls_output", default=None)
+        stall_diagnostics_plugin = StallDiagnosticsPlugin(
+            output_path=Path(output) if output else AIRFLOW_ROOT_PATH / "files" / "test-stalls.txt",
+            stall_after=config.getoption("diagnose_test_stalls_after", default=30.0),
+            tracked_types=(
+                *DEFAULT_TRACKED_TYPES,
+                *(config.getoption("diagnose_test_stalls_track", default=None) or ()),
+            ),
+            worker_id=getattr(config, "workerinput", {}).get("workerid"),
+        )
+        stall_diagnostics_plugin.start()
+        config.pluginmanager.register(stall_diagnostics_plugin)
+        config.stash[stall_diagnostics_key] = stall_diagnostics_plugin
+
 
 def pytest_unconfigure(config: pytest.Config) -> None:
     os.environ.pop("_AIRFLOW__SKIP_DATABASE_EXECUTOR_COMPATIBILITY_CHECK", None)
@@ -763,6 +823,10 @@ def pytest_unconfigure(config: pytest.Config) -> None:
     if capture_warnings_plugin := config.stash.get(capture_warnings_key, None):
         del config.stash[capture_warnings_key]
         config.pluginmanager.unregister(capture_warnings_plugin)
+    if stall_diagnostics_plugin := config.stash.get(stall_diagnostics_key, None):
+        del config.stash[stall_diagnostics_key]
+        stall_diagnostics_plugin.stop()
+        config.pluginmanager.unregister(stall_diagnostics_plugin)
 
 
 def skip_if_not_marked_with_integration(selected_integrations, item):
