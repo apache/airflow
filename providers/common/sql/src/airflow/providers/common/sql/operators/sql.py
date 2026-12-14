@@ -1606,6 +1606,8 @@ class SQLThresholdCheckOperator(BaseSQLOperator):
         min_threshold = _convert_to_float_if_possible(self.min_threshold)
         max_threshold = _convert_to_float_if_possible(self.max_threshold)
 
+        lower_bound: float | None
+        upper_bound: float | None
         if isinstance(min_threshold, float):
             lower_bound = min_threshold
         else:
