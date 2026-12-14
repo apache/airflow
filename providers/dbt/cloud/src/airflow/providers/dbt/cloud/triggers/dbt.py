@@ -35,10 +35,8 @@ class DbtCloudRunJobTrigger(BaseTrigger):
     :param conn_id: The connection identifier for connecting to Dbt.
     :param run_id: The ID of a dbt Cloud job.
     :param end_time: Time in seconds to wait for a job run to reach a terminal status. Defaults to 7 days.
-    :param execution_deadline: Optional absolute timestamp (in seconds since the epoch) after which
-        the task is considered timed out.
     :param account_id: The ID of a dbt Cloud account.
-    :param poll_interval:  polling period in seconds to check for the status.
+    :param poll_interval: Polling period in seconds to check for the status.
     :param hook_params: Extra arguments passed to the DbtCloudHook constructor. Airflow serializes
         trigger arguments to store them in the metadata database, so the trigger keeps only the
         arguments whose values can be serialized to JSON. For example, the trigger drops a
@@ -54,15 +52,14 @@ class DbtCloudRunJobTrigger(BaseTrigger):
         poll_interval: float,
         account_id: int | None,
         hook_params: dict[str, Any] | None = None,
-        execution_deadline: float | None = None,
     ):
         super().__init__()
         self.run_id = run_id
         self.account_id = account_id
         self.conn_id = conn_id
         self.end_time = end_time
-        self.execution_deadline = execution_deadline
         self.poll_interval = poll_interval
+
         # Since Airflow 3.2, the task runner serializes trigger arguments with airflow.sdk.serde instead
         # of BaseSerialization. When the task defers, serde raises TypeError for a type that it has no
         # serializer for, such as a tenacity object. The operator has already started the dbt Cloud job
@@ -89,7 +86,6 @@ class DbtCloudRunJobTrigger(BaseTrigger):
                 "account_id": self.account_id,
                 "conn_id": self.conn_id,
                 "end_time": self.end_time,
-                "execution_deadline": self.execution_deadline,
                 "poll_interval": self.poll_interval,
                 "hook_params": self.hook_params,
             },
@@ -134,17 +130,6 @@ class DbtCloudRunJobTrigger(BaseTrigger):
                     )
                     return
 
-                if self.execution_deadline is not None:
-                    if self.execution_deadline <= now:
-                        yield TriggerEvent(
-                            {
-                                "status": "timeout",
-                                "message": f"Job run {self.run_id} has timed out.",
-                                "run_id": self.run_id,
-                            }
-                        )
-                        return
-
                 if self.end_time <= now:
                     yield TriggerEvent(
                         {
@@ -161,6 +146,23 @@ class DbtCloudRunJobTrigger(BaseTrigger):
         except Exception as e:
             yield TriggerEvent({"status": "error", "message": str(e), "run_id": self.run_id})
             return
+
+    async def _cancel_job_run(self) -> None:
+        """Cancel the external dbt Cloud job run."""
+        hook = DbtCloudHook(self.conn_id, **self.hook_params)
+        await asyncio.to_thread(
+            hook.cancel_job_run,
+            account_id=self.account_id,
+            run_id=self.run_id,
+        )
+
+    async def on_kill(self) -> None:
+        """Cancel the dbt Cloud job when the deferred task is killed."""
+        await self._cancel_job_run()
+
+    async def on_timeout(self) -> None:
+        """Cancel the dbt Cloud job when the deferred task exceeds its execution timeout."""
+        await self._cancel_job_run()
 
     async def is_still_running(self, hook: DbtCloudHook) -> bool:
         """Check whether the submitted job is running."""
