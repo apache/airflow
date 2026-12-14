@@ -68,6 +68,15 @@ class TagsInput : TaskInput {
   var tags: List<String>? = null
 }
 
+/** Untyped fields: their values have to come back as Java collections. */
+class UntypedInput : TaskInput {
+  @JvmField
+  var options: Map<String, Any?>? = null
+
+  @JvmField
+  var payload: Any? = null
+}
+
 class CollidingInput : TaskInput {
   @JvmField
   @ArgName("region_code")
@@ -146,6 +155,18 @@ internal class ArgValuesTest {
     val input = bind(TagsInput::class.java, listOf(literal("tags", listOf("a", "b"))))
 
     assertEquals(listOf("a", "b"), input.tags)
+  }
+
+  @Test
+  @DisplayName("Should read untyped values as Java collections, also with jackson-module-scala on the classpath")
+  fun shouldReadUntypedValuesAsJavaCollections() {
+    val options = mapOf("rows" to listOf(mapOf("key" to "a")), "inner" to mapOf("key" to "b"))
+    val payload = listOf(mapOf("key" to "c"))
+
+    val input = bind(UntypedInput::class.java, listOf(literal("options", options), literal("payload", payload)))
+
+    assertEquals(options, input.options)
+    assertEquals(payload, input.payload)
   }
 
   @Test

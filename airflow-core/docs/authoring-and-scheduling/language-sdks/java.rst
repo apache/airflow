@@ -961,7 +961,9 @@ XComs are stored as JSON, so a value read with ``getXCom`` arrives as the matchi
 
 A typed parameter receives the type it declares, so a ``double`` parameter accepts an integer and
 ``List<Double>`` holds ``Double`` elements. Use ``String`` rather than ``char``: a ``char`` parameter fails on a string
-longer than one character.
+longer than one character. A value declared as ``Object``, such as the values of a ``Map<String, Object>`` parameter
+or ``getConf`` field, holds a ``java.util`` map or list for a JSON object or array, also in a bundle with
+``jackson-module-scala``.
 
 .. _java-sdk/build:
 

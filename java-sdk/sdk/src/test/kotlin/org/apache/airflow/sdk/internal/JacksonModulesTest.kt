@@ -19,7 +19,11 @@
 
 package org.apache.airflow.sdk.internal
 
+import com.fasterxml.jackson.core.JsonParser
+import com.fasterxml.jackson.databind.DeserializationContext
+import com.fasterxml.jackson.databind.JsonDeserializer
 import com.fasterxml.jackson.databind.JsonMappingException
+import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.Module
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.databind.module.SimpleModule
@@ -44,6 +48,21 @@ class JacksonModulesTest {
     override fun setupModule(context: SetupContext) {
       TestValueModule().setupModule(context)
       throw NoClassDefFoundError("com/fasterxml/jackson/Missing")
+    }
+  }
+
+  /** Reads a value declared as `Object` as its JSON text, as jackson-module-scala reads one as Scala collections. */
+  private class UntypedAsTextModule : SimpleModule("UntypedAsTextModule") {
+    init {
+      addDeserializer(
+        Any::class.java,
+        object : JsonDeserializer<Any>() {
+          override fun deserialize(
+            p: JsonParser,
+            ctxt: DeserializationContext,
+          ): Any = p.readValueAsTree<JsonNode>().toString()
+        },
+      )
     }
   }
 
@@ -89,8 +108,18 @@ class JacksonModulesTest {
   fun keepsNothingFromModuleThatFailsPartway() {
     val mapper = ObjectMapper().registerDiscoveredModules(providersOf({ HalfSetUpModule() }))
 
-    assertEquals(emptySet<Any>(), mapper.registeredModuleIds)
+    assertEquals(setOf(JavaUntypedValues::class.java.name), mapper.registeredModuleIds)
     assertThrows(JsonMappingException::class.java) { mapper.writeValueAsString(ModuleEncoded()) }
+  }
+
+  @Test
+  @DisplayName("registerDiscoveredModules reads a value declared as Object as Java collections when a module replaces that")
+  fun readsUntypedValuesAsJavaCollections() {
+    val mapper = ObjectMapper().registerDiscoveredModules(providersOf({ UntypedAsTextModule() }))
+
+    val value = mapper.readValue("""{"rows": [{"key": "a"}]}""", Any::class.java)
+
+    assertEquals(mapOf("rows" to listOf(mapOf("key" to "a"))), value)
   }
 
   @Test
