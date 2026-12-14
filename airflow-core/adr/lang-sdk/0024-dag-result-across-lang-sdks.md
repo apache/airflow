@@ -53,14 +53,17 @@ schema's `DagResult` message is the reply to `GetDag` and is unrelated.
    | TypeScript | `returnsDagResult: true` in the task options |
    | Go | `ReturnsDagResult: true` in `airflow.TaskSpec` |
    | Java, annotations | `@Airflow.Result` on the `@Airflow.Task` method |
-   | Java, interface | `dag.task(...).result()` |
+   | Java, interface | `dag.task(...).result()`, interface style only |
 
    TypeScript and Go take `returns_dag_result` off their excluded task keys. Java keeps it off
    `@Airflow.Task` and `config()`, so each style has one spelling. Python's `add_result` and `@dag`
    return spellings are not copied.
 4. **A Dag may have several result tasks, as in Python.** `/wait` returns one entry per task id,
-   and a list for a mapped task. The Dag processor's `normalize_loops` already rejects a result task
-   inside a loop. SDKs add no check of their own.
+   and a list for a mapped task.
+5. **The Dag processor validates result tasks.** Its `normalize_loops` already rejects a result task
+   inside a loop. It also rejects a result task with `do_xcom_push` off (TypeScript `doXcomPush`, Go
+   `DoXComPush`, Java `config("do_xcom_push", false)`), which Python accepts and then reports no
+   result for. SDKs add no check of their own.
 
 ```
 Dag definition / Python Dag --> serialized task: returns_dag_result

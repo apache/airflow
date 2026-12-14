@@ -35,7 +35,9 @@ This ADR records the Java spelling.
 
 1. **`@Airflow.Result` on an `@Airflow.Task` method marks a result task**, as `@result` does on a
    Python `@task`.
-2. **The interface style calls `result()` on the task's handle.**
+2. **The interface style calls `result()` on the task's handle.** Only the interface style offers it. In
+   an annotation-style wiring class, `result()` throws `IllegalStateException` naming `@Airflow.Result`,
+   so an annotation-style Dag has one spelling.
 3. **`returns_dag_result` stays in `excludedTaskKeys`**, so it is neither an `@Airflow.Task`
    attribute nor a `config()` key. Each style has one spelling.
 4. **The runtime sets `dag_result` on the task's XCom pushes** when `ti_context.returns_dag_result`
@@ -51,7 +53,10 @@ public final class Airflow {
 }
 
 public final class TaskRef<T> extends Arg<T> implements Deps.Flow {
-  /** Marks this task's return value as part of the Dag run's result. */
+  /**
+   * Marks this task's return value as part of the Dag run's result. Interface style only; in an
+   * annotation-style wiring class it throws {@link IllegalStateException}.
+   */
   public TaskRef<T> result();
 }
 ```
