@@ -2101,10 +2101,14 @@ const TRIGGER_RULE_VALUES = [
 /** A rule the scheduler uses to decide when a task runs, as its upstream tasks finish. */
 export type TriggerRule = (typeof TRIGGER_RULE_VALUES)[number];
 export const TRIGGER_RULES: ReadonlySet<string> = new Set(TRIGGER_RULE_VALUES);
+export const isTriggerRule = (value: unknown): value is TriggerRule =>
+  typeof value === "string" && TRIGGER_RULES.has(value);
 const WEIGHT_RULE_VALUES = ["downstream", "upstream", "absolute"] as const;
 /** How the scheduler computes a task's effective priority weight. */
 export type WeightRule = (typeof WEIGHT_RULE_VALUES)[number];
 export const WEIGHT_RULES: ReadonlySet<string> = new Set(WEIGHT_RULE_VALUES);
+export const isWeightRule = (value: unknown): value is WeightRule =>
+  typeof value === "string" && WEIGHT_RULES.has(value);
 
 // Airflow accepts an unknown rule when the Dag is saved: a trigger rule then leaves the task
 // never running and a weight rule fails every run of the Dag. A value that is not a string is
