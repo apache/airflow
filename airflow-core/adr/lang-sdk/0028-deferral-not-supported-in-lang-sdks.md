@@ -41,6 +41,8 @@ Lang SDKs do not support deferral for now.
 - A Lang SDK has no trigger interface, and the triggerer runs no Lang SDK code.
 - A Dag author's task cannot defer, even to an existing Python trigger.
 - Built-in operators the SDK owns, such as `TriggerDagRun`, keep deferring to a fixed Python trigger.
+  That trigger must ship in the standard provider, as `DagStateTrigger` does, so a built-in never needs
+  another provider installed on the triggerer.
 - A Python Dag with stub TaskHandlers is unaffected, and its Python operators still defer.
 - A Lang SDK task that starts with a `next_method` it cannot resume fails with an error naming the
   method. It does not run `execute` again.
