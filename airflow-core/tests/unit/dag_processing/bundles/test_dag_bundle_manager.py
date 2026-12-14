@@ -534,15 +534,14 @@ def _store_bundles_with_teams(bundle_teams: dict[str, str | None]) -> None:
 
 @contextlib.contextmanager
 def _change_team_after_session_loads_it(session: Session, bundle_name: str, team_name: str | None):
-    """Once ``session`` has loaded the teams of ``bundle_name``, commit ``team_name`` from another session."""
+    """Once ``session`` has loaded the bundles' teams, commit ``team_name`` for ``bundle_name`` from another session."""
     changed = False
 
     def _load_then_change_team(orm_execute_state):
         nonlocal changed
         if changed or not (orm_execute_state.is_select and orm_execute_state.is_relationship_load):
             return None
-        loaded_from = orm_execute_state.lazy_loaded_from
-        if loaded_from is None or loaded_from.obj().name != bundle_name:
+        if Team not in {desc["entity"] for desc in orm_execute_state.statement.column_descriptions}:
             return None
         changed = True
         result = orm_execute_state.invoke_statement().freeze()
