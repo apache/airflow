@@ -919,7 +919,7 @@ providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::12
 providers/google/tests/unit/google/cloud/transfers/test_azure_blob_to_gcs.py::4
 providers/google/tests/unit/google/cloud/transfers/test_azure_fileshare_to_gcs.py::10
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_bigquery.py::12
-providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_gcs.py::28
+providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_gcs.py::27
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_mssql.py::20
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_mysql.py::12
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_postgres.py::33
