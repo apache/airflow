@@ -600,6 +600,11 @@ def test_bundle_forwards_transport_and_timeout_options_to_oras_cli(
     bundle.initialize()
 
     which.assert_called_once_with("oras")
+    assert [call.args[0][:2] for call in run.call_args_list] == [
+        ["/usr/bin/oras", "version"],
+        ["/usr/bin/oras", "manifest"],
+        ["/usr/bin/oras", "pull"],
+    ]
     for call in run.call_args_list[1:]:
         command = call.args[0]
         assert "--insecure" in command
