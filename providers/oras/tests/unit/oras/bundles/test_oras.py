@@ -394,11 +394,19 @@ def test_worker_cache_with_missing_or_invalid_digest_marker_is_rebuilt(
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'repaired'\n"
 
 
-def test_invalid_resolved_digest_is_rejected(bundle_storage: Path) -> None:
+def test_invalid_resolved_digest_is_rejected(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook("latest", {})
     bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
 
     with pytest.raises(ValueError, match="resolved bundle version"):
-        bundle._materialize("latest", storage_dir=bundle.versions_dir)
+        bundle.initialize()
+
+    assert hook.pull_calls == []
+    assert not bundle.tracking_path.exists()
 
 
 def test_cached_version_file_is_rejected(bundle_storage: Path) -> None:
@@ -1221,14 +1229,31 @@ def test_tracking_revision_cleanup_failure_does_not_fail_bundle(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    hook = FakeOrasHook(
+        DIGEST_A,
+        {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")},
+    )
     bundle = build_configured_bundle(bundle_storage)
-    revision = bundle.base_dir / "tracking-revision-inactive"
-    revision.mkdir(parents=True)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    first_revision = bundle.tracking_path.resolve()
+    hook.current = DIGEST_B
+    bundle.refresh()
 
-    def fail_cleanup(path: Path) -> None:
-        assert path == revision
-        raise OSError("simulated cleanup failure")
+    failed_paths: list[Path] = []
+    real_rmtree = shutil.rmtree
+
+    def fail_cleanup(path: Path, *args: Any, **kwargs: Any) -> None:
+        if Path(path) == first_revision:
+            failed_paths.append(Path(path))
+            raise OSError("simulated cleanup failure")
+        real_rmtree(path, *args, **kwargs)
 
     monkeypatch.setattr(shutil, "rmtree", fail_cleanup)
+    hook.current = DIGEST_A
+    bundle.refresh()
 
-    bundle._remove_tracking_revision(revision)
+    assert failed_paths == [first_revision]
+    assert first_revision.is_dir()
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
