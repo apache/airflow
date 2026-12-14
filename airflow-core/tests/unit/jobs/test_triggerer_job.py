@@ -6245,7 +6245,7 @@ def test_state_sync_sends_released_triggers_separately_from_cancels(supervisor_b
 class TestTriggererJobRunner:
     def test_first_exit_signal_stops_runner_gracefully(self):
         runner = TriggererJobRunner(Job())
-        runner.trigger_runner = MagicMock()
+        runner.trigger_runner = MagicMock(spec=TriggerRunnerSupervisor)
         runner.trigger_runner.stop = False
 
         runner._exit_gracefully(signal.SIGTERM, None)
@@ -6253,14 +6253,33 @@ class TestTriggererJobRunner:
         assert runner.trigger_runner.stop is True
         runner.trigger_runner.kill.assert_not_called()
 
+    def test_second_exit_signal_uses_sys_exit_when_kill_succeeds(self):
+        runner = TriggererJobRunner(Job())
+        runner.trigger_runner = MagicMock(spec=TriggerRunnerSupervisor)
+        runner.trigger_runner.stop = True
+
+        with (
+            patch("airflow.jobs.triggerer_job_runner.os._exit", autospec=True) as hard_exit,
+            pytest.raises(SystemExit) as exc_info,
+        ):
+            runner._exit_gracefully(signal.SIGTERM, None)
+
+        assert exc_info.value.code == os.EX_SOFTWARE
+        runner.trigger_runner.kill.assert_called_once_with(signal.SIGKILL)
+        hard_exit.assert_not_called()
+
     def test_second_exit_signal_exits_even_if_kill_raises(self):
         runner = TriggererJobRunner(Job())
-        runner.trigger_runner = MagicMock()
+        runner.trigger_runner = MagicMock(spec=TriggerRunnerSupervisor)
         runner.trigger_runner.stop = True
         runner.trigger_runner.kill.side_effect = ValueError("generator already executing")
 
         with (
-            patch("airflow.jobs.triggerer_job_runner.os._exit", side_effect=SystemExit) as hard_exit,
+            patch(
+                "airflow.jobs.triggerer_job_runner.os._exit",
+                autospec=True,
+                side_effect=SystemExit,
+            ) as hard_exit,
             pytest.raises(SystemExit),
         ):
             runner._exit_gracefully(signal.SIGTERM, None)
