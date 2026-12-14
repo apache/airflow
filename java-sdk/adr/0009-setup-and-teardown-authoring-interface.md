@@ -26,22 +26,26 @@ Proposed.
 
 ## Context
 
-What setup and teardown tasks are, and what every SDK writes for them, is in
-[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md).
-This ADR records the Java spelling, on both surfaces [ADR-0002](0002-native-dag-interface.md)
-defines.
+[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md)
+defines setup and teardown for every SDK. This ADR records the Java spelling, on both surfaces
+[ADR-0002](0002-native-dag-interface.md) defines.
 
 ## Decision
 
-1. **`@Airflow.Setup` and `@Airflow.Teardown` stand where `@Airflow.Task` does** and take the same
-   attributes, except that `@Airflow.Teardown` has `onFailureFailDagrun` in place of `triggerRule`.
-2. **On the interface surface, `dag.setup(id, definition)` and `dag.teardown(id, definition)`** stand
-   where `dag.task(id, definition)` does, on `DagDef` and `TaskGroupRef`. An overload of `teardown`
-   takes `onFailureFailDagrun`.
-3. **Pairing uses the edges that already exist.** A teardown bound to a setup's result in
-   `depends()`, or ordered `after` it, is paired with it.
+1. **Annotation surface:** `@Airflow.Setup` and `@Airflow.Teardown` stand where `@Airflow.Task` does, inside a
+   `@Airflow.TaskGroup` class too. They have the same attributes, as `@Airflow.If` and `@Airflow.Switch` do.
+2. **Interface surface:** `setup(id, definition)` and `teardown(id, definition)` stand beside
+   `task(id, definition)` on `DagDef` and `TaskGroupRef`.
+3. **`on_failure_fail_dagrun` is an ordinary task option.** Every task annotation gets `onFailureFailDagrun`, and
+   `TaskRef.config("on_failure_fail_dagrun", true)` is accepted. The processor rejects it on a task that is not a
+   teardown at compile time, and `config` throws `IllegalArgumentException`. A trigger rule on a teardown is
+   rejected the same way.
+4. **Pairing uses the edges that already exist.** A teardown bound to a setup's result in `depends()`, or ordered
+   `after` it, is paired with it.
 
 ## Example
+
+Annotation surface:
 
 ```java
 @Airflow.Dag(id = "java_cluster_job", schedule = "@daily")
@@ -67,13 +71,46 @@ public class ClusterJob {
 }
 ```
 
-This is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`.
-`deleteCluster` is bound to `createCluster`'s result, which pairs them, and `after(queried)` puts
-the query between them.
+Interface surface, where `CreateCluster`, `RunQuery`, `DeleteCluster` and `Report` implement `Task`:
+
+```java
+public static DagDef build() {
+  var dag = new DagDef("java_cluster_job").config("schedule", "@daily");
+  var createCluster = dag.setup("create_cluster", CreateCluster.class);
+  var runQuery = dag.task("run_query", RunQuery.class).after(createCluster);
+  dag.teardown("delete_cluster", DeleteCluster.class)
+      .config("on_failure_fail_dagrun", true)
+      .after(createCluster, runQuery);
+
+  var job = dag.taskGroup("job");
+  var groupCreate = job.setup("create_cluster", CreateCluster.class);
+  var groupQuery = job.task("run_query", RunQuery.class).after(groupCreate);
+  job.teardown("delete_cluster", DeleteCluster.class).after(groupCreate, groupQuery);
+  job.before(dag.task("report", Report.class));
+  return dag;
+}
+```
+
+Both are Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`. In the group,
+`job.before` starts from `run_query`, so the group's `delete_cluster` runs beside `report`.
+
+## Signature
+
+```java
+// org.apache.airflow.sdk.Airflow, generated with the attributes of @Airflow.Task, which gains onFailureFailDagrun:
+public @interface Setup { String id() default ""; String triggerRule() default "all_success";
+    boolean onFailureFailDagrun() default false; /* other @Airflow.Task attributes */ }
+public @interface Teardown { String id() default ""; String triggerRule() default "all_success";
+    boolean onFailureFailDagrun() default false; /* other @Airflow.Task attributes */ }
+
+// DagDef and TaskGroupRef, beside task(id, definition):
+public <T> TaskRef<T> setup(String id, Class<? extends Task> definition);
+public <T> TaskRef<T> teardown(String id, Class<? extends Task> definition);
+```
 
 ## Consequences
 
-- `is_setup`, `is_teardown` and `on_failure_fail_dagrun` stay in `excludedTaskKeys` in
-  `build.gradle.kts`, and the serializer writes them from the annotation or the builder method.
-- The processor generates `@Airflow.Setup` and `@Airflow.Teardown` next to `@Airflow.Task`, and the
-  group leaf lookup skips teardowns.
+- `on_failure_fail_dagrun` leaves `excludedTaskKeys` in `build.gradle.kts`. `is_setup` and `is_teardown` stay, and
+  the serializer writes them from the annotation or the builder method.
+- The processor generates `@Airflow.Setup` and `@Airflow.Teardown` next to `@Airflow.Task`, and the group leaf
+  lookup skips teardowns.

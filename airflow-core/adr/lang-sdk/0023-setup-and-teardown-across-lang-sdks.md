@@ -26,41 +26,38 @@ Proposed.
 
 ## Context
 
-A setup task creates a resource, and its teardown task removes it even when the work in between
-fails. Core reads four task fields to do this: `is_setup`, `is_teardown`, `on_failure_fail_dagrun`
-and the teardown's `all_done_setup_success` trigger rule. The trigger rule check, the Dag run state
-and clearing all work from those fields and the task graph. The task runner reads none of them.
+Core reads four task fields for setup and teardown: `is_setup`, `is_teardown`, `on_failure_fail_dagrun` and the
+teardown's `all_done_setup_success` trigger rule. The scheduler, the Dag run state and clearing work from those
+fields and the task graph. The task runner reads none of them.
 
-A Python Dag with stub TaskHandler already has setup and teardown, because the flags are on the
-Python stub task. A Dag definition has neither. All three SDKs leave the flags out of their task
-spec on purpose (`EXCLUDED_TASK_FIELDS` in TypeScript, `excludedTaskKeys` in Java, the `genspec`
-exclusion list in Go) until they model them.
+A Python Dag with stub TaskHandler already has setup and teardown, because the flags are on the Python stub task.
+A Dag definition has neither: all three SDKs leave the three fields out of their task spec.
 
 ## Decision
 
-1. **Only Dag definitions change.** The scheduler, the supervisor protocol and the SDK runtimes stay
-   as they are, and a setup or teardown task runs like any other task.
-2. **SDKs write Python's serialized fields.** A setup task sets `is_setup`. A teardown task sets
-   `is_teardown`, the `all_done_setup_success` trigger rule and, when the author asks,
-   `on_failure_fail_dagrun`. An author can't give a teardown another trigger rule.
-3. **The role is declared with the task**, as Python's `@setup` and `@teardown` do. SDKs add no
-   `as_setup()` or `as_teardown()` on a task reference.
-4. **A teardown's setups are the setup tasks upstream of it.** Python's `as_teardown(setups=...)`
-   only draws that edge, so a data or order-only edge from the setup to the teardown is the pairing,
-   and SDKs add no API for it.
-5. **SDKs have no scope form.** Python's `with setup >> teardown:` only draws edges from the setup to
-   the work and from the work to the teardown, which an author draws directly.
-6. **An edge out of a task group leaves from its last work tasks, not its teardowns**, as Python's
-   `TaskGroup.get_leaves` does. SDKs already find a group's roots and leaves themselves, so they
-   apply this rule there.
+1. **Only Dag definitions change.** The scheduler, the supervisor protocol and the SDK runtimes stay as they are,
+   and a setup or teardown task runs like any other task.
+2. **The role is declared with the task**, with `setup` and `teardown` beside `task`, as Python's `@setup` and
+   `@teardown` do. A setup writes `is_setup`. A teardown writes `is_teardown` and the `all_done_setup_success`
+   trigger rule. SDKs add no `as_setup()` or `as_teardown()` on a task reference.
+3. **`on_failure_fail_dagrun` is an ordinary task option**, as it is on Python's `BaseOperator`. Setting it on a
+   task that is not a teardown fails when the Dag is defined, as Python's setter does. A trigger rule set on a
+   teardown fails the same way, because Python documents the teardown rule as not configurable.
+4. **A teardown's setups are the setup tasks upstream of it.** Python's `as_teardown(setups=...)` only draws that
+   edge, so a data or order-only edge from the setup is the pairing, and SDKs add no API for it.
+5. **SDKs have no scope form.** Python's `with setup >> teardown:` only draws edges from the setup to the work and
+   from the work to the teardown, which an author draws directly.
+6. **Task groups hold setups and teardowns, and are never one.** Python has no group-level setup or teardown. An
+   edge into a group goes to its roots, setups included. An edge out of a group leaves from its last tasks that
+   are not teardowns (`TaskGroup.get_leaves`), so a group's teardown runs beside what follows the group. Every
+   SDK task group gets `setup` and `teardown`, and its leaf lookup skips teardowns.
 7. **The Dag processor checks what Python checks**, beside the loop checks of
    [ADR-0017](0017-task-loops-across-lang-sdks.md): `on_failure_fail_dagrun` only on a teardown, and
-   `all_success` on every task downstream of a setup that is not a teardown. An SDK may check first
-   for earlier feedback.
+   `all_success` on every task downstream of a setup that is not a teardown.
 
 ## Consequences
 
-- Each SDK adds `setup` and `teardown` beside `task` (see the per-SDK ADRs). The three flags stay
-  out of the generic task spec, and the serializer writes them from the verb.
+- `on_failure_fail_dagrun` leaves each SDK's excluded field list and becomes a generated task option.
+  `is_setup` and `is_teardown` stay excluded, and the serializer writes them from the verb.
 - `lang_sdk_processor.py` gains a setup and teardown check next to `normalize_loops`.
 - Mapped setup and teardown tasks, and ones inside a loop body, are out of scope.

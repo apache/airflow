@@ -28,38 +28,45 @@ Proposed.
 
 ## Context
 
-What setup and teardown tasks are, and what every SDK writes for them, is in
-[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md).
-This ADR records the Go spelling.
+[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md)
+defines setup and teardown for every SDK. This ADR records the Go spelling.
 
 ## Decision
 
-1. **`dag.Setup` and `dag.Teardown` take the same arguments as `dag.Task`** and return a `*TaskRef`.
-   `*TaskGroupRef` has both too.
-2. **`TeardownSpec{OnFailureFailDagrun: true}` is a `TaskOption` that only `Teardown` accepts.**
-   `Teardown` panics on a `TaskSpec` that sets `TriggerRule`, and `Task` and `Setup` panic on a
-   `TeardownSpec`, as `Task` already panics on a bad option.
-3. **Pairing uses the edges that already exist.** A teardown that takes a setup's result through
-   `Inputs`, or sits `After` it, is paired with it.
+1. **`Setup` and `Teardown` take what `Task` takes** and return a `*TaskRef`, on `*DagRef` and on
+   `*TaskGroupRef`.
+2. **`TaskSpec` gains the generated `OnFailureFailDagrun`.** `Task`, `Setup`, `If` and `Switch` panic when it is
+   `true`, and `Teardown` panics on a `TaskSpec` that sets `TriggerRule`, as `Task` already panics on a bad option.
+3. **Pairing uses the edges that already exist.** A teardown that takes a setup's result through `Inputs`, or runs
+   `After` it, is paired with it.
 
 ## Example
 
 ```go
-created := dag.Setup(createCluster)
-queried := dag.Task(runQuery, airflow.Inputs(created))
-dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TeardownSpec{OnFailureFailDagrun: true}).
-    After(queried)
-```
-
-```go
-func createCluster(actx airflow.Context) (string, error) { return startCluster() }
-func runQuery(actx airflow.Context, clusterID string) error { return query(clusterID) }
+func createCluster(actx airflow.Context) (string, error)         { return startCluster() }
+func runQuery(actx airflow.Context, clusterID string) error      { return query(clusterID) }
 func deleteCluster(actx airflow.Context, clusterID string) error { return stopCluster(clusterID) }
+func report(actx airflow.Context) error                          { return nil }
+
+func newDag() *airflow.DagRef {
+    dag := airflow.Dag("go_cluster_job")
+
+    created := dag.Setup(createCluster)
+    queried := dag.Task(runQuery, airflow.Inputs(created))
+    dag.Teardown(deleteCluster, airflow.Inputs(created), airflow.TaskSpec{OnFailureFailDagrun: true}).
+        After(queried)
+
+    job := dag.TaskGroup("job")
+    jobCreated := job.Setup(createCluster)
+    jobQueried := job.Task(runQuery, airflow.Inputs(jobCreated))
+    job.Teardown(deleteCluster, airflow.Inputs(jobCreated)).After(jobQueried)
+    job.Before(dag.Task(report))
+    return dag
+}
 ```
 
-This is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`.
-`deleteCluster` takes the cluster id from `createCluster`, which pairs them, and `After(queried)`
-puts the query between them.
+The first block is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`. In
+the group, `job.Before` starts from `runQuery`, so the group's `deleteCluster` runs beside `report`.
 
 ## Signature
 
@@ -69,16 +76,16 @@ func (d *DagRef) Teardown(fn any, opts ...TaskOption) *TaskRef
 func (g *TaskGroupRef) Setup(fn any, opts ...TaskOption) *TaskRef
 func (g *TaskGroupRef) Teardown(fn any, opts ...TaskOption) *TaskRef
 
-// TeardownSpec configures a teardown task. Only Teardown accepts it.
-type TeardownSpec struct {
-    // OnFailureFailDagrun fails the Dag run when this teardown fails.
+type TaskSpec struct {
+    // Existing fields are unchanged.
+
+    // OnFailureFailDagrun fails the Dag run when this teardown fails. Only a teardown may set it.
     OnFailureFailDagrun bool
 }
 ```
 
 ## Consequences
 
-- `is_setup`, `is_teardown` and `on_failure_fail_dagrun` stay excluded from the generated
-  `TaskSpec`, with the reason in `genspec/authoring.go` updated, and the serializer writes them from
-  the verb.
-- The group root and leaf lookup in `task_group.go` skips teardowns when it finds a group's leaves.
+- `on_failure_fail_dagrun` leaves the exclusion list in `genspec/authoring.go`. `is_setup` and `is_teardown` stay,
+  and the serializer writes them from the method.
+- The group leaf lookup in `task_group.go` skips teardowns.

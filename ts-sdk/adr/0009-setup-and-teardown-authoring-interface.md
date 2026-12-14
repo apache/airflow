@@ -26,18 +26,17 @@ Proposed.
 
 ## Context
 
-What setup and teardown tasks are, and what every SDK writes for them, is in
-[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md).
-This ADR records the TypeScript spelling.
+[`airflow-core/adr/lang-sdk/0023`](../../airflow-core/adr/lang-sdk/0023-setup-and-teardown-across-lang-sdks.md)
+defines setup and teardown for every SDK. This ADR records the TypeScript spelling.
 
 ## Decision
 
-1. **`dag.setup(...)` and `dag.teardown(...)` take the same arguments as `dag.task(...)`** and return
-   the same factory. `TaskGroupRef` has both too.
-2. **`dag.teardown` takes `TeardownOptions`**: `TaskOptions` without `triggerRule`, plus
-   `onFailureFailDagrun`. A trigger rule on a teardown is a type error.
-3. **Pairing uses the edges that already exist.** A teardown that reads a setup's result, or sits
-   `after` it, is paired with it.
+1. **`setup` and `teardown` take the same arguments as `task`** and return the same `TaskFactory`, on `Dag` and on
+   `TaskGroupRef`.
+2. **`TaskOptions` gains the generated `onFailureFailDagrun`.** `task` and `setup` throw when it is `true`, and
+   `teardown` throws on a `triggerRule`.
+3. **Pairing uses the edges that already exist.** A teardown that reads a setup's result, or runs `after` it, is
+   paired with it.
 
 ## Example
 
@@ -58,32 +57,53 @@ deleteCluster({ clusterId }).after(queried);
 ```
 
 This is Python's `create_cluster >> run_query >> delete_cluster.as_teardown(setups=create_cluster)`.
-`delete_cluster` reads `clusterId`, which pairs it with `create_cluster`, and `after(queried)` puts
-the query between them.
+
+In a task group, `job.before(...)` starts from `run_query`, so `delete_cluster` runs beside `report`:
+
+```ts
+const job = dag.taskGroup("job");
+const jobCluster = job.setup("create_cluster", async (): Promise<string> => startCluster())();
+const jobQuery = job.task("run_query", async ({ clusterId }: { clusterId: string }) => query(clusterId))({
+  clusterId: jobCluster,
+});
+job
+  .teardown("delete_cluster", async ({ clusterId }: { clusterId: string }) => stopCluster(clusterId))({
+    clusterId: jobCluster,
+  })
+  .after(jobQuery);
+job.before(dag.task("report", async () => {})());
+```
 
 ## Signature
 
 ```ts
-interface TeardownOptions extends Omit<TaskOptions, "triggerRule"> {
-  /** Fail the Dag run when this teardown fails. */
-  readonly onFailureFailDagrun?: boolean;
-}
+// GeneratedTaskFields, and so TaskOptions, gains:
+/** Fail the Dag run when this teardown fails. Only a teardown may set it. */
+readonly onFailureFailDagrun?: boolean;
 
-// On Dag and TaskGroupRef, with the same overloads as task():
+// On Dag and TaskGroupRef, beside task():
 setup<TArgs extends object | void = void, TReturn = unknown>(
   taskId: string,
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TaskOptions,
+): TaskFactory<TArgs, TReturn>;
+setup<TArgs extends object | void = void, TReturn = unknown>(
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
   options?: TaskOptions,
 ): TaskFactory<TArgs, TReturn>;
 teardown<TArgs extends object | void = void, TReturn = unknown>(
   taskId: string,
   handler: (args: TArgs) => TReturn | Promise<TReturn>,
-  options?: TeardownOptions,
+  options?: TaskOptions,
+): TaskFactory<TArgs, TReturn>;
+teardown<TArgs extends object | void = void, TReturn = unknown>(
+  handler: (args: TArgs) => TReturn | Promise<TReturn>,
+  options?: TaskOptions,
 ): TaskFactory<TArgs, TReturn>;
 ```
 
 ## Consequences
 
-- `is_setup`, `is_teardown` and `on_failure_fail_dagrun` stay in `EXCLUDED_TASK_FIELDS`, with the
-  reason updated, and the serializer writes them from the verb.
+- `on_failure_fail_dagrun` leaves `EXCLUDED_TASK_FIELDS`. `is_setup` and `is_teardown` stay, with the reason
+  updated, and the serializer writes them from the verb.
 - `dag-graph.ts` skips teardowns when it finds a group's leaves.
