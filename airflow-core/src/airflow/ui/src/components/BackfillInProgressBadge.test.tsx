@@ -30,7 +30,7 @@ const { mockBackfills } = vi.hoisted(() => ({
 }));
 
 vi.mock("openapi/queries", () => ({
-  useBackfillServiceListBackfillsUi: () => ({ data: { backfills: mockBackfills.current } }),
+  useBackfillServiceListBackfills: () => ({ data: { backfills: mockBackfills.current } }),
   useDagRunServiceGetDagRuns: () => ({ data: undefined }),
   useDagServiceGetDagDetails: () => ({ data: undefined }),
 }));

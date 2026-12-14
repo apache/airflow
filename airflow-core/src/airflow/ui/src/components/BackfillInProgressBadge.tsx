@@ -20,7 +20,7 @@ import { Badge, HStack } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 import { RiArrowGoBackFill } from "react-icons/ri";
 
-import { useBackfillServiceListBackfillsUi } from "openapi/queries";
+import { useBackfillServiceListBackfills } from "openapi/queries";
 
 import { RouterLink } from "src/system-components";
 
@@ -39,10 +39,10 @@ export const BackfillInProgressBadge = ({ dagId }: Props) => {
   // on a paused Dag, so the badge has to keep up with it either way.
   const refetchInterval = useAutoRefresh({});
 
-  const { data } = useBackfillServiceListBackfillsUi({ active: true, dagId }, undefined, {
+  const { data } = useBackfillServiceListBackfills({ active: true, dagId }, undefined, {
     enabled: dagId !== "",
     // Only poll while something is actively running, so an idle or paused Dag page does not
-    // tick against /ui/backfills forever.
+    // tick against /api/v2/backfills forever.
     refetchInterval: (query) =>
       query.state.data?.backfills.some((backfill) => backfill.completed_at === null && !backfill.is_paused)
         ? refetchInterval

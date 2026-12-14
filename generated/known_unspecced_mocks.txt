@@ -41,7 +41,6 @@ airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_variables.py::3
 airflow-core/tests/unit/api_fastapi/core_api/routes/public/test_version.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_assets.py::7
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_auth.py::6
-airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_backfills.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_connections.py::1
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_dags.py::3
 airflow-core/tests/unit/api_fastapi/core_api/routes/ui/test_dashboard.py::1

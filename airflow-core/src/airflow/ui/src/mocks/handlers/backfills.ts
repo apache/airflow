@@ -68,7 +68,7 @@ export const handlers: Array<HttpHandler> = [
   http.get("/ui/backfills/:backfillId/progress", () =>
     HttpResponse.json({ failed: 0, success: 0, total: 0 }),
   ),
-  http.get("/ui/backfills", ({ request }) => {
+  http.get("/api/v2/backfills", ({ request }) => {
     const url = new URL(request.url);
     const fromDateGte = url.searchParams.get("from_date_gte");
     const fromDateLte = url.searchParams.get("from_date_lte");

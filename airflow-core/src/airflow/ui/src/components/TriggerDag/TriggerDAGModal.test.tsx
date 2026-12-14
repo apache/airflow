@@ -96,7 +96,7 @@ const createQueryClient = () =>
 describe("TriggerDAGModal", () => {
   beforeEach(() => {
     vi.spyOn(DagService, "getDag").mockResolvedValue(dag);
-    vi.spyOn(BackfillService, "listBackfillsUi").mockResolvedValue({ backfills: [], total_entries: 0 });
+    vi.spyOn(BackfillService, "listBackfills").mockResolvedValue({ backfills: [], total_entries: 0 });
     vi.spyOn(DagRunService, "getDagRuns").mockResolvedValue({ dag_runs: [], total_entries: 0 });
     vi.spyOn(DagRunService, "triggerDagRun").mockResolvedValue({
       dag_id: DAG_ID,

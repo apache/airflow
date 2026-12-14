@@ -25,7 +25,7 @@ import {
   UseDagServiceGetDagDetailsKeyFn,
   UseDagServiceGetDagKeyFn,
   useBackfillServiceCreateBackfill,
-  useBackfillServiceListBackfillsUiKey,
+  useBackfillServiceListBackfillsKey,
 } from "openapi/queries";
 import type { BackfillResponse, CreateBackfillData } from "openapi/requests/types.gen";
 
@@ -48,7 +48,7 @@ export const useCreateBackfill = ({ onSuccessConfirm }: { onSuccessConfirm: () =
       : [];
 
     await Promise.all(
-      [[useBackfillServiceListBackfillsUiKey], ...dagListQueryKeys, ...drainKeys].map((queryKey) =>
+      [[useBackfillServiceListBackfillsKey], ...dagListQueryKeys, ...drainKeys].map((queryKey) =>
         queryClient.invalidateQueries({ queryKey }),
       ),
     );
