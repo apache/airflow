@@ -46,8 +46,13 @@ export const JsonEditor = ({
 }: JsonEditorProps) => {
   const { beforeMount, theme } = useMonacoTheme();
   const onBlurRef = useRef(onBlur);
+  const onChangeRef = useRef(onChange);
 
   onBlurRef.current = onBlur;
+  // The editor reports model content changes through a listener registered when it mounted,
+  // so a handler captured then can outlive the render that pushed the current document.
+  // Dispatching through the ref keeps those reports going to the latest onChange.
+  onChangeRef.current = onChange;
 
   const options: EditorProps["options"] = {
     automaticLayout: true,
@@ -62,7 +67,7 @@ export const JsonEditor = ({
 
   const handleChange = (val: string | undefined = "") => {
     if (!prettify) {
-      onChange?.(val);
+      onChangeRef.current?.(val);
 
       return;
     }
@@ -72,7 +77,7 @@ export const JsonEditor = ({
 
       onError?.(undefined);
       if (formattedJson !== value) {
-        onChange?.(formattedJson);
+        onChangeRef.current?.(formattedJson);
       }
     } catch (error) {
       onError?.(error instanceof Error ? error.message : String(error));
