@@ -333,13 +333,15 @@ class TestHdfsTaskHandler:
             self.hdfs_task_handler.io.remote_base,
             "dag_id=my_dag/run_id=manual__2026-01-01T00%3A00%3A00+00%3A00/task_id=my_task/attempt=1.log",
         )
-        mock_hook.return_value.check_for_path.return_value = True
+        mock_hook.return_value.get_conn.return_value.list.return_value = [("attempt=1.log", {"type": "FILE"})]
         mock_hook.return_value.read_file.return_value = b"mock_content"
         dummy_ti = "dummy_ti"
         messages, logs = self.hdfs_task_handler.io.read(relative_path, dummy_ti)
-        mock_hook.return_value.check_for_path.assert_called_once_with(expected_file_path)
+        mock_hook.return_value.get_conn.return_value.list.assert_called_once_with(
+            os.path.dirname(expected_file_path), status=True
+        )
         mock_hook.return_value.read_file.assert_called_once_with(expected_file_path)
-        assert messages == []
+        assert messages == [expected_file_path]
         assert logs == ["mock_content"]
 
     @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
