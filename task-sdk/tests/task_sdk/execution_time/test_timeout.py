@@ -195,10 +195,11 @@ class TestTimeoutPosix:
         assert TimeoutPosix.has_timed_out() is False
 
     @requires_sigalrm
-    def test_has_timed_out_handles_nested_blocks(self):
+    def test_has_timed_out_is_false_once_the_inner_block_that_fired_has_exited(self):
         with TimeoutPosix(seconds=60, error_message="outer"):
-            with TimeoutPosix(seconds=60, error_message="inner"):
-                assert TimeoutPosix.has_timed_out() is False
+            with pytest.raises(AirflowTaskTimeout, match="inner"):
+                with TimeoutPosix(seconds=60, error_message="inner"):
+                    signal.raise_signal(signal.SIGALRM)
             assert TimeoutPosix.has_timed_out() is False
 
         assert TimeoutPosix.has_timed_out() is False

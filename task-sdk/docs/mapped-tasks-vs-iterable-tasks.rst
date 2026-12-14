@@ -270,6 +270,10 @@ concurrent approach is dramatically faster — see the
        * - ``XCom.get_one``
          - ``await XCom.aget_one``
 
+An iteration that raises ``AirflowTaskTimeout`` itself, sync or async, fails on its own like any
+other exception and the other iterations go on; only the task's ``execution_timeout`` stops the
+others.
+
 .. warning::
 
     Inputs are shared between iterations. All iterations run in one process, so a value handed
