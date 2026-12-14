@@ -373,6 +373,12 @@ twice. Once a file is stored, Airflow empties it, or removes it with ``[logging]
 called with ``None`` for them, as there is no task instance. With ``write_stdout``, the same fields are written
 to stdout for a log shipper to forward, and the file counts as stored once written there.
 
+A watcher's lines are found by its trigger id and triggerer ids alone, and every Airflow installation numbers
+those from 1. Installations that store logs in the same indices, as they do with the default ``target_index``
+and ``index_patterns``, therefore show each other's watcher lines: trigger 1's logs in one installation include
+the lines of trigger 1 in the other. To keep them apart, give each installation its own ``target_index``, and
+set ``index_patterns`` (or ``index_patterns_callable``) to match only that index.
+
 .. _log-link-elasticsearch:
 
 Elasticsearch External Link
