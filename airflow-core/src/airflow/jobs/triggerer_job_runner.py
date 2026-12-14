@@ -1225,8 +1225,24 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.update_triggers(set(ids))
 
     def handle_events(self):
-        """Dispatch outbound events to the Trigger model which pushes them to the relevant task instances."""
+        """
+        Dispatch outbound events to the Trigger model which pushes them to the relevant task instances.
+
+        Events are processed in bounded batches to prevent heartbeat starvation
+        during event bursts. Both count and time budgets are enforced.
+        """
+        MAX_EVENTS = 50
+        BUDGET_SECONDS = 0.5
+
+        start_time = time.monotonic()
+        processed = 0
         while self.events:
+            if processed >= MAX_EVENTS:
+                break
+            elapsed = time.monotonic() - start_time
+            if elapsed > BUDGET_SECONDS:
+                break
+
             entry = self.events.popleft()
             # Tell the model to wake up its tasks
             self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
@@ -1237,6 +1253,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
+            processed += 1
 
     def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> None:
         """Record that a trigger fired an event."""
