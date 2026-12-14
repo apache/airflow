@@ -274,6 +274,10 @@ Everything this provider ships that is not in the table above is experimental.
        (:doc:`toolsets/logging`)
      - The capability ``AgentOperator`` applies for ``enable_tool_logging``; its constructor
        and behaviour may change.
+   * - :class:`~airflow.providers.common.ai.utils.online_evaluation.WaitForOnlineEvaluations`
+       (:doc:`capabilities`)
+     - New, and it waits on pydantic-evals' process-wide ``wait_for_evaluations``, which
+       pydantic-evals documents as a helper for tests.
    * - The Strands plugin, the ADK toolset and Strands checkpoint resume
        (:doc:`frameworks/index`)
      - Written against Strands 1.56 and ADK 2.9.1, which change often. Strands marks its

@@ -93,6 +93,11 @@ from airflow.providers.common.ai.utils.logging import (
     log_run_summary,
     log_run_usage,
 )
+from airflow.providers.common.ai.utils.online_evaluation import (
+    WaitForOnlineEvaluations,
+    get_online_evaluation_cls,
+    give_online_evaluation_ids,
+)
 from airflow.providers.common.ai.utils.output_type import (
     dump_output_for_xcom,
     dump_output_to_json,
@@ -1241,6 +1246,13 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 )
         if self.cache_prompt:
             capabilities.append(PromptCaching())
+        if (online_evaluation_cls := get_online_evaluation_cls()) is not None and _contains_capability(
+            capabilities, online_evaluation_cls
+        ):
+            if self._is_durable_run:
+                capabilities = give_online_evaluation_ids(capabilities, online_evaluation_cls)
+            if not _contains_capability(capabilities, WaitForOnlineEvaluations):
+                capabilities.append(WaitForOnlineEvaluations(logger=self.log))
         if self.enable_tool_logging and not _contains_capability(capabilities, ToolLoggingCapability):
             # ToolLoggingCapability's innermost ordering keeps logging inside capability wrappers,
             # including CodeModeToolset where code mode expects the wrapped tools.
