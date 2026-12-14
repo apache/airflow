@@ -51,7 +51,22 @@ def get_provider_info():
                         "label": "Environment",
                         "schema": {"type": ["string", "null"]},
                         "description": "Modal environment to scope lookups and sandboxes to (for example main or dev). Leave empty to let the Modal SDK resolve it from MODAL_ENVIRONMENT or the active profile in ~/.modal.toml.",
-                    }
+                    },
+                    "oauth_refresh_token": {
+                        "label": "OAuth Refresh Token",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                        "description": "OAuth refresh token issued by Modal's token endpoint. Set together with the OAuth client id and secret, and leave Token ID and Token Secret empty.",
+                    },
+                    "oauth_client_id": {
+                        "label": "OAuth Client ID",
+                        "schema": {"type": ["string", "null"]},
+                        "description": "Modal-issued OAuth client id (oc-...).",
+                    },
+                    "oauth_client_secret": {
+                        "label": "OAuth Client Secret",
+                        "schema": {"type": ["string", "null"], "format": "password"},
+                        "description": "Modal-issued OAuth client secret (ov-...).",
+                    },
                 },
                 "ui-field-behaviour": {
                     "hidden-fields": ["host", "schema", "port"],

@@ -55,7 +55,8 @@ PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=2.11.0``
 ``apache-airflow-providers-common-compat``  ``>=1.10.1``
-``smbprotocol``                             ``>=1.5.0``
+``fsspec``                                  ``>=2024.6.0``
+``smbprotocol``                             ``>=1.17.0``
 ==========================================  ==================
 
 Optional cross provider package dependencies

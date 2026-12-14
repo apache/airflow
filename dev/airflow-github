@@ -218,7 +218,6 @@ def is_core_commit(files: list[str]) -> bool:
         "INSTALL",
         "README.md",
         "images/",
-        "codecov.yml",
         "kubernetes-tests/",
         ".github/",
         ".pre-commit-config.yaml",

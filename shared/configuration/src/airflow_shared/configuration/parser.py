@@ -657,9 +657,17 @@ class AirflowConfigParser(ConfigParser):
                     continue
                 if (base_section, key.removesuffix(fallback_suffix)) in self.sensitive_config_values:
                     return True
+        env_var = self._env_var_name(section, key)
+        # Other spellings of a sensitive option read its environment variable too (``api.auth`` for
+        # ``api_auth``, or a non-ASCII letter upper-casing to an ASCII one), and its ``_cmd`` /
+        # ``_secret`` fallbacks are readable as options of their own.
+        for sensitive_section, sensitive_key in self.sensitive_config_values:
+            sensitive_env_var = self._env_var_name(sensitive_section, sensitive_key)
+            if env_var in (sensitive_env_var, f"{sensitive_env_var}_CMD", f"{sensitive_env_var}_SECRET"):
+                return True
         # A team scoped environment variable is reported under the section and key its name splits
         # into, which is neither the base nor the team scoped section name.
-        return self._names_sensitive_team_env_var(self._env_var_name(section, key))
+        return self._names_sensitive_team_env_var(env_var)
 
     def _update_defaults_from_string(self, config_string: str) -> None:
         """
@@ -889,7 +897,8 @@ class AirflowConfigParser(ConfigParser):
                 if self._names_sensitive_team_env_var(env_var):
                     # Covers the cmd/secret variants too; see is_sensitive_option.
                     opt = "< hidden >"
-                # Don't hide cmd/secret values here
+                # Don't hide cmd/secret values here: _include_commands and _include_secrets still have
+                # to resolve them. Any left unresolved are hidden at the end of as_dict.
                 elif not env_var.lower().endswith(("cmd", "secret")):
                     if (section, key) in self.sensitive_config_values:
                         opt = "< hidden >"

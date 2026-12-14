@@ -24,6 +24,8 @@ from collections.abc import Generator
 from datetime import datetime
 from functools import cache
 from multiprocessing.pool import Pool
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import sleep
 
 import click
@@ -988,6 +990,12 @@ def task_sdk_integration_tests(
     show_default=True,
     envvar="AIRFLOW_CTL_VERSION",
 )
+@click.option(
+    "--airflow-version",
+    help="Run the tests against a released Airflow version (e.g. 3.3.2) by pulling "
+    "apache/airflow:<version>-python<python> instead of using the PROD image built locally.",
+    default=None,
+)
 @click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
 def airflowctl_integration_tests(
     python: str,
@@ -996,15 +1004,20 @@ def airflowctl_integration_tests(
     github_repository: str,
     include_success_outputs: bool,
     airflow_ctl_version: str | None,
+    airflow_version: str | None,
     extra_pytest_args: tuple,
 ):
     """Run airflowctl integration tests."""
     # Export the AIRFLOW_CTL_VERSION environment variable for the test
     import os
 
+    if airflow_version and image_name:
+        raise click.UsageError("--airflow-version and --image-name cannot be used together.")
     perform_environment_checks()
     if airflow_ctl_version:
         os.environ["AIRFLOW_CTL_VERSION"] = airflow_ctl_version
+    if airflow_version:
+        image_name = f"apache/airflow:{airflow_version}-python{python}"
     image_name = image_name or os.environ.get("DOCKER_IMAGE")
 
     if image_name is None:
@@ -1021,6 +1034,7 @@ def airflowctl_integration_tests(
         skip_docker_compose_deletion=skip_docker_compose_deletion,
         skip_mounting_local_volumes=False,
         test_type="airflow-ctl-integration",
+        skip_image_check=bool(airflow_version),
     )
     sys.exit(return_code)
 
@@ -1040,17 +1054,42 @@ def airflowctl_integration_tests(
 @click.argument("extra_pytest_args", nargs=-1, type=click.Path(path_type=str))
 def airflow_ctl_tests(python: str, parallelism: int, extra_pytest_args: tuple):
     parallelism_args = ["-n", str(parallelism)] if parallelism > 1 else []
-    test_command = [
-        "uv",
-        "run",
-        "--python",
-        python,
-        "pytest",
-        "--color=yes",
-        *parallelism_args,
-        *extra_pytest_args,
-    ]
-    result = run_command(test_command, cwd=AIRFLOW_CTL_ROOT_PATH, check=False)
+    with TemporaryDirectory(prefix="airflow-ctl-tests-") as work_dir:
+        requirements = str(Path(work_dir) / "requirements.txt")
+        venv = Path(work_dir) / "venv"
+        run_command(
+            [
+                "uv",
+                "export",
+                "--frozen",
+                "--package",
+                "apache-airflow-ctl",
+                "--output-file",
+                requirements,
+                "--quiet",
+            ],
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+        run_command(["uv", "venv", "--no-project", "--python", python, str(venv)])
+        interpreter = run_command(
+            ["uv", "python", "find", "--no-project", str(venv)], capture_output=True, text=True
+        )
+        # In dry-run mode the lookup has no stdout.
+        test_python = (interpreter.stdout or str(venv / "<python>")).strip()
+        run_command(
+            ["uv", "pip", "sync", "--python", test_python, requirements],
+            cwd=AIRFLOW_ROOT_PATH,
+        )
+        test_command = [test_python, "-m", "pytest", "--color=yes", *parallelism_args, *extra_pytest_args]
+        result = run_command(
+            test_command,
+            cwd=AIRFLOW_CTL_ROOT_PATH,
+            env={
+                "VIRTUAL_ENV": str(venv),
+                "PATH": f"{Path(test_python).parent}{os.pathsep}{os.environ['PATH']}",
+            },
+            check=False,
+        )
     if result.returncode != 0:
         console_print(
             f"[error]airflowctl tests failed with return code {result.returncode}.[/]\n"

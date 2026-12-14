@@ -341,6 +341,30 @@ class TestGetEventLog(TestEventLogsEndpoint):
         assert response.status_code == 404
 
 
+class TestEventLogAuthorizationOffEventLoop(TestEventLogsEndpoint):
+    """
+    ``requires_access_event_log`` must not run sync SQL on the event loop.
+
+    The sweep in ``test_event_loop_blocking.py`` uses an empty DB, so it misses the team lookup for a
+    row with a Dag and for a ``dag_id`` in the query string.
+    """
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            pytest.param("/eventLogs/{event_log_id}", id="get-dag-row"),
+            pytest.param("/eventLogs?dag_id={dag_id}", id="list-by-query-dag-id"),
+        ],
+    )
+    def test_authorization_runs_no_sync_sql_on_the_event_loop(
+        self, test_client, setup, event_loop_queries, url
+    ):
+        response = test_client.get(url.format(event_log_id=setup[TASK_INSTANCE_EVENT].id, dag_id=DAG_ID))
+
+        assert response.status_code == 200
+        assert [query.site for query in event_loop_queries] == []
+
+
 class TestGetEventLogs(TestEventLogsEndpoint):
     @pytest.mark.parametrize("fate", ["live", "archived", "purged"])
     @pytest.mark.parametrize("mapped", [False, True])

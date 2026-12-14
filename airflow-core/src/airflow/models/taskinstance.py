@@ -102,6 +102,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.deadline import (
+    DAGRUN_EXECUTION_STARTED_TIMING,
     DAGRUN_QUEUED_TIMING,
     EVALUATION_TIMING_FIELD,
     Deadline,
@@ -640,7 +641,16 @@ def clear_task_instances(
                 _recalculate_dagrun_queued_at_deadlines(dr, session=session)
 
                 if was_finished:
-                    dr.state = dag_run_state
+                    if dag_run_state == DagRunState.QUEUED:
+                        dr.requeue(session=session)
+                    else:
+                        if dag_run_state == DagRunState.RUNNING:
+                            Deadline.remove_pending_execution_started_deadlines(
+                                dr.id,
+                                session=session,
+                            )
+                        dr.state = dag_run_state
+
                     dr.start_date = timezone.utcnow()
                     # Re-running a finished run starts its TaskGroup retry budget fresh.
                     dr.task_group_retries = None
@@ -664,6 +674,18 @@ def clear_task_instances(
                     )
             elif was_finished and not scheduler_dagbag.get_dag_for_run(dag_run=dr, session=session):
                 log.warning("No serialized dag found for dag '%s'", dr.dag_id)
+
+            if reset_dag_runs and was_finished and dag_run_state == DagRunState.RUNNING:
+                execution_dag = scheduler_dagbag.get_dag_for_run(
+                    dag_run=dr,
+                    session=session,
+                )
+                if execution_dag is not None:
+                    execution_dag._process_dagrun_deadline_alerts(
+                        dr,
+                        session,
+                        evaluation_timings=(DAGRUN_EXECUTION_STARTED_TIMING,),
+                    )
 
             if reset_dag_runs and was_finished and dag_run_state == DagRunState.QUEUED:
                 dr.last_scheduling_decision = None
@@ -2413,16 +2435,18 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         :param session: SQLAlchemy ORM Session
         :return: DagRun
         """
-        info: Any = inspect(self)
         # If dag_run is loaded and not None, return it.
         # In early lifecycle phases (e.g. task_instance_mutation_hook),
         # dag_run may be marked as loaded but still be None.
-        if info.attrs.dag_run.loaded_value is not NO_VALUE and self.dag_run is not None:
+        # Not ``inspect(self).attrs``: it builds an AttributeState for every mapped attribute on first use, and
+        # this runs in the scheduler's dependency checks of every task instance.
+        loaded_dag_run: DagRun | None = inspect(self).dict.get("dag_run")
+        if loaded_dag_run is not None:
             if getattr(self, "task", None) is not None:
                 if TYPE_CHECKING:
                     assert self.task
-                self.dag_run.dag = self.task.dag
-            return self.dag_run
+                loaded_dag_run.dag = self.task.dag
+            return loaded_dag_run
 
         dr = self._get_dagrun(self.dag_id, self.run_id, session)
         if getattr(self, "task", None) is not None:
@@ -2934,9 +2958,12 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
                 team_name = DagModel.get_team_name(self.dag_id, session=session)
 
+            # The scheduler has only the classpath, so unlike the Task SDK's `_defer_task` it cannot
+            # skip trigger classes that set `trigger_queue_inherited_from_task = False`.
             trigger_row = Trigger(
                 classpath=start_trigger_args.trigger_cls,
                 kwargs=trigger_kwargs,
+                queue=self.queue if conf.getboolean("triggerer", "queues_enabled") else None,
                 team_name=team_name,
                 dag_id=self.dag_id,
                 used_by_ref={"ti_id": str(self.id)},
@@ -3423,6 +3450,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         *,
         session: Session,
         producer_contexts: Mapping[str, ProducerContext] | None = None,
+        count_mapped_tis: Callable[..., int] | None = None,
     ) -> int | range | None:
         if TYPE_CHECKING:
             assert self.task
@@ -3434,6 +3462,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
             relative=upstream,
             session=session,
             producer_contexts=producer_contexts,
+            count_mapped_tis=count_mapped_tis,
         )
 
     def clear_db_references(self, session: Session):
@@ -3776,6 +3805,7 @@ def _get_relevant_map_indexes(
     ti_count: int | None,
     session: Session,
     producer_contexts: Mapping[str, ProducerContext] | None = None,
+    count_mapped_tis: Callable[..., int] | None = None,
 ) -> int | range | None:
     """
     Infer the map indexes of a relative that's "relevant" to this ti.
@@ -3820,6 +3850,8 @@ def _get_relevant_map_indexes(
     :param relative: The relative task to find relevant map indexes for.
     :param ti_count: The total count of task instance this task was expanded
         by the scheduler, i.e. ``expanded_ti_count`` in the template context.
+    :param count_mapped_tis: A callable that replaces ``get_mapped_ti_count`` for the common ancestor's count,
+        e.g. a memoized one shared by every task instance checked in a scheduling pass.
     :return: Specific map index or map indexes to pull, or ``None`` if we
         want to "whole" return value (i.e. no mapped task groups involved).
     """
@@ -3844,7 +3876,7 @@ def _get_relevant_map_indexes(
     # should use a "partial" value. Let's break down the mapped ti count
     # between the ancestor and further expansion happened inside it.
 
-    ancestor_ti_count = get_mapped_ti_count(
+    ancestor_ti_count = (count_mapped_tis or get_mapped_ti_count)(
         common_ancestor, run_id, session=session, producer_contexts=producer_contexts
     )
     ancestor_map_index = map_index * ancestor_ti_count // ti_count
