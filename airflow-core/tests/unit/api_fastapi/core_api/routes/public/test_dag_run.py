@@ -2857,6 +2857,7 @@ class TestClearDagRun:
             task_ids=None,
             only_new=True,
             only_failed=False,
+            only_skipped=False,
             run_on_latest_version=False,
             keep_task_state=False,
             session=mock.ANY,
@@ -2875,6 +2876,59 @@ class TestClearDagRun:
             json={"dry_run": True, "only_new": True, "only_failed": True},
         )
         assert response.status_code == 422
+
+    @pytest.mark.parametrize(
+        ("url", "extra_body"),
+        [
+            pytest.param(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN2_ID}/clear", {}, id="single"),
+            pytest.param(
+                f"/dags/{DAG1_ID}/clearDagRuns", {"dag_runs": [{"dag_run_id": DAG1_RUN2_ID}]}, id="bulk"
+            ),
+        ],
+    )
+    @pytest.mark.usefixtures("configure_git_connection_for_dag_bundle")
+    def test_only_skipped_clears_only_skipped_tasks(self, test_client, session, url, extra_body):
+        """DAG1_RUN2_ID has one succeeded and one failed task; skip the first and leave the second failed."""
+        tis = session.scalars(
+            select(TaskInstance)
+            .where(TaskInstance.dag_id == DAG1_ID, TaskInstance.run_id == DAG1_RUN2_ID)
+            .order_by(TaskInstance.task_id)
+        ).all()
+        skipped, failed = tis
+        skipped.state = TaskInstanceState.SKIPPED
+        skipped_task_id, failed_task_id = skipped.task_id, failed.task_id
+        session.commit()
+
+        response = test_client.post(url, json={"dry_run": True, "only_skipped": True, **extra_body})
+        assert response.status_code == 200
+        assert [ti["task_id"] for ti in response.json()["task_instances"]] == [skipped_task_id]
+
+        response = test_client.post(url, json={"dry_run": False, "only_skipped": True, **extra_body})
+        assert response.status_code == 200
+        session.expire_all()
+        states = dict(
+            session.execute(
+                select(TaskInstance.task_id, TaskInstance.state).where(
+                    TaskInstance.dag_id == DAG1_ID, TaskInstance.run_id == DAG1_RUN2_ID
+                )
+            ).all()
+        )
+        assert states == {skipped_task_id: None, failed_task_id: TaskInstanceState.FAILED}
+
+    @pytest.mark.parametrize("other_filter", ["only_failed", "only_new"])
+    @pytest.mark.parametrize(
+        ("url", "extra_body"),
+        [
+            pytest.param(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/clear", {}, id="single"),
+            pytest.param(
+                f"/dags/{DAG1_ID}/clearDagRuns", {"dag_runs": [{"dag_run_id": DAG1_RUN1_ID}]}, id="bulk"
+            ),
+        ],
+    )
+    def test_only_skipped_rejects_other_filters(self, test_client, url, extra_body, other_filter):
+        response = test_client.post(url, json={"only_skipped": True, other_filter: True, **extra_body})
+        assert response.status_code == 422
+        assert "only_skipped cannot be combined with only_failed or only_new" in response.text
 
 
 class TestBulkClearDagRuns:

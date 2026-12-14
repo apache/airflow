@@ -45,6 +45,7 @@ export type BulkClearDagRunsOptions = {
   note: string | null;
   onlyFailed: boolean;
   onlyNew: boolean;
+  onlySkipped: boolean;
 };
 
 export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) => {
@@ -100,6 +101,7 @@ export const useBulkClearDagRuns = ({ deselectKeys, onSuccessConfirm }: Props) =
         note: options.note ?? undefined,
         only_failed: options.onlyFailed,
         only_new: options.onlyNew,
+        only_skipped: options.onlySkipped,
       },
     });
   };

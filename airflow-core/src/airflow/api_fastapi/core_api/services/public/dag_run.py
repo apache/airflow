@@ -108,6 +108,7 @@ def dry_run_clear_dag_run(
     dag_id: str,
     dag_run_id: str,
     only_failed: bool,
+    only_skipped: bool = False,
     only_new: bool,
 ) -> list[Any]:
     if only_new:
@@ -135,6 +136,8 @@ def dry_run_clear_dag_run(
         ti_query = ti_query.where(
             TaskInstance.state.in_([TaskInstanceState.FAILED, TaskInstanceState.UPSTREAM_FAILED])
         )
+    if only_skipped:
+        ti_query = ti_query.where(TaskInstance.state == TaskInstanceState.SKIPPED)
     task_instances = list(session.scalars(ti_query))
     load_legacy_rendered_fields(task_instances, session=session)
     resolver = TaskCoordinateResolver(dag_bag, session)
@@ -148,6 +151,7 @@ def perform_clear_dag_run(
     dag_run: DagRun,
     dag_id: str,
     only_failed: bool,
+    only_skipped: bool = False,
     only_new: bool,
     run_on_latest_version: bool | None,
     note: str | None,
@@ -160,6 +164,7 @@ def perform_clear_dag_run(
         task_ids=None,
         only_new=only_new,
         only_failed=only_failed,
+        only_skipped=only_skipped,
         run_on_latest_version=resolved_run_on_latest,
         keep_task_state=keep_task_state,
         session=session,

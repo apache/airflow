@@ -28,6 +28,7 @@ import type { DAGRunResponse } from "openapi/requests/types.gen";
 import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
+import { OnlySkippedInfo } from "src/components/Clear/OnlySkippedInfo";
 import { getRunOnLatestVersionState } from "src/components/Clear/TaskInstance/runOnLatestVersion";
 import { useRerunWithLatestVersion } from "src/components/Clear/useRerunWithLatestVersion";
 
@@ -64,6 +65,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
   const [clearRunDefaultOptions] = useClearRunDefaultOptions();
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(clearRunDefaultOptions);
   const onlyFailed = selectedOptions.includes("onlyFailed");
+  const onlySkipped = selectedOptions.includes("onlySkipped");
   const onlyNew = selectedOptions.includes("newTasks");
 
   const { data: dagDetails } = useDagServiceGetDagDetails({
@@ -100,6 +102,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
     requestBody: {
       only_failed: onlyFailed,
       only_new: onlyNew,
+      only_skipped: onlySkipped,
       run_on_latest_version: runOnLatestVersion,
     },
   });
@@ -128,6 +131,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
                 note: note === dagRun.note ? undefined : note,
                 only_failed: onlyFailed,
                 only_new: onlyNew,
+                only_skipped: onlySkipped,
                 run_on_latest_version: runOnLatestVersion,
               },
             });
@@ -192,12 +196,17 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
               value: "onlyFailed",
             },
             {
+              label: translate("dags:runAndTaskActions.options.onlySkipped"),
+              value: "onlySkipped",
+            },
+            {
               label: translate("dags:runAndTaskActions.options.queueNew"),
               value: "newTasks",
             },
           ]}
         />
       </Flex>
+      {onlySkipped ? <OnlySkippedInfo /> : undefined}
       <ActionAccordion affectedTasks={affectedTasks} note={note} setNote={setNote} />
     </Modal>
   );

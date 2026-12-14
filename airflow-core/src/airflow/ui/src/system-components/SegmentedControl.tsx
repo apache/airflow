@@ -25,11 +25,19 @@ import type { Option } from "src/utils/option";
 type SegmentedControlProps = {
   readonly defaultValues?: Array<string>;
   readonly multiple?: boolean;
+  /** With `multiple`, values of which at most one can be selected: picking one drops the others. */
+  readonly mutuallyExclusive?: Array<string>;
   readonly onChange?: (options: Array<string>) => void;
   readonly options: Array<Option>;
 };
 
-const SegmentedControl = ({ defaultValues, multiple = false, onChange, options }: SegmentedControlProps) => {
+const SegmentedControl = ({
+  defaultValues,
+  multiple = false,
+  mutuallyExclusive,
+  onChange,
+  options,
+}: SegmentedControlProps) => {
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(defaultValues ?? []);
 
   const onClick = (selected: string) => {
@@ -37,7 +45,12 @@ const SegmentedControl = ({ defaultValues, multiple = false, onChange, options }
       if (selectedOptions.includes(selected)) {
         setSelectedOptions((prevState) => prevState.filter((value) => value !== selected));
       } else {
-        setSelectedOptions((prevState) => [...prevState, selected]);
+        const dropped = mutuallyExclusive?.includes(selected) ? mutuallyExclusive : [];
+
+        setSelectedOptions((prevState) => [
+          ...prevState.filter((value) => !dropped.includes(value)),
+          selected,
+        ]);
       }
     } else {
       if (!selectedOptions.includes(selected)) {

@@ -290,6 +290,13 @@ class ClearTaskInstancesBody(BaseModel):
     end_date: Annotated[datetime | None, Field(title="End Date")] = None
     only_failed: Annotated[bool | None, Field(title="Only Failed")] = True
     only_running: Annotated[bool | None, Field(title="Only Running")] = False
+    only_skipped: Annotated[
+        bool | None,
+        Field(
+            description="Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so. ``only_failed`` defaults to false when this is set.",
+            title="Only Skipped",
+        ),
+    ] = False
     reset_dag_runs: Annotated[bool | None, Field(title="Reset Dag Runs")] = True
     task_ids: Annotated[
         list[str | TaskIds] | None,
@@ -542,6 +549,13 @@ class DAGRunClearBody(BaseModel):
     )
     dry_run: Annotated[bool | None, Field(title="Dry Run")] = True
     only_failed: Annotated[bool | None, Field(title="Only Failed")] = False
+    only_skipped: Annotated[
+        bool | None,
+        Field(
+            description="Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so.",
+            title="Only Skipped",
+        ),
+    ] = False
     only_new: Annotated[
         bool | None,
         Field(
@@ -2247,6 +2261,13 @@ class BulkDAGRunClearBody(BaseModel):
     ] = None
     dry_run: Annotated[bool | None, Field(title="Dry Run")] = True
     only_failed: Annotated[bool | None, Field(title="Only Failed")] = False
+    only_skipped: Annotated[
+        bool | None,
+        Field(
+            description="Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. A task is skipped again when its trigger rule or an upstream branching or short-circuit task still says so.",
+            title="Only Skipped",
+        ),
+    ] = False
     only_new: Annotated[
         bool | None,
         Field(

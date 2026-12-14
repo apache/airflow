@@ -347,6 +347,7 @@ def clear_dag_run(
             dag_id=dag_id,
             dag_run_id=dag_run_id,
             only_failed=body.only_failed,
+            only_skipped=body.only_skipped,
             only_new=body.only_new,
         )
         return ClearTaskInstanceCollectionResponse(
@@ -360,6 +361,7 @@ def clear_dag_run(
         dag_run=dag_run,
         dag_id=dag_id,
         only_failed=body.only_failed,
+        only_skipped=body.only_skipped,
         only_new=body.only_new,
         run_on_latest_version=body.run_on_latest_version,
         keep_task_state=body.keep_task_state,
@@ -444,6 +446,7 @@ def clear_dag_runs(
                     dag_id=run_dag_id,
                     dag_run_id=run_id,
                     only_failed=body.only_failed,
+                    only_skipped=body.only_skipped,
                     only_new=body.only_new,
                 )
             )
@@ -464,6 +467,7 @@ def clear_dag_runs(
                 dag_run=dag_run,
                 dag_id=run_dag_id,
                 only_failed=body.only_failed,
+                only_skipped=body.only_skipped,
                 only_new=body.only_new,
                 run_on_latest_version=body.run_on_latest_version,
                 keep_task_state=body.keep_task_state,

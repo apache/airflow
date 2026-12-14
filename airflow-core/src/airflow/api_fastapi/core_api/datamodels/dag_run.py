@@ -123,6 +123,12 @@ class BaseDAGRunClear(StrictBaseModel):
 
     dry_run: bool = True
     only_failed: bool = False
+    only_skipped: bool = Field(
+        default=False,
+        description="Only clear skipped tasks. Cannot be combined with the other ``only_*`` filters. "
+        "A task is skipped again when its trigger rule or an upstream branching or short-circuit task "
+        "still says so.",
+    )
     only_new: bool = Field(
         default=False,
         description="Only queue newly added tasks in the latest Dag version without clearing existing tasks.",
@@ -143,9 +149,11 @@ class BaseDAGRunClear(StrictBaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def validate_only_new_only_failed_mutually_exclusive(cls, data: Any) -> Any:
+    def validate_only_filters_mutually_exclusive(cls, data: Any) -> Any:
         if data.get("only_new") and data.get("only_failed"):
             raise ValueError("only_new and only_failed are mutually exclusive")
+        if data.get("only_skipped") and (data.get("only_failed") or data.get("only_new")):
+            raise ValueError("only_skipped cannot be combined with only_failed or only_new")
         return data
 
 

@@ -101,6 +101,8 @@
       "keepTaskState": "Keep task state and resume",
       "laterIterations": "Later iterations",
       "onlyFailed": "Clear only failed tasks",
+      "onlySkipped": "Clear only skipped tasks",
+      "onlySkippedInfo": "A task is skipped again when its trigger rule, or an upstream branching or short-circuit task, still says so.",
       "past": "Past",
       "preventRunningTasks": "Prevent rerun if task is running",
       "queueNew": "Queue up new tasks",

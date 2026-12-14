@@ -691,6 +691,7 @@ def find_dependent_clears(
     can_clear: Callable[[str], bool],
     only_failed: bool = False,
     only_running: bool = False,
+    only_skipped: bool = False,
     session: Session,
 ) -> list[DependentClear]:
     """
@@ -778,6 +779,7 @@ def find_dependent_clears(
                     run_id=target_run.run_id,
                     only_failed=only_failed,
                     only_running=only_running,
+                    only_skipped=only_skipped,
                     exclude_task_ids=excluded(run_key),
                     dry_run=True,
                     session=session,
@@ -794,6 +796,7 @@ def find_dependent_clears(
                 run_id=run_id,
                 only_failed=only_failed,
                 only_running=only_running,
+                only_skipped=only_skipped,
                 exclude_task_ids=exclude_task_ids,
                 dry_run=True,
                 session=session,
@@ -853,6 +856,7 @@ def clear_dependent_runs(
             run_id=clear.run_id,
             only_failed=body.only_failed,
             only_running=body.only_running,
+            only_skipped=body.only_skipped,
             exclude_task_ids=clear.exclude_task_ids,
             dag_run_state=dag_run_state,
             run_on_latest_version=resolve_run_on_latest_version(

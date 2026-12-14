@@ -1189,6 +1189,7 @@ def post_clear_task_instances(
                 run_on_latest_version=resolved_run_on_latest,
                 only_failed=body.only_failed and not loop_aware,
                 only_running=body.only_running and not loop_aware,
+                only_skipped=body.only_skipped and not loop_aware,
             )
         return dag.clear(
             dry_run=True,
@@ -1199,6 +1200,7 @@ def post_clear_task_instances(
             run_on_latest_version=resolved_run_on_latest,
             only_failed=body.only_failed and not loop_aware,
             only_running=body.only_running and not loop_aware,
+            only_skipped=body.only_skipped and not loop_aware,
         )
 
     task_instances = select_candidates()
@@ -1222,6 +1224,7 @@ def post_clear_task_instances(
                 can_clear=can_clear_dag,
                 only_failed=body.only_failed,
                 only_running=body.only_running,
+                only_skipped=body.only_skipped,
                 session=session,
             )
         except ExternalClearDepthExceeded as e:
@@ -1243,6 +1246,13 @@ def post_clear_task_instances(
             .where(TI.id.in_([ti.id for ti in task_instances]))
             .execution_options(populate_existing=True)
         ).all()
+
+    filters_by_state = body.only_failed or body.only_running or body.only_skipped
+    eligible_states: Iterable[TaskInstanceState] = State.failed_states
+    if body.only_skipped:
+        eligible_states = (TaskInstanceState.SKIPPED,)
+    elif not body.only_failed:
+        eligible_states = (TaskInstanceState.RUNNING,)
 
     scopes: list[LoopClearScope] = []
     if loop_aware and task_markers_to_clear is not None:
@@ -1267,18 +1277,15 @@ def post_clear_task_instances(
                     whole_expansion_ids=set(body.whole_expansion_ids) & selected_ids,
                     upstream=body.include_upstream,
                     downstream=body.include_downstream,
-                    later_loop_iterations=body.include_later_loop_iterations
-                    and not (body.only_failed or body.only_running),
+                    later_loop_iterations=body.include_later_loop_iterations and not filters_by_state,
                     include_setups_and_teardowns=body.task_instance_ids is None,
                     session=session,
                 )
-                if body.only_failed or body.only_running:
+                if filters_by_state:
                     eligible = session.scalars(
                         select(TI).where(
                             TI.id.in_(scope.retry_ids),
-                            TI.state.in_(State.failed_states)
-                            if body.only_failed
-                            else TI.state == State.RUNNING,
+                            TI.state.in_(eligible_states),
                         )
                     ).all()
                     scope = select_loop_clear_scope(
@@ -1306,12 +1313,11 @@ def post_clear_task_instances(
         whole_task_keys = {
             (ti.dag_id, ti.run_id, ti.task_id)
             for ti in task_instances
-            if not body.only_failed
-            and not body.only_running
+            if not filters_by_state
             and body.task_instance_ids is None
             and (task_markers_to_clear is None or ti.task_id in task_markers_to_clear)
         }
-        if not body.only_failed and not body.only_running:
+        if not filters_by_state:
             whole_task_keys.update(
                 (ti.dag_id, ti.run_id, ti.task_id)
                 for ti in task_instances

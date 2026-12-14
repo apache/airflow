@@ -29,6 +29,8 @@ import type { LightGridTaskInstanceSummary, TaskInstanceResponse } from "openapi
 import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
+import { OnlySkippedInfo } from "src/components/Clear/OnlySkippedInfo";
+import { STATE_FILTER_OPTIONS } from "src/components/Clear/stateFilters";
 import { useRerunWithLatestVersion } from "src/components/Clear/useRerunWithLatestVersion";
 
 import { useClearKeepTaskStateDefault, useClearTaskInstanceDefaultOptions } from "src/hooks/useUserSettings";
@@ -54,6 +56,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(clearTaskInstanceDefaultOptions);
 
   const onlyFailed = selectedOptions.includes("onlyFailed");
+  const onlySkipped = selectedOptions.includes("onlySkipped");
   const past = selectedOptions.includes("past");
   const future = selectedOptions.includes("future");
   const upstream = selectedOptions.includes("upstream");
@@ -126,6 +129,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
       include_past: past,
       include_upstream: upstream,
       only_failed: onlyFailed,
+      only_skipped: onlySkipped,
       run_on_latest_version: runOnLatestVersion,
       task_group_id: groupId,
     },
@@ -156,6 +160,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
                 ...(note === null ? {} : { note }),
                 ...(keepTaskState ? { keep_task_state: true } : {}),
                 only_failed: onlyFailed,
+                only_skipped: onlySkipped,
                 run_on_latest_version: runOnLatestVersion,
                 task_group_id: groupId,
               },
@@ -212,6 +217,7 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
         <SegmentedControl
           defaultValues={clearTaskInstanceDefaultOptions}
           multiple
+          mutuallyExclusive={STATE_FILTER_OPTIONS}
           onChange={setSelectedOptions}
           options={[
             {
@@ -234,9 +240,14 @@ export const ClearGroupTaskInstanceDialog = ({ onClose, open, taskInstance }: Pr
               label: translate("dags:runAndTaskActions.options.onlyFailed"),
               value: "onlyFailed",
             },
+            {
+              label: translate("dags:runAndTaskActions.options.onlySkipped"),
+              value: "onlySkipped",
+            },
           ]}
         />
       </Flex>
+      {onlySkipped ? <OnlySkippedInfo /> : undefined}
       <ActionAccordion affectedTasks={affectedTasks} note={note} setNote={setNote} />
     </Modal>
   );

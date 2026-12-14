@@ -33,6 +33,8 @@ import { Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { taskInstanceKey } from "src/components/ActionAccordion/columns";
+import { OnlySkippedInfo } from "src/components/Clear/OnlySkippedInfo";
+import { STATE_FILTER_OPTIONS } from "src/components/Clear/stateFilters";
 import { useRerunWithLatestVersion } from "src/components/Clear/useRerunWithLatestVersion";
 import { ErrorAlert } from "src/components/ErrorAlert";
 import Time from "src/components/Time";
@@ -170,6 +172,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(initialOptions);
 
   const onlyFailed = selectedOptions.includes("onlyFailed");
+  const onlySkipped = selectedOptions.includes("onlySkipped");
   const past = selectedOptions.includes("past");
   const future = selectedOptions.includes("future");
   const upstream = selectedOptions.includes("upstream");
@@ -266,6 +269,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
           include_later_loop_iterations: laterLoopIterations,
           include_upstream: upstream,
           only_failed: onlyFailed,
+          only_skipped: onlySkipped,
           run_on_latest_version: requestedRunOnLatestVersion,
           task_instance_ids: group.targets.map((target) => target.id),
           whole_expansion_ids: wholeExpansions
@@ -280,6 +284,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
           include_past: past,
           include_upstream: upstream,
           only_failed: onlyFailed,
+          only_skipped: onlySkipped,
           run_on_latest_version: requestedRunOnLatestVersion,
           task_ids:
             allMappedTaskId === undefined
@@ -347,6 +352,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
         include_past: false,
         include_upstream: false,
         only_failed: onlyFailed,
+        only_skipped: onlySkipped,
         run_on_latest_version: requestedRunOnLatestVersion,
         task_instance_ids: ids,
       },
@@ -455,6 +461,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
           <SegmentedControl
             defaultValues={initialOptions}
             multiple
+            mutuallyExclusive={STATE_FILTER_OPTIONS}
             onChange={setSelectedOptions}
             options={[
               {
@@ -479,6 +486,10 @@ const ClearTaskInstanceDialog = (props: Props) => {
                 label: translate("dags:runAndTaskActions.options.onlyFailed"),
                 value: "onlyFailed",
               },
+              {
+                label: translate("dags:runAndTaskActions.options.onlySkipped"),
+                value: "onlySkipped",
+              },
               ...(loopMode
                 ? [
                     {
@@ -498,6 +509,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
             ]}
           />
         </Flex>
+        {onlySkipped ? <OnlySkippedInfo /> : undefined}
         <ErrorAlert error={dryRunError} />
         <ActionAccordion
           affectedTasks={data}

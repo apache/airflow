@@ -3862,9 +3862,16 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
     @pytest.mark.parametrize("downstream", [False, True])
     @pytest.mark.parametrize("later", [False, True])
     @pytest.mark.parametrize("dry_run", [False, True])
-    @pytest.mark.parametrize("only_failed", [False, True])
+    @pytest.mark.parametrize(
+        ("state_filter", "seed_state"),
+        [
+            pytest.param({"only_failed": False}, State.SUCCESS, id="any-state"),
+            pytest.param({"only_failed": True}, State.FAILED, id="only-failed"),
+            pytest.param({"only_skipped": True}, State.SKIPPED, id="only-skipped"),
+        ],
+    )
     def test_exact_loop_clear_keeps_iteration_scope(
-        self, test_client, dag_maker, session, downstream, later, dry_run, only_failed
+        self, test_client, dag_maker, session, downstream, later, dry_run, state_filter, seed_state
     ):
         @task_group
         def body():
@@ -3894,9 +3901,8 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         session.commit()
         tis = list(dr.get_task_instances(session=session))
         seed = next(ti for ti in tis if ti.task_id == "body.member" and ti.region_index == 2)
-        if only_failed:
-            seed.state = State.FAILED
-            session.commit()
+        seed.state = seed_state
+        session.commit()
         before = {(ti.id, ti.state, ti.try_number) for ti in tis}
         coordinates = {ti.id: (ti.task_id, str(ti.region_id), ti.region_index) for ti in tis}
         tis_by_id = {ti.id: ti for ti in tis}
@@ -3907,7 +3913,7 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
                 "dag_run_id": dr.run_id,
                 "dry_run": dry_run,
                 "task_instance_ids": [str(seed.id)],
-                "only_failed": only_failed,
+                **state_filter,
                 "include_downstream": downstream,
                 "include_later_loop_iterations": later,
             },
@@ -3915,7 +3921,7 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
 
         assert response.status_code == 200, response.text
         expected = {seed.id}
-        if downstream and not only_failed:
+        if downstream and seed_state == State.SUCCESS:
             expected.update(
                 ti.id
                 for ti in tis
@@ -4578,6 +4584,8 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
                 {"only_failed": True, "only_running": True},
                 id="only_failed_and_only_running",
             ),
+            pytest.param({"only_failed": True, "only_skipped": True}, id="only_failed_and_only_skipped"),
+            pytest.param({"only_running": True, "only_skipped": True}, id="only_running_and_only_skipped"),
             pytest.param(
                 {"start_date": "2024-01-02T00:00:00Z", "end_date": "2024-01-01T00:00:00Z"},
                 id="start_date_after_end_date",
@@ -5450,6 +5458,29 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
         assert response_data["total_entries"] == len(expected_task_ids)
         assert sorted(ti["task_id"] for ti in response_data["task_instances"]) == sorted(expected_task_ids)
 
+    @pytest.mark.parametrize("dry_run", [False, True])
+    def test_only_skipped_leaves_failed_tasks_alone(self, test_client, dag_maker, session, dry_run):
+        """``only_failed`` defaults to true, so it must not apply when only ``only_skipped`` is sent."""
+        states = {"failed": State.FAILED, "skipped": State.SKIPPED, "success": State.SUCCESS}
+        with dag_maker("only_skipped_tasks", serialized=True):
+            for task_id in states:
+                MockOperator(task_id=task_id)
+        dr = dag_maker.create_dagrun()
+        for ti in dr.task_instances:
+            ti.state = states[ti.task_id]
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{dr.dag_id}/clearTaskInstances",
+            json={"dag_run_id": dr.run_id, "dry_run": dry_run, "only_skipped": True},
+        )
+
+        assert response.status_code == 200, response.text
+        assert [ti["task_id"] for ti in response.json()["task_instances"]] == ["skipped"]
+        session.expire_all()
+        after = {ti.task_id: ti.state for ti in dr.get_task_instances(session=session)}
+        assert after == (states if dry_run else {**states, "skipped": None})
+
     def test_clear_by_task_group_id_not_found(self, test_client, session):
         """An unknown task_group_id returns 404."""
         self.create_task_instances(session, dag_id="example_task_group")
@@ -5645,6 +5676,25 @@ class TestPostClearTaskInstancesDependentDags(TestTaskInstanceEndpoint):
         session.expire_all()
         child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
         assert child_states == {"wait": None, "load": None}
+
+    def test_only_skipped_applies_to_dependent_dag_tasks(self, test_client, linked_runs, session):
+        parent_run, child_run = linked_runs
+        parent_run.get_task_instance("mark", session=session).state = TaskInstanceState.SKIPPED
+        child_run.get_task_instance("load", session=session).state = TaskInstanceState.SKIPPED
+        session.commit()
+
+        body = {"include_downstream": True, "only_skipped": True}
+
+        preview = self._clear(test_client, parent_run, dry_run=True, **body)
+        response = self._clear(test_client, parent_run, dry_run=False, **body)
+
+        assert preview.status_code == 200, preview.text
+        listed = {(ti["dag_id"], ti["task_id"]) for ti in preview.json()["task_instances"]}
+        assert listed == {("parent", "mark"), ("child", "load")}
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        child_states = {ti.task_id: ti.state for ti in child_run.get_task_instances(session=session)}
+        assert child_states == {"wait": TaskInstanceState.SUCCESS, "load": None}
 
     def test_second_clear_before_the_marker_reruns_still_clears_dependent_dag_tasks(
         self, test_client, linked_runs, session
