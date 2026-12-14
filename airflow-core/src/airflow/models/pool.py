@@ -262,7 +262,7 @@ class Pool(Base):
                 continue
             # TypedDict key must be a string literal, so we use if-statements to set value
             if state in (TaskInstanceState.RUNNING, TaskInstanceState.RESTARTING):
-                stats_dict["running"] = count
+                stats_dict["running"] += count
             elif state == TaskInstanceState.QUEUED:
                 stats_dict["queued"] = count
             elif state == TaskInstanceState.DEFERRED:
