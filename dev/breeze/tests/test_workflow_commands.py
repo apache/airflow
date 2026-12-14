@@ -265,6 +265,32 @@ class TestPublishDocsSiteIndexCheck:
         mock_run_gh_command.assert_called_once()
         mock_trigger.assert_called()
 
+    @pytest.mark.parametrize(
+        ("site_env", "site_branch"),
+        [
+            pytest.param("staging", "staging", id="staging"),
+            pytest.param("live", "main", id="live"),
+        ],
+    )
+    @patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
+    @patch("airflow_breeze.commands.workflow_commands.run_gh_command", autospec=True)
+    def test_archive_sync_always_runs_from_main(
+        self, mock_run_gh_command, mock_trigger, site_env, site_branch
+    ):
+        mock_run_gh_command.return_value = _make_gh_response("refs/tags/3.4.1")
+
+        result = CliRunner().invoke(
+            workflow_run_publish,
+            ["--ref", "3.4.1", "--site-env", site_env, "apache-airflow"],
+            catch_exceptions=False,
+        )
+
+        assert result.exit_code == 0
+        calls = {c.kwargs["repo"]: c.kwargs for c in mock_trigger.call_args_list}
+        assert calls["apache/airflow-site"]["branch"] == site_branch
+        assert calls["apache/airflow-site-archive"]["branch"] == "main"
+        assert calls["apache/airflow-site-archive"]["source"] == site_env
+
     @patch("airflow_breeze.commands.workflow_commands.get_dry_run", autospec=True, return_value=True)
     @patch("airflow_breeze.commands.workflow_commands.trigger_workflow_and_monitor", autospec=True)
     @patch("airflow_breeze.commands.workflow_commands.run_gh_command", autospec=True)
