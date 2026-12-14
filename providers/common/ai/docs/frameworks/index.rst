@@ -83,7 +83,9 @@ is Airflow's and which part stays yours.
      - The :class:`~airflow.providers.common.ai.tools.strands.AirflowTools` plugin gives
        a Strands agent the tools of ``SQLToolset``, ``HookToolset``,
        ``ObjectStorageToolset`` and the other toolsets, with Airflow's secret masker
-       applied to every result. Guide: :doc:`strands`.
+       applied to every result. On a task retry, ``invoke_durably`` resumes the agent from
+       the last cycle boundary it reached (:ref:`howto/frameworks:strands-durable`). Guide:
+       :doc:`strands`.
      - You
      - ``strands-agents``
    * - Google ADK
@@ -100,7 +102,9 @@ is Airflow's and which part stays yours.
    * - OpenAI Agents SDK
      - :class:`~airflow.providers.common.ai.tools.openai_agents.AirflowTools` holds the
        same tools as ``FunctionTool`` objects for an ``Agent``, and makes a tool failure
-       the model cannot fix fail the task. Guide: :doc:`openai_agents`.
+       the model cannot fix fail the task. ``run_durably`` replays the model calls and
+       function tool calls a failed try completed
+       (:ref:`howto/frameworks:openai-agents-durable`). Guide: :doc:`openai_agents`.
      - You
      - ``openai-agents``
    * - Claude Agent SDK
@@ -206,8 +210,12 @@ Start from the agent you already have:
 - **An existing LangChain agent**: build its model with ``LangChainHook`` and add
   Airflow's toolsets with ``airflow_toolset_to_langchain_tools``.
 - **No agent yet, or no preference**: use ``AgentOperator`` or ``@task.agent``. That route
-  is the only one with step-level durable replay across task retries and a built-in
-  human review step, because both are implemented on top of Pydantic AI.
+  is the only one with durable replay on by default (on Airflow 3.3 and later) and a
+  built-in human review step, because both are implemented on top of Pydantic AI. The
+  other routes can opt in to durable execution: an agent you build yourself with Pydantic
+  AI can take the ``AirflowDurability`` capability (:doc:`../durable_execution`), and the
+  experimental ``run_durably`` and ``invoke_durably`` cover the OpenAI Agents SDK and
+  Strands.
 
 .. _howto/frameworks:other:
 
