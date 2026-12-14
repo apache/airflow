@@ -2839,6 +2839,7 @@ def test_run_with_asset_outlets(
     mock_supervisor_comms.send.assert_any_call(expected_msg)
 
 
+@conf_vars({("core", "outlet_events_check_level"): "raise"})
 def test_outlet_events_rejects_undeclared_outlet(create_runtime_ti, mock_supervisor_comms):
     task = BashOperator(outlets=[Asset("declared")], task_id="asset-outlet-task", bash_command="echo 0")
     ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
@@ -2861,6 +2862,7 @@ def test_outlet_events_rejects_undeclared_outlet(create_runtime_ti, mock_supervi
         ),
     ],
 )
+@conf_vars({("core", "outlet_events_check_level"): "raise"})
 def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_supervisor_comms, metadata):
     task = BashOperator(
         outlets=[Asset("declared"), AssetAlias("declared-alias")],
@@ -2879,18 +2881,30 @@ def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_s
 
 
 @pytest.mark.parametrize(
-    ("outlets", "asset"),
+    ("outlets", "asset", "expected_keys"),
     (
-        pytest.param([AssetAlias("declared-alias")], Asset("runtime"), id="undeclared"),
+        pytest.param(
+            [AssetAlias("declared-alias")],
+            Asset("runtime"),
+            [AssetAlias("declared-alias")],
+            id="undeclared",
+        ),
         pytest.param(
             [Asset(name="a", uri="s3://bucket/a"), AssetAlias("declared-alias")],
             Asset(name="a", uri="s3://bucket/other"),
+            [AssetAlias("declared-alias")],
             id="conflicting",
+        ),
+        pytest.param(
+            [Asset("declared"), AssetAlias("declared-alias")],
+            Asset("declared"),
+            [Asset("declared"), AssetAlias("declared-alias")],
+            id="declared",
         ),
     ),
 )
 def test_executable_runner_accepts_asset_through_alias(
-    create_runtime_ti, mock_supervisor_comms, outlets, asset
+    create_runtime_ti, mock_supervisor_comms, cap_structlog, outlets, asset, expected_keys
 ):
     task = BashOperator(outlets=outlets, task_id="asset-outlet-task", bash_command="echo 0")
     ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
@@ -2901,7 +2915,10 @@ def test_executable_runner_accepts_asset_through_alias(
 
     create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
 
-    assert list(outlet_events) == [AssetAlias("declared-alias")]
+    assert not [entry for entry in cap_structlog.entries if entry["log_level"] == "error"]
+    assert list(outlet_events) == expected_keys
+    if asset in expected_keys:
+        assert outlet_events[asset].extra == {"k": "v"}
     assert outlet_events[AssetAlias("declared-alias")].asset_alias_events == [
         AssetAliasEvent(
             source_alias_name="declared-alias",
@@ -2910,6 +2927,31 @@ def test_executable_runner_accepts_asset_through_alias(
             extra={"k": "v"},
         )
     ]
+
+
+def test_executable_runner_keeps_asset_through_alias_when_ref_lookup_fails(
+    create_runtime_ti, mock_supervisor_comms, monkeypatch
+):
+    monkeypatch.setattr(context_module._AssetRefResolutionMixin, "_asset_ref_cache", {})
+    task = BashOperator(
+        outlets=[Asset.ref(name="a"), AssetAlias("declared-alias")],
+        task_id="asset-outlet-task",
+        bash_command="echo 0",
+    )
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+    mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.API_SERVER_ERROR)
+
+    def produce():
+        yield Metadata(
+            Asset(name="a", uri="s3://bucket/x"), extra={"k": "v"}, alias=AssetAlias("declared-alias")
+        )
+
+    create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
+
+    assert list(outlet_events) == [Asset(name="a", uri="s3://bucket/x"), AssetAlias("declared-alias")]
+    assert outlet_events[Asset(name="a", uri="s3://bucket/x")].extra == {"k": "v"}
+    assert len(outlet_events[AssetAlias("declared-alias")].asset_alias_events) == 1
 
 
 @pytest.mark.asyncio
@@ -2943,8 +2985,9 @@ async def test_async_executable_runner_rejects_undeclared_metadata(create_runtim
         yield Metadata(Asset("undeclared"))
 
     runner = create_async_executable_runner(produce, outlet_events, logger=structlog.get_logger())
-    with pytest.raises(KeyError, match="is not an outlet of this task"):
-        await runner.run()
+    with conf_vars({("core", "outlet_events_check_level"): "raise"}):
+        with pytest.raises(KeyError, match="is not an outlet of this task"):
+            await runner.run()
 
 
 def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):
@@ -4159,7 +4202,7 @@ class TestSerializeOutletEvents:
     """Tests for the wire format produced by ``_serialize_outlet_events``."""
 
     def test_emits_single_event_when_no_partition_keys(self):
-        accessors = OutletEventAccessors(get_outlets=None)
+        accessors = OutletEventAccessors()
         accessors[Asset(name="a")].extra = {"x": 1}
 
         events = list(_serialize_outlet_events(accessors))
@@ -4167,7 +4210,7 @@ class TestSerializeOutletEvents:
         assert events == [{"dest_asset_key": {"name": "a", "uri": "a"}, "extra": {"x": 1}}]
 
     def test_emits_one_event_per_partition_key(self):
-        accessors = OutletEventAccessors(get_outlets=None)
+        accessors = OutletEventAccessors()
         accessors[Asset(name="a")].partition_keys = {"us", "eu"}
 
         events = list(_serialize_outlet_events(accessors))
@@ -4178,7 +4221,7 @@ class TestSerializeOutletEvents:
         ]
 
     def test_dedupes_partition_keys_at_serialization(self):
-        accessors = OutletEventAccessors(get_outlets=None)
+        accessors = OutletEventAccessors()
         accessor = accessors[Asset(name="a")]
         accessor.add_partitions("us")
         accessor.add_partitions("us")
@@ -4235,7 +4278,7 @@ class TestRuntimeTaskInstance:
             "inlet_events": InletEventsAccessors(inlets=[]),
             "macros": MacrosAccessor(),
             "map_index_template": task.map_index_template,
-            "outlet_events": OutletEventAccessors(get_outlets=None),
+            "outlet_events": OutletEventAccessors(),
             "outlets": task.outlets,
             "run_id": "test_run",
             "task": task,
@@ -4338,7 +4381,7 @@ class TestRuntimeTaskInstance:
             "inlet_events": InletEventsAccessors(inlets=[]),
             "macros": MacrosAccessor(),
             "map_index_template": task.map_index_template,
-            "outlet_events": OutletEventAccessors(get_outlets=None),
+            "outlet_events": OutletEventAccessors(),
             "outlets": task.outlets,
             "prev_data_interval_end_success": timezone.datetime(2024, 12, 1, 0, 0, 0),
             "prev_data_interval_start_success": timezone.datetime(2024, 11, 30, 23, 0, 0),

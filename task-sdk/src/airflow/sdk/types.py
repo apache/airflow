@@ -276,7 +276,8 @@ class OutletEventAccessorProtocol(Protocol):
         """
         Add an asset event for ``asset`` through this asset alias.
 
-        :raises TypeError: If this accessor is for an asset.
+        :raises TypeError: If this accessor is for an asset and ``[core] outlet_events_check_level``
+            is ``raise``.
         """
 
     def add_partitions(self, keys: str | list[str]) -> None: ...
@@ -291,5 +292,6 @@ class OutletEventAccessorsProtocol(Protocol):
         """
         Return the accessor for ``key``.
 
-        :raises InvalidOutletError: If ``key`` is not in the task's ``outlets``.
+        :raises InvalidOutletError: If ``key`` is not in the task's ``outlets`` and
+            ``[core] outlet_events_check_level`` is ``raise``.
         """

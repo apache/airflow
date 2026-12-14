@@ -23,12 +23,11 @@ import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any, Generic, ParamSpec, Protocol, TypeVar, cast
 
-from airflow.sdk.exceptions import InvalidOutletError
-
 if TYPE_CHECKING:
     from structlog.typing import FilteringBoundLogger as Logger
 
     from airflow.sdk.definitions.asset.metadata import Metadata
+    from airflow.sdk.execution_time.context import OutletEventAccessors
     from airflow.sdk.types import OutletEventAccessorsProtocol
 
 P = ParamSpec("P")
@@ -36,14 +35,13 @@ R = TypeVar("R")
 
 
 def _record_metadata(outlet_events: OutletEventAccessorsProtocol, metadata: Metadata) -> None:
-    try:
+    if not metadata.alias:
         outlet_events[metadata.asset].extra.update(metadata.extra)
-    except InvalidOutletError:
-        # An alias exists to name assets only known at runtime, so its asset need not be declared.
-        if not metadata.alias:
-            raise
-    if metadata.alias:
-        outlet_events[metadata.alias].add(metadata.asset, extra=metadata.extra)
+        return
+    # An alias exists to name assets only known at runtime, so its asset need not be declared.
+    if accessor := cast("OutletEventAccessors", outlet_events)._find_declared(metadata.asset):
+        accessor.extra.update(metadata.extra)
+    outlet_events[metadata.alias].add(metadata.asset, extra=metadata.extra)
 
 
 class _ExecutionCallableRunner(Generic[P, R]):

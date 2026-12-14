@@ -34,8 +34,9 @@ class Metadata:
     """
     Metadata to attach to an AssetEvent.
 
-    ``asset`` must be in the task's ``outlets``, otherwise the task raises ``InvalidOutletError``. With ``alias`` set,
-    the alias must be in ``outlets`` instead, and ``asset`` may be one only known at runtime.
+    ``asset`` should be in the task's ``outlets``. With ``alias`` set, the alias should be in ``outlets`` instead,
+    and ``asset`` can be one known only at runtime. ``[core] outlet_events_check_level`` decides what happens to
+    an event that breaks this rule.
     """
 
     asset: Asset

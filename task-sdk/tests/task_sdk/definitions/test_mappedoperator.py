@@ -30,7 +30,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import ExceptionRetryPolicy, TaskInstanceState, TriggerRule
 from airflow.sdk.bases.operator import BaseOperator
 from airflow.sdk.bases.xcom import BaseXCom
-from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef
+from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetRef, AssetUniqueKey
 from airflow.sdk.definitions.dag import DAG
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.xcom_arg import XComArg
@@ -52,6 +52,7 @@ from airflow.sdk.execution_time.comms import (
 )
 from airflow.sdk.execution_time.context import AssetStateStoreAccessor, InletEventsAccessor
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.mapping import expand_mapped_task  # noqa: F401
 from tests_common.test_utils.mock_operators import (
     MockOperator,
@@ -856,6 +857,7 @@ def test_mapped_render_template_fields_refreshes_constructor_inlets(create_runti
     assert context["asset_state_store"][Asset("b")] == AssetStateStoreAccessor(name="b")
 
 
+@conf_vars({("core", "outlet_events_check_level"): "raise"})
 def test_mapped_render_template_fields_refreshes_constructor_outlets(
     create_runtime_ti, mock_supervisor_comms
 ):
@@ -870,6 +872,7 @@ def test_mapped_render_template_fields_refreshes_constructor_outlets(
 
     assert context["inlets"] == []
     assert context["outlets"] == [Asset("a")]
+    assert context["outlet_events"][Asset("a")].key == AssetUniqueKey.from_asset(Asset("a"))
     accessor = context["asset_state_store"][Asset("a")]
     assert accessor._stats_tags == {**ti.stats_tags, "operator": "_OperatorWithConstructorLineage"}
 
