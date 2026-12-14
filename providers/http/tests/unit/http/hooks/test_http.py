@@ -47,13 +47,16 @@ from airflow.models import Connection
 from airflow.providers.common.compat.sdk import AirflowException
 from airflow.providers.http.exceptions import HttpErrorException, HttpSrvLookupException
 from airflow.providers.http.hooks.http import (
+    AsyncHttpSession,
     HttpAsyncHook,
     HttpHook,
+    SessionConfig,
     _build_connection_header_middleware,
     _order_srv_targets,
     _parse_retry_after,
     _process_extra_options_from_connection,
     _redirect_leaves_origin,
+    _to_boolean,
 )
 
 from tests_common.test_utils.aiohttp import MockAiohttpClientResponse
@@ -1845,3 +1848,36 @@ class TestHttpAsyncHookSrvLookup:
         with mock.patch.dict(sys.modules, {"dns": None, "dns.asyncresolver": None, "dns.exception": None}):
             with pytest.raises(HttpSrvLookupException, match="dnspython"):
                 await hook._resolve_srv_targets_async("_http._tcp.example.com")
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("true", True),
+        ("TRUE", True),
+        (" True ", True),
+        ("t", True),
+        ("y", True),
+        ("yes", True),
+        ("on", True),
+        ("1", True),
+        ("false", False),
+        ("0", False),
+        ("no", False),
+        ("", False),
+        ("invalid", False),
+        (None, False),
+    ],
+)
+def test_to_boolean(value: str | None, expected: bool):
+    assert _to_boolean(value) is expected
+
+
+def test_async_http_session_log_delegates_to_hook():
+    hook = HttpAsyncHook()
+    session = AsyncHttpSession(
+        hook=hook,
+        request=mock.AsyncMock(spec=aiohttp.ClientSession.request),
+        config=mock.MagicMock(spec=SessionConfig),
+    )
+    assert session.log is hook.log
