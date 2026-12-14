@@ -28,8 +28,11 @@ if TYPE_CHECKING:
 
 
 def sanitize_uri(uri: SplitResult) -> SplitResult:
-    if not uri.netloc:
-        raise ValueError("URI format hdfs:// must contain a namenode host")
+    """
+    Check an hdfs URI.
+
+    A URI without a namenode (``hdfs:///path``) means ``fs.defaultFS`` and is stored as ``hdfs:/path``.
+    """
     if not uri.path:
         raise ValueError("URI format hdfs:// must contain a path")
     return uri
