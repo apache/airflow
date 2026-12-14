@@ -97,15 +97,18 @@ as passing it to Python's `.expand(...)` does.
    - a key and its value, for an unmapped task whose result type is a map with string keys
      (decision 4);
    - the result type, for a mapped task. A nil result reaches its downstream instance as null
-     (ADR 14, decision 14), so for a result type that can be nil, such as a pointer, the parameter must hold
-     nil too. The SDK checks that when the task is added, as it checks `FillValue(nil)` (decision 7),
+     (ADR 14, decision 14), so for a result type that can push null, a pointer, an interface or a type
+     with its own `MarshalJSON` or `MarshalText`, the parameter must hold nil too. A nil slice or map
+     pushes an empty one, not null, so it needs no such parameter. The SDK checks that when the task is added, as it checks `FillValue(nil)` (decision 7),
      rather than leave the binder to fail each instance that receives null;
    - each item, for a literal slice, and each `Entry`, for a literal map. An item must decode into
      the parameter as an `airflow.Literal` must today.
 
-   A literal whose JSON copy is neither an array nor an object, such as `Literal("x")`,
-   `Literal(42)` or `Literal([]byte{…})`, which `encoding/json` writes as a base64 string, panics, as
-   Python rejects a value it cannot map when the Dag is parsed. A result type that is an interface,
+   A literal is checked by its Go type under the same rules as a producer's result type, below, so
+   one value expands the same way whether a task returns it or a Dag writes it. `Literal("x")`,
+   `Literal(42)` and `Literal([]byte{…})`, which `encoding/json` writes as a base64 string, panic, as
+   Python rejects a value it cannot map when the Dag is parsed. A pointer to a slice, an array or a
+   map is checked as the type it points to. A result type that is an interface,
    such as `any`, says nothing about its elements, so those are checked when the task runs, and the
    supervisor fails a producer whose value is not a list or a dict (ADR 14, decision 8).
 
@@ -192,18 +195,24 @@ as passing it to Python's `.expand(...)` does.
    handler's defaults fill the keys the dict leaves out. A Go function has no defaults, and for a struct
    handler, spreading a dict into the struct's fields is what decoding the dict into the struct already
    does. So `Expand` over a list of objects into a struct parameter is the Go spelling: each instance
-   gets one object, decoded as any struct argument is. A Python Dag that calls `expand_kwargs()` on a
+   gets one object, decoded as any struct argument is. Unlike decoding elsewhere, a key the object
+   leaves out fails the instance, as Python fails a missing argument, unless its field is tagged
+   `omitempty`, which is how a Go struct says a field is optional. A Python Dag that calls `expand_kwargs()` on a
    stub with a Go task handler needs nothing here: the handler receives one value per stub parameter,
    as for any stub.
-9. **The instance label is a client call, and `MapIndexTemplate` is deprecated until 2.0.**
-   `actx.Client().SetRenderedMapIndex(actx, label)` labels the instance (ADR-0016, decision 7), and
+9. **The instance label is a function, and `MapIndexTemplate` is deprecated until 2.0.**
+   `airflow.SetRenderedMapIndex(actx, label)` labels the instance (ADR-0016, decision 7), and
    ADR 14 (decision 15) keeps the label when the task ends. Nothing renders the Jinja
    `map_index_template` holds, but `TaskSpec`, which is generated from the serialization schema (ADR 8,
    decision 12), shipped `MapIndexTemplate` in `go-sdk/v1.0.0`, so removing it would break
    compilation in a minor release. Until 2.0 it stays as a deprecated no-op: its doc comment starts
    `Deprecated:` and names `SetRenderedMapIndex`, and the value is dropped with a warning (ADR 14,
    decision 17). 2.0 adds `map_index_template` to the generate step's exclusion list. `TaskSpec`
-   keeps `MaxActiveTisPerDagrun`, an ordinary task setting. Jinja templating needs an equivalent in each task language, for this field and every other
+   keeps `MaxActiveTisPerDagrun`, an ordinary task setting. The label is a package function, not a
+   new method of `sdk.Client`, because `sdk.Client` is an interface that shipped in `go-sdk/v1.0.0`:
+   a new method would break every type that implements it, test fakes included. The function
+   reaches the SDK's own client through an interface it asserts, and returns an error for a client
+   that does not implement it. Jinja templating needs an equivalent in each task language, for this field and every other
    one Python templates; a later ADR specifies it for every SDK.
 10. **`airflow.TaskInstance` gains `ExpandedTICount *int`**, beside `MapIndex`, for "instance 3 of 10".
     It is nil for a task that is not mapped, as Python's count is `None` and the TypeScript SDK's is
@@ -212,16 +221,17 @@ as passing it to Python's `.expand(...)` does.
     `MapIndex` in place of today's nil. It is never used to resolve arguments (ADR-0016, *Acting on
     `expanded_ti_count`*). It is a field of the task instance, where ADR-0018 puts what a task knows
     about itself.
-11. **`airflow.XComSequence` gains `Slice` and `UnmarshalSlice`**, for ADR-0016's `GetXComSequenceSlice`,
-    beside ADR 9's `Len`, `At` and `UnmarshalAt`. Its elements are in map-index order. An instance
+11. **`airflow.XComSequence` gains `Slice`, `UnmarshalSlice` and `All`**, for ADR-0016's
+    `GetXComSequenceSlice` and a range-over-func loop, beside ADR 9's `Len`, `At` and `UnmarshalAt`.
+    `All` returns an `iter.Seq2[any, error]` that reads in pages. Its elements are in map-index order. An instance
     that pushed no value is not one of them, and a nil result is one, read as null. `Slice` takes
     `stop` exclusive, as a slice expression does, but clamps a bound past the end, as a Python slice
     and the server do. `At` past the end, and a negative offset or bound, return an error rather than
     panic (ADR 14, decision 13). It is valid only in the handler call that received it, because it
     reads through that call's client.
 12. **A mapped instance whose result is nil is an element like any other** (ADR 14, decision 14).
-    For a result type that can be nil, the parameter a later `Expand` fills must hold nil too, which
-    decision 3 checks. An unmapped task that a later `Expand` reads must return a slice, an array or a
+    For a result type that can push null, the parameter a later `Expand` fills must hold nil too,
+    which decision 3 checks. An unmapped task that a later `Expand` reads must return a slice, an array or a
     map (decision 3).
 13. **A mapped task in a loop body is still a `*TaskRef`.** `refine.MappedTask(score, …)` adds one to the
     loop's task group. Inside the loop, `Expand` reads one iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
@@ -272,7 +282,7 @@ func audit(actx airflow.Context, size int) error {
     if size == 0 {
         return airflow.SkipTask
     }
-    if err := actx.Client().SetRenderedMapIndex(actx, fmt.Sprintf("size %d", size)); err != nil {
+    if err := airflow.SetRenderedMapIndex(actx, fmt.Sprintf("size %d", size)); err != nil {
         return err
     }
     if n := actx.TaskInstance().ExpandedTICount; n != nil {
@@ -550,6 +560,9 @@ type XComSequence interface {
 
     // UnmarshalSlice decodes the elements from start up to stop into out, a pointer to a slice.
     UnmarshalSlice(start, stop int, out any) error
+
+    // All yields every element in order, reading in pages through GetXComSequenceSlice.
+    All() iter.Seq2[any, error]
 }
 ```
 
@@ -565,13 +578,14 @@ type TaskInstance struct {
     ExpandedTICount *int
 }
 
-type Client interface {
-    // ...
+```
 
-    // SetRenderedMapIndex labels this instance in the UI, as map_index_template does for a
-    // Python task.
-    SetRenderedMapIndex(ctx context.Context, label string) error
-}
+```go
+package airflow
+
+// SetRenderedMapIndex labels this instance in the UI, as map_index_template does for a Python
+// task. sdk.Client does not change.
+func SetRenderedMapIndex(ctx Context, label string) error
 ```
 
 ## Implementation notes
@@ -613,18 +627,17 @@ What the serializer writes for a mapped task, and what the runtime does with it,
 - **Some types Python can map are refused.** A producer that returns a `map[int]V`, a struct or a
   type with a custom marshaler cannot be expanded over (decision 3); it returns a slice or a
   `map[string]V`, or declares `any`.
-- **A struct parameter replaces `ExpandKwargs`, with two differences from Python.** A key that the
+- **A struct parameter replaces `ExpandKwargs`, with one difference from Python.** A key that the
   struct does not declare fails the instance, as the binder's strict decode fails any unknown field
-  today, and as Python fails an unknown keyword. But a key the object leaves out gives its field the
-  zero value, where Python's `expand_kwargs()` fails a missing argument that has no default. And no
-  `partial` value can fill one of the struct's fields, so there is no merge with `partial()` and no
+  today, and a key the object leaves out fails it too unless its field is `omitempty`, as Python
+  fails an unknown keyword or a missing argument. But no `partial` value can fill one of the struct's fields, so there is no merge with `partial()` and no
   "mapping already partial" error: a value that every instance shares goes into each object, or into
   a parameter of its own.
-- **`DagRef` and `TaskGroupRef` gain `Expand`, and `Literal` returns `Expandable` instead of
+- **`DagRef` and `TaskGroupRef` gain `MappedTask`, and `Literal` returns `Expandable` instead of
   `Input`.** Every existing call compiles unchanged, since an `Expandable` is an `Input`. Only code
   that names `Literal`'s type, such as a `func(any) airflow.Input` variable, has to change.
-- **`sdk.Client` gains a method.** Code that implements the interface itself, such as a test fake,
-  has to add `SetRenderedMapIndex`.
+- **`sdk.Client` does not change.** `airflow.SetRenderedMapIndex` is a package function, so no type
+  that implements `sdk.Client` has to change.
 - **`MapIndexTemplate` warns until 2.0.** A Dag that sets it keeps compiling, and the value, which
   nothing has ever rendered, is dropped with a warning when the task is added. 2.0 removes it.
 - **`SkipTask` is the runtime's first general skip.** Until now only a task from
@@ -675,6 +688,10 @@ What the serializer writes for a mapped task, and what the runtime does with it,
   parameter already spreads each object into its fields.
 - **A `Map` callable of shape `func(T) U`.** Rejected: it would have no way to skip or fail its
   instance except a panic.
+- **Wrapping each argument instead of the task, with no marker on the call**, such as
+  `expand().getSize(each(files), "eu")`, as proposed in review. Taken in part: the marker sits on each
+  input that varies, as there, with core's name for it, `Expand`, and `dag.MappedTask` says the task is
+  mapped, as a call-level marker does there.
 - **Negative offsets on `XComSequence`.** Rejected: no Go indexing takes one, and the TypeScript
   SDK takes them only because JavaScript's `Array.prototype.at` does.
 - **Removing `MapIndexTemplate` in 1.x.** Rejected: it shipped in `go-sdk/v1.0.0`, so removing it
