@@ -64,7 +64,9 @@ class HBaseStrategy(ABC):
     def _convert_batch_get_results(
         cls, results: list[tuple[str, dict[str, Any] | None]]
     ) -> list[tuple[str, dict[str, Any] | None]]:
-        return [(key, cls._convert_get_result(result) if result is not None else None) for key, result in results]
+        return [
+            (key, cls._convert_get_result(result) if result is not None else None) for key, result in results
+        ]
 
     @staticmethod
     def _parse_row(row: Any) -> tuple[str, dict[str, Any]] | None:
@@ -304,11 +306,15 @@ class Thrift2Strategy(HBaseStrategy):
 
     def create_backup_set(self, backup_set_name: str, tables: list[str]) -> str:
         """Create backup set - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def list_backup_sets(self) -> str:
         """List backup sets - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def create_full_backup(
         self,
@@ -318,7 +324,9 @@ class Thrift2Strategy(HBaseStrategy):
         workers: int | None = None,
     ) -> str:
         """Create full backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def create_incremental_backup(
         self,
@@ -328,15 +336,21 @@ class Thrift2Strategy(HBaseStrategy):
         workers: int | None = None,
     ) -> str:
         """Create incremental backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def get_backup_history(self, backup_set_name: str | None = None) -> str:
         """Get backup history - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def describe_backup(self, backup_id: str) -> str:
         """Describe backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def restore_backup(
         self,
@@ -346,7 +360,9 @@ class Thrift2Strategy(HBaseStrategy):
         overwrite: bool = False,
     ) -> str:
         """Restore backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
 
 class PooledThrift2Strategy(HBaseStrategy):
@@ -519,11 +535,15 @@ class PooledThrift2Strategy(HBaseStrategy):
 
     def create_backup_set(self, backup_set_name: str, tables: list[str]) -> str:
         """Create backup set - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def list_backup_sets(self) -> str:
         """List backup sets - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def create_full_backup(
         self,
@@ -533,7 +553,9 @@ class PooledThrift2Strategy(HBaseStrategy):
         workers: int | None = None,
     ) -> str:
         """Create full backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def create_incremental_backup(
         self,
@@ -543,15 +565,21 @@ class PooledThrift2Strategy(HBaseStrategy):
         workers: int | None = None,
     ) -> str:
         """Create incremental backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def get_backup_history(self, backup_set_name: str | None = None) -> str:
         """Get backup history - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def describe_backup(self, backup_id: str) -> str:
         """Describe backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
 
     def restore_backup(
         self,
@@ -561,4 +589,6 @@ class PooledThrift2Strategy(HBaseStrategy):
         overwrite: bool = False,
     ) -> str:
         """Restore backup - not supported in Thrift2 mode."""
-        raise NotImplementedError("Backup operations require SSH connection mode")
+        raise NotImplementedError(
+            "Backup operations are not supported via Thrift2. Use HBaseCLIHook instead."
+        )
