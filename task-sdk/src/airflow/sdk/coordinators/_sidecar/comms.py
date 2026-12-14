@@ -25,7 +25,6 @@ the supervisor answers with the next call once it has one. The sidecar answers a
 
 from __future__ import annotations
 
-from functools import cache
 from typing import Any, ClassVar, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field, JsonValue, TypeAdapter
@@ -36,11 +35,6 @@ ReplyT = TypeVar("ReplyT", bound=BaseModel)
 
 
 _POLICY_METHODS = frozenset({"get_timeout", "get_fallback"})
-
-
-@cache
-def _get_reply_adapter(reply_type: Any) -> TypeAdapter[Any]:
-    return TypeAdapter(reply_type)
 
 
 class SidecarCallError(RuntimeError):
@@ -60,7 +54,9 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     ``reply_type``. A call with more than one outcome names a union, as ``SidecarCall[Found | Missing]``,
     whose members tell themselves apart by a field such as a ``type`` literal. An outcome that the job
     expects belongs in the reply type, since ``SidecarCallFailed`` means the call did not complete.
-    Payload fields set ``Field(repr=False)``, so that logging the call leaves them out.
+    Payload fields set ``Field(repr=False)``, so that logging the call leaves them out. Each call class has
+    a ``type`` literal of its own, such as ``type: Literal["LoadXCom"] = "LoadXCom"``, which tells the calls
+    apart on the wire.
 
     A call class overrides only the policy it needs:
 
@@ -73,6 +69,8 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
     """
 
     reply_type: ClassVar[Any]
+    reply_adapter: ClassVar[TypeAdapter[Any]]
+    """Validates and dumps the reply of this call."""
     error_type: ClassVar[type[SidecarCallError]] = SidecarCallError
     error_code: ClassVar[ErrorType] = ErrorType.GENERIC_ERROR
 
@@ -85,11 +83,6 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
         return None
 
     @classmethod
-    def get_reply_adapter(cls) -> TypeAdapter[Any]:
-        """Return the adapter that validates and dumps the reply of this call."""
-        return _get_reply_adapter(cls.reply_type)
-
-    @classmethod
     def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
         super().__pydantic_init_subclass__(**kwargs)
         if shadowing := sorted(set(cls.model_fields) & _POLICY_METHODS):
@@ -98,6 +91,7 @@ class SidecarCall(BaseModel, Generic[ReplyT]):
             metadata = getattr(base, "__pydantic_generic_metadata__", None)
             if metadata and metadata["origin"] is SidecarCall:
                 cls.reply_type = metadata["args"][0]
+                cls.reply_adapter = TypeAdapter(cls.reply_type)
                 return
         raise TypeError(f"{cls.__name__} must name its reply type, as SidecarCall[ReplyType]")
 

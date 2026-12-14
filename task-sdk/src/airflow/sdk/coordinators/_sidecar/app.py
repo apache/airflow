@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args, get_origin
 
 import attrs
 
@@ -89,13 +89,18 @@ class SidecarApp:
         """
         Build the app that takes the calls of every router.
 
-        :raises ValueError: when two routers take the same call.
+        :raises ValueError: when two routers take the same call, or two calls share a ``type`` literal.
+        :raises TypeError: when a call has no ``type`` literal.
         """
         handlers: dict[type[SidecarCall[Any]], SidecarCallHandler] = {}
+        call_type_names: dict[str, type[SidecarCall[Any]]] = {}
         for router in routers:
             for call_type, handler in router.handlers.items():
                 if call_type in handlers:
                     raise ValueError(f"Two Python sidecar jobs take {call_type.__name__}")
+                name = _get_call_type_name(call_type)
+                if (other := call_type_names.setdefault(name, call_type)) is not call_type:
+                    raise ValueError(f"{other.__name__} and {call_type.__name__} share the type {name!r}")
                 handlers[call_type] = handler
         return cls(handlers=MappingProxyType(handlers))
 
@@ -111,3 +116,20 @@ class SidecarApp:
         """
         if type(call) not in self.handlers:
             raise ValueError(f"The Python sidecar takes no {type(call).__name__}")
+
+
+def _get_call_type_name(call_type: type[SidecarCall[Any]]) -> str:
+    """
+    Return the ``type`` literal of ``call_type``, which tells it apart from the other calls on the wire.
+
+    Checked here, in the supervisor, since a sidecar whose calls clash fails as it starts, with no clear error.
+    """
+    field = call_type.model_fields.get("type")
+    values = (
+        get_args(field.annotation) if field is not None and get_origin(field.annotation) is Literal else ()
+    )
+    if len(values) != 1 or not isinstance(values[0], str):
+        raise TypeError(
+            f"{call_type.__name__} must have a field such as `type: Literal[{call_type.__name__!r}]`"
+        )
+    return values[0]

@@ -245,21 +245,32 @@ class TestCall:
     def test_a_call_whose_timeout_is_not_a_positive_number_is_refused(self, client, starter, seconds):
         on_result = _make_finish()
 
-        with pytest.raises(ValueError, match="a timeout must be a positive number"):
-            client.call(_TimedCall(seconds=seconds), on_result)
+        client.call(_TimedCall(seconds=seconds), on_result)
 
-        on_result.assert_not_called()
+        on_result.assert_called_once()
+        failure = on_result.call_args.args[0]
+        assert isinstance(failure, SidecarCallFailed)
+        assert "a timeout must be a positive number" in failure.error
         assert starter.sidecars == []
 
     @pytest.mark.parametrize("closed", [pytest.param(False, id="open"), pytest.param(True, id="closed")])
     def test_a_call_the_app_does_not_take_is_refused_before_a_sidecar_starts(self, client, starter, closed):
         if closed:
             client.close()
+        on_result = _make_finish()
 
-        with pytest.raises(ValueError, match="The Python sidecar takes no _OtherCall"):
-            client.call(_OtherCall(), _make_finish())
+        client.call(_OtherCall(), on_result)
 
+        on_result.assert_called_once_with(SidecarCallFailed(error="The Python sidecar takes no _OtherCall"))
         assert starter.sidecars == []
+
+    def test_a_refused_call_gets_its_fallback(self, client, starter):
+        on_result = _make_finish()
+
+        client.call(_TimedCall(seconds=0.0, with_fallback=True), on_result)
+
+        on_result.assert_called_once()
+        assert isinstance(on_result.call_args.args[0], _EchoReply)
 
     def test_a_sidecar_that_cannot_start_fails_the_queued_calls(self, client, starter):
         starter.error = OSError("fork failed")
@@ -458,11 +469,11 @@ class TestExiting:
         _signals(dead).assert_called_once_with(signal.SIGKILL)
         assert client._exiting == [dead]
 
+    @patch("airflow.sdk.coordinators._sidecar.client.EXIT_TIMEOUT", 0.0)
     def test_is_killed_when_the_client_closes(self, client, dead):
         cast("MagicMock", dead._process).wait.side_effect = [psutil.TimeoutExpired(0), -signal.SIGKILL]
 
-        with patch("airflow.sdk.coordinators._sidecar.client.EXIT_TIMEOUT", 0.0):
-            client.close()
+        client.close()
 
         _signals(dead).assert_called_once_with(signal.SIGKILL)
         assert client._exiting == []
@@ -530,6 +541,7 @@ class TestClose:
         assert [body["type"] for body in _get_sent_bodies(sidecar)] == ["KeyCall", "SidecarExit"]
         _signals(sidecar).assert_not_called()
 
+    @patch("airflow.sdk.coordinators._sidecar.client.EXIT_TIMEOUT", 0.0)
     def test_kills_a_process_whose_running_call_does_not_finish_in_time(self, client, starter):
         on_running = _make_finish()
         client.call(_KeyCall(key="running"), on_running)
@@ -537,8 +549,7 @@ class TestClose:
         _ask_for_a_call(sidecar)
         cast("MagicMock", sidecar._process).wait.side_effect = [psutil.TimeoutExpired(0), -signal.SIGKILL]
 
-        with patch("airflow.sdk.coordinators._sidecar.client.EXIT_TIMEOUT", 0.0):
-            client.close()
+        client.close()
 
         _signals(sidecar).assert_called_once_with(signal.SIGKILL)
         on_running.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
@@ -570,26 +581,24 @@ class TestClose:
 
 
 class TestService:
-    def test_services_its_sidecar_and_checks_its_deadlines(self, client, starter):
+    @patch.object(SidecarClient, "check_deadlines", autospec=True)
+    @patch.object(PythonSidecar, "service", autospec=True)
+    def test_services_its_sidecar_and_checks_its_deadlines(self, mock_service, mock_check, client, starter):
         client.call(_KeyCall(key="first"), _make_finish())
 
-        with (
-            patch.object(PythonSidecar, "service", autospec=True) as mock_service,
-            patch.object(SidecarClient, "check_deadlines", autospec=True) as mock_check,
-        ):
-            client.service(0.5)
+        client.service(0.5)
 
         mock_service.assert_called_once_with(starter.sidecars[0], 0.5)
         mock_check.assert_called_once_with(client)
 
-    def test_services_an_exiting_sidecar_when_none_runs(self, client, starter):
+    @patch.object(PythonSidecar, "service", autospec=True)
+    def test_services_an_exiting_sidecar_when_none_runs(self, mock_service, client, starter):
         client.call(_KeyCall(key="first"), _make_finish())
         _ask_for_a_call(starter.sidecars[0])
         _answer_running_call(starter.sidecars[0], req_id=2)
         _crash(starter.sidecars[0])
 
-        with patch.object(PythonSidecar, "service", autospec=True) as mock_service:
-            client.service(0.5)
+        client.service(0.5)
 
         mock_service.assert_called_once_with(starter.sidecars[0], 0.5)
 
@@ -667,6 +676,25 @@ class TestFallback:
         sidecar._handle_call_failed(SidecarCallFailed(error="boom"), _LOG, req_id=2)
 
         on_result.assert_called_once_with(SidecarCallFailed(error="boom"))
+
+    @patch.object(_TimedCall, "get_fallback", autospec=True, side_effect=RuntimeError("bad config"))
+    def test_a_fallback_that_raises_leaves_the_failure(
+        self, mock_get_fallback, send, on_result, captured_logs
+    ):
+        sidecar = send(_TimedCall(with_fallback=True))
+
+        sidecar._handle_call_failed(SidecarCallFailed(error="boom"), _LOG, req_id=2)
+
+        on_result.assert_called_once_with(SidecarCallFailed(error="boom"))
+        assert {
+            "event": "Failed to get the fallback of a Python sidecar call",
+            "call": "_TimedCall",
+            "level": "error",
+            "logger": "task",
+            "timestamp": ANY,
+            "loc": ANY,
+            "exc_info": ANY,
+        } in captured_logs
 
     def test_a_reply_is_not_replaced_by_the_fallback(self, send, on_result):
         sidecar = send(_TimedCall(with_fallback=True))

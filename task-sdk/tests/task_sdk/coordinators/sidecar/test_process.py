@@ -31,7 +31,7 @@ import msgspec
 import psutil
 import pytest
 import structlog
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 from task_sdk import make_client
 from uuid6 import uuid7
 
@@ -261,14 +261,14 @@ def test_serve_calls_exits_on_a_message_that_is_not_a_call():
     assert comms.send.call_args_list == [call(AwaitSidecarCall())]
 
 
+@patch.object(_SidecarComms, "__init__", autospec=True, return_value=None)
 @patch("airflow.sdk.coordinators._sidecar.process._serve_calls", autospec=True)
-def test_serve_sends_requests_through_its_own_comms(mock_serve_calls, monkeypatch):
+def test_serve_sends_requests_through_its_own_comms(mock_serve_calls, mock_comms_init, monkeypatch):
     """The secrets backends of a task process look up Connections and Variables through SUPERVISOR_COMMS."""
     from airflow.sdk.execution_time import task_runner
 
     monkeypatch.setattr(task_runner, "SUPERVISOR_COMMS", None, raising=False)
-    with patch.object(_SidecarComms, "__init__", autospec=True, return_value=None):
-        serve(_ECHO_APP, _CTX)
+    serve(_ECHO_APP, _CTX)
 
     comms = mock_serve_calls.call_args.args[0]
     assert isinstance(comms, _SidecarComms)
@@ -631,7 +631,7 @@ class TestPythonSidecar:
         assert on_ready.call_count == 2
 
     def test_an_invalid_reply_fails_the_call(self, sidecar, on_result, monkeypatch):
-        monkeypatch.setattr(LoadXCom, "reply_type", _EchoReply)
+        monkeypatch.setattr(LoadXCom, "reply_adapter", TypeAdapter(_EchoReply))
         self._ask(sidecar)
         sidecar.send_call(PendingCall(LoadXCom(key="first", row={}), on_result))
 
@@ -750,3 +750,15 @@ class TestPythonSidecar:
         process.send_signal.assert_called_once_with(signal.SIGKILL)
         assert sidecar._exit_code == -signal.SIGKILL
         stdin.close.assert_called_once_with()
+
+    def test_waits_for_the_process_itself_once_its_sockets_are_closed(self, sidecar):
+        """With no socket left to wake the selector, servicing it would block for the whole wait."""
+        process = cast("MagicMock", sidecar._process)
+        process.wait.side_effect = None
+        process.wait.return_value = 0
+        sidecar._open_sockets.clear()
+
+        sidecar.service(0.2)
+
+        assert process.wait.call_args_list[0] == call(timeout=0.2)
+        assert sidecar._exit_code == 0

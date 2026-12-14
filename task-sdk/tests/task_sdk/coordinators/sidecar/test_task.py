@@ -40,10 +40,10 @@ def test_the_task_sidecar_runs_the_xcom_job():
     assert dict(build_task_sidecar_app().handlers) == dict(xcom.router.handlers)
 
 
+@patch("airflow.sdk.execution_time.xcom.XCom", _TaskXCom)
 @patch("airflow.sdk.coordinators._sidecar.task.serve", autospec=True)
 def test_the_task_sidecar_serves_with_the_task_s_xcom_backend(mock_serve):
-    with patch("airflow.sdk.execution_time.xcom.XCom", _TaskXCom):
-        run_task_sidecar()
+    run_task_sidecar()
 
     app, ctx = mock_serve.call_args.args
     assert app == build_task_sidecar_app()

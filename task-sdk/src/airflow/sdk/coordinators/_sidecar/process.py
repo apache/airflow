@@ -121,7 +121,7 @@ def send_unless_exited(
 def read_reply(call: SidecarCall[ReplyT], done: SidecarCallDone) -> ReplyT | SidecarCallFailed:
     """Return the reply in ``done`` as the reply type of ``call``, or a failure if it is not one."""
     try:
-        return cast("ReplyT", call.get_reply_adapter().validate_python(done.reply))
+        return cast("ReplyT", call.reply_adapter.validate_python(done.reply))
     except ValidationError as e:
         # Leave out the input, which may hold an XCom value.
         errors = e.errors(include_url=False, include_input=False)
@@ -276,7 +276,13 @@ class PythonSidecar(WatchedSubprocess):
 
     def service(self, max_wait_time: float) -> None:
         """Service the selector of the process for up to ``max_wait_time`` seconds."""
-        self._service_subprocess(max_wait_time=max_wait_time)
+        if self._open_sockets:
+            self._service_subprocess(max_wait_time=max_wait_time)
+            return
+        # No socket of the process is left to wake the selector, so wait for the process itself.
+        with contextlib.suppress(self._process.TimeoutExpired):
+            self._process.wait(timeout=max(0.0, max_wait_time))
+        self._check_subprocess_exit()
 
     def _check_subprocess_exit(
         self, raise_on_timeout: bool = False, expect_signal: None | int = None
@@ -402,7 +408,7 @@ def answer_call(
         else:
             with _CallTimeout(limit, f"{type(call).__name__} timed out"):
                 reply = handle(call, ctx)
-        return SidecarCallDone(reply=call.get_reply_adapter().dump_python(reply, mode="json"))
+        return SidecarCallDone(reply=call.reply_adapter.dump_python(reply, mode="json"))
     except (AirflowTaskTimeout, Exception) as e:
         # Any other AirflowTaskTimeout was raised by the job, so it is the call's error.
         if isinstance(e, _CallTimedOut):

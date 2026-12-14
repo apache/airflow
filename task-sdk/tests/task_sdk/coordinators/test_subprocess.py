@@ -2297,16 +2297,16 @@ class TestPopenActivitySubprocessXComBackend:
 
         mock_upload.assert_called_once_with(proc)
 
+    @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
     @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
-    def test_runs_a_call_once_the_task_is_over(self, mock_heartbeat, make_proc):
+    def test_runs_a_call_once_the_task_is_over(self, mock_heartbeat, mock_service, make_proc):
         """A call made while ``wait()`` reports the task runs on the sidecar alone."""
         proc = make_proc(_RefXCom, _FakeApi())
         backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
         proc._task_over = True
         proc._exit_code = 1
 
-        with patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True) as mock_service:
-            proc._run_sidecar_call(PurgeXCom(key="summary", row="ref://task_1/None/summary"))
+        proc._run_sidecar_call(PurgeXCom(key="summary", row="ref://task_1/None/summary"))
 
         mock_service.assert_not_called()
         assert backend.calls == []

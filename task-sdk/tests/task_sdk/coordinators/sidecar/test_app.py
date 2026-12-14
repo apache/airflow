@@ -43,6 +43,14 @@ class _SecondCall(SidecarCall[_Reply]):
     type: Literal["SecondCall"] = "SecondCall"
 
 
+class _UntypedCall(SidecarCall[_Reply]):
+    pass
+
+
+class _CopiedTypeCall(SidecarCall[_Reply]):
+    type: Literal["FirstCall"] = "FirstCall"
+
+
 def _first(call, ctx):
     return _Reply(value=1)
 
@@ -90,6 +98,22 @@ class TestSidecarApp:
             SidecarApp.build(
                 _build_router(first=(_FirstCall, _first)), _build_router(other=(_FirstCall, _second))
             )
+
+    @pytest.mark.parametrize(
+        ("second", "error", "match"),
+        [
+            pytest.param(_UntypedCall, TypeError, "_UntypedCall must have a field such as", id="no-type"),
+            pytest.param(
+                _CopiedTypeCall,
+                ValueError,
+                "_FirstCall and _CopiedTypeCall share the type 'FirstCall'",
+                id="shared",
+            ),
+        ],
+    )
+    def test_refuses_a_call_the_sidecar_cannot_tell_apart(self, second, error, match):
+        with pytest.raises(error, match=match):
+            SidecarApp.build(_build_router(first=(_FirstCall, _first), second=(second, _second)))
 
     def test_is_not_changed_by_a_later_registration(self):
         router = _build_router(first=(_FirstCall, _first))

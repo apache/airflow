@@ -21,13 +21,12 @@ from __future__ import annotations
 
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs import xcom
 from airflow.sdk.coordinators._sidecar.process import serve
 
 
 def build_task_sidecar_app() -> SidecarApp:
     """Build the app of a task's sidecar from the routers of the jobs it runs."""
-    from airflow.sdk.coordinators._sidecar.jobs import xcom
-
     return SidecarApp.build(xcom.router)
 
 

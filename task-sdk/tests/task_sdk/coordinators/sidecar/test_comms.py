@@ -106,10 +106,9 @@ def test_the_policy_is_not_part_of_the_call(call_type):
     assert call_type().model_dump() == {"type": call_type.model_fields["type"].default}
 
 
-def test_the_reply_adapter_is_built_once_per_reply_type():
-    assert _PlainCall.get_reply_adapter() is _PlainCall().get_reply_adapter()
-    assert _PlainCall.get_reply_adapter() is _PolicyCall.get_reply_adapter()
-    assert _UnionCall.get_reply_adapter() is not _PlainCall.get_reply_adapter()
+def test_the_reply_adapter_is_built_once_per_call_class():
+    assert _PlainCall().reply_adapter is _PlainCall().reply_adapter
+    assert _PlainCall.reply_adapter.validate_python({"value": 1}) == _Reply(value=1)
 
 
 @pytest.mark.parametrize(
@@ -120,7 +119,7 @@ def test_the_reply_adapter_is_built_once_per_reply_type():
     ],
 )
 def test_a_union_reply_is_validated_and_dumped_as_either_member(reply):
-    adapter = _UnionCall.get_reply_adapter()
+    adapter = _UnionCall.reply_adapter
 
     dumped = adapter.dump_python(reply, mode="json")
 
@@ -130,4 +129,4 @@ def test_a_union_reply_is_validated_and_dumped_as_either_member(reply):
 
 def test_a_union_reply_that_fits_no_member_is_invalid():
     with pytest.raises(ValidationError):
-        _UnionCall.get_reply_adapter().validate_python({"type": "Reply", "value": "one"})
+        _UnionCall.reply_adapter.validate_python({"type": "Reply", "value": "one"})

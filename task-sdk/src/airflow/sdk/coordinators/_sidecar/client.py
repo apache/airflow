@@ -102,14 +102,17 @@ class SidecarClient:
         """
         Send ``call`` to the sidecar, which answers it by calling ``finish`` exactly once.
 
-        The process runs one call at a time, so a call waits its turn.
-
-        :raises ValueError: when the call's timeout is not a positive number, or the sidecar takes no call of
-            this type.
+        The process runs one call at a time, so a call waits its turn. A call is refused, and fails at once,
+        when the sidecar takes no call of its type, or its timeout is not a positive number.
         """
-        self.app.check_call_type(call)
-        _check_timeout(call)
         pending = PendingCall(call, self._finish_with_fallback(call, finish))
+        try:
+            self.app.check_call_type(call)
+            _check_timeout(call)
+        except ValueError as e:
+            self.logger.error("The Python sidecar refused a call", call=type(call).__name__, error=str(e))
+            pending.fail(str(e))
+            return
         if self._closed:
             pending.fail(STOPPED_ERROR)
             return
@@ -274,7 +277,7 @@ class SidecarClient:
         def finish_call(outcome: ReplyT | SidecarCallFailed) -> None:
             if (
                 isinstance(outcome, SidecarCallFailed)
-                and (fallback := call.get_fallback(outcome.error)) is not None
+                and (fallback := self._get_fallback(call, outcome)) is not None
             ):
                 self.logger.warning(
                     "The Python sidecar call failed; using its fallback",
@@ -286,3 +289,13 @@ class SidecarClient:
                 finish(outcome)
 
         return finish_call
+
+    def _get_fallback(self, call: SidecarCall[ReplyT], failure: SidecarCallFailed) -> ReplyT | None:
+        # A raising fallback would escape into the selector's dispatch, and stop the task's request loop.
+        try:
+            return call.get_fallback(failure.error)
+        except Exception:
+            self.logger.exception(
+                "Failed to get the fallback of a Python sidecar call", call=type(call).__name__
+            )
+            return None
