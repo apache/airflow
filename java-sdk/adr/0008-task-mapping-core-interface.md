@@ -30,7 +30,7 @@ The last is a change to the supervisor, tracked as its own implementation issue.
 
 ## Context
 
-[ADR-0006](0006-task-mapping-authoring-interface.md), proposed alongside this one, defines what a
+[ADR-0006](https://github.com/apache/airflow/pull/78023), proposed alongside this one, defines what a
 Java author writes to map a task. This ADR defines what the Java SDK exchanges with Airflow core for
 that task. [ADR-0016](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md) sets
 one contract for every SDK; this ADR records the Java side of it and changes ADR-0016 where Java
@@ -169,7 +169,7 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
     Until that supervisor change ships, a label is cleared when the task ends, which is how it
     behaves today.
 16. **`expanded_ti_count` is passed through, read-only.** The runtime reads
-    `ti_context.expanded_ti_count` from `StartupDetails` into `context.ti.expandedTiCount` (ADR-0006,
+    `ti_context.expanded_ti_count` from `StartupDetails` into `context.ti`'s `expandedTiCount` (ADR-0006,
     decision 10). It is null for a task that is not mapped, and the runtime never uses it to resolve
     arguments (ADR-0016, *Acting on `expanded_ti_count`*).
 17. **`map_index_template` is never written.** No SDK but Python renders it (ADR-0016, decision 7).
