@@ -53,11 +53,12 @@ A Dag definition has neither: all three SDKs leave the three fields out of their
    SDK task group gets `setup` and `teardown`, and its leaf lookup skips teardowns.
 7. **The Dag processor checks what Python checks**, beside the loop checks of
    [ADR-0017](0017-task-loops-across-lang-sdks.md): `on_failure_fail_dagrun` only on a teardown, and
-   `all_success` on every task downstream of a setup that is not a teardown.
+   `all_success` on every task downstream of a setup that is not a teardown. It also rejects a setup or teardown
+   task inside a loop body, which Python has no rule for.
 
 ## Consequences
 
 - `on_failure_fail_dagrun` leaves each SDK's excluded field list and becomes a generated task option.
   `is_setup` and `is_teardown` stay excluded, and the serializer writes them from the verb.
 - `lang_sdk_processor.py` gains a setup and teardown check next to `normalize_loops`.
-- Mapped setup and teardown tasks, and ones inside a loop body, are out of scope.
+- Mapped setup and teardown tasks are out of scope.
