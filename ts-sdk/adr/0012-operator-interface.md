@@ -32,25 +32,24 @@ Core ADR-0026 defines the operator interface and its lifecycle. This ADR records
 
 1. `BaseOperator<TArgs, TResult>` is exported from `@apache-airflow/ts-sdk/provider`. The definition given to
    `defineProviderOperator` extends it, so an operator is a plain object.
-2. `execute` gets the rendered arguments and a `ProviderOperatorContext`. `getContext()` and `getClient()` work
-   inside every method, as in a task function.
-3. `ctx.signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach, such as
-   cancelling a remote job. It must finish before Airflow sends SIGKILL.
+2. Every method takes only the rendered arguments, the same shape as a task function, and reads the context with
+   `getContext()` and the client with `getClient()`. A TS task function already works this way, so it is an
+   operator's `execute` as it is, and its helpers need no context passed down. Go and Java pass the context as an
+   argument because their task functions do. The draft provider branch's `ProviderOperatorContext` goes away. Its
+   ids and `signal` are on `getContext()`, and `skipDownstream` is out of scope here.
+3. `getContext().signal` aborts first, then `onKill` runs. `onKill` is for cleanup that the signal cannot reach,
+   such as cancelling a remote job. It must finish before Airflow sends SIGKILL.
 4. Scheduling arguments are the `TaskSpec` given to `dag.task(taskId, operator, options)`.
 
 ## Signature
 
 ```ts
 export interface BaseOperator<TArgs, TResult> {
-  readonly execute: (args: TArgs, ctx: ProviderOperatorContext) => TResult | Promise<TResult>;
-  readonly preExecute?: (args: TArgs, ctx: ProviderOperatorContext) => void | Promise<void>;
-  readonly postExecute?: (
-    args: TArgs,
-    ctx: ProviderOperatorContext,
-    result: TResult,
-  ) => void | Promise<void>;
-  /** Runs after `ctx.signal` aborts, when the task is killed or times out. */
-  readonly onKill?: (ctx: ProviderOperatorContext) => void | Promise<void>;
+  readonly execute: (args: TArgs) => TResult | Promise<TResult>;
+  readonly preExecute?: (args: TArgs) => void | Promise<void>;
+  readonly postExecute?: (args: TArgs, result: TResult) => void | Promise<void>;
+  /** Runs after `getContext().signal` aborts, when the task is killed or times out. */
+  readonly onKill?: () => void | Promise<void>;
 }
 
 export interface ProviderOperatorDefinition<TArgs extends object = object, TResult = unknown>
@@ -75,7 +74,7 @@ A definition without `execute` binds an operator that another runtime implements
 ```ts
 // coordinator/runtime.ts, internal
 export function operatorOfTask<TArgs, TReturn>(fn: TaskFunction<TArgs, TReturn>): BaseOperator<TArgs, TReturn> {
-  return { execute: (args) => fn(args) };
+  return { execute: fn };
 }
 ```
 
@@ -93,7 +92,7 @@ operator. `runProviderImplementation` on the provider branch calls the same runn
 ```ts
 import { spawn } from "node:child_process";
 
-import { Dag, getClient } from "@apache-airflow/ts-sdk";
+import { Dag, getClient, getContext } from "@apache-airflow/ts-sdk";
 import { defineProviderOperator, type Templated } from "@apache-airflow/ts-sdk/provider";
 
 const module = "airflow.providers.ts.example.operators";
@@ -108,9 +107,9 @@ export const BashOperator = defineProviderOperator<BashOperatorArgs, string>({
   className: "BashOperator",
   params: { bashCommand: { name: "bash_command", required: true }, env: { name: "env" } },
   templateFields: ["bash_command", "env"],
-  execute: ({ bashCommand, env }, ctx) =>
+  execute: ({ bashCommand, env }) =>
     new Promise((resolve, reject) => {
-      const child = spawn("bash", ["-c", bashCommand], { env: { ...env }, signal: ctx.signal });
+      const child = spawn("bash", ["-c", bashCommand], { env: { ...env }, signal: getContext().signal });
       let out = "";
       child.stdout.on("data", (chunk: Buffer) => (out += chunk.toString()));
       child.on("error", reject);
@@ -138,11 +137,11 @@ export const SubmitJobOperator = defineProviderOperator<SubmitJobOperatorArgs, s
     const conn = await getClient().getConnectionOrThrow(connId);
     baseUrl = `https://${conn.host}:${conn.port}`;
   },
-  async execute({ job }, ctx) {
+  async execute({ job }) {
     const res = await fetch(`${baseUrl}/jobs?wait=true`, {
       method: "POST",
       body: JSON.stringify({ job }),
-      signal: ctx.signal,
+      signal: getContext().signal,
     });
     const body = (await res.json()) as { id: string; state: string };
     jobId = body.id;

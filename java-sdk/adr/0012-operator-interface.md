@@ -39,6 +39,9 @@ annotation style and the interface style of [ADR-0002](0002-native-dag-interface
    `.config("retries", 2)` in the interface style.
 5. In the annotation style, a `@Airflow.Task` method that returns `OperatorTask<R>` adds a provider operator
    task. It runs when the Dag is built, as a method that returns `TriggerDagRun` does.
+6. Methods get an `OperatorContext`, which holds the `Context` and `Client` that `Task.execute` gets. They are
+   wrapped because `Operator.execute` returns `R` and `Task.execute` returns `void`, so a class such as `BaseSensor`
+   (ADR-0013) could not implement both if they took the same parameters.
 
 ## Signature
 
@@ -59,7 +62,6 @@ public interface Operator<R> {
 public final class OperatorContext {
   public final Context context;
   public final Client client;
-  public void skipDownstream();
 }
 
 @Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
