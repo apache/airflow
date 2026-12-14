@@ -867,6 +867,9 @@ FILES_FOR_REBUILD_CHECK = [
 # Hash of FILES_FOR_REBUILD_CHECK contents, set on CI images so other checkouts can detect identical sources
 CI_IMAGE_SOURCES_HASH_LABEL = "org.apache.airflow.ci.sources-hash"
 
+AIRFLOW_CI_IMAGE_LABEL = "org.apache.airflow.image=airflow-ci"
+AIRFLOW_BUILD_IMAGE_LABEL = "org.apache.airflow.image=airflow-build"
+
 CURRENT_KUBERNETES_VERSIONS = ALLOWED_KUBERNETES_VERSIONS
 CURRENT_EXECUTORS = [KUBERNETES_EXECUTOR]
 
@@ -968,6 +971,8 @@ PROVIDERS_COMPATIBILITY_TESTS_MATRIX: list[dict[str, str | list[str]]] = [
         "run-unit-tests": "true",
     },
 ]
+
+AIRFLOW_CTL_COMPAT_TESTS_MINOR_VERSION_COUNT = 2
 
 ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION: dict[str, str] = {
     "3.10": "3.10.22",

@@ -628,6 +628,18 @@ it will not remove the most recent images that you might need to run breeze comm
 can also remove those breeze images to clean-up everything by adding ``--all`` command (note that you will
 need to build the images again from scratch - pulling from the registry might take a while).
 
+Without ``--all``, ``breeze cleanup`` only removes the containers, networks and volumes that Breeze created
+and the dangling (untagged) Airflow images, so the containers of other projects using the same Docker engine
+are kept. The dangling Docker build cache is shared by all of them, so Breeze asks about it in a separate
+step.
+
+Tagged images, such as CI images for other Python versions or branches, are not removed without ``--all``.
+After ``breeze ci-image build`` without ``--run-in-parallel`` or ``--prepare-buildx-cache``, after
+``breeze ci-image pull`` without ``--run-in-parallel``, and after the automatic CI image build of commands
+such as ``breeze shell``, Breeze lists the other tagged Airflow CI images that no container uses when the
+layers that no other image shares add up to more than 20 GB, so you can remove the ones you no longer need
+with ``docker rmi``.
+
 Breeze will ask you to confirm each step, unless you specify ``--answer yes`` flag.
 
 These are all available flags of ``cleanup`` command:
