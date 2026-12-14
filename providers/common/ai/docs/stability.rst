@@ -170,7 +170,8 @@ Pydantic AI toolsets, but the Pydantic AI class they inherit from can change.
        :class:`~airflow.providers.common.ai.hooks.mcp.MCPHook`
      - Exposes the tools of the MCP server configured by ``mcp_conn_id``, each named
        ``<tool_prefix>_<name>`` when ``tool_prefix`` is set. The connection fields for each
-       transport keep their meaning.
+       transport keep their meaning. The hook's ``call_tool()`` and ``get_client()`` are
+       experimental; see below.
    * - The framework-neutral tool interface (:mod:`airflow.providers.common.ai.tools`):
        ``AirflowTool``, ``ToolResult``, ``ToolCallError``, ``ToolProvider``,
        ``collect_tools`` and the ``airflow_tools()`` method of the toolsets
@@ -256,6 +257,12 @@ Everything this provider ships that is not in the table above is experimental.
        (:doc:`toolsets/datafusion`)
      - Runs on the DataFusion engine of ``common.sql``, which pins ``datafusion`` below 52
        and follows its API.
+   * - :class:`~airflow.providers.common.ai.operators.mcp.MCPToolOperator`, and
+       ``call_tool()`` and ``get_client()`` on
+       :class:`~airflow.providers.common.ai.hooks.mcp.MCPHook` (:doc:`operators/mcp`)
+     - New, and they hand FastMCP's own ``CallToolResult`` and ``Client`` to
+       ``response_filter`` and to the caller, so a FastMCP release can change what they
+       return.
    * - Managed agent toolsets (:doc:`toolsets/managed_agent`)
      - The amazon and google providers implement the contract. The managed-agent operators
        of the other vendor providers are still being brought onto it, which can change it.

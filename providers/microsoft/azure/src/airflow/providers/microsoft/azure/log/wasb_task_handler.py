@@ -162,7 +162,13 @@ class WasbRemoteLogIO(LoggingMixin):  # noqa: D101
         prefix = os.path.join(self.remote_base, relative_path)
         blob_names = []
         try:
-            blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
+            if relative_path.endswith("/"):
+                # Every blob under the directory, such as the rotated/ parts of an asset watcher's log.
+                blob_names = self.hook.get_blobs_list_recursive(
+                    container_name=self.wasb_container, prefix=prefix
+                )
+            else:
+                blob_names = self.hook.get_blobs_list(container_name=self.wasb_container, prefix=prefix)
         except HttpResponseError as e:
             messages.append(f"tried listing blobs with prefix={prefix} and container={self.wasb_container}")
             messages.append(f"could not list blobs {e}")

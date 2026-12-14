@@ -36,7 +36,7 @@ import Time from "src/components/Time";
 import { TruncatedText } from "src/components/TruncatedText";
 
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
-import { useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
+import { isPrefixSearch, useAdvancedSearchArg } from "src/hooks/useAdvancedSearch";
 import { useTaskInstanceCoordinates } from "src/hooks/useTaskInstanceCoordinates";
 import { useConfig } from "src/queries/useConfig";
 import { useDocumentTitle } from "src/utils";
@@ -287,6 +287,7 @@ export const XCom = () => {
         isLoading={isLoading}
         modelName="browse:xcom.entry"
         onStateChange={setTableURLState}
+        prefixSearch={[dagDisplayNameArg, runIdArg, taskIdArg, xcomKeyArg].some(isPrefixSearch)}
         presentationActions={
           xcomEntries.length > 0 ? (
             <ExpandCollapseButtons

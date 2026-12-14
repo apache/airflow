@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import logging
 import threading
 from collections import Counter
@@ -51,6 +52,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.log import Log
 from airflow.models.taskinstance import TaskInstance
 from airflow.models.team import Team
+from airflow.models.trigger import Trigger
 from airflow.partition_mappers.identity import IdentityMapper
 from airflow.partition_mappers.temporal import FanOutMapper, StartOfWeekMapper
 from airflow.partition_mappers.window import WeekWindow
@@ -422,12 +424,42 @@ class TestAssetManager:
         asm.scheduled_dags = [DagScheduleAssetReference(dag_id=dag1.dag_id)]
         session.flush()
 
-        asset_manager.register_asset_change(task_instance=mock_task_instance, asset=asset, session=session)
+        asset_event = asset_manager.register_asset_change(
+            task_instance=mock_task_instance, asset=asset, session=session
+        )
         session.flush()
 
         # Ensure the listener was notified
         assert len(asset_listener.changed) == 1
         assert asset_listener.changed[0].uri == asset.uri
+        assert len(asset_listener.emitted) == 1
+        emitted = asset_listener.emitted[0]
+        assert emitted.id == asset_event.id
+        assert emitted.timestamp == asset_event.timestamp
+        assert emitted.asset_id == asm.id
+        assert emitted.source_watcher_name is None
+        assert emitted.source_trigger_classpath is None
+
+    def test_register_asset_change_passes_source_asset_watcher_to_listener(self, session, listener_manager):
+        asset_listener.clear()
+        listener_manager(asset_listener)
+
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        asm = AssetModel(uri="test://asset1/", name="test_asset_1", group="asset")
+        asm.add_trigger(trigger, "my_watcher")
+        session.add(asm)
+        session.flush()
+
+        AssetManager.register_asset_change(
+            asset=asm.to_serialized(), source_asset_watcher=asm.watchers[0], session=session
+        )
+
+        assert len(asset_listener.emitted) == 1
+        emitted = asset_listener.emitted[0]
+        assert emitted.source_watcher_name == "my_watcher"
+        assert emitted.source_trigger_classpath == "airflow.triggers.testing.SuccessTrigger"
 
     def test_register_asset_change_defers_notifications_to_callback_sink(
         self, session, mock_task_instance, testing_dag_bundle, listener_manager
@@ -754,7 +786,8 @@ class TestAssetManager:
                 for _ in range(2)
             ]
 
-        assert len(lookups) == (2 if allow_reuse else 0)
+        # Two lookups, and the lock of the pending row the second one finds.
+        assert len(lookups) == (3 if allow_reuse else 0)
         expected_count = 1 if allow_reuse else 2
         assert len({apdr.id for apdr in apdrs}) == expected_count
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == expected_count
@@ -822,6 +855,72 @@ class TestAssetManager:
                 .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == pending[0].id)
             )
             assert logged_events == 2
+        finally:
+            _clear_partition_db()
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_concurrent_events_updating_one_pending_apdr_both_register(self, dag_maker, session):
+        """Two writers that lock one pending APDR and then both update it must not deadlock.
+
+        Shared locks on MySQL would: each writer's update waits for the other's shared lock.
+        This guards the lock mode of ``_get_latest_pending_apdr``; an unlocked lookup passes too.
+        """
+        _clear_partition_db()
+        try:
+            asset = Asset(name="update-race-asset")
+            with dag_maker(
+                dag_id="update-race-consumer",
+                schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+                serialized=True,
+            ):
+                EmptyOperator(task_id="hi")
+            dag_maker.sync_dagbag_to_db()
+            # The pending APDR carries no partition_date, so each writer below sets one on it.
+            AssetManager.register_asset_change(asset=asset, partition_key="day-1", session=session)
+            session.commit()
+
+            both_locked = threading.Barrier(2)
+            real_reconcile = AssetManager._reconcile_partition_date
+
+            def reconcile_once_both_locked(**kwargs):
+                # When the second writer waits on the first one's lock, the barrier times out.
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    both_locked.wait(timeout=5)
+                real_reconcile(**kwargs)
+
+            def write():
+                with create_session(scoped=False) as writer_session:
+                    AssetManager.register_asset_change(
+                        asset=asset,
+                        partition_key="day-1",
+                        partition_date=timezone.datetime(2026, 1, 1),
+                        session=writer_session,
+                    )
+
+            with mock.patch.object(
+                AssetManager,
+                "_reconcile_partition_date",
+                autospec=True,
+                side_effect=reconcile_once_both_locked,
+            ):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    writers = [pool.submit(write) for _ in range(2)]
+                    for writer in writers:
+                        writer.result(timeout=60)
+
+            apdr = session.scalars(
+                select(AssetPartitionDagRun).where(
+                    AssetPartitionDagRun.target_dag_id == "update-race-consumer"
+                )
+            ).one()
+            assert apdr.partition_date == timezone.datetime(2026, 1, 1)
+            logged_events = session.scalar(
+                select(func.count())
+                .select_from(PartitionedAssetKeyLog)
+                .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == apdr.id)
+            )
+            assert logged_events == 3
         finally:
             _clear_partition_db()
 
