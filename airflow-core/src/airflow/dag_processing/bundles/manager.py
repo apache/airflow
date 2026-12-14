@@ -191,8 +191,9 @@ class _BaseBundleLifecycle:
     def __init__(self, processor: DagFileProcessorManager) -> None:
         self.processor = processor
 
-    def check_supported(self) -> None:
-        """Raise if the processor cannot run with this source."""
+    @staticmethod
+    def check_http_supported() -> None:
+        """Raise if an HTTP-backed processor cannot run with this source."""
 
     def reconcile(self, known_files: dict[str, set[DagFileInfo]]) -> None:
         """Apply bundle additions and removals to the processor and the database."""
@@ -218,16 +219,56 @@ class _StaticBundleLifecycle(_BaseBundleLifecycle):
 class _ReloadingBundleLifecycle(_BaseBundleLifecycle):
     """The processor adds and removes bundles as the configured command or secret changes."""
 
-    def check_supported(self) -> None:
-        if self.processor.api_client is not None:
-            raise AirflowConfigException(
-                "Reloading dag_bundle_config_list through a command or secret is not supported "
-                "with an HTTP-backed Dag processor. Use a literal bundle configuration or a "
-                "database-backed Dag processor."
-            )
+    def __init__(self, processor: DagFileProcessorManager) -> None:
+        super().__init__(processor)
+        self._cleanup_requested = False
+        self._before_error_id: int | None = None
+
+    @staticmethod
+    def check_http_supported() -> None:
+        raise AirflowConfigException(
+            "Reloading dag_bundle_config_list through a command or secret is not supported "
+            "with an HTTP-backed Dag processor. Use a literal bundle configuration or a "
+            "database-backed Dag processor."
+        )
 
     def reconcile(self, known_files: dict[str, set[DagFileInfo]]) -> None:
-        self.processor._reconcile_bundles(known_files)
+        if self.processor._reconcile_bundles(known_files):
+            self._cleanup_requested = True
+        if self._before_error_id is None and not self._cleanup_requested:
+            return
+        try:
+            next_id = self._clear_inactive_import_error_batch(self._before_error_id)
+        except Exception:
+            log.exception("Could not clear import errors for inactive Dag bundles; will retry")
+            return
+        if self._before_error_id is None:
+            self._cleanup_requested = False
+        self._before_error_id = next_id
+
+    @staticmethod
+    @provide_session
+    def _clear_inactive_import_error_batch(
+        before_id: int | None, *, batch_size: int = 500, session: Session = NEW_SESSION
+    ) -> int | None:
+        # Import here to avoid a circular import through ParseImportError.full_file_path.
+        from airflow.models.errors import ParseImportError
+
+        # Walk the primary key backwards: bundle_name has no index, and new errors must not
+        # extend this pass. Each poll owns one short transaction, regardless of bundle count.
+        query = select(ParseImportError.id, ParseImportError.bundle_name).order_by(ParseImportError.id.desc())
+        if before_id is not None:
+            query = query.where(ParseImportError.id < before_id)
+        rows = session.execute(query.limit(batch_size)).tuples().all()
+        if names := {name for _, name in rows if name is not None}:
+            inactive = DagBundleModel.lock_for_import_error_update(names, session=session)
+            if ids := [error_id for error_id, name in rows if name in inactive]:
+                session.execute(
+                    delete(ParseImportError).where(
+                        ParseImportError.id.in_(ids), ParseImportError.bundle_name.in_(inactive)
+                    )
+                )
+        return rows[-1][0] if len(rows) == batch_size else None
 
 
 class _BaseBundleConfigSource(ABC):
@@ -256,12 +297,16 @@ class _BaseBundleConfigSource(ABC):
     def find_loadable(self, name: str) -> _ExternalBundleConfig | None:
         """Find a loadable bundle by *name*, reading the list again unless the name missed recently."""
 
+    def parse_context(self, name: str) -> BundleParseContext | None:
+        """Look up parse settings for a worker, discovering a newly configured bundle on a miss."""
+        return self.build_parse_context(name, lookup=self.find_loadable)
+
     @abstractmethod
-    def parse_context(
-        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
+    def build_parse_context(
+        self, name: str, *, lookup: Callable[[str], _ExternalBundleConfig | None]
     ) -> BundleParseContext | None:
         """
-        Return the accepted parse settings for *name*, from *adopted* when it has the bundle.
+        Return the parse settings for *name* using the caller's configuration lookup.
 
         ``None`` means parsing processes and workers read the configuration directly.
         """
@@ -296,8 +341,8 @@ class _StaticBundleConfigSource(_BaseBundleConfigSource):
     def find_loadable(self, name: str) -> _ExternalBundleConfig | None:
         return self._accepted.configs.get(name)
 
-    def parse_context(
-        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
+    def build_parse_context(
+        self, name: str, *, lookup: Callable[[str], _ExternalBundleConfig | None]
     ) -> BundleParseContext | None:
         return None
 
@@ -374,11 +419,10 @@ class _ReloadingBundleConfigSource(_BaseBundleConfigSource):
             self._missed_at[name] = now
         return config
 
-    def parse_context(
-        self, name: str, *, adopted: _BundleConfigSnapshot | None = None
+    def build_parse_context(
+        self, name: str, *, lookup: Callable[[str], _ExternalBundleConfig | None]
     ) -> BundleParseContext | None:
-        config = None if adopted is None else adopted.configs.get(name)
-        if config is None and (config := self.find_loadable(name)) is None:
+        if (config := lookup(name)) is None:
             raise ValueError(f"Requested bundle '{name}' is not configured.")
         return BundleParseContext(importers=deepcopy(config.importers), team_name=config.team_name)
 
@@ -693,7 +737,7 @@ class DagBundlesManager(LoggingMixin):
         deactivate_missing: bool = True,
         bundle_instances: dict[str, BaseDagBundle] | None = None,
         session: Session = NEW_SESSION,
-    ) -> None:
+    ) -> bool:
         """
         Persist the configured DAG bundles into ``DagBundleModel`` rows.
 
@@ -703,6 +747,7 @@ class DagBundlesManager(LoggingMixin):
         ``DagBag`` plus ``sync_bag_to_db`` (or, in production, the DAG
         processor); calling this method does not trigger that work.
 
+        :return: Whether a periodic sync deactivated bundles whose import errors need cleaning.
         :param deactivate_missing: When ``True`` (the default), any bundle stored in
             the database that is not present in this manager's config is marked
             inactive. This is only correct when the calling process sees the
@@ -843,23 +888,23 @@ class DagBundlesManager(LoggingMixin):
         if not deactivate_missing:
             # This process only owns a subset of the bundles, so the remaining stored
             # bundles may well be owned by another dag-processor. Leave them alone.
-            return
+            return False
 
-        # Import here to avoid circular import
-        from airflow.models.errors import ParseImportError
-
+        deactivated = False
         for name, bundle in stored.items():
-            if bundle.active is False and bundle_instances is not None:
-                # Periodic syncs skip bundles that were already inactive.
+            if not bundle.active and bundle_instances is not None:
                 continue
             bundle.active = False
             bundle.teams = []
-            self.log.warning("DAG bundle %s is no longer found in config and has been disabled", name)
-            # Import error writers lock this row, so update it before deleting: a writer then either
-            # commits first or waits and sees the bundle inactive.
+            deactivated = True
+            self.log.warning("Dag bundle %s is no longer found in config and has been disabled", name)
+        if bundle_instances is None and stored:
+            # Startup also repairs errors left by a processor that stopped after deactivation.
+            from airflow.models.errors import ParseImportError
+
             session.flush()
-            session.execute(delete(ParseImportError).where(ParseImportError.bundle_name == name))
-            self.log.info("Deleted import errors for bundle %s which is no longer configured", name)
+            session.execute(delete(ParseImportError).where(ParseImportError.bundle_name.in_(stored)))
+        return bundle_instances is not None and deactivated
 
     def reassign_dags_with_unconfigured_bundles(self) -> int:
         """
@@ -1094,8 +1139,8 @@ class DagBundlesManager(LoggingMixin):
         raise ValueError(f"Requested bundle '{name}' is not configured.")
 
     def get_bundle_parse_context(self, name: str) -> BundleParseContext | None:
-        """Return the parse settings of bundle *name* in this manager's list; see ``parse_context``."""
-        return _get_bundle_config_source().parse_context(name, adopted=self._snapshot)
+        """Return parse settings from the adopted list without polling the configuration source."""
+        return _get_bundle_config_source().build_parse_context(name, lookup=self._snapshot.configs.get)
 
     def get_bundle(
         self, name: str, version: str | None = None, version_data: dict[str, Any] | None = None

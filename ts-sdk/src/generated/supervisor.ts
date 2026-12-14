@@ -82,6 +82,7 @@ export type Version = string | null;
 export type VersionData = {
   [k: string]: unknown;
 } | null;
+export type JsonValue1 = {} | unknown[] | string | number | boolean | null;
 export type TeamName = string | null;
 export type Name5 = string;
 export type Type6 = "ClearAssetStateStoreByName";
@@ -841,11 +842,8 @@ export interface BundleInfo {
  * via the `definition` "BundleParseContext".
  */
 export interface BundleParseContext {
-  importers?: Importers;
+  importers?: JsonValue1;
   team_name?: TeamName;
-}
-export interface Importers {
-  [k: string]: unknown;
 }
 /**
  * This interface was referenced by `SupervisorWireSchema`'s JSON-Schema

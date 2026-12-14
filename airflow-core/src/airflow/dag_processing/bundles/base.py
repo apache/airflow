@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 
 import pendulum
 from pendulum.parsing import ParserError
-from pydantic import BaseModel
+from pydantic import BaseModel, JsonValue
 
 from airflow.configuration import conf
 
@@ -280,7 +280,7 @@ def unpack_bundle_version(
 class BundleParseContext(BaseModel):
     """The accepted settings that the files of a Dag bundle are parsed with."""
 
-    importers: Any = None
+    importers: JsonValue = None
     """The bundle's ``importers`` entry, checked when the importer registry is built so that a
     malformed entry fails only the parsing of this bundle."""
 

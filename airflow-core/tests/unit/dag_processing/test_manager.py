@@ -342,14 +342,14 @@ def _statement_breakdown(counts: Counter[tuple[str, str]]) -> str:
 # content is unchanged; once the hash has moved and [core] min_serialized_dag_update_interval has
 # lapsed it rewrites it, which costs two more statements per Dag and nothing extra per call. The
 # per-call price is a file that parsed cleanly: one reporting import errors also looks up whichever
-# of them are already recorded. One of the eleven is the pool lookup behind the non-existent pool
-# warning, which a file with no Dags skips. Both prices include locking the bundle row before import
-# errors are written, so none is written for an inactive bundle.
-FIXED_PER_CALL = 11
+# of them are already recorded. One of the ten is the pool lookup behind the non-existent pool
+# warning, which a file with no Dags skips.
+FIXED_PER_CALL = 10
 UNCHANGED_PER_DAG = 3
 REWRITE_PER_DAG = 5
 # A file that failed to parse and so defines no Dags. Two of the six are import_error SELECTs: the
 # bounded lookup, and the listener re-reading the row the update beside it already had.
+# Only a file reporting an error locks the bundle against deactivation.
 IMPORT_ERROR_PER_CALL = 6
 
 SWEEP_FILES = 4
@@ -705,9 +705,9 @@ class TestDagFileProcessorManager:
             with create_session() as session:
                 assert session.get(DagBundleModel, "bundle-a").teams[0].name == "team-a"
 
-    @pytest.mark.parametrize("bundle_version", [None, "v1"])
-    def test_callbacks_for_unconfigured_bundle_read_configuration_once_per_interval(
-        self, tmp_path, bundle_version
+    @pytest.mark.parametrize(("bundle_version", "expected_reads"), [(None, 1), ("v1", 2)])
+    def test_callbacks_for_unconfigured_bundle_limit_configuration_reads(
+        self, tmp_path, bundle_version, expected_reads
     ):
         config_file = tmp_path / "bundles.json"
         config_file.write_text("[]")
@@ -731,7 +731,7 @@ class TestDagFileProcessorManager:
             )
             for _ in range(3):
                 processor._add_callbacks_to_queue([request])
-        assert len(runs.read_text().splitlines()) == 2
+        assert len(runs.read_text().splitlines()) == expected_reads
 
     @mock.patch.object(DagFileProcessorProcess, "start", autospec=True)
     @mock.patch.object(DagFileProcessorManager, "_get_logger_for_dag_file", autospec=True)

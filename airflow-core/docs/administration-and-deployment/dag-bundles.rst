@@ -85,7 +85,9 @@ an intentional removal. Commands must report failures with a nonzero exit status
 returning ``[]``. Unchanged bundle instances are reused. Failed bundle construction is retried with
 the same definition, without treating that bundle as removed. Correcting the definition is a
 configuration change, so publish the corrected bundle under a new name. Database synchronization is
-retried before applying changes to the runtime list.
+retried before applying changes to the runtime list. In multi-team mode, a bundle's team must
+already exist. Pre-create the team or run ``airflow teams sync`` against the published list;
+the next check retries the entire list.
 
 Unfiltered Dag processors reconcile bundle active state in the database on every check. Removed
 bundles are marked inactive, and the existing stale-Dag scan marks their Dags stale. For supported
@@ -97,23 +99,23 @@ Processors started with ``--bundle-name`` stop processing removed bundles locall
 mark missing bundles inactive globally because their configuration may be partial. A processor
 that sees the complete list is needed for global deactivation.
 
-After a bundle is marked inactive, unfiltered Dag processors clear its import errors in batches
-on their regular parsing cleanup passes. This also clears errors published late by a processor
-that had not yet seen the removal.
+After a removal, an unfiltered Dag processor clears existing import errors for inactive bundles
+in bounded batches on subsequent bundle checks. A parse result arriving after deactivation cannot
+add an import error for that bundle. If a bundle becomes active again before cleanup reaches it,
+its errors are kept.
 
 Keep the command or secrets backend available to all components that resolve bundles, including
 workers. The Dag processor passes accepted importer settings and team ownership to its parsing
-processes, so parsing uses the list the Dag processor accepted rather than a newer read. As with any
-``_cmd`` or ``_secret`` option, each process that starts a new Python interpreter, including
-parsing and task processes on macOS, still runs the command or reads the secret once at startup to
-mask its value in logs. Other components cache their
-own last accepted list; there is no shared configuration snapshot. A worker looking up an unknown
-bundle attempts one fresh read, even before the normal refresh interval expires; further lookups of
-that name in the same process wait for the interval. Names and team lookups do not require bundle classes to be
-installed locally. Finish existing runs before removing a bundle when
-those runs must complete: tasks and callbacks can still need its definition, and stale Dags do
-not continue normal scheduling. Literal configuration and edits to ``airflow.cfg`` retain their
-existing startup behavior.
+processes, so parsing uses the list the Dag processor accepted rather than a newer read. A fresh
+interpreter may still run the command or read the secret at startup for log masking. If the command
+cannot be started during masking, the parser can still use the settings supplied by its parent.
+Other components cache their own last accepted list; there is no shared configuration snapshot.
+A worker looking up an unknown bundle attempts one fresh read, even before the normal refresh
+interval expires; further lookups of that name in the same process wait for the interval. Names
+and team lookups do not require bundle classes to be installed locally. Finish existing runs before
+removing a bundle when those runs must complete: tasks and callbacks can still need its definition,
+and stale Dags do not continue normal scheduling. Literal configuration and edits to ``airflow.cfg``
+retain their existing startup behavior.
 
 
 Types of Dag bundles

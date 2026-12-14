@@ -86,6 +86,21 @@ class DagBundleModel(Base, LoggingMixin):
         self.name = name
         self.version = version
 
+    @classmethod
+    def lock_for_import_error_update(cls, names: Collection[str], *, session: Session) -> set[str]:
+        """Lock bundle activity until the error write commits and return the inactive names."""
+        if session.get_bind().dialect.name == "sqlite":
+            # SQLite ignores FOR SHARE. Start a write transaction before checking activity,
+            # without changing any rows or requiring BEGIN IMMEDIATE inside an existing transaction.
+            session.execute(sa.update(cls).where(sa.false()).values(active=cls.active))
+        rows = session.execute(
+            select(cls.name, cls.active)
+            .where(cls.name.in_(names))
+            .order_by(cls.name)
+            .with_for_update(read=True)
+        )
+        return {name for name, active in rows if not active}
+
     def _unsign_url(self) -> str | None:
         """
         Unsign a URL token to get the original URL template.

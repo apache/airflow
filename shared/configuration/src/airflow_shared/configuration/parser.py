@@ -159,9 +159,12 @@ def run_command(command: str, *, redact: bool = False) -> str:
     :param redact: report only the exit status of a failed command, because the command, its
         output or its errors can contain the sensitive value.
     """
-    process = subprocess.Popen(
-        shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True
-    )
+    try:
+        process = subprocess.Popen(
+            shlex.split(command), stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True
+        )
+    except OSError as e:
+        raise AirflowConfigException(f"Could not start the configured command: {e.strerror}") from None
     output, stderr = (stream.decode(sys.getdefaultencoding(), "ignore") for stream in process.communicate())
 
     if process.returncode != 0:

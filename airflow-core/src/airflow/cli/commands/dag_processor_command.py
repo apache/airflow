@@ -27,6 +27,7 @@ from sqlalchemy import select
 from airflow.cli.commands.daemon_utils import run_command_with_daemon_option
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.manager import (
+    _get_bundle_config_source,
     get_configured_bundle_names,
     get_configured_bundle_team_names,
 )
@@ -141,6 +142,7 @@ def dag_processor(args):
         return check_processor_health(readiness=args.check_ready)
     if not conf.getboolean("dag_processor", "use_execution_api"):
         return cli_utils.action_cli(_start_dag_processor, event_name="dag_processor")(args)
+    _get_bundle_config_source().lifecycle_class.check_http_supported()
     _get_execution_api_token_file()
     if args.verbose:
         cli_utils.set_verbose_logging()

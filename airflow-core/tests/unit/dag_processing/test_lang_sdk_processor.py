@@ -586,7 +586,10 @@ def test_native_parser_uses_accepted_importers_when_source_is_unavailable(
     )
     monkeypatch.setattr(supervisor, "_should_use_exec", lambda: use_exec)
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join(sys.path))
-    bundle_list.write_text("")
+    monkeypatch.setenv(
+        "AIRFLOW__DAG_PROCESSOR__DAG_BUNDLE_CONFIG_LIST_CMD", str(tmp_path / "missing-command")
+    )
+    monkeypatch.delenv("_AIRFLOW__AS_LIBRARY", raising=False)
     runtime = (
         "import os, socket, sys\n"
         "os.environ['_AIRFLOW__AS_LIBRARY'] = '1'\n"

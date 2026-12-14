@@ -539,10 +539,10 @@ class DagFileProcessorManager(LoggingMixin):
 
     def before_run(self) -> None:
         """Set up state required before the parsing loop starts. Default implementation; override to customize."""
-        self._bundle_lifecycle.check_supported()
         if self.api_client is None:
             self.prepare_server_process_context()
         else:
+            self._bundle_lifecycle.check_http_supported()
             self.prepare_api_secrets_context(self.api_client)
         self.prepare_process_context()
         self.register_exit_signals()
@@ -1639,16 +1639,16 @@ class DagFileProcessorManager(LoggingMixin):
             self._resort_file_queue()
             self._add_new_files_to_queue(known_files=known_files)
 
-    def _reconcile_bundles(self, known_files: dict[str, set[DagFileInfo]]) -> None:
+    def _reconcile_bundles(self, known_files: dict[str, set[DagFileInfo]]) -> bool:
         if self.api_client is not None:
-            return
+            return False
         try:
             dag_bundle_manager = copy(self._dag_bundle_manager)
             dag_bundle_manager.refresh()
             configured_names = set(dag_bundle_manager.get_all_bundle_names())
         except Exception:
             self.log.exception("Could not load Dag bundles; keeping the current bundles")
-            return
+            return False
 
         loaded_bundles = {bundle.name: bundle for bundle in self._dag_bundles}
         bundle_names = (
@@ -1666,13 +1666,13 @@ class DagFileProcessorManager(LoggingMixin):
 
         try:
             # Other processors can overwrite active state even when our configuration is unchanged.
-            dag_bundle_manager.sync_bundles_to_db(
+            deactivated = dag_bundle_manager.sync_bundles_to_db(
                 deactivate_missing=not self.bundle_names_to_parse,
                 bundle_instances=bundle_instances,
             )
         except Exception:
             self.log.exception("Could not reconcile Dag bundles; keeping the current bundles")
-            return
+            return False
 
         self._dag_bundle_manager = dag_bundle_manager
         purged_callbacks = [
@@ -1689,7 +1689,7 @@ class DagFileProcessorManager(LoggingMixin):
             stats.gauge("dag_processing.file_path_queue_size", len(self._file_queue))
             self._record_files_awaiting_source()
         if not removed_names and not bundle_instances:
-            return
+            return deactivated
         loaded_bundles.update(bundle_instances)
         self._dag_bundles = [loaded_bundles[name] for name in sorted(bundle_names & loaded_bundles.keys())]
         self._force_refresh_bundles.update(bundle_instances)
@@ -1707,6 +1707,7 @@ class DagFileProcessorManager(LoggingMixin):
         self.log.info(
             "Reconciled Dag bundles: added=%s, removed=%s", sorted(bundle_instances), sorted(removed_names)
         )
+        return deactivated or (not self.bundle_names_to_parse and bool(removed_names))
 
     def _find_files_in_bundle(self, bundle: BaseDagBundle) -> DagBundleDiscoveryResult:
         """

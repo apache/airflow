@@ -459,8 +459,8 @@
       "description": "The accepted settings that the files of a Dag bundle are parsed with.",
       "properties": {
         "importers": {
-          "default": null,
-          "title": "Importers"
+          "$ref": "#/$defs/JsonValue",
+          "default": null
         },
         "team_name": {
           "anyOf": [

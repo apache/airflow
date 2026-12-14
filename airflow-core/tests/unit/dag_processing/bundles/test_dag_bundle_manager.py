@@ -2651,29 +2651,44 @@ def test_periodic_sync_batches_bundle_team_queries(clear_db, session, bundle_cou
 
 @pytest.mark.db_test
 @conf_vars({("core", "load_examples"): "False"})
-def test_periodic_sync_deactivates_bundle_before_deleting_its_import_errors(clear_db, session):
-    removed = DagBundleModel(name="removed-bundle")
-    active = DagBundleModel(name=BASIC_BUNDLE_CONFIG[0]["name"])
-    session.add_all([removed, active])
-    session.add_all(
-        ParseImportError(bundle_name=name, filename="dag.py", stacktrace="error")
-        for name in (removed.name, active.name)
-    )
-    session.flush()
-    statements: list[str] = []
+def test_periodic_removal_cleans_errors_in_committed_pages(clear_db_with_import_errors):
+    active = BASIC_BUNDLE_CONFIG[0]["name"]
+    with create_session() as session:
+        session.add_all(DagBundleModel(name=name) for name in (active, "removed", "restored"))
+        session.add_all(
+            ParseImportError(bundle_name=name, filename="dag.py", stacktrace="error")
+            for name in ("restored", active, "removed", "removed")
+        )
+    with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)}):
+        manager = DagBundlesManager()
+        assert manager.sync_bundles_to_db(bundle_instances={})
+        assert not manager.sync_bundles_to_db(bundle_instances={})
 
-    def record(conn, cursor, statement, *args):
-        statements.append(" ".join(statement.split()[:3]).upper())
+    clear_batch = _ReloadingBundleLifecycle._clear_inactive_import_error_batch
+    cursor = clear_batch(None, batch_size=2)
+    assert cursor is not None
+    with create_session() as session:
+        assert session.scalars(select(ParseImportError.bundle_name).order_by(ParseImportError.id)).all() == [
+            "restored",
+            active,
+        ]
+        session.get(DagBundleModel, "restored").active = True
+    cursor = clear_batch(cursor, batch_size=2)
+    assert cursor is not None
+    assert clear_batch(cursor, batch_size=2) is None
+    with create_session() as session:
+        assert set(session.scalars(select(ParseImportError.bundle_name))) == {active, "restored"}
 
-    event.listen(session.get_bind(), "before_cursor_execute", record)
-    try:
-        with conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)}):
-            DagBundlesManager().sync_bundles_to_db(bundle_instances={}, session=session)
-    finally:
-        event.remove(session.get_bind(), "before_cursor_execute", record)
 
-    assert statements.index("UPDATE DAG_BUNDLE SET") < statements.index("DELETE FROM IMPORT_ERROR")
-    assert session.scalars(select(ParseImportError.bundle_name)).all() == [active.name]
+@mock.patch.object(_ReloadingBundleLifecycle, "_clear_inactive_import_error_batch", autospec=True)
+def test_removal_starts_one_cleanup_pass_and_retries_interrupted_pages(clear):
+    processor = mock.create_autospec(DagFileProcessorManager, instance=True)
+    processor._reconcile_bundles.side_effect = [False, True, True, False, False, False]
+    clear.side_effect = [10, RuntimeError("database unavailable"), None, None]
+    lifecycle = _ReloadingBundleLifecycle(processor)
+    for _ in range(6):
+        lifecycle.reconcile({})
+    assert clear.call_args_list == [mock.call(None), mock.call(10), mock.call(10), mock.call(None)]
 
 
 @pytest.mark.parametrize(
@@ -2683,6 +2698,7 @@ def test_periodic_sync_deactivates_bundle_before_deleting_its_import_errors(clea
 )
 def test_lifecycle_reconciles_only_when_reloading(lifecycle_class, reconciled):
     processor = mock.create_autospec(DagFileProcessorManager, instance=True)
+    processor._reconcile_bundles.return_value = False
     lifecycle = lifecycle_class(processor)
 
     lifecycle.reconcile(mock.sentinel.known_files)
@@ -2933,7 +2949,7 @@ def test_missing_bundle_lookup_recovers(
         def do_lookup(current: DagBundlesManager, name: str):
             if lookup == "get_bundle":
                 return current.get_bundle(name)
-            return current.get_bundle_parse_context(name)
+            return _get_bundle_config_source().parse_context(name)
 
         with pytest.raises(ValueError, match="Requested bundle 'second-bundle' is not configured"):
             do_lookup(manager, "second-bundle")
@@ -3169,7 +3185,7 @@ def test_parse_context_retains_accepted_data_without_refresh(mock_command, dynam
     mock_command.assert_called_once()
     with pytest.raises(ValueError, match="Requested bundle 'missing' is not configured"):
         manager.get_bundle_parse_context("missing")
-    assert mock_command.call_count == 2
+    mock_command.assert_called_once()
 
 
 @mock.patch("airflow._shared.configuration.parser.run_command", autospec=True)

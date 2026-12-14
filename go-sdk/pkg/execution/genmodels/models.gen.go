@@ -224,7 +224,7 @@ type BundleInfo struct {
 // The accepted settings that the files of a Dag bundle are parsed with.
 type BundleParseContext struct {
 	// Importers corresponds to the JSON schema field "importers".
-	Importers interface{} `msgpack:"importers,omitempty"`
+	Importers JsonValue `msgpack:"importers,omitempty"`
 
 	// TeamName corresponds to the JSON schema field "team_name".
 	TeamName interface{} `msgpack:"team_name,omitempty"`
