@@ -645,7 +645,7 @@ class TestCreateBackfill(TestBackfillEndpoint):
         # start_drain runs after the backfill is committed; raising from it stands in for a lock set
         # mid-request. A Dag locked before the request must be refused before start_drain is reached.
         with mock.patch.object(
-            DagModel, "start_drain", side_effect=DagPauseLockedError("locked")
+            DagModel, "start_drain", autospec=True, side_effect=DagPauseLockedError("locked")
         ) as start_drain:
             # A retry gets the same 409, not "There is already a running backfill".
             for _ in range(2):

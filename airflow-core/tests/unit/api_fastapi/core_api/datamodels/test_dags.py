@@ -34,6 +34,7 @@ def _make_dag_response(**overrides) -> DAGResponse:
         "dag_id": "test_dag",
         "dag_display_name": "Test DAG",
         "is_paused": False,
+        "is_pause_locked": False,
         "is_stale": False,
         "last_parsed_time": None,
         "last_parse_duration": None,
