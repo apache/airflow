@@ -1134,6 +1134,11 @@ def _install_airflow_and_optionally_providers_together(
             f"\n[bright_blue]Adding airflow distribution to installation: {installation_spec.airflow_distribution} "
         )
         base_install_cmd.append(installation_spec.airflow_distribution)
+        if "==2." in installation_spec.airflow_distribution:
+            # Airflow 2 sets ``is_encrypted`` on the MultiFernet it builds, and cryptography 51
+            # turned MultiFernet into a Rust class that rejects new attributes.
+            console.print("[bright_blue]Capping cryptography below 51 for Airflow 2")
+            base_install_cmd.append("cryptography<51")
     if installation_spec.airflow_core_distribution:
         console.print(
             f"\n[bright_blue]Adding airflow core distribution to installation: {installation_spec.airflow_core_distribution}"
