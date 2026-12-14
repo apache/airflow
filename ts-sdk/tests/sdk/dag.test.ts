@@ -586,6 +586,36 @@ describe("Dag", () => {
       return { dag, refs };
     }
 
+    it("reports a cycle through a task input and an order edge", () => {
+      const dag = new Dag("etl");
+      const extract = dag.task("extract", async () => 1);
+      const load = dag.task("load", async ({ rows }: { rows: number }) => rows, { rows: extract });
+      load.before(extract);
+
+      expect(() => finalizeDag(dag)).toThrowError(
+        'Dag "etl" contains a dependency cycle: "extract" -> "load" -> "extract"',
+      );
+    });
+
+    it("reports a cycle through a task group even after an unrelated task", () => {
+      const { dag, refs } = placedDag("etl", "start", "publish");
+      const group = dag.taskGroup("staging");
+      group.task("load", async () => undefined);
+      refs.start!.before(refs.publish!);
+      refs.publish!.before(group);
+      group.before(refs.publish!);
+
+      expect(() => finalizeDag(dag)).toThrowError('"publish" -> "staging.load" -> "publish"');
+    });
+
+    it("allows two paths to the same downstream task", () => {
+      const { dag, refs } = placedDag("etl", "start", "a", "b", "end");
+      refs.start!.before(refs.a!, refs.b!);
+      refs.end!.after(refs.a!, refs.b!);
+
+      expect(() => finalizeDag(dag)).not.toThrow();
+    });
+
     it("draws an edge with before, from the receiver to the argument", () => {
       const { dag, refs } = placedDag("d", "load", "cleanup");
 
