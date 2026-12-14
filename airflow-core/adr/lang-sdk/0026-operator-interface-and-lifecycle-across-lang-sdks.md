@@ -36,7 +36,9 @@ Each runs through its own path, and only `execute` exists.
 ## Decision
 
 1. **Each SDK has one operator interface, the equivalent of Python's `BaseOperator`.** `execute` is required.
-   `preExecute`, `postExecute` and `onKill` are optional. The operator also declares its template fields.
+   `preExecute`, `postExecute` and `onKill` are optional. The operator also declares its template fields. Its
+   methods get the task context the way the SDK's task functions do: `getContext()` in TypeScript, an argument in
+   Go and Java.
 2. **Scheduling arguments are not part of the interface.** `retries`, `queue`, `pool` and the rest are set where
    the task is added to a Dag, and are serialized with the task, as they are today. For a Python Dag, they are
    arguments of the Python stub or wrapper.
@@ -46,9 +48,9 @@ Each runs through its own path, and only `execute` exists.
    resolve       find the operator: task function, TaskHandler or provider operator (ADR-0025)
    construct     decode the argument bindings (ADR-0007)
    render        render template fields in Python through the supervisor
-   preExecute?   (args, ctx)
-   execute       (args, ctx) -> result, under execution_timeout
-   postExecute?  (args, ctx, result)
+   preExecute?   (args)
+   execute       (args) -> result, under execution_timeout
+   postExecute?  (args, result)
    report        push return_value, then SucceedTask, RetryTask or TaskState
 
    onKill?       on SIGTERM or timeout, after the SDK's cancel signal fires
