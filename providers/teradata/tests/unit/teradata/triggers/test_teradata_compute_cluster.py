@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import call, patch
 
 import pytest
@@ -214,3 +215,32 @@ async def test_run_propagates_cancelled_error():
         with pytest.raises(asyncio.CancelledError):
             async for _ in trigger.run():
                 pass
+
+
+@pytest.mark.asyncio
+async def test_get_status_does_not_block_the_event_loop():
+    trigger = TeradataComputeClusterSyncTrigger(
+        teradata_conn_id="teradata_default",
+        compute_profile_name="test_profile",
+        operation_type=Constants.CC_RESUME_OPR,
+        poll_interval=1,
+    )
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.05)
+            ticks += 1
+
+    def slow_query(*args, **kwargs):
+        time.sleep(1)
+        return [Constants.CC_RESUME_DB_STATUS]
+
+    ticker_task = asyncio.create_task(ticker())
+    with patch.object(TeradataHook, "run", side_effect=slow_query):
+        status = await trigger.get_status()
+    ticker_task.cancel()
+
+    assert status == Constants.CC_RESUME_DB_STATUS
+    assert ticks >= 10
