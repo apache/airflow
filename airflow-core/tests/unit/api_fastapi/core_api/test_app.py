@@ -466,6 +466,25 @@ class TestWebappAuthentication:
         assert location.path == "/airflow/api/v2/auth/login"
         assert parse_qs(location.query) == {"next": ["/airflow/dags/example?state=running"]}
 
+    def test_redirect_ignores_login_routes_of_apps_mounted_first(self):
+        """Auth manager and plugin apps are mounted before the core routes; their `login` route must not win."""
+        mounted_app = FastAPI()
+
+        @mounted_app.get("/login")
+        def login():
+            return {}
+
+        app = FastAPI()
+        app.dependency_overrides[get_optional_user] = lambda: None
+        app.mount("/auth", mounted_app)
+        init_views(app)
+
+        response = TestClient(app).get(
+            "/dags/example", headers={"Accept": "text/html"}, follow_redirects=False
+        )
+
+        assert urlsplit(response.headers["location"]).path == "/api/v2/auth/login"
+
 
 class TestMiddlewareInitialisation:
     @patch("airflow.api_fastapi.app.get_auth_manager")

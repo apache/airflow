@@ -231,7 +231,9 @@ def init_views(app: FastAPI) -> None:
             next_url = request.url.path
             if request.url.query:
                 next_url += f"?{request.url.query}"
-            login_path = request.url_for("login").path
+            # Not `url_for("login")`: auth manager and plugin apps are mounted first, and a `login` route of
+            # theirs would win the name lookup. Same path the UI's `getRedirectPath` builds.
+            login_path = f"{request.scope.get('root_path', '')}/api/v2/auth/login"
             return RedirectResponse(
                 f"{login_path}?{urlencode({'next': next_url})}",
                 status_code=302,
