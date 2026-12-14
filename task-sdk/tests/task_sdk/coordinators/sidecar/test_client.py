@@ -35,7 +35,7 @@ from uuid6 import uuid7
 from airflow.sdk.api.client import Client
 from airflow.sdk.coordinators._sidecar.app import SidecarApp, SidecarRouter
 from airflow.sdk.coordinators._sidecar.client import (
-    _MAX_STARTS,
+    _MAX_LOST_PROCESSES,
     _STARTUP_TIMEOUT,
     _TIMEOUT_MARGIN,
     SidecarClient,
@@ -306,7 +306,7 @@ class TestCall:
 
 
 class TestLostProcess:
-    """A lost process fails its running call, and its queued calls go to a new one, up to ``_MAX_STARTS``."""
+    """A lost process fails its running call, and its queued calls go to a new one."""
 
     @pytest.fixture
     def on_running(self) -> MagicMock:
@@ -364,13 +364,13 @@ class TestLostProcess:
         on_running.assert_called_once()
         self._assert_queued_calls_run_on_a_new_process(starter, old, on_queued)
 
-    def test_no_process_starts_after_the_last_allowed_start(self, client, starter, old, on_queued):
-        for _ in range(_MAX_STARTS):
+    def test_no_process_starts_after_too_many_are_lost_in_a_row(self, client, starter, old, on_queued):
+        for _ in range(_MAX_LOST_PROCESSES):
             _crash(starter.sidecars[-1])
 
-        assert len(starter.sidecars) == _MAX_STARTS
+        assert len(starter.sidecars) == _MAX_LOST_PROCESSES
         stopped = SidecarCallFailed(
-            error=f"The Python sidecar stopped {_MAX_STARTS} times, so it is not started again"
+            error=f"The Python sidecar was lost {_MAX_LOST_PROCESSES} times in a row, so it is not started again"
         )
         for finish in on_queued:
             finish.assert_called_once_with(stopped)
@@ -379,7 +379,54 @@ class TestLostProcess:
         client.call(_KeyCall(key="late"), on_late)
 
         on_late.assert_called_once_with(stopped)
-        assert len(starter.sidecars) == _MAX_STARTS
+        assert len(starter.sidecars) == _MAX_LOST_PROCESSES
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            pytest.param(lambda sidecar: _answer_running_call(sidecar, req_id=2), id="done"),
+            pytest.param(
+                lambda sidecar: sidecar._handle_call_failed(SidecarCallFailed(error="boom"), _LOG, req_id=2),
+                id="failed",
+            ),
+        ],
+    )
+    def test_a_process_that_answers_a_call_resets_the_count(self, client, starter, answer):
+        for i in range(_MAX_LOST_PROCESSES * 2):
+            client.call(_KeyCall(key=str(i)), _make_finish())
+            sidecar = starter.sidecars[-1]
+            _ask_for_a_call(sidecar)
+            answer(sidecar)
+            _crash(sidecar)
+
+        client.call(_KeyCall(key="late"), _make_finish())
+
+        assert len(starter.sidecars) == _MAX_LOST_PROCESSES * 2 + 1
+
+    @pytest.mark.parametrize(
+        "lose",
+        [
+            pytest.param(lambda client, sidecar: _crash(sidecar), id="crashed"),
+            pytest.param(lambda client, sidecar: client.cancel(sidecar.running_call, "stuck"), id="replaced"),
+        ],
+    )
+    def test_a_process_that_only_starts_does_not_reset_the_count(self, client, starter, lose):
+        for i in range(_MAX_LOST_PROCESSES + 1):
+            client.call(_KeyCall(key=str(i)), _make_finish())
+        for _ in range(_MAX_LOST_PROCESSES):
+            sidecar = starter.sidecars[-1]
+            _ask_for_a_call(sidecar)
+            lose(client, sidecar)
+
+        assert len(starter.sidecars) == _MAX_LOST_PROCESSES
+        assert client._breaker.is_open
+
+    def test_a_process_that_cannot_start_counts_as_lost(self, client, starter):
+        starter.error = OSError("fork failed")
+        for i in range(_MAX_LOST_PROCESSES):
+            client.call(_KeyCall(key=str(i)), _make_finish())
+
+        assert client._breaker.is_open
 
 
 class TestDeadlines:

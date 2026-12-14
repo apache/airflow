@@ -24,8 +24,8 @@ return. The sidecar itself stops a call that runs past its timeout. A call that 
 not ask for its first call within ``_STARTUP_TIMEOUT`` is stuck too.
 
 Whenever a process is lost, its running call fails, and the queued calls go to a new process, since none
-of them was sent. A task starts at most ``_MAX_STARTS`` processes, so a sidecar that crashes on start
-cannot loop.
+of them was sent. After ``_MAX_LOST_PROCESSES`` processes are lost in a row, the client starts no more
+for the task, so a sidecar that crashes on start cannot loop. A process that answers a call resets the count.
 
 The client does not wake the supervisor. The task's request loop calls ``check_deadlines`` each time it
 services the task, which is at least every ``[workers] min_heartbeat_interval`` seconds (5 by default).
@@ -43,6 +43,7 @@ from uuid import UUID
 
 import attrs
 
+from airflow.sdk.coordinators._sidecar.breaker import CircuitBreaker
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.process import EXIT_TIMEOUT, STOPPED_ERROR, PendingCall, PythonSidecar
 
@@ -58,8 +59,8 @@ _TIMEOUT_MARGIN = 5.0
 """Seconds that the process gets, past the timeout of a call, to stop the call itself."""
 _STARTUP_TIMEOUT = 60.0
 """Seconds that a new process gets to ask for its first call."""
-_MAX_STARTS = 3
-"""Processes that the client starts for one task, counting the first."""
+_MAX_LOST_PROCESSES = 3
+"""Processes lost in a row, with no call answered in between, after which the client starts no more."""
 
 
 def _get_time_limit(call: SidecarCall[Any]) -> float | None:
@@ -95,7 +96,7 @@ class SidecarClient:
     _queue: deque[PendingCall[Any]] = attrs.field(factory=deque, init=False)
     _current: PythonSidecar | None = attrs.field(default=None, init=False)
     _exiting: list[PythonSidecar] = attrs.field(factory=list, init=False)
-    _starts: int = attrs.field(default=0, init=False)
+    _breaker: CircuitBreaker = attrs.field(factory=lambda: CircuitBreaker(_MAX_LOST_PROCESSES), init=False)
     _closed: bool = attrs.field(default=False, init=False)
 
     def call(self, call: SidecarCall[ReplyT], finish: Callable[[ReplyT | SidecarCallFailed], None]) -> None:
@@ -203,10 +204,11 @@ class SidecarClient:
             self._queue.appendleft(pending)
 
     def _start(self) -> bool:
-        if self._starts >= _MAX_STARTS:
-            self._fail_queued(f"The Python sidecar stopped {_MAX_STARTS} times, so it is not started again")
+        if self._breaker.is_open:
+            self._fail_queued(
+                f"The Python sidecar was lost {_MAX_LOST_PROCESSES} times in a row, so it is not started again"
+            )
             return False
-        self._starts += 1
         try:
             self._current = PythonSidecar.start(
                 id=self.id,
@@ -219,6 +221,7 @@ class SidecarClient:
             )
         except Exception as e:
             self.logger.exception("Failed to start the Python sidecar")
+            self._breaker.record_failure()
             self._fail_queued(f"The Python sidecar could not be started: {e}")
             return False
         return True
@@ -228,6 +231,7 @@ class SidecarClient:
         sidecar, self._current = self._current, None
         if sidecar is None:
             return
+        self._breaker.record_failure()
         self._exiting.append(sidecar)
         running = sidecar.take_running_call()
         try:
@@ -240,14 +244,18 @@ class SidecarClient:
                 self._dispatch()
 
     def _on_ready(self, sidecar: PythonSidecar) -> None:
-        if sidecar is self._current:
-            self._dispatch()
+        if sidecar is not self._current:
+            return
+        if sidecar.has_answered:
+            self._breaker.record_success()
+        self._dispatch()
 
     def _on_exit(self, sidecar: PythonSidecar) -> None:
         if sidecar is not self._current:
             return
         # Its stdin is closed, but it may still be running.
         sidecar.kill_at = time.monotonic() + EXIT_TIMEOUT
+        self._breaker.record_failure()
         self._current = None
         self._exiting.append(sidecar)
         self._dispatch()

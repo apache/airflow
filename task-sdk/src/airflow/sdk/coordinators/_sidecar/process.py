@@ -165,6 +165,7 @@ class PythonSidecar(WatchedSubprocess):
     _running_call: PendingCall[Any] | None = attrs.field(default=None, init=False)
     _running_since: float | None = attrs.field(default=None, init=False)
     _has_started: bool = attrs.field(default=False, init=False)
+    _has_answered: bool = attrs.field(default=False, init=False)
     _exiting: bool = attrs.field(default=False, init=False)
     _killed: bool = attrs.field(default=False, init=False)
 
@@ -196,6 +197,11 @@ class PythonSidecar(WatchedSubprocess):
     def has_started(self) -> bool:
         """Whether the process has asked for its first call, which it does once it can run one."""
         return self._has_started
+
+    @property
+    def has_answered(self) -> bool:
+        """Whether the process has answered a call, which shows that it can run one."""
+        return self._has_answered
 
     @property
     def is_idle(self) -> bool:
@@ -325,6 +331,7 @@ class PythonSidecar(WatchedSubprocess):
         return ResponseSent.ALREADY_SENT
 
     def _handle_call_done(self, msg: SidecarCallDone, log: FilteringBoundLogger, req_id: int) -> ResponseSent:
+        self._has_answered = True
         running = self.take_running_call()
         self._wait_for_a_call(req_id)
         if running is not None:
@@ -334,6 +341,7 @@ class PythonSidecar(WatchedSubprocess):
     def _handle_call_failed(
         self, msg: SidecarCallFailed, log: FilteringBoundLogger, req_id: int
     ) -> ResponseSent:
+        self._has_answered = True
         running = self.take_running_call()
         self._wait_for_a_call(req_id)
         if running is not None:

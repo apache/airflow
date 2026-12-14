@@ -23,6 +23,7 @@ backend. The supervisor runs them in a sidecar process of the task, so the long-
 keeps none of their state.
 
 - ``client``: the supervisor side, which queues the calls, and starts, watches and replaces the process.
+- ``breaker``: the circuit breaker that stops the client restarting a sidecar that keeps failing.
 - ``process``: the sidecar process, which runs the calls of its jobs, and the supervisor's handle on it.
 - ``comms``: the messages between the two.
 - ``app``: the router of each job, and the app that a sidecar builds from them.
