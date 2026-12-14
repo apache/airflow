@@ -1865,6 +1865,7 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
         return self.resp_decoder.decode(buffer)
 
     async def _reader_loop(self) -> None:
+        reader_error: BaseException | None = None
         try:
             while True:
                 frame = await self._aread_frame()
@@ -1873,10 +1874,17 @@ class TriggerCommsDecoder(CommsDecoder[ToTriggerRunner, ToTriggerSupervisor]):
                     future.set_result(frame)
                 else:
                     self.log.warning("Got response for unknown request frame", frame_id=frame.id)
+        except BaseException as e:
+            reader_error = e
+            raise
         finally:
+            # Fail rather than cancel the waiters: a CancelledError would bypass the callers'
+            # ``except Exception`` handling and make a lost supervisor look like a cancellation.
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.cancel("Reader loop exited")
+                    error = ConnectionError("Supervisor connection lost")
+                    error.__cause__ = reader_error
+                    fut.set_exception(error)
             self._pending.clear()
 
     async def start_reader(self) -> None:

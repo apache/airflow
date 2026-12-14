@@ -6255,8 +6255,8 @@ async def test_all_send_paths_concurrent(decoder_pair):
 
 
 @pytest.mark.asyncio
-async def test_connection_close_cancels_pending(decoder_pair):
-    """When the connection closes while asend() is awaiting, the future is cancelled."""
+async def test_connection_close_fails_pending(decoder_pair):
+    """When the connection closes while asend() is awaiting, asend() raises ConnectionError."""
     decoder, server_sock = decoder_pair
 
     task = asyncio.create_task(
@@ -6266,8 +6266,36 @@ async def test_connection_close_cancels_pending(decoder_pair):
 
     server_sock.close()
 
-    with pytest.raises((asyncio.CancelledError, Exception)):
+    with pytest.raises(ConnectionError, match="Supervisor connection lost"):
         await asyncio.wait_for(task, timeout=5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.execution_timeout(15)
+async def test_runner_reports_supervisor_lost_during_sync(decoder_pair, caplog):
+    """Losing the supervisor while waiting for a sync reply fails the runner like losing it between syncs."""
+    decoder, server_sock = decoder_pair
+    runner = TriggerRunner()
+
+    async def use_decoder_pair():
+        runner.comms_decoder = decoder
+
+    def supervisor_closes_after_sync_request():
+        _read_frame_sync(server_sock)
+        server_sock.close()
+
+    sup = threading.Thread(target=supervisor_closes_after_sync_request, daemon=True)
+    sup.start()
+
+    with mock.patch.object(runner, "init_comms", autospec=True, side_effect=use_decoder_pair):
+        # Shutdown awaits the dead reader task, which re-raises its own EOF error, as it does
+        # when the connection is lost between syncs.
+        with pytest.raises(asyncio.IncompleteReadError):
+            await runner.arun()
+
+    sup.join(timeout=5)
+    assert runner.stop is True
+    assert "Trigger runner failed" in caplog
 
 
 @pytest.mark.asyncio
