@@ -17,6 +17,9 @@
  * under the License.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, it, expect } from "vitest";
 import {
   Dag,
@@ -26,9 +29,13 @@ import {
   getDagTaskInputs,
   getDagTaskRecords,
   Label,
+  TRIGGER_RULES,
+  WEIGHT_RULES,
   type DagSpec,
   type TaskRef,
   type TaskSpec,
+  type TriggerRule,
+  type WeightRule,
 } from "../../src/sdk/dag.js";
 import { Bundle, finalizeBundleDags } from "../../src/sdk/bundle.js";
 import { brandOperator, type Operator } from "../../src/sdk/operator.js";
@@ -415,6 +422,55 @@ describe("Dag", () => {
       'queue in the spec for Dag "example_dag" task "transform" must not be blank',
     );
     expect(dag.taskIds).toEqual([]);
+  });
+
+  it.each(["all_sucess", "ALL_SUCCESS", ""])(
+    "rejects the unknown trigger rule %j",
+    (triggerRule) => {
+      const dag = new Dag("example_dag");
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("transform", async () => undefined, { triggerRule })).toThrowError(
+        `triggerRule in the spec for Dag "example_dag" task "transform" is ${JSON.stringify(triggerRule)}; ` +
+          "use one of all_success,",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
+
+  it.each(["upwards", "Upstream", "", "my_plugin.strategies.DecreasingPriorityStrategy"])(
+    "rejects the unknown weight rule %j",
+    (weightRule) => {
+      const dag = new Dag("example_dag");
+      // @ts-expect-error exercising the runtime guard against an untyped caller.
+      expect(() => dag.task("transform", async () => undefined, { weightRule })).toThrowError(
+        `weightRule in the spec for Dag "example_dag" task "transform" is ${JSON.stringify(weightRule)}; ` +
+          "use one of downstream, upstream, absolute",
+      );
+      expect(dag.taskIds).toEqual([]);
+    },
+  );
+
+  it("accepts every trigger rule and weight rule", () => {
+    const dag = new Dag("example_dag");
+    for (const triggerRule of TRIGGER_RULES)
+      dag.task(`t_${triggerRule}`, async () => undefined, {
+        triggerRule: triggerRule as TriggerRule,
+      });
+    for (const weightRule of WEIGHT_RULES)
+      dag.task(`w_${weightRule}`, async () => undefined, { weightRule: weightRule as WeightRule });
+    expect(dag.taskIds).toHaveLength(TRIGGER_RULES.size + WEIGHT_RULES.size);
+  });
+
+  const coreDir = join(dirname(fileURLToPath(import.meta.url)), "../../../airflow-core");
+
+  // Skipped outside the monorepo, such as in an extracted source release.
+  it.skipIf(!existsSync(coreDir)).each([
+    ["trigger_rule.py", TRIGGER_RULES],
+    ["weight_rule.py", WEIGHT_RULES],
+  ])("matches the values of Airflow's %s", (file, rules) => {
+    const source = readFileSync(join(coreDir, "src/airflow/task", file), "utf8");
+    const values = [...source.matchAll(/^ {4}[A-Z_]+ = "([a-z_]+)"$/gm)].map((match) => match[1]);
+    expect(new Set(values)).toEqual(rules);
   });
 
   it.each([
@@ -1155,6 +1211,16 @@ describe("Dag", () => {
         /prefixGroupId for Dag "grouped" task group "checks" must be a boolean/,
       ],
       [
+        "a groupDisplayName that is not a string",
+        { groupDisplayName: 7 },
+        /groupDisplayName for Dag "grouped" task group "checks" must be a string/,
+      ],
+      [
+        "a uiColor that is not a string",
+        { uiColor: null },
+        /uiColor for Dag "grouped" task group "checks" must be a string/,
+      ],
+      [
         "options that are not an object",
         7,
         /options for Dag "grouped" task group "checks" must be an object/,
@@ -1164,6 +1230,41 @@ describe("Dag", () => {
 
       expect(() => dag.taskGroup("checks", options as never)).toThrowError(expected);
       expect(getDagTaskGroups(dag).size).toBe(0);
+    });
+
+    it("records the options it was declared with, as given", () => {
+      const dag = new Dag("grouped");
+      dag.taskGroup("transform", {
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+      });
+
+      expect(getDagTaskGroups(dag).get("transform")).toEqual({
+        groupId: "transform",
+        prefixGroupId: true,
+        groupDisplayName: "Transform",
+        tooltip: "cleans the rows",
+        docMd: "# transform",
+        uiColor: "#f0f0f0",
+        uiFgColor: "#101010",
+        taskIds: [],
+        childGroupIds: [],
+      });
+    });
+
+    it("treats an option set to undefined as unset", () => {
+      const dag = new Dag("grouped");
+      dag.taskGroup("checks", { prefixGroupId: undefined, tooltip: undefined });
+
+      expect(getDagTaskGroups(dag).get("checks")).toEqual({
+        groupId: "checks",
+        prefixGroupId: true,
+        taskIds: [],
+        childGroupIds: [],
+      });
     });
 
     describe("its ID, which follows Python's validate_group_key", () => {

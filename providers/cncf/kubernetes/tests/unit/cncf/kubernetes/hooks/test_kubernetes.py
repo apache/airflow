@@ -23,6 +23,7 @@ import json
 import os
 import socket
 import ssl
+import sys
 import tempfile
 from asyncio import Future
 from unittest import mock
@@ -33,10 +34,17 @@ import kubernetes
 import pytest
 import pytest_asyncio
 import yaml
-from kubernetes.client import V1Deployment, V1DeploymentStatus
-from kubernetes.client.rest import ApiException
+from kubernetes.client import (
+    V1Deployment,
+    V1DeploymentSpec,
+    V1DeploymentStatus,
+    V1LabelSelector,
+    V1PodTemplateSpec,
+)
+from kubernetes.client.rest import ApiException, RESTResponse
 from kubernetes.config import ConfigException
 from kubernetes_asyncio import client as async_client
+from urllib3 import HTTPResponse
 
 from airflow.models import Connection
 from airflow.providers.cncf.kubernetes.exceptions import KubernetesApiPermissionError
@@ -74,18 +82,20 @@ POLL_INTERVAL = 100
 YAML_URL = "https://test-yaml-url.com"
 
 NOT_READY_DEPLOYMENT = V1Deployment(
+    spec=V1DeploymentSpec(selector=V1LabelSelector(), template=V1PodTemplateSpec()),
     status=V1DeploymentStatus(
         observed_generation=1,
         ready_replicas=None,
         replicas=None,
         unavailable_replicas=1,
         updated_replicas=None,
-    )
+    ),
 )
 READY_DEPLOYMENT = V1Deployment(
+    spec=V1DeploymentSpec(selector=V1LabelSelector(), template=V1PodTemplateSpec()),
     status=V1DeploymentStatus(
         observed_generation=1, ready_replicas=1, replicas=1, unavailable_replicas=None, updated_replicas=1
-    )
+    ),
 )
 DEPLOYMENT_NAME = "test-deployment-name"
 
@@ -119,19 +129,44 @@ class TestTimeoutK8sApiClient:
             ),
         ],
     )
-    def test_call_api_timeout_inject(self, kwargs, expected_timeout):
-        with mock.patch("kubernetes.client.ApiClient.call_api") as mocked_call_api:
-            mocked_call_api.return_value = "ok"
-            cli = _TimeoutK8sApiClient()
+    @mock.patch("kubernetes.client.rest.RESTClientObject.request", autospec=True)
+    def test_call_api_timeout_inject(self, mocked_request, kwargs, expected_timeout):
+        mocked_request.return_value = RESTResponse(HTTPResponse(body=b'{"items": []}', status=200))
+        with _TimeoutK8sApiClient() as cli:
+            result = kubernetes.client.CoreV1Api(cli).list_namespaced_pod("default", **kwargs)
 
-            out = cli.call_api("arg1", kwargs_arg1="fake", **kwargs)
+        assert result.items == []
+        assert mocked_request.call_args.kwargs["_request_timeout"] == expected_timeout
 
-            mocked_call_api.assert_called_once()
-            call_args, call_kwargs = mocked_call_api.call_args
-            assert call_args[0] == "arg1"
-            assert call_kwargs["kwargs_arg1"] == "fake"
-            assert call_kwargs["_request_timeout"] == expected_timeout
-            assert out == "ok"
+
+@pytest.mark.non_db_test_override
+@pytest.mark.parametrize(
+    ("method", "kwargs", "response_body", "expected_type"),
+    [
+        (
+            "get_deployment_status",
+            {"name": "test", "namespace": "default"},
+            {"spec": {"selector": {}, "template": {}}},
+            kubernetes.client.V1Deployment,
+        ),
+        ("get_job", {"job_name": "test", "namespace": "default"}, {}, kubernetes.client.V1Job),
+        ("get_job_status", {"job_name": "test", "namespace": "default"}, {}, kubernetes.client.V1Job),
+        ("list_jobs_all_namespaces", {}, {"items": []}, kubernetes.client.V1JobList),
+        ("list_jobs_from_namespace", {"namespace": "default"}, {"items": []}, kubernetes.client.V1JobList),
+    ],
+)
+@mock.patch("kubernetes.client.rest.RESTClientObject.request", autospec=True)
+def test_hook_reads_with_generated_client(mocked_request, method, kwargs, response_body, expected_type):
+    mocked_request.return_value = RESTResponse(
+        HTTPResponse(body=json.dumps(response_body).encode(), status=200)
+    )
+    with _TimeoutK8sApiClient() as cli:
+        hook = KubernetesHook()
+        hook.api_client = cli
+        result = getattr(hook, method)(**kwargs)
+
+    assert isinstance(result, expected_type)
+    assert mocked_request.call_count == 1
 
 
 class TestTimeoutAsyncK8sApiClient:
@@ -710,7 +745,7 @@ class TestKubernetesHook:
         job_actual = hook.get_job_status(job_name=JOB_NAME, namespace=NAMESPACE)
 
         mock_client.read_namespaced_job.assert_called_once_with(
-            name=JOB_NAME, namespace=NAMESPACE, pretty=True
+            name=JOB_NAME, namespace=NAMESPACE, pretty="true"
         )
         assert job_actual == job_expected
 
@@ -2375,9 +2410,51 @@ class TestAsyncKubernetesHook:
 
         assert len({id(client) for client in clients}) == 3
         assert mock_create_ssl.call_count == 3
-        assert mock_load_config.await_count == 3
+        # The kubeconfig is parsed once; later calls reuse its loader (and its exec token).
+        assert mock_load_config.await_count == 1
+        mock_load_config.return_value.load_and_set.assert_awaited_with(hook.client_configuration)
+        assert mock_load_config.return_value.load_and_set.await_count == 2
         assert hook._cached_kube_client is None
         assert not hook._client_cacheable
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("third_access_at", "expected_exec_runs"),
+        [
+            pytest.param("2026-01-01T00:09:00Z", 1, id="token_still_valid"),
+            # kubernetes_asyncio refreshes an exec token 5 minutes before it expires.
+            pytest.param("2026-01-01T00:11:00Z", 2, id="token_about_to_expire"),
+        ],
+    )
+    async def test_exec_auth_runs_exec_plugin_once_per_token(
+        self, tmp_path, time_machine, third_access_at, expected_exec_runs
+    ):
+        time_machine.move_to("2026-01-01T00:00:00Z", tick=False)
+        runs_file = tmp_path / "runs"
+        credential = {
+            "apiVersion": "client.authentication.k8s.io/v1beta1",
+            "kind": "ExecCredential",
+            "status": {"token": "exec-token", "expirationTimestamp": "2026-01-01T00:15:00Z"},
+        }
+        exec_plugin = tmp_path / "get-token"
+        exec_plugin.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib\n"
+            f"runs = pathlib.Path({str(runs_file)!r})\n"
+            "runs.write_text(str(int(runs.read_text()) + 1) if runs.exists() else '1')\n"
+            f"print({json.dumps(credential)!r})\n"
+        )
+        exec_plugin.chmod(0o755)
+        config = json.loads(json.dumps(self.EXEC_AUTH_CONFIG_DICT))
+        config["users"][0]["user"]["exec"]["command"] = str(exec_plugin)
+        hook = AsyncKubernetesHook(conn_id=None, in_cluster=False, config_dict=config)
+
+        for access_at in ("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z", third_access_at):
+            time_machine.move_to(access_at, tick=False)
+            async with hook.get_conn() as client:
+                assert client.configuration.api_key["BearerToken"] == "Bearer exec-token"
+
+        assert int(runs_file.read_text()) == expected_exec_runs
 
     @pytest.mark.asyncio
     async def test_close_releases_cached_client_and_is_idempotent(self, hook):

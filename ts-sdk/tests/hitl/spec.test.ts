@@ -254,7 +254,7 @@ describe("hitl", () => {
       [
         "a param schema that is not JSON",
         { subject: "s", options: ["a"], params: { n: { value: 1, schema: { max: Infinity } } } },
-        /param "n" key "schema" holds Infinity, which JSON cannot carry/,
+        /param "n" key "schema" holds Infinity at max, which JSON cannot carry/,
       ],
       [
         "a param with a key it does not declare",

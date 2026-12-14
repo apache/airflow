@@ -57,6 +57,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.pool import Pool
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.plugins_manager import get_scheduling_class_teams
@@ -334,7 +335,6 @@ def _serialize_dag_capturing_errors(
     from airflow.api_fastapi.app import get_auth_manager_cls
     from airflow.models.dagcode import DagCode
 
-    # Updating serialized DAG can not be faster than a minimum interval to reduce database write rate.
     MIN_SERIALIZED_DAG_UPDATE_INTERVAL = conf.getint(
         "core", "min_serialized_dag_update_interval", fallback=30
     )
@@ -443,6 +443,43 @@ def _build_duplicate_dag_id_warnings(
         warnings.add(DagWarning(dag.dag_id, DagWarningType.DUPLICATE_DAG_ID, message))
 
     return warnings
+
+
+def _get_task_pools(dag: LazyDeserializedDAG) -> set[str]:
+    default_pool = (
+        (dag.data.get("client_defaults") or {}).get("tasks", {}).get("pool", Pool.DEFAULT_POOL_NAME)
+    )
+    pools = set()
+    for raw_task in dag.data["dag"]["tasks"]:
+        task = raw_task[Encoding.VAR]
+        pools.add((task["partial_kwargs"] if task.get("_is_mapped") else task).get("pool", default_pool))
+    return pools
+
+
+def _build_nonexistent_pool_warnings(
+    dags: Collection[LazyDeserializedDAG], *, session: Session
+) -> set[DagWarning]:
+    """
+    Build a warning for each Dag with a task whose pool is not in the pool table.
+
+    The check runs here instead of at parse time because the parsing process has no access to
+    the pool table.
+    """
+    pools_by_dag_id = {dag.dag_id: _get_task_pools(dag) for dag in dags}
+    referenced_pools = set().union(*pools_by_dag_id.values())
+    if not referenced_pools:
+        return set()
+
+    existing_pools = set(session.scalars(select(Pool.pool).where(Pool.pool.in_(referenced_pools))))
+    return {
+        DagWarning(
+            dag_id,
+            DagWarningType.NONEXISTENT_POOL,
+            f"Dag '{dag_id}' references non-existent pools: {sorted(nonexistent_pools)!r}",
+        )
+        for dag_id, pools in pools_by_dag_id.items()
+        if (nonexistent_pools := pools - existing_pools)
+    }
 
 
 def _update_dag_warnings(
@@ -814,6 +851,18 @@ def update_dag_parsing_results_in_db(
         log.exception("Error building duplicate dag_id warnings.")
     else:
         warnings = set(warnings) | duplicate_warnings
+
+    try:
+        pool_warnings = _build_nonexistent_pool_warnings(dags, session=session)
+    except Exception:
+        if atomic:
+            raise
+        log.exception("Error building non-existent pool warnings.")
+    else:
+        # The pool table decides, whatever a processor reported for this type.
+        warnings = {
+            warning for warning in warnings if warning.warning_type != DagWarningType.NONEXISTENT_POOL
+        } | pool_warnings
 
     for attempt in run_with_db_retries(max_retries=1 if atomic else MAX_DB_RETRIES, logger=log):
         with attempt:
@@ -1452,6 +1501,8 @@ class AssetModelOperation(NamedTuple):
         refs_to_add: dict[tuple[str, str], set[int]] = {}
         refs_to_remove: dict[tuple[str, str], set[int]] = {}
         triggers: dict[int, dict] = {}
+        # {(name, uri): {trigger_hash: watcher_name}}
+        watcher_names: dict[tuple[str, str], dict[int, str]] = {}
 
         # Optimization: if no asset collected, skip fetching active assets
         active_assets = _find_active_assets(self.assets, session=session) if self.assets else {}
@@ -1471,12 +1522,31 @@ class AssetModelOperation(NamedTuple):
                 for trigger in asset_watcher_triggers
             }
             triggers.update(trigger_hash_to_trigger_dict)
+            watcher_names[name_uri] = {
+                trigger_hash: trigger["watcher_name"]
+                for trigger_hash, trigger in trigger_hash_to_trigger_dict.items()
+            }
             trigger_hash_from_asset: set[int] = set(trigger_hash_to_trigger_dict.keys())
 
             asset_model = assets[name_uri]
-            trigger_hash_from_asset_model: set[int] = {
-                BaseEventTrigger.hash(trigger.classpath, trigger.kwargs) for trigger in asset_model.triggers
-            }
+            trigger_hash_from_asset_model: set[int] = set()
+            for watcher in asset_model.watchers:
+                trigger_hash = BaseEventTrigger.hash(watcher.trigger.classpath, watcher.trigger.kwargs)
+                trigger_hash_from_asset_model.add(trigger_hash)
+                # Names are otherwise only written when a reference is created, so a watcher renamed
+                # in the Dag file (or a wrong name stored by an older version) would never be corrected.
+                watcher_name = watcher_names[name_uri].get(trigger_hash)
+                if watcher_name is not None and watcher.name != watcher_name:
+                    # Two Dags declaring the same asset and trigger under different watcher names make
+                    # the stored name flip on every sync, so surface the conflict.
+                    log.warning(
+                        "Changing asset watcher name",
+                        asset_name=name_uri[0],
+                        asset_uri=name_uri[1],
+                        old_name=watcher.name,
+                        new_name=watcher_name,
+                    )
+                    watcher.name = watcher_name
 
             # Optimization: no diff between the DB and DAG definitions, no update needed
             if trigger_hash_from_asset == trigger_hash_from_asset_model:
@@ -1537,10 +1607,10 @@ class AssetModelOperation(NamedTuple):
                 asset_model = assets[name_uri]
 
                 for trigger_hash in trigger_hashes:
-                    trigger = triggers.get(trigger_hash)
+                    watcher_name = watcher_names[name_uri].get(trigger_hash)
                     orm_trigger = orm_triggers.get(trigger_hash)
-                    if orm_trigger and trigger:
-                        asset_model.add_trigger(orm_trigger, trigger["watcher_name"])
+                    if orm_trigger and watcher_name is not None:
+                        asset_model.add_trigger(orm_trigger, watcher_name)
 
         if refs_to_remove:
             # Remove old references

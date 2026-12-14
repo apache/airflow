@@ -23,6 +23,7 @@ import os
 import pickle
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from datetime import timedelta
 from pathlib import Path
@@ -43,6 +44,8 @@ from airflow._shared.timezones.timezone import datetime as datetime_tz
 from airflow.configuration import conf
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag
 from airflow.exceptions import AirflowException, DagNotPartitionedError, InvalidPartitionKeyError
+from airflow.executors.base_executor import BaseExecutor
+from airflow.executors.executor_loader import ExecutorLoader
 from airflow.models.asset import (
     AssetAliasModel,
     AssetDagRunQueue,
@@ -68,6 +71,8 @@ from airflow.models.hitl import HITLDetail
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance as TI
 from airflow.models.trigger import handle_event_submit
+from airflow.models.variable import Variable
+from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
@@ -77,11 +82,13 @@ from airflow.sdk import (
     CronPartitionTimetable,
     PartitionedAtRuntime,
     TaskGroup,
+    Variable as SdkVariable,
     setup,
     task as task_decorator,
     task_group,
     teardown,
 )
+from airflow.sdk.definitions import dag as sdk_dag_module
 from airflow.sdk.definitions._internal.contextmanager import TaskGroupContext
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions._internal.templater import NativeEnvironment, SandboxedEnvironment
@@ -102,7 +109,7 @@ from airflow.timetables.simple import (
     OnceTimetable,
 )
 from airflow.triggers.base import TriggerEvent
-from airflow.utils.session import create_session
+from airflow.utils.session import create_session, create_session_async
 from airflow.utils.sqlalchemy import with_row_locks
 from airflow.utils.state import DagRunState, DagSchedulingState, State, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
@@ -394,6 +401,21 @@ class TestDag:
         # Assert directly on the created DagRun object returned from the DB
         assert dr.logical_date == past_logical_date
         assert dr.start_date == frozen_now
+
+    def test_dag_test_succeeds_with_deadline(self, dag_maker):
+        with dag_maker(
+            dag_id="test_dag_test_with_deadline",
+            deadline=DeadlineAlert(
+                reference=DeadlineReference.DAGRUN_QUEUED_AT,
+                interval=timedelta(hours=1),
+                callback=AsyncCallback(empty_callback_for_deadline),
+            ),
+        ) as dag:
+            EmptyOperator(task_id="task1")
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
 
     def teardown_method(self) -> None:
         clear_db_runs()
@@ -1154,6 +1176,36 @@ class TestDag:
         # Wrong (logical_date) ordering: last 2 are Run1(+10d, FAILED) and Run3(+6d, FAILED) → paused.
         session.expire_all()
         assert not session.get(DagModel, dag.dag_id).is_paused
+
+    @mock.patch("airflow.models.dagrun.stats.incr")
+    @pytest.mark.db_test
+    def test_auto_pause_emits_metric(self, mock_stats_incr, testing_dag_bundle):
+        """Verify stats.incr("dag.auto_paused") is emitted when the scheduler auto-pauses a DAG."""
+        dag_id = "dag_auto_pause_metric"
+        dag = DAG(dag_id, schedule=None, is_paused_upon_creation=False, max_consecutive_failed_dag_runs=1)
+        op1 = BashOperator(task_id="task", bash_command="exit 1;")
+        dag.add_task(op1)
+        session = settings.Session()
+        session.add(DagModel(dag_id=dag.dag_id, bundle_name="testing", is_stale=False))
+        session.flush()
+
+        scheduler_dag = sync_dag_to_db(dag, session=session)
+        self._add_dag_run(
+            scheduler_dag,
+            op1,
+            session,
+            run_id="run_fail",
+            logical_date=TEST_DATE,
+            run_after=TEST_DATE,
+            ti_state=TaskInstanceState.FAILED,
+            run_state=State.FAILED,
+        )
+
+        assert session.get(DagModel, dag.dag_id).is_paused
+        mock_stats_incr.assert_any_call(
+            "dag.auto_paused",
+            tags={"dag_id": dag_id},
+        )
 
     def test_dag_is_deactivated_upon_dagfile_deletion(self, dag_maker):
         dag_id = "old_existing_dag"
@@ -1946,6 +1998,284 @@ class TestDag:
         dag.test()
         mock_object.assert_called_with("output of first task")
 
+    def test_dag_test_threads_of_a_task_push_and_read_xcoms(self, testing_dag_bundle, session):
+        """A task's own threads make SDK calls while others are served: each gets its own answer."""
+        dag = DAG(dag_id="test_dag_test_xcoms_from_threads", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator
+        def produce(ti=None):
+            def work(x):
+                for n in range(5):
+                    ti.xcom_push(key=f"k{n}_{x}", value=x)
+                    assert ti.xcom_pull(task_ids="produce", key=f"k{n}_{x}") == x
+                return x
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return sorted(pool.map(work, range(8)))
+
+        with dag:
+            produce()
+        sync_dag_to_db(dag)
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.SUCCESS
+        keys = set(
+            session.scalars(
+                select(XComModel.key).where(XComModel.dag_id == dag.dag_id, XComModel.run_id == dr.run_id)
+            )
+        )
+        assert {f"k{n}_{x}" for n in range(5) for x in range(8)} <= keys
+
+    def test_dag_test_threads_of_a_task_read_variables_while_another_is_served(
+        self, testing_dag_bundle, session
+    ):
+        """
+        A Variable lookup must not miss while another thread's request is served: hiding the comms
+        from the whole process sent it to the fallback secrets backends, which do not have a
+        Variable stored in the metadata database.
+        """
+        Variable.set(key="in_process_db_variable", value="v", session=session)
+        session.commit()
+        dag = DAG(dag_id="test_dag_test_variables_from_threads", schedule=None, start_date=DEFAULT_DATE)
+
+        @task_decorator
+        def read(ti=None):
+            def work(x):
+                for _ in range(25):
+                    assert SdkVariable.get("in_process_db_variable") == "v"
+                    ti.xcom_push(key=f"k_{x}", value=x)
+                return x
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                return sorted(pool.map(work, range(8)))
+
+        with dag:
+            read()
+        sync_dag_to_db(dag)
+
+        assert dag.test().state == DagRunState.SUCCESS
+
+    @mock.patch.object(sdk_dag_module.log, "warning", autospec=True)
+    def test_dag_test_marks_the_tasks_after_a_failure_without_waiting(
+        self, mock_warning, testing_dag_bundle, monkeypatch
+    ):
+        sleeps: list[float] = []
+        monkeypatch.setattr(time, "sleep", sleeps.append)
+        with DAG(dag_id="test_dag_test_failure_chain", schedule=None, start_date=DEFAULT_DATE) as dag:
+
+            @task_decorator
+            def fail():
+                raise RuntimeError("boom")
+
+            @task_decorator
+            def after(value):
+                return value
+
+            after(after(after(fail())))
+        sync_dag_to_db(dag)
+
+        dr = dag.test()
+
+        assert dr.state == DagRunState.FAILED
+        assert {ti.task_id: ti.state for ti in dr.get_task_instances()} == {
+            "fail": TaskInstanceState.FAILED,
+            "after": TaskInstanceState.UPSTREAM_FAILED,
+            "after__1": TaskInstanceState.UPSTREAM_FAILED,
+            "after__2": TaskInstanceState.UPSTREAM_FAILED,
+        }
+        # Each pass marks the next task upstream_failed, so the run goes on at once rather than stopping to
+        # report the rest as unrunnable.
+        assert sleeps == []
+        assert not any(call.args[0].startswith("No tasks to run") for call in mock_warning.call_args_list)
+
+    @mock.patch.object(sdk_dag_module.log, "info", autospec=True)
+    def test_dag_test_marks_a_failed_branch_while_another_task_waits_to_retry(
+        self, mock_info, testing_dag_bundle, monkeypatch, time_machine
+    ):
+        events: list[str] = []
+
+        def sleep(seconds):
+            events.append("sleep")
+            time_machine.shift(timedelta(minutes=2))
+
+        time_machine.move_to(DEFAULT_DATE + timedelta(days=1), tick=True)
+        monkeypatch.setattr(time, "sleep", sleep)
+        with DAG(
+            dag_id="test_dag_test_failed_branch_and_retry", schedule=None, start_date=DEFAULT_DATE
+        ) as dag:
+
+            @task_decorator(retries=1, retry_delay=timedelta(minutes=5))
+            def flaky(ti=None):
+                events.append("flaky")
+                if ti.try_number == 1:
+                    raise RuntimeError("retry this attempt")
+
+            @task_decorator
+            def fail():
+                raise RuntimeError("boom")
+
+            @task_decorator
+            def after(value):
+                return value
+
+            @task_decorator(trigger_rule=TriggerRule.ALL_DONE)
+            def cleanup():
+                events.append("cleanup")
+
+            flaky()
+            after(after(fail())) >> cleanup()
+        sync_dag_to_db(dag)
+
+        dr = dag.test()
+
+        assert {ti.task_id: ti.state for ti in dr.get_task_instances()} == {
+            "flaky": TaskInstanceState.SUCCESS,
+            "fail": TaskInstanceState.FAILED,
+            "after": TaskInstanceState.UPSTREAM_FAILED,
+            "after__1": TaskInstanceState.UPSTREAM_FAILED,
+            "cleanup": TaskInstanceState.SUCCESS,
+        }
+        # The tasks below the failure are marked one pass after another without waiting for the retry...
+        assert events.index("cleanup") < events.index("sleep")
+        # ...and the loop waits only once the retry is all that is left.
+        assert events[-4:] == ["sleep", "sleep", "sleep", "flaky"]
+        assert mock_info.call_args_list.count(mock.call("Waiting for tasks to retry: %s", "flaky")) == 1
+
+    def test_dag_test_marks_a_failed_branch_while_another_task_awaits_input(
+        self, testing_dag_bundle, monkeypatch
+    ):
+        events: list[str] = []
+
+        def sleep(seconds):
+            events.append("sleep")
+            # The human responds.
+            with create_session(scoped=False) as other_session:
+                other_session.execute(
+                    update(TI)
+                    .where(TI.dag_id == "test_dag_test_failed_branch_and_input", TI.task_id == "ask")
+                    .values(state=TaskInstanceState.SUCCESS)
+                )
+
+        def add_failed_branch():
+            @task_decorator
+            def fail():
+                raise RuntimeError("boom")
+
+            @task_decorator
+            def after(value):
+                return value
+
+            @task_decorator(trigger_rule=TriggerRule.ALL_DONE)
+            def cleanup():
+                events.append("cleanup")
+
+            after(after(fail())) >> cleanup()
+
+        monkeypatch.setattr(time, "sleep", sleep)
+        dag = self._make_awaiting_input_dag(
+            "test_dag_test_failed_branch_and_input", [], add_tasks=add_failed_branch
+        )
+
+        dr = dag.test()
+
+        assert {ti.task_id: ti.state for ti in dr.get_task_instances()} == {
+            "ask": TaskInstanceState.SUCCESS,
+            "fail": TaskInstanceState.FAILED,
+            "after": TaskInstanceState.UPSTREAM_FAILED,
+            "after__1": TaskInstanceState.UPSTREAM_FAILED,
+            "cleanup": TaskInstanceState.SUCCESS,
+        }
+        # The loop waits for the response only once the rest of the run is done.
+        assert events == ["cleanup", "sleep"]
+
+    def test_dag_test_does_not_run_the_tasks_a_fail_fast_failure_skipped(self, testing_dag_bundle):
+        ran: list[str] = []
+        with DAG(
+            dag_id="test_dag_test_fail_fast_siblings", schedule=None, start_date=DEFAULT_DATE, fail_fast=True
+        ) as dag:
+
+            @task_decorator
+            def sibling(ti=None):
+                ran.append(ti.task_id)
+                # The three tasks are scheduled in one pass; whichever runs first fails.
+                if len(ran) == 1:
+                    raise RuntimeError("boom")
+
+            for _ in range(3):
+                sibling()
+        sync_dag_to_db(dag)
+
+        dr = dag.test()
+
+        assert len(ran) == 1
+        assert {ti.task_id: ti.state for ti in dr.get_task_instances()} == {
+            "sibling": TaskInstanceState.SKIPPED,
+            "sibling__1": TaskInstanceState.SKIPPED,
+            "sibling__2": TaskInstanceState.SKIPPED,
+        } | {ran[0]: TaskInstanceState.FAILED}
+
+    @mock.patch.object(ExecutorLoader, "get_default_executor", autospec=True)
+    def test_dag_test_does_not_queue_a_mapped_try_superseded_before_its_turn(
+        self, mock_get_default_executor, testing_dag_bundle
+    ):
+        class SupersedingExecutor(BaseExecutor):
+            """Supersede a scheduled sibling of the first try received; succeed every try on heartbeat."""
+
+            jwt_generator = None
+
+            def __init__(self):
+                super().__init__()
+                self.received = []
+                self.superseded = None
+
+            def queue_workload(self, workload, session):
+                self.received.append(workload.ti.id)
+                if self.superseded is None:
+                    with create_session(scoped=False) as other:
+                        sibling = other.scalars(
+                            select(TI)
+                            .where(
+                                TI.dag_id == workload.ti.dag_id,
+                                TI.run_id == workload.ti.run_id,
+                                TI.task_id == workload.ti.task_id,
+                                TI.id != workload.ti.id,
+                                TI.state == TaskInstanceState.SCHEDULED,
+                            )
+                            .limit(1)
+                        ).one()
+                        sibling.archive(reason="superseded", session=other)
+                        self.superseded = sibling.id
+
+            def heartbeat(self):
+                with create_session(scoped=False) as other:
+                    other.execute(
+                        update(TI).where(TI.id.in_(self.received)).values(state=TaskInstanceState.SUCCESS)
+                    )
+
+            def end(self):
+                pass
+
+        executor = SupersedingExecutor()
+        mock_get_default_executor.return_value = executor
+        with DAG(dag_id="test_dag_test_superseded_mapped_try", schedule=None, start_date=DEFAULT_DATE) as dag:
+
+            @task_decorator
+            def square(x):
+                return x * x
+
+            square.expand(x=[1, 2, 3])
+        sync_dag_to_db(dag)
+
+        dag.test(use_executor=True)
+
+        assert executor.superseded is not None
+        assert executor.superseded not in executor.received
+        with create_session() as session:
+            archived = session.get(TI, executor.superseded)
+            assert archived.working_set is None
+            assert archived.state == TaskInstanceState.SCHEDULED
+
     @pytest.mark.parametrize("callback_error", [None, RuntimeError])
     def test_dag_test_retry_callback_keeps_attempt_live(self, testing_dag_bundle, callback_error):
         observed = []
@@ -2039,8 +2369,12 @@ class TestDag:
         mock_task_object_2.assert_not_called()
 
     @staticmethod
-    def _make_awaiting_input_dag(dag_id, resume_calls):
-        """Build a Dag whose single task parks in AWAITING_INPUT (Human-in-the-loop)."""
+    def _make_awaiting_input_dag(dag_id, resume_calls, add_tasks=None):
+        """
+        Build a Dag whose task ``ask`` parks in AWAITING_INPUT (Human-in-the-loop).
+
+        ``add_tasks``, if given, is called inside the Dag to add more tasks.
+        """
 
         class AskOperator(BaseOperator):
             def execute(self, context):
@@ -2060,6 +2394,8 @@ class TestDag:
         dag = DAG(dag_id=dag_id, schedule=None, start_date=DEFAULT_DATE)
         with dag:
             AskOperator(task_id="ask")
+            if add_tasks is not None:
+                add_tasks()
         sync_dag_to_db(dag)
         return dag
 
@@ -2593,35 +2929,56 @@ my_postgres_conn:
 
     @pytest.mark.need_serialized_dag
     @pytest.mark.parametrize(
-        ("reference_type", "reference_column"),
+        ("reference_type", "reference_column", "state"),
         [
-            pytest.param(DeadlineReference.DAGRUN_LOGICAL_DATE, "logical_date", id="logical_date"),
-            pytest.param(DeadlineReference.DAGRUN_QUEUED_AT, "queued_at", id="queued_at"),
-            pytest.param(DeadlineReference.FIXED_DATETIME(DEFAULT_DATE), "NONE", id="fixed_deadline"),
+            pytest.param(
+                DeadlineReference.DAGRUN_LOGICAL_DATE,
+                "logical_date",
+                DagRunState.QUEUED,
+                id="logical_date",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_QUEUED_AT,
+                "queued_at",
+                DagRunState.QUEUED,
+                id="queued_at",
+            ),
+            pytest.param(
+                DeadlineReference.FIXED_DATETIME(DEFAULT_DATE),
+                "NONE",
+                DagRunState.QUEUED,
+                id="fixed_deadline",
+            ),
+            pytest.param(
+                DeadlineReference.DAGRUN_EXECUTION_STARTED,
+                "start_date",
+                DagRunState.RUNNING,
+                id="start_date",
+            ),
         ],
     )
-    def test_dagrun_deadline(self, reference_type, reference_column, testing_dag_bundle, session):
+    def test_dagrun_deadline(self, reference_type, reference_column, state, testing_dag_bundle, session):
         interval = datetime.timedelta(hours=1)
         dag = DAG(
             dag_id="test_deadline",
-            schedule=datetime.timedelta(days=1),
+            schedule=timedelta(days=1),
             deadline=DeadlineAlert(
                 reference=reference_type,
                 interval=interval,
                 callback=AsyncCallback(empty_callback_for_deadline),
             ),
         )
-
-        # Sync the DAG to the database to create DeadlineAlert records
         scheduler_dag = sync_dag_to_db(dag, session=session)
 
         dr = scheduler_dag.create_dagrun(
             run_id="test_dagrun_deadline",
             run_type=DagRunType.SCHEDULED,
-            state=State.QUEUED,
+            state=state,
             logical_date=TEST_DATE,
             run_after=TEST_DATE,
+            start_date=TEST_DATE if state == DagRunState.RUNNING else None,
             triggered_by=DagRunTriggeredByType.TEST,
+            session=session,
         )
         session.flush()
         dr = session.merge(dr)
@@ -3557,6 +3914,37 @@ class TestDagModel:
         # After clearing the cache the fresh (now team-less) value is returned.
         clear_team_name_cache()
         assert DagModel.get_team_name(dag_id, session=session) is None
+
+    @pytest.mark.asyncio
+    async def test_get_team_name_async_shares_the_cache_of_get_team_name(self, testing_team):
+        session = settings.Session()
+        team_bundle = DagBundleModel(name="async-team-bundle")
+        team_bundle.teams.append(testing_team)
+        no_team_bundle = DagBundleModel(name="async-no-team-bundle")
+        session.add_all([team_bundle, no_team_bundle])
+        session.flush()
+        dag_id = "test_get_team_name_async"
+        orm_dag = DagModel(dag_id=dag_id, bundle_name="async-team-bundle", is_stale=False)
+        session.add(orm_dag)
+        # The async lookup reads on its own connection, so it only sees committed rows.
+        session.commit()
+
+        clear_team_name_cache()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) == "testing"
+
+        # The sync lookup is served from the entry the async one cached.
+        orm_dag.bundle_name = "async-no-team-bundle"
+        session.commit()
+        assert DagModel.get_team_name(dag_id, session=session) == "testing"
+
+        # A cached None is served too, rather than taken for a miss.
+        clear_team_name_cache()
+        assert DagModel.get_team_name(dag_id, session=session) is None
+        orm_dag.bundle_name = "async-team-bundle"
+        session.commit()
+        async with create_session_async() as async_session:
+            assert await DagModel.get_team_name_async(dag_id, session=async_session) is None
 
     def test_get_dag_id_to_team_name_mapping(self, testing_team):
         session = settings.Session()
