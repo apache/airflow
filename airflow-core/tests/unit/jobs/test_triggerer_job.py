@@ -4457,6 +4457,7 @@ class TestTriggerRunner:
         trigger_runner.events.append(
             TriggerEventEntry(3, TriggerEvent(payload={"status": "SUCCESS", "data": object()}), None)
         )
+        trigger_runner.failed_triggers.append((4, None))
 
         async def asend_side_effect(msg):
             if msg.events and len(msg.events) == 3:
@@ -4465,7 +4466,7 @@ class TestTriggerRunner:
 
         trigger_runner.comms_decoder.asend.side_effect = asend_side_effect
 
-        await trigger_runner.sync_state_to_supervisor(finished_ids=[])
+        await trigger_runner.sync_state_to_supervisor(finished_ids=[3])
 
         assert trigger_runner.comms_decoder.asend.call_count == 2
 
@@ -4474,6 +4475,10 @@ class TestTriggerRunner:
 
         assert len(first_call.events) == 3
         assert len(second_call.events) == 2
+        assert second_call.finished == [3, 4]
+        assert second_call.failures == [(4, None), (3, ANY)]
+        assert "Failed to serialize trigger event" in second_call.failures[1][1][-1]
+        assert not trigger_runner.failed_triggers
 
 
 @pytest.mark.asyncio

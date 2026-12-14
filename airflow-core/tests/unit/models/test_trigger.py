@@ -55,9 +55,10 @@ from airflow.triggers.base import (
     TaskSuccessEvent,
     TriggerEvent,
 )
+from airflow.triggers.callback import PAYLOAD_STATUS_KEY
 from airflow.utils.session import create_session
 from airflow.utils.sqlalchemy import with_row_locks
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.state import CallbackState, State, TaskInstanceState
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
@@ -777,6 +778,42 @@ def test_submit_failure(
     updated_task_instance = session.scalar(select(TaskInstance))
     assert updated_task_instance.state == expected_state
     assert updated_task_instance.next_method == expected_next_method
+
+
+@pytest.mark.parametrize(
+    ("state", "triggerer_id", "failure"),
+    [
+        pytest.param(CallbackState.RUNNING, 1, RecordedFailure(1, "Cannot serialize result"), id="running"),
+        pytest.param(CallbackState.QUEUED, None, None, id="queued"),
+    ],
+)
+def test_submit_failure_detaches_callback(session, state, triggerer_id, failure):
+    """A callback must not be started again after its trigger reports a failure."""
+    callback = TriggererCallback(callback_def=AsyncCallback("classpath.callback"))
+    callback.queue(session=session)
+    callback.trigger.triggerer_id = 1
+    session.add(callback)
+    session.flush()
+    trigger_id = callback.trigger_id
+    if state == CallbackState.RUNNING:
+        Trigger.submit_event(trigger_id, TriggerEvent({PAYLOAD_STATUS_KEY: state}), session=session)
+        session.flush()
+
+    Trigger.submit_failure(trigger_id, triggerer_id=2, failure=RecordedFailure(1, "stale"), session=session)
+    session.flush()
+    session.refresh(callback)
+    assert callback.state == state
+    assert callback.trigger_id == trigger_id
+
+    # Recording a failure on the trigger adds one UPDATE to the two lookups and callback update.
+    with assert_queries_count(4 if failure else 3, session=session):
+        Trigger.submit_failure(trigger_id, triggerer_id=triggerer_id, failure=failure, session=session)
+        session.flush()
+    session.refresh(callback)
+
+    assert callback.state == CallbackState.FAILED
+    assert callback.trigger_id is None
+    assert callback.output == (failure.error if failure else "Callback trigger failed")
 
 
 def _watcher_trigger(session, triggerer_id=1, **columns):

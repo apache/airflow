@@ -2197,6 +2197,7 @@ class TriggerRunner:
     def sanitize_trigger_events(self, msg: messages.TriggerStateChanges) -> messages.TriggerStateChanges:
         req_encoder = _new_encoder()
         events_to_send: list[TriggerEventEntry] = []
+        failures_to_send = list(msg.failures or ())
 
         if msg.events:
             for entry in msg.events:
@@ -2208,18 +2209,18 @@ class TriggerRunner:
                         entry.event,
                         trigger_id=entry.trigger_id,
                     )
-                    # The dropped event's seq (if any) is never confirmed, so
-                    # the bound shared-stream advance times out as failed and
-                    # the broker redelivers — the safe direction for an event
-                    # that was never persisted.
-                    self.failed_triggers.append((entry.trigger_id, e))
+                    # Waiting until the next sync lets the supervisor restart a finished callback.
+                    # Leave the dropped event's sequence unconfirmed so the broker can redeliver it.
+                    tb = format_exception(e)
+                    tb[-1] = f"Failed to serialize trigger event: {tb[-1]}"
+                    failures_to_send.append((entry.trigger_id, tb))
                 else:
                     events_to_send.append(entry)
 
         return messages.TriggerStateChanges(
             events=events_to_send if events_to_send else None,
             finished=msg.finished,
-            failures=msg.failures,
+            failures=failures_to_send or None,
             running_ids=msg.running_ids,
         )
 
