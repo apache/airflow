@@ -18,8 +18,9 @@
 
 from __future__ import annotations
 
-import asyncio
+from asyncio import sleep, to_thread
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from typing import Any
 
 from airflow.providers.databricks.exceptions import (
@@ -102,23 +103,37 @@ class DatabricksDataQualityRefreshTrigger(BaseTrigger):
 class DatabricksAnomalyDetectionTrigger(BaseTrigger):
     """Wait for a table to have an anomaly detection result other than Unknown."""
 
-    def __init__(self, *, table_name: str, databricks_conn_id: str, poke_interval: float) -> None:
+    def __init__(
+        self, *, table_name: str, databricks_conn_id: str, poke_interval: float, end_time: float
+    ) -> None:
         super().__init__()
         self.table_name = table_name
         self.databricks_conn_id = databricks_conn_id
         self.poke_interval = poke_interval
+        self.end_time = end_time
 
     def serialize(self) -> tuple[str, dict[str, Any]]:
         return "airflow.providers.databricks.triggers.data_quality.DatabricksAnomalyDetectionTrigger", {
             "table_name": self.table_name,
             "databricks_conn_id": self.databricks_conn_id,
             "poke_interval": self.poke_interval,
+            "end_time": self.end_time,
         }
+
+    def _get_remaining_time(self) -> float:
+        remaining = self.end_time - datetime.now(UTC).timestamp()
+        if remaining <= 0:
+            raise DatabricksDataQualityTimeout(
+                f"Timed out waiting for anomaly detection for {self.table_name}."
+            )
+        return remaining
 
     async def run(self) -> AsyncIterator[TriggerEvent]:
         while True:
-            await asyncio.sleep(self.poke_interval)
-            status = await asyncio.to_thread(_get_anomaly_status, self.table_name, self.databricks_conn_id)
+            await sleep(min(self.poke_interval, self._get_remaining_time()))
+            status = await to_thread(
+                _get_anomaly_status, self.table_name, self.databricks_conn_id, self._get_remaining_time()
+            )
             if status is not None:
                 yield TriggerEvent({"status": status})
                 return
