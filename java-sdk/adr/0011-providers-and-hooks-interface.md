@@ -22,28 +22,80 @@
 
 ## Status
 
-Proposed. The metadata format waits for the spike in [ADR-0025](../../airflow-core/adr/lang-sdk/0025-providers-and-hooks-across-lang-sdks.md).
-
-## Context
-
-ADR-0025 defines hooks, provider metadata and where each provider is installed. This ADR records the Java
-spelling.
+Proposed. It records the Java spelling of core ADR-0025.
 
 ## Decision
 
-1. `Hook<C>` is an abstract class. `getConnection()` reads the connection once per task through the `Client` that
-   the SDK injects into the task. `getConn()` returns the library client.
-2. A provider is a Maven artifact, such as `org.apache.airflow:airflow-provider-amazon`, with the SDK as a
-   `provided` dependency.
-3. The runtime finds operators and hooks with `ServiceLoader`, from the bundle jar or from a provider directory
-   under `java_providers_path`, and instantiates them on first use.
+1. `org.apache.airflow.sdk.Hook<C>` is an abstract class. A task passes its injected `Client` to the hook.
+2. A provider is the Maven artifact `org.apache.airflow:airflow-provider-java-<name>`, with the SDK as a `provided`
+   dependency. Its classes live in `org.apache.airflow.providers.java.<name>`.
+3. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
+   directory under `java_providers_path`, which gets its own `URLClassLoader`. It loads a class by name on first use.
+   A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
+
+## Signature
+
+```java
+package org.apache.airflow.sdk;
+
+/** Turns an Airflow connection into a client. Build one inside a task. */
+public abstract class Hook<C> {
+  protected Hook(Client client, String connId, Set<String> connTypes);
+
+  public final String getConnId();
+
+  /** The Python conn_type values this hook accepts. */
+  public final Set<String> getConnTypes();
+
+  /** Reads the connection through the task's client, once per hook. */
+  protected final Connection getConnection();
+
+  /** Returns the library client, as Python's get_conn() does. */
+  public abstract C getConn() throws Exception;
+}
+```
+
+Internal to the runtime:
+
+```java
+package org.apache.airflow.sdk.execution;
+
+/** Internal to the runtime; the role of Python's ProvidersManager. */
+interface ProviderRegistry {
+  /** One entry per META-INF/airflow/provider.json found. Loads no provider class. */
+  List<Map<String, Object>> list();
+
+  /** Each lookup loads the class on first use, and throws an error naming the artifact when nothing matches. */
+  Class<?> operator(String classpath);
+
+  Hook<?> hook(String connType, Client client, String connId);
+
+  Object storageBackend(String scheme);
+}
+```
+
+`META-INF/airflow/provider.json`:
+
+```json
+{"provider": "java.amazon",
+ "pythonPackage": "apache-airflow-providers-java-amazon",
+ "hooks": {"aws": "org.apache.airflow.providers.java.amazon.hooks.S3Hook"}}
+```
 
 ## Example
 
+The provider's hook:
+
 ```java
+package org.apache.airflow.providers.java.amazon.hooks;
+
 public final class S3Hook extends Hook<S3Client> {
   public S3Hook(Client client) {
-    super(client, "aws_default", Set.of("aws"));
+    this(client, "aws_default");
+  }
+
+  public S3Hook(Client client, String connId) {
+    super(client, connId, Set.of("aws"));
   }
 
   @Override
@@ -57,15 +109,53 @@ public final class S3Hook extends Hook<S3Client> {
 }
 ```
 
-A task that takes a `Client` parameter calls `new S3Hook(client).getConn()`.
+A Dag definition adds `implementation("org.apache.airflow:airflow-provider-java-amazon:<version>")` to its build. The
+bundle carries the jar, so workers need nothing more. Annotation style:
 
-## Spike
+```java
+@Airflow.Dag(id = "s3_report", schedule = "@daily")
+public class S3ReportAnnotation {
+  @Airflow.Task(id = "count_reports")
+  public int countReports(Client client) {
+    try (var s3 = new S3Hook(client).getConn()) {
+      var request = ListObjectsV2Request.builder().bucket("reports").prefix("daily/").build();
+      return s3.listObjectsV2(request).keyCount();
+    }
+  }
+}
+```
 
-- Metadata candidate: a `ServiceLoader` service plus a resource file listing class paths, so the runtime reads it
-  without loading provider classes.
-- Check isolation: run two providers that need different AWS SDK versions in one runtime, each with its own
-  classloader.
+Interface style:
+
+```java
+public class S3ReportInterface {
+  public static class CountReports implements Task {
+    @Override
+    public void execute(Context context, Client client) {
+      try (var s3 = new S3Hook(client).getConn()) {
+        var request = ListObjectsV2Request.builder().bucket("reports").prefix("daily/").build();
+        client.setXCom(s3.listObjectsV2(request).keyCount());
+      }
+    }
+  }
+
+  public static DagDef build() {
+    var dag = new DagDef("s3_report").config("schedule", "@daily");
+    dag.task("count_reports", CountReports.class);
+    return dag;
+  }
+}
+```
+
+For Python Dags and other SDKs, the worker image puts the provider jars in their own directory under
+`java_providers_path`, next to the SDK:
+
+```
+/opt/airflow/java-providers/sdk/...
+/opt/airflow/java-providers/java-amazon/airflow-provider-java-amazon-<version>.jar
+```
 
 ## Consequences
 
-- A Dag definition adds a provider artifact to its build. Otherwise nothing changes.
+- Two providers in `java_providers_path` can use different versions of one library. Inside one bundle they share a
+  classpath, as any Java application does.

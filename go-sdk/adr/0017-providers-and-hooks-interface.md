@@ -24,51 +24,164 @@ Date: 2026-12-14
 
 ## Status
 
-Proposed. The registration format waits for the spike in [ADR-0025](../../airflow-core/adr/lang-sdk/0025-providers-and-hooks-across-lang-sdks.md).
+Proposed. It records the Go spelling of core ADR-0025.
 
 ## Context
 
-ADR-0025 defines hooks, provider metadata and where each provider is installed. This ADR records the Go spelling.
-Go cannot load code at run time. A Dag definition's executable links the providers it imports, and a task of a
-Python Dag runs a provider through the provider runner in `go_providers_path`.
+Go cannot load code at run time. A Dag definition's executable links the providers it imports. A task of a Python
+Dag runs a provider through its plugin executable in `go_providers_path`.
 
 ## Decision
 
-1. `sdk.Hook` is a struct to embed. `Connection(ctx)` reads the connection once per task through
-   `airflow.Context.Client()`.
-2. A provider is a Go module, such as `github.com/apache/airflow/go-sdk/providers/amazon`. Its packages register
-   their operators and hooks in `init()`, so importing a package enables it, as `database/sql` drivers do.
-3. The registry is the metadata. It is filled before `main` runs, and a provider's client is built only when a
-   task asks for it.
+1. `airflow.Hook` is a struct to embed. It lives in package `airflow`, because `Connection` takes an
+   `airflow.Context`.
+2. A provider is its own Go module, `github.com/apache/airflow/go-sdk/providers/<name>`, so the SDK module depends on
+   no provider. Its root package calls `provider.Register` in `init()`. Importing a hooks or operators package
+   directly links only that package.
+3. The registry is internal. A Dag executable and a provider plugin both print their registrations as part of
+   `--airflow-metadata`, so the coordinator can read them without running a task.
+
+## Signature
+
+```go
+package airflow
+
+// Hook turns an Airflow connection into a client. A provider's hook embeds it.
+type Hook struct {
+    // ConnID names the connection, such as "aws_default".
+    ConnID string
+    // ConnTypes lists the Python conn_type values the hook accepts.
+    ConnTypes []string
+    // contains filtered or unexported fields
+}
+
+// Connection reads the hook's connection through actx.Client(), once per hook.
+func (h *Hook) Connection(actx Context) (sdk.Connection, error)
+```
+
+```go
+package provider
+
+// Registration is what a provider package registers from init(). Each factory runs on first use.
+type Registration struct {
+    // ID is the provider ID, such as "go.amazon".
+    ID string
+    // PythonPackage is the Python wrapper distribution, or empty when there is none.
+    PythonPackage string
+    // Operators is keyed by the operator's Python class path (ADR-0026).
+    Operators map[string]func() any
+    // Hooks is keyed by conn_type. A factory takes the connection ID, or "" for the hook's default.
+    Hooks map[string]func(connID string) any
+    // Storage is keyed by URL scheme (ADR-0030).
+    Storage map[string]func() any
+}
+
+// Register adds a provider. Call it from the provider package's init().
+func Register(r Registration)
+```
+
+Internal to the runtime, in `internal/providers`:
+
+```go
+// Registry looks up what the linked providers registered. A lookup that matches nothing returns an
+// error that names the module to import.
+type Registry interface {
+    // List returns every registration. It runs no factory.
+    List() []provider.Registration
+    Operator(classpath string) (any, error)
+    Hook(connType, connID string) (any, error)
+    StorageBackend(scheme string) (any, error)
+}
+```
 
 ## Example
 
-```go
-type S3Hook struct{ sdk.Hook }
+The provider registers itself and exports the hook:
 
+```go
+// github.com/apache/airflow/go-sdk/providers/amazon
+func init() {
+    provider.Register(provider.Registration{
+        ID:            "go.amazon",
+        PythonPackage: "apache-airflow-providers-go-amazon",
+        Hooks:         map[string]func(string) any{"aws": func(id string) any { return hooks.NewS3Hook(id) }},
+    })
+}
+```
+
+```go
+// github.com/apache/airflow/go-sdk/providers/amazon/hooks
+type S3Hook struct{ airflow.Hook }
+
+// NewS3Hook returns a hook for connID, or for "aws_default" when connID is "".
 func NewS3Hook(connID string) *S3Hook {
     if connID == "" {
         connID = "aws_default"
     }
-    return &S3Hook{sdk.Hook{ConnID: connID, ConnTypes: []string{"aws"}}}
+    return &S3Hook{airflow.Hook{ConnID: connID, ConnTypes: []string{"aws"}}}
 }
 
-func (h *S3Hook) Conn(ctx airflow.Context) (*s3.Client, error) {
-    conn, err := h.Connection(ctx)
+// Conn returns an S3 client, as Python's get_conn() does.
+func (h *S3Hook) Conn(actx airflow.Context) (*s3.Client, error) {
+    conn, err := h.Connection(actx)
     if err != nil {
         return nil, err
     }
-    return newS3Client(conn), nil
+    region, _ := conn.Extra["region_name"].(string)
+    login, password := "", ""
+    if conn.Login != nil {
+        login = *conn.Login
+    }
+    if conn.Password != nil {
+        password = *conn.Password
+    }
+    return s3.New(s3.Options{
+        Region:      region,
+        Credentials: credentials.NewStaticCredentialsProvider(login, password, ""),
+    }), nil
 }
 ```
 
-## Spike
+A Dag definition adds it with `go get github.com/apache/airflow/go-sdk/providers/amazon` and imports what it uses.
+The provider is linked into the bundle executable, so workers need nothing more:
 
-- Check that a registry filled in `init()` can be listed from a built executable, so the coordinator reads the
-  metadata without running a task.
-- Check that a provider registered in `init()` also works in the provider runner plugin.
+```go
+func countReports(actx airflow.Context) (int32, error) {
+    client, err := hooks.NewS3Hook("").Conn(actx)
+    if err != nil {
+        return 0, err
+    }
+    out, err := client.ListObjectsV2(actx, &s3.ListObjectsV2Input{
+        Bucket: aws.String("reports"),
+        Prefix: aws.String("daily/"),
+    })
+    if err != nil {
+        return 0, err
+    }
+    return *out.KeyCount, nil
+}
+
+func main() {
+    dag := airflow.Dag("s3_report", airflow.DagSpec{Schedule: "@daily"})
+    dag.Task(countReports)
+
+    bundle := airflow.Bundle()
+    bundle.Register(dag)
+    if err := bundle.Serve(); err != nil {
+        log.Fatal(err)
+    }
+}
+```
+
+For Python Dags and other SDKs, the worker image holds the provider runner and the provider's plugin executable
+under `go_providers_path`:
+
+```
+/opt/airflow/go-providers/airflow-provider-runner
+/opt/airflow/go-providers/plugins/airflow-provider-go-amazon
+```
 
 ## Consequences
 
-- Importing a provider is the only setup step. An executable that never imports one links none of its code.
-- A Python Dag's task can only use providers that are linked into the provider runner plugin.
+- A Python Dag's task can only use providers that are installed as plugin executables.
+- A hook factory must not dial any service. It only builds the hook.
