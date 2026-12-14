@@ -288,8 +288,8 @@ class TestTrinoHookConn:
             pytest.param({"allow_insecure_auth": "True"}, {"allow_insecure_auth": True}, id="true_str"),
         ],
     )
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_allow_insecure_auth(
         self, mock_connect, mock_get_connection, extras, expected_connect_kwargs, caplog
     ):
