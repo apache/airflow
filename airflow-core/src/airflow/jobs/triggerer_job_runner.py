@@ -48,6 +48,7 @@ from typing import (
     NotRequired,
     TextIO,
     TypedDict,
+    TypeVar,
 )
 from uuid import uuid4
 
@@ -381,6 +382,22 @@ TRIGGER_ERROR_MAX_LENGTH = 1000
 # A trigger that stays up this long after it was last (re-)created has recovered, so one that crashes after
 # running a while is not counted as failing ever since its first crash.
 TRIGGER_RECOVERY_UPTIME = 120.0
+
+TRIGGER_BATCH_SIZE = 50
+TRIGGER_BATCH_BUDGET_SECONDS = 0.5
+
+_T = TypeVar("_T")
+
+
+def _trigger_batch(queue: deque[_T]) -> Iterator[_T]:
+    """Limit each queue separately so both make progress between heartbeats."""
+    if not queue:
+        return
+    deadline = time.monotonic() + TRIGGER_BATCH_BUDGET_SECONDS
+    for _ in range(TRIGGER_BATCH_SIZE):
+        yield queue.popleft()
+        if not queue or time.monotonic() >= deadline:
+            break
 
 
 def format_trigger_error(exc: list[str] | None) -> str:
@@ -1105,6 +1122,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # Persist all queued batches before exiting, without loading more triggers.
             while self.events:
                 self.handle_events()
+            while self.failed_triggers:
+                self.handle_failed_triggers()
 
     @contextmanager
     def run_context(self) -> Iterator[None]:
@@ -1157,13 +1176,19 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Perform a single iteration of the run loop."""
         self.load_triggers()
 
-        # Service the runner for up to 1 second so each log line or request doesn't start a database pass.
-        # Each call reads at most 4 KiB per output socket. Keep draining so the runner can keep writing.
-        deadline = time.monotonic() + 1
-        while (remaining := deadline - time.monotonic()) > 0:
-            self._service_subprocess(remaining)
-            if self.events or self.failed_triggers or not self.is_alive():
-                break
+        if self.events or self.failed_triggers:
+            # Keep servicing ready sockets, but don't wait for the runner between batches.
+            if self.selector.select(timeout=0):
+                self._service_subprocess(0)
+            else:
+                self._check_subprocess_exit()
+        else:
+            # Coalesce log lines and requests into at most one database pass per second.
+            deadline = time.monotonic() + 1
+            while (remaining := deadline - time.monotonic()) > 0:
+                self._service_subprocess(remaining)
+                if self.events or self.failed_triggers or not self.is_alive():
+                    break
 
         self.handle_events()
         self.handle_recovered_triggers()
@@ -1228,25 +1253,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.update_triggers(set(ids))
 
     def handle_events(self):
-        """
-        Dispatch outbound events to the Trigger model which pushes them to the relevant task instances.
-
-        Events are processed in bounded batches to prevent heartbeat starvation
-        during event bursts. Both count and time budgets are enforced.
-        """
-        MAX_EVENTS = 50
-        BUDGET_SECONDS = 0.5
-
-        start_time = time.monotonic()
-        processed = 0
-        while self.events:
-            if processed >= MAX_EVENTS:
-                break
-            elapsed = time.monotonic() - start_time
-            if elapsed > BUDGET_SECONDS:
-                break
-
-            entry = self.events.popleft()
+        """Dispatch a bounded batch of events to wake the relevant task instances."""
+        for entry in _trigger_batch(self.events):
             # Tell the model to wake up its tasks
             self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned, i.e. the event was
@@ -1256,7 +1264,6 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
-            processed += 1
 
     def on_trigger_event(self, trigger_id: int, event: TriggerEvent) -> None:
         """Record that a trigger fired an event."""
@@ -1366,14 +1373,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         stats.incr("triggers.state_mismatch", len(unhandled), tags=prune_dict({"team_name": self.team_name}))
 
     def handle_failed_triggers(self):
-        """
-        Handle "failed" triggers. - ones that errored or exited before they sent an event.
-
-        Task Instances that depend on them need failing.
-        """
-        while self.failed_triggers:
-            # Tell the model to fail this trigger's deps
-            trigger_id, exc = self.failed_triggers.popleft()
+        """Fail dependent task instances for a bounded batch of failed triggers."""
+        for trigger_id, exc in _trigger_batch(self.failed_triggers):
             self.on_trigger_failure(trigger_id=trigger_id, exc=exc)
             # Emit stat event
             stats.incr("triggers.failed", tags=self._trigger_kind_tags(trigger_id))

@@ -76,6 +76,8 @@ from airflow.jobs.triggerer_job_runner import (
     _CANCEL_REDELIVERY_DELAY,
     _REASSIGNED_CANCEL_MSG,
     _USER_ACTION_CANCEL_MSG,
+    TRIGGER_BATCH_BUDGET_SECONDS,
+    TRIGGER_BATCH_SIZE,
     TRIGGER_RECOVERY_UPTIME,
     ToTriggerRunner,
     ToTriggerSupervisor,
@@ -675,6 +677,30 @@ def _patch_run_once_database_work(mocker):
         "emit_metrics",
     ):
         mocker.patch.object(TriggerRunnerSupervisor, name, autospec=True)
+
+
+@pytest.mark.parametrize("queue", ["events", "failed_triggers"])
+@pytest.mark.parametrize("ready", [False, True])
+def test_run_once_does_not_wait_between_batches(jobless_supervisor, mocker, queue, ready):
+    _patch_run_once_database_work(mocker)
+    if queue == "events":
+        jobless_supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), None))
+    else:
+        jobless_supervisor.failed_triggers.append((1, None))
+    jobless_supervisor.selector.select.return_value = [(None, None)] if ready else []
+    service = mocker.patch.object(TriggerRunnerSupervisor, "_service_subprocess", autospec=True)
+    check_exit = mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True)
+
+    jobless_supervisor.run_once()
+
+    jobless_supervisor.selector.select.assert_called_once_with(timeout=0)
+    if ready:
+        service.assert_called_once_with(jobless_supervisor, 0)
+        check_exit.assert_not_called()
+    else:
+        service.assert_not_called()
+        check_exit.assert_called_once_with(jobless_supervisor)
+    TriggerRunnerSupervisor.heartbeat.assert_called_once()
 
 
 def test_run_once_keeps_servicing_runner_activity_for_a_second(jobless_supervisor, mocker):
@@ -6401,131 +6427,67 @@ def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_superviso
     assert list(jobless_supervisor.persisted_event_seqs) == []
 
 
-def test_run_drains_queued_events_on_stop(jobless_supervisor, mocker):
-    """A stop between batches must not leave queued events unpersisted."""
-    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in range(101))
+@pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
+def test_run_drains_queued_batches_on_exit(jobless_supervisor, mocker, runner_died):
+    ids = range(TRIGGER_BATCH_SIZE * 2 + 1)
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in ids)
+    jobless_supervisor.failed_triggers.extend((i, None) for i in ids)
     mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0)
     mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+    failures = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
 
     jobless_supervisor.handle_events()
-    assert len(jobless_supervisor.events) == 51
-    jobless_supervisor.stop = True
+    jobless_supervisor.handle_failed_triggers()
+    assert len(jobless_supervisor.failed_triggers) == TRIGGER_BATCH_SIZE + 1
+    if runner_died:
+        jobless_supervisor._exit_code = 1
+    else:
+        jobless_supervisor.stop = True
     jobless_supervisor.run()
 
     assert not jobless_supervisor.events
-    assert list(jobless_supervisor.persisted_event_seqs) == list(range(101))
+    assert not jobless_supervisor.failed_triggers
+    assert list(jobless_supervisor.persisted_event_seqs) == list(ids)
+    assert [call.kwargs["trigger_id"] for call in failures.call_args_list] == list(ids)
 
 
 def test_handle_events_enforces_count_limit(jobless_supervisor, mocker):
-    """Verify handle_events stops after MAX_EVENTS even with more events queued.
-
-    With 200 events and MAX_EVENTS=50, only 50 should be processed, leaving 150 in queue.
-    This test will FAIL with the original unbuffered implementation (which processes all events),
-    and PASS with the bounded implementation (which stops at MAX_EVENTS).
-    """
-    for i in range(200):
-        jobless_supervisor.events.append(
-            TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=None)
-        )
-
+    """Dispatch in FIFO order and retain persistence confirmations across batches."""
+    ids = range(TRIGGER_BATCH_SIZE + 1)
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in ids)
     mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0)
-    mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+    dispatch = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+
     jobless_supervisor.handle_events()
 
-    assert len(jobless_supervisor.events) == 150
+    assert len(jobless_supervisor.events) == 1
+    assert dispatch.call_count == TRIGGER_BATCH_SIZE
+    assert list(jobless_supervisor.persisted_event_seqs) == list(range(TRIGGER_BATCH_SIZE))
+
+    jobless_supervisor.handle_events()
+
+    assert not jobless_supervisor.events
+    assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == list(ids)
+    assert list(jobless_supervisor.persisted_event_seqs) == list(ids)
 
 
-def test_handle_events_enforces_time_budget(jobless_supervisor):
-    """Verify handle_events stops when time budget exceeded.
+def test_trigger_batches_enforce_time_budget(jobless_supervisor, mocker):
+    """Each queue gets its own time budget even if the first dispatch exhausts it."""
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in range(2))
+    jobless_supervisor.failed_triggers.extend((i, None) for i in range(2))
+    clock = mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0)
 
-    Uses mocked time.monotonic to simulate time passage, forcing the time budget
-    to be exceeded before hitting the count limit.
+    def slow_dispatch(*args, **kwargs):
+        clock.return_value += TRIGGER_BATCH_BUDGET_SECONDS
 
-    The sequence is:
-    1. start_time = 0.0 (first call)
-    2. Loop iteration 1: elapsed = 0.1 - 0.0 = 0.1 (< 0.5, continue), process event 0
-    3. Loop iteration 2: elapsed = 0.3 - 0.0 = 0.3 (< 0.5, continue), process event 1
-    4. Loop iteration 3: elapsed = 0.6 - 0.0 = 0.6 (> 0.5, **break**)
+    for method in ("on_trigger_event", "on_trigger_failure"):
+        mocker.patch.object(TriggerRunnerSupervisor, method, autospec=True, side_effect=slow_dispatch)
 
-    So 2 events are processed, 198 remain.
-    """
-    monotonic_values = [0.0, 0.1, 0.3, 0.6]  # Simulating monotonic() calls
-    call_count = [0]
+    jobless_supervisor.handle_events()
+    jobless_supervisor.handle_failed_triggers()
 
-    def mock_monotonic():
-        val = monotonic_values[min(call_count[0], len(monotonic_values) - 1)]
-        call_count[0] += 1
-        return val
-
-    for i in range(200):
-        jobless_supervisor.events.append(
-            TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=None)
-        )
-
-    with patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, side_effect=mock_monotonic):
-        with patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True):
-            jobless_supervisor.handle_events()
-
-    # After 2 events, time budget should be exceeded, leaving 198 unprocessed
-    assert len(jobless_supervisor.events) == 198
-
-
-def test_handle_events_preserves_fifo_order(jobless_supervisor):
-    """Verify events are processed in FIFO order within a batch.
-
-    Events should be processed in the order they were enqueued (popleft from deque).
-    """
-    processed_order = []
-
-    def track_event(_supervisor, trigger_id, event):
-        processed_order.append(trigger_id)
-
-    for i in range(60):
-        jobless_supervisor.events.append(
-            TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=None)
-        )
-
-    with patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=track_event):
-        jobless_supervisor.handle_events()
-
-    # First 50 events should be processed in FIFO order (MAX_EVENTS=50)
-    assert processed_order == list(range(50)), (
-        f"Events should be processed in FIFO order. Got {processed_order}"
-    )
-    assert len(jobless_supervisor.events) == 10
-
-
-def test_handle_events_persisted_seqs_accumulate_across_calls(jobless_supervisor):
-    """Verify persisted_event_seqs grows across calls and is not cleared.
-
-    This is critical for broker acknowledgment semantics - seqs are only
-    confirmed when the broker advances, not per-batch.
-    """
-    with patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True):
-        # First call - process some events with persist_seq
-        for i in range(25):
-            jobless_supervisor.events.append(
-                TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=i)
-            )
-
-        jobless_supervisor.handle_events()
-
-        # With 25 events (< MAX_EVENTS=50), all should be processed
-        assert len(jobless_supervisor.events) == 0
-        assert len(jobless_supervisor.persisted_event_seqs) == 25
-
-    # Second call - add 100 more events, only 50 should process (MAX_EVENTS=50)
-    with patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True):
-        for i in range(100, 200):
-            jobless_supervisor.events.append(
-                TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=i)
-            )
-
-        jobless_supervisor.handle_events()
-
-        # Should process 50 events (MAX_EVENTS), leaving 50 in queue
-        assert len(jobless_supervisor.events) == 50
-        assert len(jobless_supervisor.persisted_event_seqs) == 75
+    assert len(jobless_supervisor.events) == 1
+    assert len(jobless_supervisor.failed_triggers) == 1
 
 
 @pytest.fixture
