@@ -32,6 +32,7 @@ import sys
 from typing import Any
 
 import pytest
+from sqlalchemy.engine import make_url
 
 from airflow.configuration import conf
 from airflow.utils.state import State
@@ -50,6 +51,7 @@ from tests_common.test_utils.integration_setup import (
     ensure_postgres_max_connections,
     export_setting,
     print_to_terminal,
+    run_psql,
     start_process,
     start_processes,
     terminate_processes,
@@ -186,8 +188,19 @@ class PerformanceHarness:
         """The side of the comparison this test case runs, with a fresh database of its own schema."""
         code = build_code_under_test(request.param)
         print_to_terminal(f"\n\n{code.describe()}")
-        # Per test case: the two sides can have different schemas.
-        run_airflow(code, "db", "reset", "--yes")
+        # Per test case: the two sides can have different schemas. Not `airflow db reset`: it drops only
+        # the tables its own models know, and a table the other side added can hold a foreign key to one.
+        database = make_url(conf.get("database", "sql_alchemy_conn")).database
+        if not database:
+            raise RuntimeError("[database] sql_alchemy_conn names no database to drop the schema of")
+        try:
+            run_psql(
+                # A process of the previous test case still holding a lock fails this instead of hanging it.
+                "SET lock_timeout = '60s'; DROP SCHEMA public CASCADE; CREATE SCHEMA public;",
+                database=database,
+            )
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(f"Could not drop the database schema: {error.stderr.strip()}") from error
         run_airflow(code, "db", "migrate")
         return code
 

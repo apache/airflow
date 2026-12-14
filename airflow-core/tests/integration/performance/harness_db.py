@@ -18,7 +18,7 @@
 Database work of the harness that must run with the Airflow code of the calling test case.
 
 ``code_under_test`` runs it as a subprocess with that side's environment, so the ORM, the serializer and the
-scheduler queries match the schema its ``airflow db reset`` created. It may only use APIs that the base
+scheduler queries match the schema its ``airflow db migrate`` created. It may only use APIs that the base
 commit has too.
 
 Commands:
@@ -35,10 +35,10 @@ from __future__ import annotations
 import argparse
 import json
 
+from tests_common.test_utils.integration_setup import create_queued_dag_runs, serialize_and_get_dags
+
 
 def create_runs(args: argparse.Namespace) -> list[tuple[str, str]]:
-    from tests_common.test_utils.integration_setup import create_queued_dag_runs, serialize_and_get_dags
-
     dags = serialize_and_get_dags(dag_folder=args.dag_folder)
     runs: list[tuple[str, str]] = []
     for spec in json.loads(args.specs):

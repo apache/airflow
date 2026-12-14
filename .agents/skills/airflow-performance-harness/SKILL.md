@@ -18,11 +18,21 @@ how long each took plus what the dashboard shows. Read its README first.
 1. **Create the base checkout.** The `original_code` test case runs the code of a base checkout in
    `dev/.perf-base`, and `new_code` runs the code of this checkout. Do not edit the code under test for
    the harness: commit or edit the change as usual. Create the base on the host, since `git` does not
-   work inside breeze:
+   work inside breeze. If the base checkout already exists, the commands move it to the new base
+   commit and discard any changes in it:
 
    ```bash
-   git worktree add --detach dev/.perf-base "$(git merge-base HEAD main)"
+   base="$(git merge-base HEAD main)"
+   if [ -e dev/.perf-base/.git ]; then
+     git -C dev/.perf-base checkout --detach --force "$base" && git -C dev/.perf-base clean -fdqx
+   else
+     git worktree add --detach dev/.perf-base "$base"
+   fi
    ```
+
+   If git says that `dev/.perf-base` already exists or is not a git repository, the folder is not a
+   worktree: delete it and run the commands again. If git says it is a missing but already registered worktree, run
+   `git worktree prune` first.
 
    Note the base commit: the harness cannot read it from inside breeze, and the results need it.
 
@@ -56,8 +66,7 @@ how long each took plus what the dashboard shows. Read its README first.
    which shows as the mean running time per task climbing with the load.
 
 5. **Clean up.** Keep scenario changes that the next change can reuse, and commit them as part of the
-   change. Remove the base checkout on the host with `git worktree remove dev/.perf-base`, also before
-   comparing with another base.
+   change. Remove the base checkout on the host with `git worktree remove dev/.perf-base`.
 
 The test setup isn't meant to run in the CI. The folder is collected only when its path is named
 on the pytest command line; do not change `conftest.py` or any workflow to select it. The test

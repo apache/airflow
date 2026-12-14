@@ -316,10 +316,10 @@ def export_setting(env_var: str, value: int | None) -> None:
         os.environ[env_var] = str(value)
 
 
-def run_psql(sql: str) -> str:
-    """Run ``sql`` against the breeze Postgres as its superuser and return the output."""
+def run_psql(sql: str, database: str = "postgres") -> str:
+    """Run ``sql`` against ``database`` on the breeze Postgres as its superuser and return the output."""
     result = subprocess.run(
-        ["psql", "-h", "postgres", "-U", "postgres", "-d", "postgres", "-tAc", sql],
+        ["psql", "-h", "postgres", "-U", "postgres", "-d", database, "-tAc", sql],
         env={**os.environ, "PGPASSWORD": "airflow"},
         capture_output=True,
         text=True,
@@ -502,12 +502,17 @@ def create_queued_dag_runs(
     run_conf: dict[str, Any],
     unpause: bool = True,
 ) -> list[tuple[str, str]]:
-    """Create ``dag_run_count`` queued manual runs of every Dag in ``dags`` through the ORM, unpausing it unless told not to."""
+    """
+    Create ``dag_run_count`` queued manual runs of every Dag in ``dags`` through the ORM.
+
+    Unpauses each Dag; with ``unpause=False`` it keeps the paused state it was created with.
+    """
     base = timezone.utcnow()
     runs: list[tuple[str, str]] = []
     with create_session() as session:
         for dag_id, dag in sorted(dags.items()):
-            session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_paused=not unpause))
+            if unpause:
+                session.execute(update(DagModel).where(DagModel.dag_id == dag_id).values(is_paused=False))
             for run_index in range(1, dag_run_count + 1):
                 run_id = f"{run_id_prefix}__{run_index}"
                 dag.create_dagrun(

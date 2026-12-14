@@ -17,9 +17,10 @@
 """
 The two sides of a comparison: the base checkout (``original_code``) and this checkout (``new_code``).
 
-Each side is an environment for the subprocesses. The base side puts the base checkout's sources ahead of
-the editable installs on ``PYTHONPATH``, so every Airflow process, migration and Dag serialization of that
-test case runs the base code. The harness itself always comes from this checkout.
+Each side is an environment for the subprocesses. The base side puts ``base_site`` on ``PYTHONPATH``; its
+``sitecustomize.py`` swaps this checkout's source folders on ``sys.path`` for the base checkout's, so every
+Airflow process, migration and Dag serialization of that test case runs the base code. The harness itself
+always comes from this checkout.
 """
 
 from __future__ import annotations
@@ -39,7 +40,14 @@ REPO_ROOT = PERFORMANCE_DIR.parents[3]
 DEFAULT_BASE_DIR = REPO_ROOT / "dev" / ".perf-base"
 HARNESS_DB_SCRIPT = PERFORMANCE_DIR / "harness_db.py"
 BASE_SITE_DIR = PERFORMANCE_DIR / "base_site"
-CREATE_BASE_COMMAND = 'git worktree add --detach dev/.perf-base "$(git merge-base HEAD main)"'
+CREATE_BASE_COMMANDS = """\
+base="$(git merge-base HEAD main)"
+if [ -e dev/.perf-base/.git ]; then
+  git -C dev/.perf-base checkout --detach --force "$base" && git -C dev/.perf-base clean -fdqx
+else
+  git worktree add --detach dev/.perf-base "$base"
+fi
+"""
 
 
 @dataclass(frozen=True)
@@ -51,18 +59,38 @@ class CodeUnderTest:
     source_root: Path
 
     def describe(self) -> str:
-        """Where this side's processes import Airflow from, and the newest migration it ships."""
+        """Where this side's processes import Airflow and the Celery provider from, and its newest migration; fails if not from ``source_root``."""
         imported_from = subprocess.run(
             [
                 sys.executable,
                 "-c",
-                "import airflow, airflow.sdk; print(airflow.__file__, airflow.sdk.__file__)",
+                "import airflow, airflow.sdk, airflow.providers.celery as celery; "
+                "print(airflow.__file__); print(airflow.sdk.__file__); print(celery.__file__)",
             ],
             check=True,
-            capture_output=True,
+            # stderr passes through: when the side cannot import Airflow, its traceback is the only clue.
+            stdout=subprocess.PIPE,
             text=True,
             env=self.env,
-        ).stdout.split()
+        ).stdout.splitlines()[-3:]
+        # base_site/sitecustomize.py leaves sys.path alone when its entries do not start with this
+        # checkout's path, and both sides would then run this checkout's code. The base checkout is
+        # under dev/, so imports from there are outside new_code's source root too.
+        outside = [
+            path
+            for path in imported_from
+            if not Path(path).resolve().is_relative_to(self.source_root)
+            or Path(path).resolve().is_relative_to(self.source_root / "dev")
+        ]
+        if outside:
+            hint = (
+                " The base checkout must have airflow-core/src, task-sdk/src and providers/celery/src."
+                if self.name == "original_code"
+                else ""
+            )
+            raise RuntimeError(
+                f"{self.name} must import Airflow from {self.source_root}, but imports {outside}.{hint}"
+            )
         versions = self.source_root / "airflow-core" / "src" / "airflow" / "migrations" / "versions"
         newest = max((path.name for path in versions.glob("0*.py")), default="none")
         return f"{self.name}: imports {' and '.join(imported_from)} (newest migration {newest})"
@@ -70,14 +98,18 @@ class CodeUnderTest:
 
 def find_base_checkout() -> Path:
     """Return the base checkout that ``original_code`` runs, or fail with the command that creates it."""
-    base_dir = Path(os.environ.get("PERF_TEST__BASE_DIR", DEFAULT_BASE_DIR))
+    # Absolute: base_site/sitecustomize.py compares it with the absolute sys.path entries of every process.
+    base_dir = Path(os.environ.get("PERF_TEST__BASE_DIR", DEFAULT_BASE_DIR)).resolve()
     if not (base_dir / "airflow-core" / "src" / "airflow").is_dir():
         raise RuntimeError(
-            f"No base checkout at {base_dir}. On the host, from the root of this checkout, run:\n"
-            f"    {CREATE_BASE_COMMAND}\n"
-            "and run the test again. If git says the path is already registered (the folder was deleted "
-            "without `git worktree remove`), run `git worktree prune` first. Set PERF_TEST__BASE_DIR to "
-            "use another folder under dev/."
+            f"No base checkout at {base_dir}. On the host, from the root of this checkout, run these "
+            "commands. They create the default folder, dev/.perf-base: if PERF_TEST__BASE_DIR is set, "
+            "use its folder in them instead.\n\n"
+            f"{CREATE_BASE_COMMANDS}"
+            "and run the test again. If git says that the folder already exists or is not a git "
+            "repository, it is not a worktree: delete it and run the commands again. If git says it is a "
+            "missing but already registered worktree, run `git worktree prune` first. Set "
+            "PERF_TEST__BASE_DIR to use another folder under dev/."
         )
     return base_dir
 
@@ -86,7 +118,8 @@ def build_base_env(base_dir: Path) -> dict[str, str]:
     """Return ``os.environ`` set up so that every Python process loads Airflow from ``base_dir``."""
     env = os.environ.copy()
     # base_site/sitecustomize.py swaps this checkout's source folders on sys.path for the base checkout's.
-    env["PYTHONPATH"] = os.pathsep.join([str(BASE_SITE_DIR), env.get("PYTHONPATH", "")])
+    # Without filter, an unset PYTHONPATH leaves an empty entry, which puts the cwd on the base side's path.
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(BASE_SITE_DIR), env.get("PYTHONPATH")]))
     env["PERF_TEST__BASE_REMAP"] = f"{REPO_ROOT}={base_dir}"
     return env
 

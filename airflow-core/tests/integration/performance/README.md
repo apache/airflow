@@ -32,11 +32,20 @@ The test setup isn't meant to run in the CI. The folder is collected only when i
 ## Running it
 
 Create the base checkout on the host, from the root of this checkout. `git` does not work inside
-breeze, which does not mount `.git`:
+breeze, which does not mount `.git`. If the base checkout already exists, the commands move it to the
+new base commit and discard any changes in it:
 
 ```bash
-git worktree add --detach dev/.perf-base "$(git merge-base HEAD main)"
+base="$(git merge-base HEAD main)"
+if [ -e dev/.perf-base/.git ]; then
+  git -C dev/.perf-base checkout --detach --force "$base" && git -C dev/.perf-base clean -fdqx
+else
+  git worktree add --detach dev/.perf-base "$base"
+fi
 ```
+
+If git says that `dev/.perf-base` already exists or is not a git repository, the folder is not a
+worktree: delete it and run the commands again. If git says it is a missing but already registered worktree, run `git worktree prune` first.
 
 Then start breeze with Postgres and the two integrations the harness needs, and run the test:
 
@@ -66,11 +75,14 @@ Each test function runs twice. `original_code` runs every Airflow process with t
 checkout in `dev/.perf-base`; `new_code` runs them with the code of this checkout. Commit or edit the
 change as usual: nothing in the code under test needs to know about the harness.
 
-- Each test case resets the database with its own code, so a change that ships a migration, or changes the
-  ORM models or the serialized Dag format, is compared like any other change.
+- Each test case drops the database schema and migrates a new one with its own code, so a change that
+  ships a migration, or changes the ORM models or the serialized Dag format, is compared like any other
+  change.
 - On the base side, `base_site/sitecustomize.py` swaps this checkout's `airflow-core`, `task-sdk` and
   provider source folders on `sys.path` for the base checkout's. Swapping, not adding them in front, keeps
-  imports as fast on both sides. The harness itself, its Dags and `tests_common` always come from this
+  imports as fast on both sides. Only folders that both checkouts have are swapped: a provider or shared
+  library that the change adds still comes from this checkout on the base side, and one that it removes is
+  missing there. The harness itself, its Dags and `tests_common` always come from this
   checkout, so both test cases get the same load.
 - Database work that goes through the ORM or the serializer, such as creating the Dag runs, runs in
   `harness_db.py` under the test case's code. Keep it to APIs the base commit has too.
@@ -80,15 +92,18 @@ change as usual: nothing in the code under test needs to know about the harness.
   `breeze ci-image build`.
 - The harness cannot read the base commit from inside breeze. It prints the base checkout's newest
   migration as a hint; write the base commit next to the results. To compare with another base, run
-  `git worktree remove dev/.perf-base` on the host and create it again. If the folder was deleted
-  without it, run `git worktree prune` before creating it again. `PERF_TEST__BASE_DIR` points to
+  the commands that create the base checkout again, with the first line replaced by `base=<commit>`. `PERF_TEST__BASE_DIR` points to
   another folder under `dev/`.
 - To compare two variants of an idea, commit one on a scratch branch, check that out as the base, and keep
   the other in this checkout.
 
-Timings vary by about 5% between runs on a laptop, and the test case that runs second is usually the
-faster one: with the same code on both sides, the second took 4 to 10% less time. To claim a timing gain,
-measure as [performance-sensitive components](../../../../.agents/skills/airflow-publish-changes/references/performance-sensitive-components.md)
+How much timings vary depends on the machine. On a desktop with 20 cores, the same code took the same
+time within 1% in every test case. On laptops, the test cases drifted 5 to 25%, faster or slower each
+time. Before you compare, check the machine: run `-k new_code` twice with a light load, for example
+`PERF_TEST__DAG_RUN_COUNT=2`. If the two times differ by more than a few percent, free up the machine or
+lower the load before you measure.
+
+To claim a timing gain, measure as [performance-sensitive components](../../../../.agents/skills/airflow-publish-changes/references/performance-sensitive-components.md)
 asks: alternate the two sides, `-k original_code` and `-k new_code`, at least three times each, and compare
 the medians. Counts, such as the share of HOT updates or the WAL per write, do not depend on the order: one
 run of each side is enough for them.
