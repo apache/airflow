@@ -60,6 +60,9 @@ class Section(BaseModel, extra="forbid"):
 
     item: str
     title: str
+    # Other titles filers give the item, such as "Consolidated Financial Statements and
+    # Supplementary Data" for Item 8. Reasons and labels still name the item by ``title``.
+    other_titles: list[str] = []
 
     @property
     def heading(self) -> str:
@@ -69,14 +72,17 @@ class Section(BaseModel, extra="forbid"):
         """
         Return this item's text, from its heading to the next item's heading, or "" without one.
 
-        The heading starts a line and matches in any case and spacing, with either kind of
-        apostrophe, and across the cell break of a heading laid out as a table row,
-        ``| Item 1A. | Risk Factors |``. A table of contents lists the heading too, with little text
-        after it, so the longest span is taken.
+        The heading starts a line, carries ``title`` or one of ``other_titles``, and matches in
+        any case and spacing, with either kind of apostrophe, and across the cell break of a
+        heading laid out as a table row, ``| Item 1A. | Risk Factors |``. A table of contents
+        lists the heading too, with little text after it, so the longest span is taken.
         """
-        title = r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in self.title.split())
+        titles = "|".join(
+            r"\s+".join(re.escape(word).replace("'", "['\u2019]") for word in title.split())
+            for title in (self.title, *self.other_titles)
+        )
         heading = re.compile(
-            rf"{_LINE_START}item\s+{re.escape(self.item)}\b[\s.:|\u2013\u2014-]*{title}",
+            rf"{_LINE_START}item\s+{re.escape(self.item)}\b[\s.:|\u2013\u2014-]*(?:{titles})",
             re.IGNORECASE | re.MULTILINE,
         )
         spans = []

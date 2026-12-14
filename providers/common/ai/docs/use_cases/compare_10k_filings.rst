@@ -154,9 +154,11 @@ Adapting it
   problem with the file.
 * Edit ``filings_10k.spec.yaml`` to require other items, such as ``Item 1C. Cybersecurity``; the
   examples embed whichever items the spec requires. An item must be written out in the filing,
-  and its title must match the Form 10-K's wording, or the whole filing is held back. Some
-  filers state Item 7A, on market risk, in one line that points into MD&A, which is under
-  ``min_section_chars``.
+  under the Form 10-K's title or one the spec lists in ``other_titles``, or the whole filing is
+  held back. An item that only points elsewhere is under ``min_section_chars``, so it holds the
+  filing back too: some filers state Item 7A, on market risk, in one line that points into
+  MD&A; NVIDIA's Item 8 is one sentence that points to statements printed under Item 15; and
+  Intel names its items only in a cross-reference index.
 * To fetch other EDGAR forms, give them a spec of their own with a ``source`` section that
   names the forms and how EDGAR's fields fill its metadata; ``sec_edgar.py`` fetches whatever
   the spec names.

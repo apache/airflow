@@ -20,7 +20,7 @@
 # amendments need a spec of their own. Validated by DocumentSpec in document_spec.py.
 ---
 document_type: form_10k
-version: "0.1"  # quoted, so YAML keeps it a string
+version: "0.2"  # quoted, so YAML keeps it a string
 
 # Where the 10-K examples fetch filings from: the latest filing of these forms on SEC EDGAR, with
 # EDGAR's fields filling the metadata below. What to fetch is kept apart from what to accept
@@ -39,15 +39,23 @@ vocabularies:
   form_type: ["10-K", "10-KT"]
 
 # Items every filing must contain, from the SEC's Form 10-K. The 10-K examples embed these items.
+# A filer may title an item another way, as ServiceNow titles Item 8; other_titles lists those.
 required_sections:
   - {item: "1", title: Business}
   - {item: "1A", title: Risk Factors}
   - item: "7"
     title: "Management's Discussion and Analysis of Financial Condition and Results of Operations"
-  - {item: "8", title: Financial Statements and Supplementary Data}
+  - item: "8"
+    title: Financial Statements and Supplementary Data
+    other_titles: [Consolidated Financial Statements and Supplementary Data]
 
-# An item counts only when its text is at least this long, so a table of contents line does not.
-min_section_chars: 200
+# An item counts only when its text is at least this long. That rules out a table of contents
+# line, and an item that only points elsewhere: a row of a cross-reference index, such as
+# Intel's "| Item 7. | Management's Discussion and Analysis ... | Pages 18-29 |", or one sentence,
+# such as NVIDIA's Item 8, "The information required by this Item is set forth in our Consolidated
+# Financial Statements ...". Those run to a few hundred characters; the items of a large
+# company's 10-K run to well over 10,000.
+min_section_chars: 2000
 
 # How chunks are labeled for embedding, so similar filings from different years stay apart.
 chunk_label: "{ticker} | {form_type} | fiscal year ended {fiscal_period_end}"

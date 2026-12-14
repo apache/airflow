@@ -62,6 +62,8 @@ SUBMISSIONS = {
 }
 
 # The required items as the filing's HTML has them, with EDGAR's entities for spaces and apostrophes.
+# Each text is repeated past the 2,000 characters the spec asks of an item.
+_REPEATS = 45
 ITEMS = {
     "1": ("Business", "The Company designs, manufactures and markets smartphones and computers. "),
     "1A": ("Risk Factors", "The Company&#8217;s results depend on global and regional economic conditions. "),
@@ -83,7 +85,7 @@ def _filing_html(without: str | None = None) -> str:
         for page, (item, (title, _)) in enumerate(ITEMS.items(), start=3)
     )
     items = "".join(
-        f"<p><b>Item&#160;{item}.&#160;&#160;{title}</b></p><p>{text * 4}</p>"
+        f"<p><b>Item&#160;{item}.&#160;&#160;{title}</b></p><p>{text * _REPEATS}</p>"
         for item, (title, text) in ITEMS.items()
         if item != without
     )
@@ -93,7 +95,7 @@ def _filing_html(without: str | None = None) -> str:
 def _as_text(item: str) -> str:
     """The item as the example cuts it out: a block per paragraph, entities decoded, up to the next item."""
     title, text = ITEMS[item]
-    return f"Item {item}. {title}\n\n{(text * 4).strip()}".replace("&#8217;", "\u2019")
+    return f"Item {item}. {title}\n\n{(text * _REPEATS).strip()}".replace("&#8217;", "\u2019")
 
 
 @pytest.fixture
@@ -198,10 +200,10 @@ def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(exampl
 
     assert report.passed == []
     assert report.held_back == {
-        "aapl-20250927.htm": ["Item 1A. Risk Factors has 31 characters, fewer than 200"]
+        "aapl-20250927.htm": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"]
     }
     assert caplog.messages == [
-        "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 31 characters, fewer than 200"
+        "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 31 characters, fewer than 2000"
     ]
 
 
@@ -402,7 +404,7 @@ def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, t
             {
                 "ticker": "AAPL",
                 "file_name": "aapl-20250927.htm",
-                "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 200"],
+                "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 2000"],
             }
         ],
     )
