@@ -6413,7 +6413,7 @@ def test_handle_events_enforces_count_limit(jobless_supervisor, mocker):
             TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=None)
         )
 
-    mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", return_value=0.0)
+    mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0)
     mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
     jobless_supervisor.handle_events()
 
@@ -6447,7 +6447,7 @@ def test_handle_events_enforces_time_budget(jobless_supervisor):
             TriggerEventEntry(trigger_id=i, event=TriggerEvent(True), persist_seq=None)
         )
 
-    with patch("airflow.jobs.triggerer_job_runner.time.monotonic", side_effect=mock_monotonic):
+    with patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, side_effect=mock_monotonic):
         with patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True):
             jobless_supervisor.handle_events()
 
@@ -6462,7 +6462,7 @@ def test_handle_events_preserves_fifo_order(jobless_supervisor):
     """
     processed_order = []
 
-    def track_event(trigger_id, event):
+    def track_event(_supervisor, trigger_id, event):
         processed_order.append(trigger_id)
 
     for i in range(60):
