@@ -43,6 +43,15 @@ class MCPToolsetNotSupportedError(NotImplementedError):
     """
 
 
+class MCPToolCallError(RuntimeError):
+    """
+    Raised when an MCP server answers a tool call with ``isError: true``.
+
+    The protocol call itself succeeded: the server ran the tool, or tried to, and reports
+    that it failed. The message carries the text the server sent back.
+    """
+
+
 class ToolApprovalError(RuntimeError):
     """
     Raised when a run paused for tool approval cannot resume safely.

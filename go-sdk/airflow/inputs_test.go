@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/apache/airflow/go-sdk/internal/bundle"
 	"github.com/apache/airflow/go-sdk/pkg/binding"
 	"github.com/apache/airflow/go-sdk/pkg/sdkcontext"
 	"github.com/apache/airflow/go-sdk/sdk"
@@ -136,7 +137,7 @@ func runWithInputs(t *testing.T, task *TaskRef, results map[string]any, argNames
 		sdk.NewTIRunContext(context.Background(), ti, sdk.DagRun{DagID: "etl", RunID: "run1"}),
 	)
 
-	require.NoError(t, task.task.Execute(ctx, discardLogger(), args))
+	require.NoError(t, task.task.Execute(ctx, discardLogger(), args, bundle.NoExecutionTimeout))
 }
 
 func TestInputsFillTheParametersInOrder(t *testing.T) {
@@ -696,7 +697,7 @@ func TestLiteralValuesReachTheTaskFunction(t *testing.T) {
 		sdkcontext.SdkClientContextKey,
 		sdk.Client(resultsByTask{}),
 	)
-	require.NoError(t, task.task.Execute(ctx, discardLogger(), args))
+	require.NoError(t, task.task.Execute(ctx, discardLogger(), args, bundle.NoExecutionTimeout))
 
 	assert.Equal(t, map[string]any{"a": []any{float64(1), "x"}}, got.anything)
 	assert.Equal(t, 7, got.count)

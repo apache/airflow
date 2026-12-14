@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import textwrap
 from collections.abc import Callable, Iterable
 from typing import NamedTuple
@@ -127,6 +128,21 @@ def positive_int(*, allow_zero):
         raise argparse.ArgumentTypeError(f"invalid positive int value: '{value}'")
 
     return _check
+
+
+def writable_text_file(path: str):
+    """
+    Open ``path`` for writing as UTF-8 text, or return stdout for ``-``.
+
+    Behaves like ``argparse.FileType("w", encoding="UTF-8")``, which Python 3.14
+    deprecates with a warning at construction time.
+    """
+    if path == "-":
+        return sys.stdout
+    try:
+        return open(path, "w", encoding="UTF-8")
+    except OSError as e:
+        raise argparse.ArgumentTypeError(f"can't open '{path}': {e}")
 
 
 def string_list_type(val):
@@ -672,7 +688,7 @@ ARG_VAR_IMPORT = Arg(("file",), help="Import variables from .env, .json, .yaml o
 ARG_VAR_EXPORT = Arg(
     ("file",),
     help="Export all variables to JSON file",
-    type=argparse.FileType("w", encoding="UTF-8"),
+    type=writable_text_file,
 )
 ARG_VAR_ACTION_ON_EXISTING_KEY = Arg(
     ("-a", "--action-on-existing-key"),
@@ -920,7 +936,7 @@ ARG_CONN_EXTRA = Arg(
 ARG_CONN_EXPORT = Arg(
     ("file",),
     help="Output file path for exporting the connections",
-    type=argparse.FileType("w", encoding="UTF-8"),
+    type=writable_text_file,
 )
 ARG_CONN_EXPORT_FORMAT = Arg(
     ("--format",),

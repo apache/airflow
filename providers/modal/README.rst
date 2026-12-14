@@ -57,8 +57,8 @@ Requirements
 PIP package                                 Version required
 ==========================================  ==================
 ``apache-airflow``                          ``>=3.0.0``
-``apache-airflow-providers-common-compat``  ``>=1.12.0``
-``modal``                                   ``>=1.5.5``
+``apache-airflow-providers-common-compat``  ``>=1.23.0``
+``modal``                                   ``>=1.5.5,<1.7.0``
 ==========================================  ==================
 
 The changelog for the provider package can be found in the

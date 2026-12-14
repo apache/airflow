@@ -60,7 +60,7 @@ class SnowflakeSqlApiHook(SnowflakeHook):
     3. PAT (Programmatic Access Token): set ``authenticator`` to ``programmatic_access_token`` in the
        connection extras and put the PAT value in the connection ``password`` field.
     4. Workload Identity Federation (WIF): when no private key is configured, set ``authenticator`` to
-       ``WORKLOAD_IDENTITY`` and ``workload_identity_provider`` to ``AWS``, ``AZURE``, ``GCP`` or
+       ``workload_identity`` and ``workload_identity_provider`` to ``AWS``, ``AZURE``, ``GCP`` or
        ``OIDC``. A configured private key takes precedence.
 
     :param snowflake_conn_id: Reference to
@@ -68,6 +68,11 @@ class SnowflakeSqlApiHook(SnowflakeHook):
     :param account: snowflake account name
     :param authenticator: authenticator for Snowflake.
         'snowflake' (default) to use the internal Snowflake authenticator
+        'oauth' to authenticate with an OAuth token fetched using the
+        connection's grant type or ``azure_conn_id``
+        'programmatic_access_token' to authenticate with a Programmatic Access Token
+        'workload_identity' to authenticate with Workload Identity Federation;
+        the connection extra must also set ``workload_identity_provider``
         'externalbrowser' to authenticate using your web browser and
         Okta, ADFS or any other SAML 2.0-compliant identify provider
         (IdP) that has been defined for your account

@@ -524,6 +524,7 @@ SCRIPTS_CI_DOCKER_COMPOSE_FILES_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "files.y
 SCRIPTS_CI_DOCKER_COMPOSE_FORWARD_CREDENTIALS_PATH = (
     SCRIPTS_CI_DOCKER_COMPOSE_PATH / "forward-credentials.yml"
 )
+SCRIPTS_CI_DOCKER_COMPOSE_HOST_ACCESS_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "host-access.yml"
 SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_CELERY_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "integration-celery.yml"
 SCRIPTS_CI_DOCKER_COMPOSE_INTEGRATION_KERBEROS_PATH = (
     SCRIPTS_CI_DOCKER_COMPOSE_PATH / "integration-kerberos.yml"
@@ -543,6 +544,7 @@ SCRIPTS_CI_DOCKER_COMPOSE_PYCACHE_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "pycac
 SCRIPTS_CI_DOCKER_COMPOSE_PROVIDERS_AND_TESTS_SOURCES_PATH = (
     SCRIPTS_CI_DOCKER_COMPOSE_PATH / "providers-and-tests-sources.yml"
 )
+SCRIPTS_CI_DOCKER_COMPOSE_RESTRICTED_DOCKER_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "restricted-docker.yml"
 SCRIPTS_CI_DOCKER_COMPOSE_REMOVE_SOURCES_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "remove-sources.yml"
 SCRIPTS_CI_DOCKER_COMPOSE_TESTS_SOURCES_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "tests-sources.yml"
 GENERATED_DOCKER_COMPOSE_ENV_PATH = SCRIPTS_CI_DOCKER_COMPOSE_PATH / "_generated_docker_compose.env"
@@ -559,6 +561,9 @@ AIRFLOW_HOME_PATH = Path(os.environ.get("AIRFLOW_HOME", Path.home() / "airflow")
 
 
 PYCACHE_VOLUME_NAME = "airflow-pycache-volume"
+# Key of the `/root/.cache` volume in the compose files. Compose prefixes the real volume name with the
+# project name, so the volume is recognised by the `com.docker.compose.volume` label instead.
+BUILD_CACHE_VOLUME = "airflow-cache-volume"
 
 
 def create_volume_if_missing(volume_name: str):
@@ -675,6 +680,13 @@ def is_worktree_isolation_enabled() -> bool:
     if value in ("false", "0", "no", "off"):
         return False
     return not (get_shared_build_cache_path() / SUPPRESS_WORKTREE_ISOLATION_FILE).exists()
+
+
+ENABLE_PODMAN_FILE = "enable_podman"
+
+
+def is_podman_enabled() -> bool:
+    return (get_shared_build_cache_path() / ENABLE_PODMAN_FILE).exists()
 
 
 def get_isolated_worktree_path() -> Path | None:

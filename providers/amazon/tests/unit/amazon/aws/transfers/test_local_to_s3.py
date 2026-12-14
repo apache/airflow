@@ -73,6 +73,24 @@ class TestFileToS3Operator:
             operator.execute(None)
 
     @mock_aws
+    def test_execute_forwards_dest_s3_extra_args(self):
+        conn = boto3.client("s3")
+        conn.create_bucket(Bucket=self.dest_bucket)
+        operator = LocalFilesystemToS3Operator(
+            task_id="file_to_s3_content_type",
+            dag=self.dag,
+            filename=self.testfile1,
+            dest_key=self.dest_key,
+            dest_bucket=self.dest_bucket,
+            dest_s3_extra_args={"ContentType": "application/pdf"},
+            **CONFIG,
+        )
+        operator.execute(None)
+
+        content_type = conn.head_object(Bucket=self.dest_bucket, Key=self.dest_key)["ContentType"]
+        assert content_type == "application/pdf"
+
+    @mock_aws
     def test_execute(self):
         conn = boto3.client("s3")
         conn.create_bucket(Bucket=self.dest_bucket)
