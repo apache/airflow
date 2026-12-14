@@ -688,7 +688,7 @@ class TestPytestSnowflakeHook:
         ):
             SnowflakeHook(snowflake_conn_id="test_conn").get_conn()
 
-    @pytest.mark.parametrize("bad_value", ["abc", "1.5", 1.5, True])
+    @pytest.mark.parametrize("bad_value", ["abc", "1.5", 1.5, True, "-5", -5])
     @pytest.mark.parametrize("timeout_field", ["login_timeout", "network_timeout", "socket_timeout"])
     def test_get_conn_params_should_fail_on_invalid_timeout(self, timeout_field, bad_value):
         connection_kwargs = deepcopy(BASE_CONNECTION_KWARGS)
@@ -1161,7 +1161,9 @@ class TestPytestSnowflakeHook:
 
         with (
             mock.patch.dict("os.environ", AIRFLOW_CONN_TEST_CONN=Connection(**connection_kwargs).get_uri()),
-            mock.patch("airflow.providers.snowflake.hooks.snowflake.create_engine") as mock_create_engine,
+            mock.patch(
+                "airflow.providers.snowflake.hooks.snowflake.create_engine", autospec=True
+            ) as mock_create_engine,
         ):
             hook = SnowflakeHook(snowflake_conn_id="test_conn")
             conn = hook.get_sqlalchemy_engine()

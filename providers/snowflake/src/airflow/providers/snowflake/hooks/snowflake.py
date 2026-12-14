@@ -78,14 +78,16 @@ def _try_to_boolean(value: Any):
 
 
 def _try_to_int(value: Any, field_name: str) -> int:
-    error_message = f"`{field_name}` must be a whole number of seconds, got {value!r}."
+    error_message = f"`{field_name}` must be a whole number of seconds (0 or more), got {value!r}."
     if isinstance(value, str):
         try:
-            return int(value)
+            value = int(value)
         except ValueError:
             raise ValueError(error_message) from None
     # bool is a subclass of int, so reject it explicitly along with floats and other types.
-    if isinstance(value, bool) or not isinstance(value, int):
+    elif isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(error_message)
+    if value < 0:
         raise ValueError(error_message)
     return value
 
