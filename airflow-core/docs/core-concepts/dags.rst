@@ -915,7 +915,7 @@ or asset materialization on a locked Dag that is currently active is rejected, b
 paused. Doing so on a Dag that is already paused or draining is allowed.
 
 The lock only guards against user requests. The scheduler still pauses a draining Dag when its runs finish,
-and still pauses a Dag whose last runs all failed when max_consecutive_failed_dag_runs is set.
+and still pauses a Dag whose last runs all failed when ``max_consecutive_failed_dag_runs`` is set.
 
 Dags can be deactivated (do not confuse it with ``Active`` tag in the UI) by removing them from the
 ``DAGS_FOLDER``. When the Dag processor parses the ``DAGS_FOLDER`` and misses the Dag that it had seen
