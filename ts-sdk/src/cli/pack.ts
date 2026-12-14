@@ -428,7 +428,7 @@ export async function runPack(argv: readonly string[]): Promise<void> {
 
   const written = `Wrote ${bundlePath} (airflow metadata, source, and integrity embedded)`;
   if (args.printManifest) {
-    // The manifest is all that goes to stdout, so CI can parse it or diff it against a checked-in copy.
+    // Only the manifest goes to stdout, so the output can be read as JSON.
     process.stderr.write(`${written}\n`);
     process.stdout.write(`${JSON.stringify(manifest, null, 2)}\n`);
   } else {
