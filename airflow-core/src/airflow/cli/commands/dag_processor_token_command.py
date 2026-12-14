@@ -91,6 +91,7 @@ def dag_processor_token(args) -> None:
     issued = False
     failures = 0
     while True:
+        renew_at = time.time() + valid_for / 2
         try:
             token = generate_dag_processor_session_token(
                 create_jwt_generator(), session_id=session_id, bundle_names=bundle_names, valid_for=valid_for
@@ -108,6 +109,5 @@ def dag_processor_token(args) -> None:
         failures = 0
         if not args.rotate:
             return
-        renew_at = time.time() + valid_for / 2
         while (remaining := renew_at - time.time()) > 0:
             time.sleep(min(remaining, RENEWAL_CHECK_INTERVAL))

@@ -153,6 +153,26 @@ class TestDagProcessorTokenCommand:
 
         assert written_at[1] - written_at[0] == 3600 + dag_processor_token_command.RENEWAL_CHECK_INTERVAL
 
+    def test_rotation_renews_right_after_a_suspend_during_the_write(self, clock, tmp_path):
+        written_at: list[float] = []
+
+        def write(path, token):
+            written_at.append(clock.now)
+            if len(written_at) == 1:
+                clock.now += 3600
+            else:
+                raise _StopRotation
+
+        with (
+            mock.patch.object(
+                dag_processor_token_command, "write_token_file", autospec=True, side_effect=write
+            ),
+            pytest.raises(_StopRotation),
+        ):
+            self._run("--token-file", str(tmp_path / "token"), "--valid-for", "120", "--rotate")
+
+        assert written_at[1] - written_at[0] == 3600
+
     def test_restart_keeps_the_session_for_the_same_bundles(self, tmp_path):
         token_file = tmp_path / "token"
         self._run("--token-file", str(token_file))
