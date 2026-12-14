@@ -75,12 +75,10 @@ function buildRefine(): { dag: Dag; refine: TaskGroupRef } {
   const report = async function report(_: { history: XComSequence<Metrics> }) {};
   const cleanup = async function cleanup() {};
 
-  const evaluated = refine.task("evaluate", evaluate, {
-    estimate: refine.task("improve", improve),
-  });
+  const evaluated = refine.task(evaluate, { estimate: refine.task(improve) });
   const refinement = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 10 });
-  dag.task("report", report, { history: refinement.all(evaluated) });
-  refinement.before(dag.task("cleanup", cleanup));
+  dag.task(report, { history: refinement.all(evaluated) });
+  refinement.before(dag.task(cleanup));
   return { dag, refine };
 }
 
@@ -232,7 +230,7 @@ describe("TaskGroupRef.loop", () => {
 
     finalizeDag(dag);
     const record = getDagTaskRecords(dag).get("g.enough")!;
-    expect(record.spec).toEqual({ retries: 3 });
+    expect(record.spec).toEqual({ taskId: "enough", retries: 3 });
   });
 
   describe("numbers the gate's id as Python's get_unique_task_id does", () => {
@@ -453,9 +451,7 @@ describe("TaskGroupRef.loop", () => {
     const decide = async () => true;
     const then = dag.task("then", async () => undefined);
 
-    expect(() => dag.if("decide", decide).then(loop as never)).toThrow(
-      /has to be a task, not a task group/,
-    );
+    expect(() => dag.if(decide).then(loop as never)).toThrow(/has to be a task, not a task group/);
     expect(loop.before(then)).toBe(loop);
   });
 
@@ -700,9 +696,14 @@ describe("TaskGroupRef.loop", () => {
       ["Label.of(...).on()", (_dag: Dag, every: TaskRef) => Label.of("x").on(every)],
       [
         "then() or else()",
-        (dag: Dag, every: TaskRef) => dag.if("decide", async () => true).then(every),
+        (dag: Dag, every: TaskRef) =>
+          dag.if(async () => true, undefined, { taskId: "decide" }).then(every),
       ],
-      ["case()", (dag: Dag, every: TaskRef) => dag.switch("decide", async () => every).case(every)],
+      [
+        "case()",
+        (dag: Dag, every: TaskRef) =>
+          dag.switch(async () => every, undefined, { taskId: "decide" }).case(every),
+      ],
     ])("the reference all() returned, given to %s", (use, place) => {
       const dag = new Dag("ts_all_placed");
       const group = dag.taskGroup("g");

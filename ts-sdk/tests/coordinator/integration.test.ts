@@ -1030,7 +1030,7 @@ describe("coordinator runtime integration", () => {
 
     it("reports a Dag that fails when read as an import error rather than failing the parse", async () => {
       const extracted = testDag.task("extract", async () => undefined);
-      testDag.switch("pick", async () => extracted);
+      testDag.switch(async () => extracted, undefined, { taskId: "pick" });
       otherDag.task("stage", async () => undefined);
 
       const body = await parse();
@@ -1161,8 +1161,9 @@ describe("coordinator runtime integration", () => {
 
     it("triggers the run, pushes the link and run id, and succeeds", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", conf: { source: "ts" }, note: "from ts" }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1201,7 +1202,9 @@ describe("coordinator runtime integration", () => {
 
     it("builds the link on AIRFLOW__API__BASE_URL when the environment sets it", async () => {
       vi.stubEnv("AIRFLOW__API__BASE_URL", "https://airflow.example.com/sub/");
-      testDag.task("trigger", triggerDagRun({ dagId: "downstream", runId: "given" }));
+      testDag.task(triggerDagRun({ dagId: "downstream", runId: "given" }), undefined, {
+        taskId: "trigger",
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1221,8 +1224,11 @@ describe("coordinator runtime integration", () => {
       "with skipWhenAlreadyExists=%s, ends %s when the run exists, retries or not",
       async (skip, state) => {
         testDag.task(
-          "trigger",
           triggerDagRun({ dagId: "downstream", skipWhenAlreadyExists: skip }),
+          undefined,
+          {
+            taskId: "trigger",
+          },
         );
 
         const result = await driveSupervisor(
@@ -1240,7 +1246,7 @@ describe("coordinator runtime integration", () => {
     );
 
     it("fails like any task error when the trigger request itself fails", async () => {
-      testDag.task("trigger", triggerDagRun({ dagId: "missing" }));
+      testDag.task(triggerDagRun({ dagId: "missing" }), undefined, { taskId: "trigger" });
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger", "test_dag", "r1", { should_retry: true }),
@@ -1264,7 +1270,9 @@ describe("coordinator runtime integration", () => {
     });
 
     it("refuses to trigger a paused Dag when failWhenDagIsPaused is set", async () => {
-      testDag.task("trigger", triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }));
+      testDag.task(triggerDagRun({ dagId: "downstream", failWhenDagIsPaused: true }), undefined, {
+        taskId: "trigger",
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1280,8 +1288,9 @@ describe("coordinator runtime integration", () => {
 
     it("polls the run's state until it reaches an allowed state", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1305,8 +1314,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails, with retries honoured, when the polled run reaches a failed state", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 0 }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1325,7 +1335,6 @@ describe("coordinator runtime integration", () => {
 
     it("defers to DagStateTrigger with the kwargs Python's serializer writes", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({
           dagId: "downstream",
           waitForCompletion: true,
@@ -1334,6 +1343,8 @@ describe("coordinator runtime integration", () => {
           allowedStates: ["success"],
           failedStates: ["failed", "queued"],
         }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1369,8 +1380,9 @@ describe("coordinator runtime integration", () => {
       async (enabled, queue) => {
         vi.stubEnv("AIRFLOW__TRIGGERER__QUEUES_ENABLED", enabled);
         testDag.task(
-          "trigger",
           triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+          undefined,
+          { taskId: "trigger" },
         );
 
         const result = await driveSupervisor(
@@ -1383,7 +1395,9 @@ describe("coordinator runtime integration", () => {
     );
 
     it("ignores deferrable without waitForCompletion, as Python does", async () => {
-      testDag.task("trigger", triggerDagRun({ dagId: "downstream", deferrable: true }));
+      testDag.task(triggerDagRun({ dagId: "downstream", deferrable: true }), undefined, {
+        taskId: "trigger",
+      });
 
       const result = await driveSupervisor(
         makeStartupDetails("trigger"),
@@ -1418,8 +1432,9 @@ describe("coordinator runtime integration", () => {
 
     it("succeeds on resume when the triggered run finished in an allowed state", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1432,8 +1447,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume when the triggered run finished in a failed state", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1445,8 +1461,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume when the event cannot be read", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -1461,8 +1478,9 @@ describe("coordinator runtime integration", () => {
 
     it("fails on resume through __fail__, when the trigger failed or timed out", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, deferrable: true }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -2269,8 +2287,9 @@ describe("coordinator runtime integration", () => {
 
     it("times an operator too, stopping triggerDagRun's wait for the run", async () => {
       testDag.task(
-        "trigger",
         triggerDagRun({ dagId: "downstream", waitForCompletion: true, pokeInterval: 60 }),
+        undefined,
+        { taskId: "trigger" },
       );
 
       const result = await driveSupervisor(
@@ -2338,11 +2357,9 @@ describe("coordinator runtime integration", () => {
         const last = await history.at(-1);
         return { iterations: await history.length(), last, all: await history.slice() };
       };
-      const evaluated = refine.task("evaluate", evaluate, {
-        estimate: refine.task("improve", improve),
-      });
+      const evaluated = refine.task(evaluate, { estimate: refine.task(improve) });
       const loop = refine.loop(accurateEnough, { result: evaluated }, { maxIterations: 3 });
-      testDag.task("report", report, { history: loop.all(evaluated) });
+      testDag.task(report, { history: loop.all(evaluated) });
     }
 
     it("hands a body task its iteration and the previous terminal result", async () => {
@@ -2421,7 +2438,7 @@ describe("coordinator runtime integration", () => {
     it("reads a mapped terminal's previous result as a sequence", async () => {
       let previous: unknown;
       const group = testDag.taskGroup("refine");
-      group.task("evaluate", async function evaluate() {
+      group.task(async function evaluate() {
         previous = (await getLoop()).getPrevious();
         return (await getLoop()).getPrevious<XComSequence<number>>()!.length();
       });

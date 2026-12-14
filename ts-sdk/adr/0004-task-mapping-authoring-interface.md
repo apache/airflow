@@ -219,7 +219,7 @@ dag.task("measure_both", measure).partial({ bucket: "raw" }).expand({ path: allF
 
 // A mapped task as a branch target, and as an ordering node.
 const hasFiles = async ({ files: paths }: { files: string[] }) => paths.length > 0;
-const gate = dag.if("has_files", hasFiles, { files });
+const gate = dag.if(hasFiles, { files }, { taskId: "has_files" });
 gate.then(sizes);
 
 const cleaned = dag.task("cleanup", async () => {});
@@ -361,6 +361,7 @@ interface Dag {
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
   ): MappableTask<TArgs, TReturn>;
+  // And the same two without `taskId`, which take the id from the handler's name.
 }
 
 /** What `dag.task(taskId, handler)` returns for a handler that takes arguments. Not a `TaskRef`. */

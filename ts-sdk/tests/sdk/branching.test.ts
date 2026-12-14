@@ -39,7 +39,9 @@ function branchedDag(dagId = "d", choose?: (refs: Record<string, TaskRef>) => un
   const short = dag.task("handle_short", async () => undefined);
   const other = dag.task("handle_other", async () => undefined);
   const refs = { long, short, other };
-  const decider = dag.switch("pick_path", async () => (choose ? (choose(refs) as TaskRef) : long));
+  const decider = dag.switch(async () => (choose ? (choose(refs) as TaskRef) : long), undefined, {
+    taskId: "pick_path",
+  });
   return { dag, long, short, other, decider };
 }
 
@@ -158,14 +160,14 @@ describe("dag.switch", () => {
     });
   });
 
-  it("takes the decider's id and its inputs as a task does", () => {
+  it("takes the decider's id from the handler's name, and its inputs as a task does", () => {
     const dag = new Dag("d");
     const long = dag.task("handle_long", async () => undefined);
     const extracted = dag.task("extract", async () => 3);
     async function pickPath({ rows }: { rows: number }): Promise<TaskRef> {
       return rows > 1 ? long : long;
     }
-    const pick = dag.switch("pickPath", pickPath, { rows: extracted });
+    const pick = dag.switch(pickPath, { rows: extracted });
     pick.case(long);
 
     expect(pick.taskId).toBe("pickPath");
@@ -186,7 +188,9 @@ describe("dag.switch", () => {
     const dag = new Dag("d");
     const long = dag.task("handle_long", async () => undefined);
     const short = dag.task("handle_short", async () => undefined);
-    const pick = dag.taskGroup("routing").switch("pick_path", async () => long);
+    const pick = dag
+      .taskGroup("routing")
+      .switch(async () => long, undefined, { taskId: "pick_path" });
     pick.case(long).case(short);
 
     expect(pick.taskId).toBe("routing.pick_path");
@@ -198,7 +202,7 @@ describe("dag.switch", () => {
   it("is a branch of a condition, so a switch can sit under dag.if", () => {
     const { dag, long, short, decider } = branchedDag();
     decider.case(long).case(short);
-    const gate = dag.if("has_rows", async () => true);
+    const gate = dag.if(async () => true, undefined, { taskId: "has_rows" });
 
     gate.then(decider);
 

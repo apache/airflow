@@ -212,8 +212,19 @@ A few rules keep the graph honest:
 Task ids
 ~~~~~~~~
 
-Every task's id is the first argument of ``dag.task``, so renaming a handler or minifying the bundle never
-renames a task. A task id is made of letters, digits, dashes and underscores.
+The task id may be left out, in which case it is the handler's function name:
+
+.. code-block:: typescript
+
+    const extracted = dag.task(async function extract(): Promise<number> {
+      return 42;
+    });
+
+``airflow-ts-pack`` keeps function names, so building the bundle never renames a task. A handler with no name
+of its own, such as an arrow function written inline, needs an id: pass it first, or set ``taskId`` in the
+task's options. Give it in one place only.
+
+A task id you write is made of letters, digits, dashes and underscores.
 
 Dag and task options
 ~~~~~~~~~~~~~~~~~~~~
@@ -287,7 +298,7 @@ to label the branches of ``dag.if`` or ``dag.switch`` (see below):
 
 .. code-block:: typescript
 
-    const rowCheck = dag.if("has_rows", hasRows, { total });
+    const rowCheck = dag.if(hasRows, { total });
     rowCheck.then(loaded).else(reportedEmpty);
     rowCheck.before(Label.of("rows found").on(loaded), Label.of("no rows").on(reportedEmpty));
 
@@ -336,9 +347,10 @@ Conditional branching
       return total > 0;
     }
 
-    dag.if("has_rows", hasRows, { total }).then(loaded).else(reportedEmpty);
+    dag.if(hasRows, { total }).then(loaded).else(reportedEmpty);
 
-It takes an id, inputs and options as ``dag.task`` does. The compiler checks that the handler returns a boolean. ``else`` is optional:
+Its inputs come second, and an optional third argument takes task options, such as ``taskId``; the id is
+otherwise the handler's name. The compiler checks that the handler returns a boolean. ``else`` is optional:
 without it, the ``then`` task is skipped when the condition is false.
 
 The tasks a condition guards take no input from it. To use a value the condition computed, read it with
@@ -364,9 +376,9 @@ candidates:
       return cadence === "weekly" ? weekly : daily;
     }
 
-    dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
+    dag.switch(pickCadence).case(daily).case(weekly);
 
-It takes an id, inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
+It takes inputs and options as ``dag.if`` does. A case is a task reference, so the compiler checks it exists,
 and renaming a handler cannot silently change which task runs. The deciding task's value is the id of the
 task it chose.
 
@@ -440,7 +452,7 @@ Triggering another Dag
 
     triggered.after(loaded);
 
-The task takes no inputs. ``triggerDagRun`` takes
+The task has no handler to take an id from, so it needs one, and it takes no inputs. ``triggerDagRun`` takes
 the options of Python's ``TriggerDagRunOperator``, such as ``conf``, ``waitForCompletion``, ``deferrable``,
 ``pokeInterval``, ``allowedStates`` and ``failedStates``. Values are sent as written, so Jinja in ``conf`` is
 not rendered.

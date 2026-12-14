@@ -126,8 +126,12 @@ export interface Operator<TArgs extends object | void = void, TResult = unknown>
   readonly taskType?: string;
   /** @internal Whether it may skip its downstream, as `SkipMixin` marks a Python operator. */
   readonly canSkipDownstream?: boolean;
+  /** @internal An operator has no handler name to take a task id from, so `dag.task` requires one. */
+  readonly requiresTaskId?: boolean;
   /** @internal How `dag.task` names the operator's tasks in its errors. Defaults to `operatorName`. */
   readonly label?: string;
+  /** @internal A call that names the task, which `dag.task` shows when `requiresTaskId` is not met. */
+  readonly taskIdExample?: string;
   /** @internal Whether `dag.task` must be given no inputs for it. */
   readonly takesNoInputs?: boolean;
   /**

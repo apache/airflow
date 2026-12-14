@@ -92,7 +92,9 @@ function kindOf(value: object): string {
 }
 
 const DAG_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(DAG_SCHEMA_FIELDS), "queue"]);
-const TASK_SPEC_KEYS: ReadonlySet<string> = new Set(Object.keys(TASK_SCHEMA_FIELDS));
+// `taskId` is hand-written rather than generated: the schema's task_id is
+// serializer-owned, and this is the authoring surface's own way to set it.
+const TASK_SPEC_KEYS: ReadonlySet<string> = new Set([...Object.keys(TASK_SCHEMA_FIELDS), "taskId"]);
 
 /**
  * Dag-level options: the schedule, the tags, how many runs may be active, and
@@ -122,6 +124,7 @@ export interface DagSpec extends GeneratedDagFields {
  * Task-level options: the retries, the pool, the trigger rule, and the rest of
  * what an operator takes in Python.
  *
+ * The task id is here too, for a handler whose id is not given positionally.
  * Optional and record-only on the same terms as {@link DagSpec}.
  */
 export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "weightRule"> {
@@ -129,6 +132,14 @@ export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "wei
   readonly triggerRule?: TriggerRule;
   /** Maps to the schema key `weight_rule` (schema default `"downstream"`). */
   readonly weightRule?: WeightRule;
+  /**
+   * Airflow task ID, when it should not be the handler's function name.
+   *
+   * `dag.task(handler)` takes the id from the handler's name. Set this for an
+   * id that has to outlive that name, or for an anonymous handler, which has
+   * no name to take one from.
+   */
+  readonly taskId?: string;
 }
 
 // Carries a reference's return type without carrying a value. Not exported, so
@@ -216,14 +227,24 @@ export interface TaskGroupRef extends Node {
   readonly dagId: string;
   /** Group ID, including any enclosing group's prefix. */
   readonly groupId: string;
-  /** Declare and place a task in this group; its id carries the group prefix unless it is turned off. */
+  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
   task<TArgs extends object | void = void, TResult = unknown>(
     taskId: string,
     operator: Operator<TArgs, TResult>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  /** Declare and place a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
+  /** Declare a task whose id is the handler's function name, prefixed the same way. */
+  task<TArgs extends object | void = void, TReturn = unknown>(
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
@@ -231,15 +252,13 @@ export interface TaskGroupRef extends Node {
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
   if<TArgs extends object | void = void>(
-    taskId: string,
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    ...args: DeciderArgs<NoInfer<TArgs>>
   ): Condition;
   /** Declare a switch in this group; its id is prefixed as a task's is. */
   switch<TArgs extends object | void = void>(
-    taskId: string,
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    ...args: DeciderArgs<NoInfer<TArgs>>
   ): Branch;
   /**
    * Run this group again and again, `maxIterations` times at most, as a task loop.
@@ -260,7 +279,7 @@ export interface TaskGroupRef extends Node {
    * The gate is an ordinary task of the group, named after `until`, or `__loop_gate` when there is
    * no handler. If a task already has that name, the gate gets a `__1` style suffix, as in Python.
    * A body task declared after `loop()` that takes the gate's name moves the gate on, as if the body
-   * had come first. `options` also takes the gate's `taskId` and its {@link TaskSpec}, such as
+   * had come first. `options` also takes the gate's {@link TaskSpec}, such as `taskId` and
    * `retries`, but not `triggerRule`, `dependsOnPast`, `startDate` or `endDate`, which would change
    * when the gate runs. A handler that still says to continue at `maxIterations` fails the gate,
    * without a retry.
@@ -308,8 +327,6 @@ export interface LoopOptions extends Omit<
    * without a retry, when the handler still says to continue at this iteration.
    */
   readonly maxIterations: number;
-  /** The gate's task ID, when it should not be named after `until`. */
-  readonly taskId?: string;
 }
 
 /** The {@link TaskSpec} fields a loop's gate rejects: each would change when the gate runs. */
@@ -639,7 +656,7 @@ export type TaskOptions = TaskSpec;
  * A placed condition: name the task each outcome runs. `else` is optional.
  *
  * ```ts
- * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+ * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
  * ```
  */
 export interface Condition extends Node {
@@ -673,11 +690,14 @@ export type TaskArgs<TArgs extends object | void> = [TArgs] extends [void]
   ? [inputs?: undefined, options?: TaskOptions]
   : [inputs: TaskInputs<TArgs>, options?: TaskOptions];
 
+/** The arguments after a decider's handler: its inputs, then its {@link TaskSpec}. */
+export type DeciderArgs<TArgs extends object | void> = TaskArgs<TArgs>;
+
 /**
  * A placed multi-way branch: name each task the decider chooses between.
  *
  * ```ts
- * dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+ * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
  * ```
  */
 export interface Branch extends Node {
@@ -867,6 +887,19 @@ export class Dag {
   // reports only the last one, so a misspelled option is reported against TaskOptions rather
   // than as a handler that is not an Operator.
   /**
+   * Declare and place a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result
+   * are the operator's own. It has no handler to take an id from, so the id is required.
+   */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TResult>;
+  /**
    * Declare a task of this Dag and place it, returning its reference.
    *
    * A handler takes one object of named arguments, which the inputs after it supply (see
@@ -875,54 +908,54 @@ export class Dag {
    *
    * ```ts
    * const extracted = dag.task("extract", async (): Promise<number> => 42);
-   * dag.task("load", async ({ rows }: { rows: number }) => {}, { rows: extracted });
+   * dag.task(async function load({ rows }: { rows: number }) {}, { rows: extracted }); // id "load"
    * ```
-   *
-   * An operator, such as `triggerDagRun(spec)`, takes the handler's place; its inputs and result
-   * are the operator's own.
    */
-  task<TArgs extends object | void = void, TResult = unknown>(
-    taskId: string,
-    operator: Operator<TArgs, TResult>,
-    ...args: TaskArgs<NoInfer<TArgs>>
-  ): TaskRef<TResult>;
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     ...args: TaskArgs<NoInfer<TArgs>>
   ): TaskRef<TReturn>;
+  /**
+   * Declare and place a task whose id is the handler's function name.
+   *
+   * `airflow-ts-pack` keeps handler names intact, so minification cannot change
+   * a task id. An anonymous handler has no name to take one from, and needs
+   * {@link TaskSpec.taskId} to give it one.
+   */
+  task<TArgs extends object | void = void, TReturn = unknown>(
+    handler: (args: TArgs) => TReturn | Promise<TReturn>,
+    ...args: TaskArgs<NoInfer<TArgs>>
+  ): TaskRef<TReturn>;
   task(
-    taskId: string,
-    body: ((args: never) => unknown) | Operator<never, unknown>,
+    taskIdOrBody: string | ((args: never) => unknown) | Operator<never, unknown>,
     ...args: readonly unknown[]
   ): TaskRef {
-    return this.#addTask(undefined, taskId, body, args);
+    return this.#addTask(undefined, taskIdOrBody, args);
   }
 
   /**
    * Declare a task whose boolean picks a branch; the side not taken is skipped.
    *
    * ```ts
-   * dag.if("has_rows", hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
-   * dag.if("has_rows", hasRows, { rows: validated }, { retries: 2 }).then(loadIfReady);
+   * dag.if(hasRows, { rows: validated }).then(loadIfReady).else(loadFallback);
+   * dag.if(hasRows, { rows: validated }, { taskId: "has_rows", retries: 2 }).then(loadIfReady);
    * ```
    */
   if<TArgs extends object | void = void>(
-    taskId: string,
     handler: (args: TArgs) => boolean | Promise<boolean>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    ...args: DeciderArgs<NoInfer<TArgs>>
   ): Condition {
-    return this.#placeCondition("dag.if", undefined, taskId, handler, args);
+    return this.#placeCondition("dag.if", undefined, handler, args);
   }
 
   #placeCondition(
     method: string,
     groupId: string | undefined,
-    declaredId: string,
     handler: (args: never) => boolean | Promise<boolean>,
     args: readonly unknown[],
   ): Condition {
-    const condition = this.#addTask(groupId, declaredId, handler, args) as TaskRef<boolean>;
+    const condition = this.#addTask(groupId, handler, args) as TaskRef<boolean>;
     const taskId = condition.taskId;
     const branches: ConditionRecord = {};
     this.#conditions.set(taskId, branches);
@@ -1017,15 +1050,14 @@ export class Dag {
    * Declare a task that returns one of its cases; every other case is skipped.
    *
    * ```ts
-   * dag.switch("pick_path", pickPath, { rows: extracted }).case(handleLong).case(handleShort);
+   * dag.switch(pickPath, { rows: extracted }).case(handleLong).case(handleShort);
    * ```
    */
   switch<TArgs extends object | void = void>(
-    taskId: string,
     handler: (args: TArgs) => TaskRef | Promise<TaskRef>,
-    ...args: TaskArgs<NoInfer<TArgs>>
+    ...args: DeciderArgs<NoInfer<TArgs>>
   ): Branch {
-    return this.#placeBranch("dag.switch", undefined, taskId, handler, args);
+    return this.#placeBranch("dag.switch", undefined, handler, args);
   }
 
   #forwardEdges<T>(ref: TaskRef, self: () => T) {
@@ -1044,11 +1076,10 @@ export class Dag {
   #placeBranch(
     method: string,
     groupId: string | undefined,
-    declaredId: string,
     handler: (args: never) => TaskRef | Promise<TaskRef>,
     args: readonly unknown[],
   ): Branch {
-    const decider = this.#addTask(groupId, declaredId, handler, args) as TaskRef<TaskRef>;
+    const decider = this.#addTask(groupId, handler, args) as TaskRef<TaskRef>;
     const taskId = decider.taskId;
     const candidates: TaskRef[] = [];
     this.#branches.set(taskId, candidates);
@@ -1109,12 +1140,10 @@ export class Dag {
     return this.#addGroup(undefined, groupId, options);
   }
 
-  #addTask(
-    groupId: string | undefined,
-    declared: string,
-    body: unknown,
-    args: readonly unknown[],
-  ): TaskRef {
+  #addTask(groupId: string | undefined, taskIdOrBody: unknown, rest: readonly unknown[]): TaskRef {
+    const idGiven = typeof taskIdOrBody === "string";
+    const body = idGiven ? rest[0] : taskIdOrBody;
+    const args = idGiven ? rest.slice(1) : rest;
     const operator = isOperator(body) ? body : undefined;
     if (operator !== undefined && !isOwnOperator(operator)) {
       throw new Error(
@@ -1122,24 +1151,53 @@ export class Dag {
       );
     }
     const handler = body as (...args: unknown[]) => unknown;
-    // TypeScript already says so, but plain JavaScript can drop the id and pass the handler first.
-    if (typeof declared !== "string" || declared.length === 0) {
+    const [inputs, given] = args;
+    // Defaulted only when absent: an explicit `null` is a bad spec, not an
+    // omitted one, and #taskSpecOf is what reports it.
+    const options = (given === undefined ? {} : given) as TaskOptions;
+    const specTaskId =
+      isPlainRecord(options) && typeof options.taskId === "string" ? options.taskId : undefined;
+    // Two ids for one task disagree silently otherwise: the positional one
+    // wins and the spec's is dropped without a word.
+    if (idGiven && specTaskId !== undefined) {
       throw new Error(
-        `A task of Dag "${this.dagId}" has no id; pass one first: dag.task("my_task", handler)`,
+        `Task "${taskIdOrBody as string}" of Dag "${this.dagId}" also carries taskId ` +
+          `"${specTaskId}" in its spec; give the id once, either positionally or in the spec`,
+      );
+    }
+    const defaulted = idGiven ? undefined : (specTaskId ?? readFunctionName(handler));
+    const declared = idGiven ? (taskIdOrBody as string) : defaulted;
+    if (declared === undefined && operator?.requiresTaskId) {
+      throw new Error(
+        `A ${operator.label ?? operator.operatorName} task of Dag "${this.dagId}" has no taskId; ` +
+          `name it with ${operator.taskIdExample ?? 'dag.task("my_task", operator)'}`,
+      );
+    }
+    if (declared === undefined) {
+      throw new Error(
+        `A task of Dag "${this.dagId}" has no id: its handler has no name to take one from. ` +
+          'Pass an id — dag.task("my_task", handler) — or give the handler a name. A bundler ' +
+          "that drops function names also lands here; airflow-ts-pack keeps them.",
+      );
+    }
+    // A name Airflow would reject is worth catching where it was taken, not in
+    // the server's answer: `fn.bind(...)` names itself "bound extract", and a
+    // method can be named anything at all.
+    if (defaulted !== undefined && !TASK_ID_CHARACTERS.test(defaulted)) {
+      throw new Error(
+        `A task of Dag "${this.dagId}" would take the id "${defaulted}" from its handler's name, ` +
+          "which Airflow does not accept; give it an id of letters, digits, dashes, dots and " +
+          'underscores — dag.task("my_task", handler)',
       );
     }
     // TypeScript already says so, but from plain JavaScript an extra argument would be dropped
     // without a word.
     if (args.length > 2) {
       throw new Error(
-        `Task "${declared}" of Dag "${this.dagId}" was given ${args.length + 2} arguments; ` +
-          'it takes an id, a handler, its inputs and its options: dag.task("load", load, { rows })',
+        `Task "${declared}" of Dag "${this.dagId}" was given ${args.length} arguments after its ` +
+          'handler; it takes its inputs and its options: dag.task("load", load, { rows })',
       );
     }
-    const [inputs, given] = args;
-    // Defaulted only when absent: an explicit `null` is a bad spec, not an
-    // omitted one, and #taskSpecOf is what reports it.
-    const options = (given === undefined ? {} : given) as TaskOptions;
     if (declared.includes(GROUP_SEPARATOR)) {
       // The separator is what joins a group to what it holds, so a task id
       // carrying one would name a group that does not exist.
@@ -1339,20 +1397,14 @@ export class Dag {
     const group: TaskGroupRef = {
       dagId: this.dagId,
       groupId,
-      task: (taskId: string, body: unknown, ...args: readonly unknown[]) =>
-        this.#addTask(groupId, taskId, body, args),
+      task: (taskIdOrBody: unknown, ...args: readonly unknown[]) =>
+        this.#addTask(groupId, taskIdOrBody, args),
       taskGroup: (childId: string, options?: TaskGroupOptions) =>
         this.#addGroup(groupId, childId, options),
-      if: (
-        taskId: string,
-        handler: (args: never) => boolean | Promise<boolean>,
-        ...args: readonly unknown[]
-      ) => this.#placeCondition(`taskGroup("${groupId}").if`, groupId, taskId, handler, args),
-      switch: (
-        taskId: string,
-        handler: (args: never) => TaskRef | Promise<TaskRef>,
-        ...args: readonly unknown[]
-      ) => this.#placeBranch(`taskGroup("${groupId}").switch`, groupId, taskId, handler, args),
+      if: (handler: (args: never) => boolean | Promise<boolean>, ...args: readonly unknown[]) =>
+        this.#placeCondition(`taskGroup("${groupId}").if`, groupId, handler, args),
+      switch: (handler: (args: never) => TaskRef | Promise<TaskRef>, ...args: readonly unknown[]) =>
+        this.#placeBranch(`taskGroup("${groupId}").switch`, groupId, handler, args),
       loop: (...args: readonly unknown[]) => this.#placeLoop(group, args),
       before: (...downstream) => {
         for (const other of downstream) this.#addOrderEdge(group, other, "before");
@@ -1397,7 +1449,7 @@ export class Dag {
     if (!isPlainRecord(options)) {
       throw new Error(`The options of ${label} must be an object holding maxIterations`);
     }
-    const { maxIterations, taskId: givenId, ...gateSpec } = options;
+    const { maxIterations, ...gateSpec } = options;
     if (
       typeof maxIterations !== "number" ||
       !Number.isSafeInteger(maxIterations) ||
@@ -1415,10 +1467,11 @@ export class Dag {
         );
       }
     }
-    // The gate is named after its handler, as Python names it, and Python's fallback stands in for
-    // a handler that has no name Airflow accepts, or for no handler at all. A `taskId` the author
+    // The gate is named after its handler, as a task is, and Python's fallback stands in for a
+    // handler that has no name Airflow accepts, or for no handler at all. A `taskId` the author
     // gave is used as it is, so a clash with it is theirs to fix.
     const named = readFunctionName(until);
+    const givenId = gateSpec["taskId"];
     const gateId: LoopDeclaration["gateId"] =
       typeof givenId === "string"
         ? { given: givenId }
@@ -1471,20 +1524,17 @@ export class Dag {
       const gate = createLoopGate(until);
       let gateTask: TaskRef;
       try {
-        let taskId;
         if ("given" in gateId) {
-          taskId = gateId.given;
+          gateTask = this.#addTask(groupId, gate, [loop.inputs, gateSpec]);
         } else {
           const gateTaskIds = new Set([...this.#loops.values()].map((other) => other.gateTaskId));
           const seen = (id: string) =>
             loop.declaredBefore.has(id) ||
             gateTaskIds.has(id) ||
             this.#findEnclosingLoop(id) === groupId;
-          taskId = this.#getUniqueGateId(groupId, gateId.name, seen);
+          const taskId = this.#getUniqueGateId(groupId, gateId.name, seen);
+          gateTask = this.#addTask(groupId, taskId, [gate, loop.inputs, gateSpec]);
         }
-        // The inputs were checked when loop() was called, so wiring cannot fail once the gate is
-        // registered and leave it half added.
-        gateTask = this.#addTask(groupId, taskId, gate, [loop.inputs, gateSpec]);
       } catch (err) {
         throw new Error(`The gate of Loop "${groupId}" cannot be added: ` + errorMessage(err), {
           cause: err,
@@ -1887,6 +1937,10 @@ export class Dag {
   }
 }
 
+// What Airflow accepts as a task id, and so what a name taken from a handler
+// has to look like.
+const TASK_ID_CHARACTERS = /^[\p{L}\p{N}_.-]+$/u;
+
 // Python's GROUP_KEY_REGEX and validate_group_key limit: a group ID has no dot,
 // since the dot is what joins it to what it holds.
 const GROUP_ID_CHARACTERS = /^[\p{L}\p{N}_-]+$/u;
@@ -1939,7 +1993,7 @@ function describeValue(value: unknown): string {
 /**
  * A handler's own function name, or undefined when it has none.
  *
- * What a loop's gate is named after. `airflow-ts-pack` bundles with esbuild's
+ * Where a defaulted task id comes from. `airflow-ts-pack` bundles with esbuild's
  * `keepNames`, so the name survives minification; a bundler that drops names
  * leaves the empty string, which is why the empty string is not an id.
  */

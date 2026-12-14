@@ -104,7 +104,7 @@ const reportedEmpty = dag.task("report_empty", reportEmpty);
 // supplies.
 const hasRows = async ({ summary }: { summary: { total: number } }) => summary.total > 0;
 
-dag.if("has_rows", hasRows, { summary: summarized }).then(loaded).else(reportedEmpty);
+dag.if(hasRows, { summary: summarized }, { taskId: "has_rows" }).then(loaded).else(reportedEmpty);
 
 // --- A multi-way branch ---------------------------------------------------
 //
@@ -124,7 +124,10 @@ const pickCadence = async () => {
   return cadence === "weekly" ? weekly : daily;
 };
 
-const picked = dag.switch("pick_cadence", pickCadence).case(daily).case(weekly);
+const picked = dag
+  .switch(pickCadence, undefined, { taskId: "pick_cadence" })
+  .case(daily)
+  .case(weekly);
 
 // --- Order-only edges -----------------------------------------------------
 //

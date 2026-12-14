@@ -28,11 +28,13 @@
  * one call.
  *
  * ```ts
- * const report = async ({ history }: { history: XComSequence<Metrics> }) => {
- *   const last = await history.at(-1);
- *   for await (const metrics of history) console.log(metrics.error);
- * };
- * dag.task("report", report, { history: refinement.all(evaluated) });
+ * dag.task(
+ *   async function report({ history }: { history: XComSequence<Metrics> }) {
+ *     const last = await history.at(-1);
+ *     for await (const metrics of history) console.log(metrics.error);
+ *   },
+ *   { history: refinement.all(evaluated) },
+ * );
  * ```
  */
 export interface XComSequence<T> extends AsyncIterable<T> {

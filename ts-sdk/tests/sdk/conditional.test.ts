@@ -36,7 +36,7 @@ function gatedDag(dagId = "d", holds: boolean | unknown = true) {
   const dag = new Dag(dagId);
   const ifReady = dag.task("load_if_ready", async () => undefined);
   const fallback = dag.task("load_fallback", async () => undefined);
-  const gated = dag.if("has_rows", async () => holds as boolean);
+  const gated = dag.if(async () => holds as boolean, undefined, { taskId: "has_rows" });
   return { dag, ifReady, fallback, gated };
 }
 
@@ -66,7 +66,9 @@ describe("dag.if", () => {
 
   it("serializes the spec given to the condition", () => {
     const { dag, ifReady } = gatedDag();
-    dag.if("is_weekday", async () => true, undefined, { retries: 2, queue: "q" }).then(ifReady);
+    dag
+      .if(async () => true, undefined, { taskId: "is_weekday", retries: 2, queue: "q" })
+      .then(ifReady);
 
     const tasks = (serializeDag(dag, "", ".") as { tasks: { __var: Record<string, unknown> }[] })
       .tasks;
@@ -91,7 +93,11 @@ describe("dag.if", () => {
     const loaded = dag.task("load", async () => undefined);
     const extracted = dag.task("extract", async () => 3);
     dag
-      .if("has_rows", async ({ rows }: { rows: number }) => rows > 0, { rows: extracted })
+      .if(
+        async ({ rows }: { rows: number }) => rows > 0,
+        { rows: extracted },
+        { taskId: "has_rows" },
+      )
       .then(loaded);
 
     expect(getDagTaskInputs(dag).get("has_rows")).toEqual({ rows: extracted });
@@ -106,7 +112,7 @@ describe("dag.if", () => {
     async function hasRows({ rows }: { rows: number }): Promise<boolean> {
       return rows > 0;
     }
-    dag.if("hasRows", hasRows, { rows: extracted }).then(loaded);
+    dag.if(hasRows, { rows: extracted }).then(loaded);
 
     expect(getDagTaskInputs(dag).get("hasRows")).toEqual({ rows: extracted });
   });
@@ -118,7 +124,20 @@ describe("dag.if", () => {
     }
 
     // @ts-expect-error -- hasRows needs { rows }.
-    expect(() => dag.if("has_rows", hasRows)).not.toThrow();
+    expect(() => dag.if(hasRows, undefined, { taskId: "has_rows" })).not.toThrow();
+  });
+
+  it("takes the condition's id from the handler's name", () => {
+    const dag = new Dag("d");
+    const loaded = dag.task("load", async () => undefined);
+    async function hasRows(): Promise<boolean> {
+      return true;
+    }
+    const gate = dag.if(hasRows);
+    gate.then(loaded);
+
+    expect(gate.taskId).toBe("hasRows");
+    expect(dag.taskIds).toEqual(["load", "hasRows"]);
   });
 
   describe("at run time", () => {
@@ -205,7 +224,7 @@ describe("dag.if", () => {
     const dag = new Dag("d");
     const ifReady = dag.task("load_if_ready", async () => undefined);
     const fallback = dag.task("load_fallback", async () => undefined);
-    const gate = dag.taskGroup("checks").if("has_rows", async () => true);
+    const gate = dag.taskGroup("checks").if(async () => true, undefined, { taskId: "has_rows" });
     gate.then(ifReady).else(fallback);
 
     expect(gate.taskId).toBe("checks.has_rows");
@@ -215,7 +234,9 @@ describe("dag.if", () => {
   });
 
   it("names the group method when a group's condition is awaited", async () => {
-    const gate = new Dag("d").taskGroup("checks").if("has_rows", async () => true);
+    const gate = new Dag("d")
+      .taskGroup("checks")
+      .if(async () => true, undefined, { taskId: "has_rows" });
 
     await expect(Promise.resolve(gate as unknown as Promise<void>)).rejects.toThrow(
       /taskGroup\("checks"\)\.if\(\.\.\.\) of Dag "d" was awaited/,
@@ -224,7 +245,7 @@ describe("dag.if", () => {
 
   it("takes another condition as a branch", () => {
     const { dag, ifReady, gated } = gatedDag();
-    const inner = dag.if("is_weekday", async () => true);
+    const inner = dag.if(async () => true, undefined, { taskId: "is_weekday" });
     inner.then(ifReady);
 
     gated.then(inner);

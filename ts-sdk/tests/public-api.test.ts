@@ -453,8 +453,12 @@ describe("public API", () => {
       [inputs: { rows: TaskRef | number }, options?: TaskOptions]
     >();
     expectTypeOf<ConstructorParameters<typeof Dag>>().toEqualTypeOf<[string, DagSpec?]>();
-    // A handler's return type reaches the reference dag.task hands back.
+    // Overloaded, so the two forms are checked by calling them rather than by
+    // matching one signature.
     const typedDag = new Dag("typed_dag");
+    expectTypeOf(typedDag.task("extract", async () => 1)).toEqualTypeOf<TaskRef<number>>();
+    expectTypeOf(typedDag.task(async function load() {})).toEqualTypeOf<TaskRef<void>>();
+    // A handler's return type reaches the reference dag.task hands back.
     expectTypeOf(typedDag.task("decide", async () => true)).toEqualTypeOf<TaskRef<boolean>>();
     expectTypeOf(typedDag.task("plain", async () => undefined)).toEqualTypeOf<TaskRef<undefined>>();
     expectTypeOf(
@@ -478,9 +482,10 @@ describe("public API", () => {
     // still a plain optional: `undefined` already means "unset".
     expectTypeOf<TaskSpec["retryDelay"]>().toEqualTypeOf<number | undefined>();
     expectTypeOf<TaskSpec["doXcomPush"]>().toEqualTypeOf<boolean | undefined>();
-    // Identity is positional, so neither spec restates it.
+    // Dag identity is positional, so the spec does not restate it. A task's is
+    // not: it is also what an anonymous handler sets instead of being named.
     expectTypeOf<DagSpec>().not.toHaveProperty("dagId");
-    expectTypeOf<TaskSpec>().not.toHaveProperty("taskId");
+    expectTypeOf<TaskSpec["taskId"]>().toEqualTypeOf<string | undefined>();
   });
 
   it("uses idiomatic TypeScript names for public client types", () => {

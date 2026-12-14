@@ -63,7 +63,9 @@ describe("a HITL task in a Dag", () => {
     const dag = new Dag("d");
     const declare = dag[decider].bind(dag) as (...args: unknown[]) => unknown;
 
-    expect(() => declare("choose", hitl({ subject: "s", options: ["a"] }))).toThrowError(
+    expect(() =>
+      declare(hitl({ subject: "s", options: ["a"] }), undefined, { taskId: "choose" }),
+    ).toThrowError(
       `A human-in-the-loop task of Dag "d" was given to dag.${decider}, which needs a handler`,
     );
   });
@@ -88,6 +90,19 @@ describe("a HITL task in a Dag", () => {
   });
 
   describe("rejects", () => {
+    it.each([
+      ["hitl", () => hitl({ subject: "s", options: ["a"] }), "choose"],
+      ["approval", () => approval({ subject: "s" }), "sign_off"],
+    ])("no taskId for %s", (factory, build, example) => {
+      const dag = new Dag("d");
+
+      expect(() => dag.task(build(), undefined, {})).toThrowError(
+        new RegExp(
+          `A human-in-the-loop task of Dag "d" has no taskId; name it with dag\\.task\\("${example}", ${factory}\\(`,
+        ),
+      );
+    });
+
     it("an operator from another copy of the package, before it can run", () => {
       // Stands in for an approval() from a second resolved copy: same brand, not built here.
       const foreign = { ...approval({ subject: "s" }) };

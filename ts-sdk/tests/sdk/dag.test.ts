@@ -207,7 +207,7 @@ describe("Dag", () => {
     );
   });
 
-  it("rejects more arguments than an id, a handler, its inputs and its options", () => {
+  it("rejects more arguments than a handler's inputs and options", () => {
     const dag = new Dag("example_dag");
     const transform = async ({ rows }: { rows: number }) => rows;
 
@@ -220,7 +220,7 @@ describe("Dag", () => {
         {},
         "us",
       ),
-    ).toThrowError(/was given 5 arguments; it takes an id, a handler, its inputs and its options/);
+    ).toThrowError(/was given 3 arguments after its handler; it takes its inputs and its options/);
   });
 
   it("rejects a bare reference where a task's inputs belong", () => {
@@ -445,12 +445,94 @@ describe("Dag", () => {
     expect(dag.taskIds).toEqual([]);
   });
 
-  it("rejects a non-function where a handler belongs", () => {
-    const dag = new Dag("bad_handler_dag");
+  describe("an omitted task id", () => {
+    it("takes the handler's function name", () => {
+      const dag = new Dag("named_dag");
+      dag.task(async function extract() {});
 
-    expect(() => dag.task("x", 42 as unknown as () => Promise<void>)).toThrowError(
-      /handler for Dag "bad_handler_dag" task "x" must be a function/,
-    );
+      expect(dag.taskIds).toEqual(["extract"]);
+    });
+
+    it("takes the name of a handler declared elsewhere", () => {
+      async function transform() {}
+      const dag = new Dag("named_dag");
+      dag.task(transform);
+
+      expect(dag.taskIds).toEqual(["transform"]);
+    });
+
+    it("still accepts a spec after the inputs", () => {
+      const dag = new Dag("named_dag");
+      dag.task(async function extract() {}, undefined, { retries: 2 });
+
+      expect(getDagTaskRecords(dag).get("extract")?.spec).toEqual({ retries: 2 });
+    });
+
+    it("is taken from the spec when one names the task", () => {
+      const dag = new Dag("specced_id_dag");
+      dag.task(async function extract() {}, undefined, { taskId: "extract_rows" });
+
+      expect(dag.taskIds).toEqual(["extract_rows"]);
+    });
+
+    it("prefers the positional id over the handler name", () => {
+      const dag = new Dag("positional_dag");
+      dag.task("extract_rows", async function extract() {});
+
+      expect(dag.taskIds).toEqual(["extract_rows"]);
+    });
+
+    it("rejects a positional id and a spec id together", () => {
+      // The positional one used to win and the spec's was dropped in silence.
+      const dag = new Dag("two_ids_dag");
+
+      expect(() =>
+        dag.task("extract_rows", async function extract() {}, undefined, { taskId: "from_spec" }),
+      ).toThrowError(
+        /Task "extract_rows" of Dag "two_ids_dag" also carries taskId "from_spec" in its spec/,
+      );
+      expect(dag.taskIds).toEqual([]);
+    });
+
+    it("fails for an anonymous handler, naming the two ways to give it an id", () => {
+      const dag = new Dag("anonymous_dag");
+
+      expect(() => dag.task(async () => 42)).toThrowError(
+        /A task of Dag "anonymous_dag" has no id: its handler has no name/,
+      );
+      expect(dag.taskIds).toEqual([]);
+    });
+
+    it("points at the bundler when a handler's name was minified away", () => {
+      const dag = new Dag("minified_dag");
+      // What a bundle built by something other than airflow-ts-pack can hold:
+      // the function is real, but the bundler took its name.
+      const minified = Object.defineProperty(async () => 42, "name", { value: "" });
+
+      expect(() => dag.task(minified)).toThrowError(
+        /A bundler that drops function names also lands here/,
+      );
+    });
+
+    it("rejects a handler name Airflow would not accept as an id", () => {
+      const dag = new Dag("bound_dag");
+      async function extract({ rows }: { rows: number }) {
+        return rows;
+      }
+
+      // `bind` names the result "bound extract", which has a space in it.
+      expect(() => dag.task(extract.bind(null), { rows: 1 })).toThrowError(
+        /would take the id "bound extract" from its handler's name, which Airflow does not accept/,
+      );
+    });
+
+    it("rejects a non-function where a handler belongs", () => {
+      const dag = new Dag("bad_handler_dag");
+
+      expect(() => dag.task("x", 42 as unknown as () => Promise<void>)).toThrowError(
+        /handler for Dag "bad_handler_dag" task "x" must be a function/,
+      );
+    });
   });
 
   describe("order-only edges", () => {
@@ -671,9 +753,11 @@ describe("Dag", () => {
       const extracted = dag.task("extract", async () => undefined);
 
       expect(() =>
-        dag.if("has_rows", async (_: { rows: unknown }) => true, {
-          rows: Label.of("rows").on(extracted) as never,
-        }),
+        dag.if(
+          async (_: { rows: unknown }) => true,
+          { rows: Label.of("rows").on(extracted) as never },
+          { taskId: "has_rows" },
+        ),
       ).toThrowError('Input "rows" of task "has_rows" was given Label.of(...).on(...)');
     });
 
@@ -820,7 +904,7 @@ describe("Dag", () => {
 
     it("prefixes a task id defaulted from the handler name", () => {
       const dag = new Dag("grouped");
-      dag.taskGroup("staging").task("stageRows", async function stageRows() {});
+      dag.taskGroup("staging").task(async function stageRows() {});
 
       expect(dag.taskIds).toEqual(["staging.stageRows"]);
     });
@@ -866,8 +950,8 @@ describe("Dag", () => {
 
     it("lets the same handler name be reused across groups", () => {
       const dag = new Dag("grouped");
-      dag.taskGroup("north").task("extract", async function extract() {});
-      dag.taskGroup("south").task("extract", async function extract() {});
+      dag.taskGroup("north").task(async function extract() {});
+      dag.taskGroup("south").task(async function extract() {});
 
       expect(dag.taskIds).toEqual(["north.extract", "south.extract"]);
     });
