@@ -20,7 +20,7 @@
 Add is_pause_locked to DagModel.
 
 Revision ID: a7d3c5e19b24
-Revises: feb8b1e719ee
+Revises: 0541ebdbf0e7
 Create Date: 2026-12-10 09:00:00.000000
 
 """
@@ -33,7 +33,7 @@ from alembic import op
 from airflow.migrations.utils import disable_sqlite_fkeys
 
 revision = "a7d3c5e19b24"
-down_revision = "feb8b1e719ee"
+down_revision = "0541ebdbf0e7"
 branch_labels = None
 depends_on = None
 airflow_version = "3.5.0"
