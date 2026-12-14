@@ -94,6 +94,7 @@ from airflow_breeze.commands.common_package_installation_options import (
 )
 from airflow_breeze.commands.release_management_group import release_management_group
 from airflow_breeze.global_constants import (
+    AIRFLOW_BUILD_IMAGE_LABEL,
     ALL_PYTHON_MAJOR_MINOR_VERSIONS,
     ALL_PYTHON_VERSION_TO_PATCHLEVEL_VERSION,
     ALLOWED_DEBIAN_VERSIONS,
@@ -440,6 +441,8 @@ def _build_local_build_image():
             "--load",
             "--tag",
             AIRFLOW_BUILD_IMAGE_TAG,
+            "--label",
+            AIRFLOW_BUILD_IMAGE_LABEL,
         ],
         text=True,
         check=True,
