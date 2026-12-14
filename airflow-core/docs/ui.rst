@@ -216,6 +216,9 @@ This view is helpful when:
 Each node represents a task. Edges show the dependencies between them. You can click any task to view its metadata and
 recent run history.
 
+If successive layers drift across the screen, enable **Center graph layers** under **Settings** → **Graph**.
+This preference applies to Dag and asset graphs in this browser. Turn it off to restore the default layout.
+
 Use the dropdown at the top to switch between Dag runs and see how task states changed across executions.
 
 .. tab-set::

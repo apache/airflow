@@ -22,6 +22,8 @@ import ElkConstructor, { type ELK } from "elkjs/lib/elk-api.js";
 
 import type { NodeResponse, StructureDataResponse } from "openapi/requests/types.gen";
 
+import { useCenterGraphLayers } from "src/hooks/useUserSettings";
+
 import type { Direction } from "./DirectionDropdown";
 import { generateElkGraph } from "./elkGraphUtils";
 import { flattenGraph, formatFlowEdges } from "./reactflowUtils";
@@ -71,13 +73,16 @@ export const useGraphLayout = ({
   nodes,
   openGroupIds = [],
   versionNumber,
-}: LayoutProps) =>
-  useQuery({
+}: LayoutProps) => {
+  const [centerLayers] = useCenterGraphLayers();
+
+  return useQuery({
     queryFn: async () => {
       const font = `bold 18px ${globalThis.getComputedStyle(document.body).fontFamily}`;
 
       // 1. Format graph data to pass for elk to process
       const graph = generateElkGraph({
+        centerLayers,
         direction,
         edges,
         font,
@@ -112,5 +117,15 @@ export const useGraphLayout = ({
 
       return { edges: formattedEdges, nodes: flattenedData.nodes };
     },
-    queryKey: ["graphLayout", nodes, openGroupIds, versionNumber, edges, direction, mappedRowCounts],
+    queryKey: [
+      "graphLayout",
+      nodes,
+      openGroupIds,
+      versionNumber,
+      edges,
+      direction,
+      mappedRowCounts,
+      centerLayers,
+    ],
   });
+};

@@ -329,6 +329,10 @@
       "title": "General"
     },
     "graph": {
+      "centerLayers": {
+        "helper": "Align the centers of successive layers in Dag and asset graphs. This can make wide branches easier to follow.",
+        "label": "Center graph layers"
+      },
       "defaultDirection": {
         "helper": "Layout direction for Dag and asset graphs you haven't set individually.",
         "label": "Default graph direction"

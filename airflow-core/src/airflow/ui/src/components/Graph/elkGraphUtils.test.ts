@@ -385,6 +385,18 @@ describe("generateElkGraph — asset watchers", () => {
 });
 
 describe("generateElkGraph — layout options", () => {
+  it("uses SIMPLE placement when centering graph layers", () => {
+    const root = generateElkGraph({
+      centerLayers: true,
+      direction: "RIGHT",
+      edges: [buildEdge("t1", "t2")],
+      font: "12px sans-serif",
+      nodes: [buildNode({ id: "t1", label: "t1" }), buildNode({ id: "t2", label: "t2" })],
+    });
+
+    expect(root.layoutOptions?.["elk.layered.nodePlacement.strategy"]).toBe("SIMPLE");
+  });
+
   it("keeps ELK's default node placement so nodes are not squeezed toward one line", () => {
     const root = generateElkGraph({
       direction: "RIGHT",

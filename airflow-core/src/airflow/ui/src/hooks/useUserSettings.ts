@@ -21,6 +21,7 @@ import { useLocalStorage } from "usehooks-ts";
 import type { Direction } from "src/components/Graph/DirectionDropdown";
 
 import {
+  CENTER_GRAPH_LAYERS_KEY,
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
@@ -44,6 +45,8 @@ export type LandingPageOption = "dags" | "dashboard";
  * fallbacks by the individual features. Everything is persisted in this
  * browser's localStorage only — there is no server-side user profile.
  */
+
+export const useCenterGraphLayers = () => useLocalStorage<boolean>(CENTER_GRAPH_LAYERS_KEY, false);
 
 /** Fallback graph layout direction used when a graph has no per-graph choice. */
 export const useDefaultGraphDirection = () =>

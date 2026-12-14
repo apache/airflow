@@ -23,6 +23,7 @@ import { initReactI18next } from "react-i18next";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  CENTER_GRAPH_LAYERS_KEY,
   CLEAR_KEEP_TASK_STATE_KEY,
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
@@ -68,6 +69,7 @@ beforeAll(async () => {
               title: "General",
             },
             graph: {
+              centerLayers: { helper: "helper", label: "Center graph layers" },
               defaultDirection: { helper: "helper", label: "Default graph direction" },
               taskGroupsExpanded: { helper: "helper", label: "Expand task groups by default" },
               title: "Graph",
@@ -176,6 +178,18 @@ describe("Settings page", () => {
 });
 
 describe("task group setting", () => {
+  it("centers graph layers only when enabled and remembers the choice", async () => {
+    const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
+    const checkbox = screen.getByRole("checkbox", { name: "Center graph layers" });
+
+    expect(checkbox).not.toBeChecked();
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(localStorage.getItem(CENTER_GRAPH_LAYERS_KEY)).toBe("true"));
+    unmount();
+    render(<Settings />, { wrapper: BaseWrapper });
+    expect(screen.getByRole("checkbox", { name: "Center graph layers" })).toBeChecked();
+  });
+
   it("defaults to collapsed and persists the expanded preference", async () => {
     const { unmount } = render(<Settings />, { wrapper: BaseWrapper });
     const toggle = screen.getByTestId("default-task-groups-expanded");
