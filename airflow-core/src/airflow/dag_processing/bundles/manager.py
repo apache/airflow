@@ -523,6 +523,11 @@ def _read_bundle_config_list(
     return _parse_bundle_config(config_list)
 
 
+def check_http_bundle_config_supported() -> None:
+    """Reject bundle configuration sources unsupported by an HTTP-backed Dag processor without reading them."""
+    _get_bundle_config_source().lifecycle_class.check_http_supported()
+
+
 def get_configured_bundle_names() -> frozenset[str]:
     """Get the names of the configured Dag bundles, without importing their classes."""
     source = _get_bundle_config_source()
@@ -892,7 +897,7 @@ class DagBundlesManager(LoggingMixin):
 
         deactivated = False
         for name, bundle in stored.items():
-            if not bundle.active and bundle_instances is not None:
+            if bundle.active is False and bundle_instances is not None:
                 continue
             bundle.active = False
             bundle.teams = []

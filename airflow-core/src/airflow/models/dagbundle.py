@@ -29,7 +29,7 @@ from airflow.models.base import Base, StringID
 from airflow.models.team import Team, dag_bundle_team_association_table
 from airflow.utils.log.logging_mixin import LoggingMixin
 from airflow.utils.session import NEW_SESSION, provide_session
-from airflow.utils.sqlalchemy import UtcDateTime
+from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -89,7 +89,7 @@ class DagBundleModel(Base, LoggingMixin):
     @classmethod
     def lock_for_import_error_update(cls, names: Collection[str], *, session: Session) -> set[str]:
         """Lock bundle activity until the error write commits and return the inactive names."""
-        if session.get_bind().dialect.name == "sqlite":
+        if get_dialect_name(session) == "sqlite":
             # SQLite ignores FOR SHARE. Start a write transaction before checking activity,
             # without changing any rows or requiring BEGIN IMMEDIATE inside an existing transaction.
             session.execute(sa.update(cls).where(sa.false()).values(active=cls.active))
@@ -99,7 +99,7 @@ class DagBundleModel(Base, LoggingMixin):
             .order_by(cls.name)
             .with_for_update(read=True)
         )
-        return {name for name, active in rows if not active}
+        return {name for name, active in rows if active is False}
 
     def _unsign_url(self) -> str | None:
         """

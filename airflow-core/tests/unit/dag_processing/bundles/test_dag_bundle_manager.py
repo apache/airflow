@@ -2650,6 +2650,16 @@ def test_periodic_sync_batches_bundle_team_queries(clear_db, session, bundle_cou
 
 
 @pytest.mark.db_test
+@conf_vars({("dag_processor", "dag_bundle_config_list"): "[]"})
+def test_periodic_removal_deactivates_bundle_with_null_activity(clear_db, session):
+    session.execute(DagBundleModel.__table__.insert().values(name="removed", active=None))
+
+    assert DagBundlesManager().sync_bundles_to_db(bundle_instances={}, session=session)
+    session.flush()
+    assert session.get(DagBundleModel, "removed").active is False
+
+
+@pytest.mark.db_test
 @conf_vars({("core", "load_examples"): "False"})
 def test_periodic_removal_cleans_errors_in_committed_pages(clear_db_with_import_errors):
     active = BASIC_BUNDLE_CONFIG[0]["name"]

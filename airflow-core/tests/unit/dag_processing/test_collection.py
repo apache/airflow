@@ -1880,25 +1880,27 @@ class TestUpdateDagParsingResults:
             assert not verify.scalar(select(DagBundleModel.active).where(DagBundleModel.name == name))
             assert not verify.scalar(select(ParseImportError.id).where(ParseImportError.bundle_name == name))
 
-    @pytest.mark.usefixtures("clean_db")
-    def test_import_errors_of_inactive_bundle_are_not_written(self, session):
-        bundle = DagBundleModel(name="inactive_bundle")
-        bundle.active = False
-        session.add(bundle)
-        session.flush()
+    @pytest.mark.parametrize(("active", "expected_files"), [(False, []), (None, ["abc.py"])])
+    def test_only_explicitly_inactive_bundles_suppress_import_errors(self, session, active, expected_files):
+        name = "nullable-activity"
+        session.execute(DagBundleModel.__table__.insert().values(name=name, active=active))
 
         update_dag_parsing_results_in_db(
-            bundle_name="inactive_bundle",
+            bundle_name=name,
             bundle_version=None,
             dags=[],
-            import_errors={("inactive_bundle", "abc.py"): "error"},
+            import_errors={(name, "abc.py"): "error"},
             parse_duration=None,
             warnings=set(),
             session=session,
-            files_parsed={("inactive_bundle", "abc.py")},
+            resolve_bundle_paths=False,
+            files_parsed={(name, "abc.py")},
         )
 
-        assert session.scalars(select(ParseImportError)).all() == []
+        files = session.scalars(
+            select(ParseImportError.filename).where(ParseImportError.bundle_name == name)
+        ).all()
+        assert files == expected_files
 
     @pytest.mark.need_serialized_dag(False)
     @pytest.mark.parametrize(
