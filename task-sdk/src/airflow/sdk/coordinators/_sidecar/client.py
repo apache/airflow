@@ -161,14 +161,6 @@ class SidecarClient:
         self.logger.warning("The Python sidecar is stuck in a call; replacing it", error=error)
         self._replace(error)
 
-    def service(self, max_wait_time: float) -> None:
-        """Service the sidecar for up to ``max_wait_time`` seconds, for a caller that has no task to service."""
-        if (sidecar := self._current or next(iter(self._exiting), None)) is not None:
-            sidecar.service(max_wait_time)
-        else:
-            time.sleep(max(0.0, max_wait_time))
-        self.check_deadlines()
-
     def close(self) -> None:
         """
         Stop the sidecar for good, once the task is over, so that a later call fails instead of starting one.

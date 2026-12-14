@@ -210,7 +210,6 @@ class TestCall:
 
     def test_starts_no_sidecar_until_it_has_a_call(self, client, starter):
         client.check_deadlines()
-        client.service(0.0)
         client.close()
 
         assert starter.sidecars == []
@@ -578,29 +577,6 @@ class TestClose:
 
         on_result.assert_called_once_with(SidecarCallFailed(error=STOPPED_ERROR))
         assert len(starter.sidecars) == 1
-
-
-class TestService:
-    @patch.object(SidecarClient, "check_deadlines", autospec=True)
-    @patch.object(PythonSidecar, "service", autospec=True)
-    def test_services_its_sidecar_and_checks_its_deadlines(self, mock_service, mock_check, client, starter):
-        client.call(_KeyCall(key="first"), _make_finish())
-
-        client.service(0.5)
-
-        mock_service.assert_called_once_with(starter.sidecars[0], 0.5)
-        mock_check.assert_called_once_with(client)
-
-    @patch.object(PythonSidecar, "service", autospec=True)
-    def test_services_an_exiting_sidecar_when_none_runs(self, mock_service, client, starter):
-        client.call(_KeyCall(key="first"), _make_finish())
-        _ask_for_a_call(starter.sidecars[0])
-        _answer_running_call(starter.sidecars[0], req_id=2)
-        _crash(starter.sidecars[0])
-
-        client.service(0.5)
-
-        mock_service.assert_called_once_with(starter.sidecars[0], 0.5)
 
 
 def _get_sent_bodies(sidecar: PythonSidecar) -> list[dict[str, Any]]:

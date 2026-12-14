@@ -630,7 +630,6 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         default=attrs.Factory(_create_sidecar_client, takes_self=True), init=False, repr=False
     )
     _task_stopping: bool = attrs.field(default=False, init=False, repr=False)
-    _task_over: bool = attrs.field(default=False, init=False, repr=False)
 
     def _prepare_ti_context(self, ti: TaskInstance, ti_context: TIRunContext) -> TIRunContext | None:
         """
@@ -707,14 +706,6 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         self._close_unused_sockets(self._comm_server, self._logs_server)
         return code
 
-    def _upload_logs(self):
-        # Calls made while reporting the task's state have run by now, and the sidecar's last logs belong in
-        # the uploaded log.
-        try:
-            self._sidecar_client.close()
-        finally:
-            super()._upload_logs()
-
     def _handle_set_task_state_store(
         self, msg: SetTaskStateStore, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
@@ -732,12 +723,9 @@ class _PopenActivitySubprocess(ActivitySubprocess):
     def _monitor_subprocess(self):
         try:
             super()._monitor_subprocess()
-        except BaseException:
-            # ``wait()`` then skips the report and the upload, and closes the selector.
-            self._sidecar_client.close()
-            raise
         finally:
-            self._task_over = True
+            # Before ``wait()`` closes the selector that the sidecar shares.
+            self._sidecar_client.close()
 
     def kill(
         self,
@@ -800,9 +788,6 @@ class _PopenActivitySubprocess(ActivitySubprocess):
         """
         Run ``call`` and wait for its reply, for a caller with no request loop to return to.
 
-        Before the task starts, this also services the task. Once the task is over, as ``wait()`` reports it,
-        this services the sidecar alone.
-
         The wait ends after the call's ``timeout`` plus ``_SIDECAR_CALL_TIMEOUT``. A call with a ``timeout``
         fails sooner if it gets stuck, when the sidecar client gives up on its process, which counts from when
         the call is sent.
@@ -811,19 +796,14 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             returns.
         :raises SidecarCallError: the call's ``error_type``, when the call fails or is not answered in time.
         """
-        task_over = self._task_over
         answer: list[ReplyT | SidecarCallFailed] = []
         self._sidecar_client.call(call, answer.append)
         deadline = time.monotonic() + (call.get_timeout() or 0.0) + _SIDECAR_CALL_TIMEOUT
-        while not answer and (task_over or not self._is_stopped()) and (now := time.monotonic()) < deadline:
-            max_wait_time = min(deadline - now, MIN_HEARTBEAT_INTERVAL)
-            if task_over:
-                self._sidecar_client.service(max_wait_time)
-            else:
-                # The task has not started, so it has no requests to read. This also checks the call's deadline.
-                self._service_subprocess(max_wait_time=max_wait_time)
+        while not answer and not self._is_stopped() and (now := time.monotonic()) < deadline:
+            # The task has not started, so it has no requests to read. This also checks the call's deadline.
+            self._service_subprocess(max_wait_time=min(deadline - now, MIN_HEARTBEAT_INTERVAL))
             self._send_heartbeat_if_needed()
-        task_stopped = not task_over and self._is_stopped()
+        task_stopped = self._is_stopped()
         if not answer:
             # This fails the call, or answers it with its fallback.
             reason = (

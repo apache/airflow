@@ -2269,7 +2269,8 @@ class TestPopenActivitySubprocessXComBackend:
         "error", [pytest.param(None, id="exited"), pytest.param(RuntimeError("boom"), id="raised")]
     )
     @patch.object(ActivitySubprocess, "_monitor_subprocess", autospec=True)
-    def test_the_task_is_over_once_its_process_is_monitored(self, mock_monitor, make_proc, error):
+    def test_closes_the_sidecar_once_its_process_is_monitored(self, mock_monitor, make_proc, error):
+        """``wait()`` closes the selector next, which the sidecar shares."""
         proc = make_proc(_RefXCom, _FakeApi())
         client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
         mock_monitor.side_effect = error
@@ -2277,39 +2278,7 @@ class TestPopenActivitySubprocessXComBackend:
         with pytest.raises(RuntimeError) if error else contextlib.nullcontext():
             proc._monitor_subprocess()
 
-        assert proc._task_over
-        # Without a failure, ``wait()`` reports the task, which may still run sidecar calls.
-        assert client.close.call_count == (1 if error else 0)
-
-    @pytest.mark.parametrize(
-        "error", [pytest.param(None, id="closed"), pytest.param(RuntimeError("boom"), id="close-failed")]
-    )
-    @patch.object(ActivitySubprocess, "_upload_logs", autospec=True)
-    def test_closes_the_sidecar_before_the_logs_are_uploaded(self, mock_upload, make_proc, error):
-        """The task's state is reported before the logs are uploaded, and the sidecar's last logs belong in them."""
-        proc = make_proc(_RefXCom, _FakeApi())
-        client = proc._sidecar_client = create_autospec(SidecarClient, instance=True)
-        client.close.side_effect = error
-        mock_upload.side_effect = lambda _: client.close.assert_called_once_with()
-
-        with pytest.raises(RuntimeError) if error else contextlib.nullcontext():
-            proc._upload_logs()
-
-        mock_upload.assert_called_once_with(proc)
-
-    @patch.object(_PopenActivitySubprocess, "_service_subprocess", autospec=True)
-    @patch.object(_PopenActivitySubprocess, "_send_heartbeat_if_needed", autospec=True)
-    def test_runs_a_call_once_the_task_is_over(self, mock_heartbeat, mock_service, make_proc):
-        """A call made while ``wait()`` reports the task runs on the sidecar alone."""
-        proc = make_proc(_RefXCom, _FakeApi())
-        backend = proc._sidecar_client = _DeferredXComBackend(_RefXCom)  # type: ignore[assignment]
-        proc._task_over = True
-        proc._exit_code = 1
-
-        proc._run_sidecar_call(PurgeXCom(key="summary", row="ref://task_1/None/summary"))
-
-        mock_service.assert_not_called()
-        assert backend.calls == []
+        client.close.assert_called_once_with()
 
     @patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, return_value=None)
     def test_waits_for_a_call_as_long_as_its_timeout_and_the_cap(self, mock_service, make_proc, monkeypatch):
@@ -2344,10 +2313,10 @@ class TestPopenActivitySubprocessXComBackend:
     @patch(
         "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
     )
-    def test_the_same_sidecar_runs_calls_after_the_stuck_task_sockets_are_closed(
+    def test_the_sidecar_closes_cleanly_after_the_stuck_task_sockets_are_closed(
         self, _, mock_monitor, make_proc
     ):
-        """Closing the task's stuck sockets leaves its selector open, which the sidecar still uses."""
+        """Closing the task's stuck sockets leaves its selector open, so the sidecar can still exit when told."""
         proc = make_proc(_RefXCom, _FakeApi())
         client = proc._sidecar_client = _create_sidecar_client(proc)
         answer: list[Any] = []
@@ -2356,14 +2325,12 @@ class TestPopenActivitySubprocessXComBackend:
         assert sidecar is not None
         deadline = time.monotonic() + 10
         while not answer and time.monotonic() < deadline:
-            client.service(0.1)
+            sidecar.service(0.1)
         assert answer, "the Python sidecar did not answer the call"
 
         proc._monitor_subprocess()
-        proc._run_sidecar_call(PurgeXCom(key="summary", row="ref://task_1/None/summary"))
-        assert client._current is sidecar
-        client.close()
 
+        # The sidecar was told to exit, not killed.
         assert sidecar._exit_code == 0
 
 
