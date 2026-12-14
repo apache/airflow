@@ -301,10 +301,46 @@ def test_valid_cached_fixed_version_does_not_construct_hook(
     )
 
     restarted = build_configured_bundle(bundle_storage, version=DIGEST_A)
+    monkeypatch.setattr(restarted, "lock", lambda: pytest.fail("lock should not be acquired"))
     restarted.initialize()
 
     assert restarted.is_initialized
     assert (restarted.path / "project" / "dag.py").read_text() == "VERSION = 'cached'\n"
+
+
+def test_cached_fixed_version_does_not_wait_for_other_pull_lock(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("cached")})
+    attach_hook(monkeypatch, hook)
+    build_configured_bundle(bundle_storage, version=DIGEST_A).initialize()
+
+    puller = build_configured_bundle(bundle_storage, version=DIGEST_B)
+    active_staging = puller.versions_dir / f".{DIGEST_B}.active"
+    active_staging.mkdir(parents=True)
+    lock_acquired = Event()
+    release_lock = Event()
+
+    def hold_lock() -> None:
+        with puller.lock():
+            lock_acquired.set()
+            assert release_lock.wait(timeout=5)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(hold_lock)
+        assert lock_acquired.wait(timeout=5)
+        try:
+            cached = build_configured_bundle(bundle_storage, version=DIGEST_A)
+            cached.initialize()
+            assert not release_lock.is_set()
+        finally:
+            release_lock.set()
+        future.result(timeout=5)
+
+    assert cached.is_initialized
+    assert active_staging.is_dir()
+    assert (cached.path / "project" / "dag.py").read_text() == "VERSION = 'cached'\n"
 
 
 @pytest.mark.parametrize("marker", [None, "invalid", DIGEST_B])
@@ -748,19 +784,20 @@ def test_tracking_sweeps_stale_staging_dirs_without_touching_revisions_or_symlin
     assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
 
 
-@pytest.mark.parametrize("already_cached", [False, True])
+@pytest.mark.parametrize("corrupt_cache", [False, True])
 def test_versioned_initialize_sweeps_stale_staging_dirs(
     bundle_storage: Path,
     monkeypatch: pytest.MonkeyPatch,
-    already_cached: bool,
+    corrupt_cache: bool,
 ) -> None:
     hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
     attach_hook(monkeypatch, hook)
-    if already_cached:
-        build_configured_bundle(bundle_storage, version=DIGEST_A).initialize()
-
     bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
-    bundle.versions_dir.mkdir(parents=True, exist_ok=True)
+    if corrupt_cache:
+        bundle.path.mkdir(parents=True, exist_ok=True)
+        (bundle.path.parent / "manifest-digest").write_text("invalid")
+    else:
+        bundle.versions_dir.mkdir(parents=True, exist_ok=True)
     stale_sha256 = bundle.versions_dir / f".{DIGEST_B}.crashed"
     stale_sha256.mkdir(parents=True)
     (stale_sha256 / "partial").write_text("partial")

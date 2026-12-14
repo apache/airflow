@@ -141,6 +141,15 @@ class OrasDagBundle(BaseDagBundle):
 
     def initialize(self) -> None:
         """Materialize the requested artifact version before Airflow uses it."""
+        if self.version is not None and self._can_reuse_materialization(
+            self.versions_dir / self.version,
+            self.version,
+            warn=False,
+        ):
+            self._log.debug("bundle initialized", resolved_version=self.version)
+            super().initialize()
+            return
+
         with self.lock():
             if self.version is not None:
                 self._remove_stale_staging_dirs(self.versions_dir, prefixes=_STALE_VERSION_STAGING_PREFIXES)
@@ -202,6 +211,28 @@ class OrasDagBundle(BaseDagBundle):
             operation_timeout=self.operation_timeout,
         )
 
+    def _can_reuse_materialization(self, destination: Path, digest: str, *, warn: bool = True) -> bool:
+        try:
+            mode = destination.lstat().st_mode
+        except FileNotFoundError:
+            return False
+        if stat.S_ISLNK(mode):
+            raise ValueError("bundle version path must not be a symbolic link")
+        if not stat.S_ISDIR(mode):
+            raise NotADirectoryError("bundle version path is not a directory")
+        try:
+            self._validate_materialization(destination)
+            if self._read_materialization_digest(destination) != digest:
+                raise ValueError("bundle digest marker does not match the requested version")
+        except (OSError, ValueError) as error:
+            if warn:
+                self._log.warning(
+                    "existing immutable materialization cannot be reused; replacing it",
+                    exc=error,
+                )
+            return False
+        return True
+
     def _materialize(
         self,
         digest: str,
@@ -212,22 +243,8 @@ class OrasDagBundle(BaseDagBundle):
         if not is_digest(digest):
             raise ValueError("resolved bundle version is not a valid OCI digest")
         destination = storage_dir / digest
-        if destination.is_symlink():
-            raise ValueError("bundle version path must not be a symbolic link")
-        if destination.exists():
-            if not destination.is_dir():
-                raise NotADirectoryError("bundle version path is not a directory")
-            try:
-                self._validate_materialization(destination)
-                if self._read_materialization_digest(destination) != digest:
-                    raise ValueError("bundle digest marker does not match the requested version")
-            except (FileNotFoundError, NotADirectoryError, ValueError) as error:
-                self._log.warning(
-                    "existing immutable materialization cannot be reused; replacing it",
-                    exc=error,
-                )
-            else:
-                return
+        if self._can_reuse_materialization(destination, digest):
+            return
 
         storage_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
         work_path = Path(tempfile.mkdtemp(prefix=f".{digest}.", dir=storage_dir))
