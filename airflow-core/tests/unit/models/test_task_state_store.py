@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError
 
 from airflow._shared.timezones import timezone
 from airflow.models.dagrun import DagRun, DagRunType
-from airflow.models.task_state_store import TaskStateStoreModel
+from airflow.models.task_state_store import TaskStateStoreModel, delete_task_state_of_run
 
 from tests_common.test_utils.db import clear_db_dags, clear_db_runs
 
@@ -173,28 +173,36 @@ class TestTaskStateStoreModel:
             assert result is not None
             assert result.value == f"value_{idx}"
 
-    def test_cascade_delete_on_dag_run(self, session: Session, dag_run: DagRun):
-        """Deleting a DagRun cascades to its task_state_store rows — no orphans remain."""
-        session.add(
-            TaskStateStoreModel(
-                dag_run_id=dag_run.id,
-                task_id=TASK_ID,
-                region_index=-1,
-                key="remote_job_id",
-                dag_id=DAG_ID,
-                run_id=RUN_ID,
-                value="application_1234",
-            )
+    def test_delete_task_state_of_run(self, session: Session, dag_run: DagRun):
+        """Only the rows of the given Dag run are deleted."""
+        other = DagRun(
+            dag_id=DAG_ID,
+            run_id="other_run",
+            run_type=DagRunType.MANUAL,
+            run_after=timezone.datetime(2026, 4, 25),
         )
+        session.add(other)
+        session.flush()
+        for run in (dag_run, other):
+            session.add(
+                TaskStateStoreModel(
+                    dag_run_id=run.id,
+                    task_id=TASK_ID,
+                    region_index=-1,
+                    key="remote_job_id",
+                    dag_id=DAG_ID,
+                    run_id=run.run_id,
+                    value="application_1234",
+                )
+            )
         session.flush()
 
+        delete_task_state_of_run(dag_run.id, session=session)
         session.execute(delete(DagRun).where(DagRun.id == dag_run.id))
         session.flush()
 
-        remaining = session.scalars(
-            select(TaskStateStoreModel).where(TaskStateStoreModel.dag_run_id == dag_run.id)
-        ).all()
-        assert remaining == []
+        remaining = session.scalars(select(TaskStateStoreModel.run_id)).all()
+        assert remaining == ["other_run"]
 
     def test_different_dag_runs_are_isolated(self, session: Session, dag_run: DagRun):
         """State written for one DagRun is not visible when querying a different DagRun."""

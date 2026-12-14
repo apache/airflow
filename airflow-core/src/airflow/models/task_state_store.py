@@ -17,9 +17,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Index, Integer, String, Text, UniqueConstraint, delete
 from sqlalchemy.dialects.mysql import MEDIUMTEXT
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -27,6 +28,9 @@ from airflow._shared.timezones import timezone
 from airflow.models.base import COLLATION_ARGS, Base, StringID
 from airflow.models.dynamic_region import SENTINEL_REGION_ID
 from airflow.utils.sqlalchemy import CompactUUID, UtcDateTime, compact_uuid_default
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 
 class TaskStateStoreModel(Base):
@@ -36,6 +40,10 @@ class TaskStateStoreModel(Base):
     Scoped to (dag_run_id, task_id, region_id, region_index). Retries of the same task share
     the same rows — that is the point. Different DAG runs have different dag_run_id
     values so they get independent namespaces automatically.
+
+    ``dag_run_id`` has no foreign key: on MySQL the check made every write wait for the
+    scheduler's row locks on ``dag_run``. Code that deletes a Dag run must call
+    :func:`delete_task_state_of_run`.
     """
 
     __tablename__ = "task_state_store"
@@ -68,12 +76,15 @@ class TaskStateStoreModel(Base):
         UniqueConstraint(
             "dag_run_id", "task_id", "region_id", "region_index", "key", name="task_state_store_uq"
         ),
-        ForeignKeyConstraint(
-            ["dag_run_id"],
-            ["dag_run.id"],
-            name="task_state_store_dag_run_fkey",
-            ondelete="CASCADE",
-        ),
         Index("idx_task_state_store_lookup", "dag_id", "run_id", "task_id", "region_index"),
         Index("idx_task_state_store_expires_at", "expires_at"),
+    )
+
+
+def delete_task_state_of_run(dag_run_id: int, *, session: Session) -> None:
+    """Delete the task state of a Dag run that is being deleted."""
+    session.execute(
+        delete(TaskStateStoreModel)
+        .where(TaskStateStoreModel.dag_run_id == dag_run_id)
+        .execution_options(synchronize_session=False)
     )
