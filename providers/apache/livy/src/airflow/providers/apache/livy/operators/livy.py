@@ -206,6 +206,7 @@ class LivyOperator(ResumableJobMixin, BaseOperator):
                     extra_options=self._extra_options,
                     extra_headers=self._extra_headers,
                     execution_timeout=self.execution_timeout,
+                    endpoint_prefix=self._livy_endpoint_prefix,
                 ),
                 method_name="execute_complete",
             )
