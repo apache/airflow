@@ -65,6 +65,7 @@
     "count_other": "{{count, number}} deadlines",
     "referenceType": {
       "AverageRuntimeDeadline": "average runtime",
+      "DagRunExecutionStartedDeadline": "execution start",
       "DagRunLogicalDateDeadline": "logical date",
       "DagRunQueuedAtDeadline": "queue time"
     }
@@ -93,7 +94,8 @@
       "newerRuns": "Newer runs",
       "olderRuns": "Older runs",
       "resetToLatest": "Reset to latest",
-      "toggleGroup": "Toggle group"
+      "toggleGroup": "Toggle group",
+      "toggleMappedTask": "Toggle mapped task"
     },
     "runTypeLegend": "Run Type Legend"
   },

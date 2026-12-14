@@ -37,6 +37,7 @@
     Operators <operators>
     Deferrable HttpOperator <deferrable>
     Triggers <triggers>
+    Retrying by HTTP status <retry_policies>
 
 .. toctree::
     :hidden:
