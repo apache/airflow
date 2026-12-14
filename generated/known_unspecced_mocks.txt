@@ -915,7 +915,7 @@ providers/google/tests/unit/google/cloud/sensors/test_pubsub.py::10
 providers/google/tests/unit/google/cloud/sensors/test_tasks.py::2
 providers/google/tests/unit/google/cloud/sensors/test_vertex_ai.py::7
 providers/google/tests/unit/google/cloud/sensors/test_workflows.py::6
-providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::12
+providers/google/tests/unit/google/cloud/transfers/test_adls_to_gcs.py::7
 providers/google/tests/unit/google/cloud/transfers/test_azure_blob_to_gcs.py::4
 providers/google/tests/unit/google/cloud/transfers/test_azure_fileshare_to_gcs.py::10
 providers/google/tests/unit/google/cloud/transfers/test_bigquery_to_bigquery.py::12
@@ -1072,7 +1072,6 @@ providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_synapse_pipeline
 providers/microsoft/azure/tests/unit/microsoft/azure/hooks/test_wasb.py::38
 providers/microsoft/azure/tests/unit/microsoft/azure/log/test_wasb_task_handler.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_create.py::1
-providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_delete.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adls_list.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_adx.py::4
 providers/microsoft/azure/tests/unit/microsoft/azure/operators/test_ai_agents.py::2
@@ -1096,7 +1095,7 @@ providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_msgraph.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/sensors/test_wasb.py::16
 providers/microsoft/azure/tests/unit/microsoft/azure/test_utils.py::12
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_gcs_to_wasb.py::36
-providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::3
+providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_local_to_adls.py::1
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_oracle_to_azure_data_lake.py::3
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_s3_to_wasb.py::13
 providers/microsoft/azure/tests/unit/microsoft/azure/transfers/test_sftp_to_wasb.py::9
