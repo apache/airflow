@@ -1013,7 +1013,7 @@ class TestUpdateDagParsingResults:
         update_dag_parsing_results_in_db(
             "testing",
             None,
-            dags=[mock.MagicMock()],
+            dags=[mock.MagicMock(spec=LazyDeserializedDAG, dag_id="test_dag")],
             import_errors=import_errors,
             parse_duration=None,
             warnings=set(),
