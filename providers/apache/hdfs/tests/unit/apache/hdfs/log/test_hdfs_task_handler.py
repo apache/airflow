@@ -323,30 +323,28 @@ class TestHdfsTaskHandler:
         self.hdfs_task_handler.io.hook.load_file.assert_called_once_with(test_file, expected_remote_loc)
         mock_rmtree.assert_called_once_with(os.path.dirname(str(test_file)))
 
-    @mock.patch(
-        "airflow.providers.apache.hdfs.log.hdfs_task_handler.HdfsRemoteLogIO.hook", new_callable=PropertyMock
-    )
-    def test_hdfs_read_with_colon_encodes_it(self, mock_hook):
-        mock_hook.return_value = mock.MagicMock(spec=WebHDFSHook)
+    def test_hdfs_read_with_colon_encodes_it(self):
+        self.hdfs_task_handler.io.hook = mock.MagicMock(spec=WebHDFSHook)
         relative_path = "dag_id=my_dag/run_id=manual__2026-01-01T00:00:00+00:00/task_id=my_task/attempt=1.log"
         expected_file_path = os.path.join(
             self.hdfs_task_handler.io.remote_base,
             "dag_id=my_dag/run_id=manual__2026-01-01T00%3A00%3A00+00%3A00/task_id=my_task/attempt=1.log",
         )
-        mock_hook.return_value.get_conn.return_value.list.return_value = [("attempt=1.log", {"type": "FILE"})]
-        mock_hook.return_value.read_file.return_value = b"mock_content"
+        self.hdfs_task_handler.io.hook.get_conn.return_value.list.return_value = [
+            ("attempt=1.log", {"type": "FILE"})
+        ]
+        self.hdfs_task_handler.io.hook.read_file.return_value = b"mock_content"
         dummy_ti = "dummy_ti"
         messages, logs = self.hdfs_task_handler.io.read(relative_path, dummy_ti)
-        mock_hook.return_value.get_conn.return_value.list.assert_called_once_with(
+        self.hdfs_task_handler.io.hook.get_conn.return_value.list.assert_called_once_with(
             os.path.dirname(expected_file_path), status=True
         )
-        mock_hook.return_value.read_file.assert_called_once_with(expected_file_path)
+        self.hdfs_task_handler.io.hook.read_file.assert_called_once_with(expected_file_path)
         assert messages == [expected_file_path]
         assert logs == ["mock_content"]
 
-    @mock.patch.object(HdfsRemoteLogIO, "hook", new_callable=PropertyMock)
-    def test_hdfs_read_of_a_directory_with_colon_does_not_double_encode(self, mock_hook):
-        mock_hook.return_value = mock.MagicMock(spec=WebHDFSHook)
+    def test_hdfs_read_of_a_directory_with_colon_does_not_double_encode(self):
+        self.hdfs_task_handler.io.hook = mock.MagicMock(spec=WebHDFSHook)
         job_dir = os.path.join(
             self.hdfs_task_handler.io.remote_base,
             "dag_id=my_dag/run_id=manual__2026-01-01T00%3A00%3A00+00%3A00",
@@ -354,9 +352,11 @@ class TestHdfsTaskHandler:
         )
         listing = {job_dir: [("attempt=1.log", {"type": "FILE"})]}
         stored = {"attempt=1.log": b"content"}
-        mock_hook.return_value.check_for_path.side_effect = lambda path: path in listing
-        mock_hook.return_value.get_conn.return_value.list.side_effect = lambda path, status: listing[path]
-        mock_hook.return_value.read_file.side_effect = lambda path: stored[os.path.basename(path)]
+        self.hdfs_task_handler.io.hook.check_for_path.side_effect = lambda path: path in listing
+        self.hdfs_task_handler.io.hook.get_conn.return_value.list.side_effect = (
+            lambda path, status: listing[path]
+        )
+        self.hdfs_task_handler.io.hook.read_file.side_effect = lambda path: stored[os.path.basename(path)]
 
         messages, logs = self.hdfs_task_handler.io.read(
             "dag_id=my_dag/run_id=manual__2026-01-01T00:00:00+00:00/task_id=my_task/", "dummy_ti"
@@ -364,7 +364,9 @@ class TestHdfsTaskHandler:
 
         assert messages == [os.path.join(job_dir, "attempt=1.log")]
         assert logs == ["content"]
-        mock_hook.return_value.read_file.assert_called_once_with(os.path.join(job_dir, "attempt=1.log"))
+        self.hdfs_task_handler.io.hook.read_file.assert_called_once_with(
+            os.path.join(job_dir, "attempt=1.log")
+        )
 
     def test_close_uploads_once(self, ti):
         self.hdfs_task_handler.set_context(ti)
