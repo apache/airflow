@@ -133,7 +133,7 @@ export interface GeneratedTaskFields {
  *  seconds since the epoch and `timedelta` is seconds; both are written as
  *  numbers. */
 export type SchemaFieldType =
-  "string" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
+  "string" | "integer" | "number" | "boolean" | "string[]" | "datetime" | "timedelta";
 
 /** What the serializer needs to know about one authoring field. */
 export interface SchemaField {
@@ -208,8 +208,8 @@ export const TASK_SCHEMA_FIELDS = {
   emailOnRetry: { key: "email_on_retry", type: "boolean", default: true },
   docMd: { key: "doc_md", type: "string" },
   mapIndexTemplate: { key: "map_index_template", type: "string" },
-  maxActiveTisPerDag: { key: "max_active_tis_per_dag", type: "number" },
-  maxActiveTisPerDagrun: { key: "max_active_tis_per_dagrun", type: "number" },
+  maxActiveTisPerDag: { key: "max_active_tis_per_dag", type: "integer" },
+  maxActiveTisPerDagrun: { key: "max_active_tis_per_dagrun", type: "integer" },
 } as const satisfies Readonly<Record<keyof GeneratedTaskFields, SchemaField>>;
 
 /** The `__version` the serializer stamps into a serialized Dag. The schema
