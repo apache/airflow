@@ -25,42 +25,263 @@ Proposed.
 
 ## Context
 
-The operator interface and its lifecycle are in
-[`airflow-core/adr/lang-sdk/0026`](../../airflow-core/adr/lang-sdk/0026-operator-interface-and-lifecycle-across-lang-sdks.md). This ADR records the Java spelling.
+Core ADR-0026 defines the operator interface and its lifecycle. This ADR records the Java spelling, for the
+annotation style and the interface style of [ADR-0002](0002-native-dag-interface.md).
 
 ## Decision
 
-1. **An operator implements `Operator<R>`.** `execute(OperatorContext)` is abstract. `preExecute(OperatorContext)`,
-   `postExecute(OperatorContext, R)` and `onKill(OperatorContext)` are default methods that do nothing.
-   Arguments are `@Param` fields, filled before `preExecute`.
-2. **`onKill` keeps the `StoppableTask` contract.** The SDK makes `Context.isCancelled` return true, then calls
-   `onKill` once on a thread of its own.
-3. **A task is wrapped as an operator.** An `@Airflow.Task` method or a `Task` becomes `execute`, and an
-   `@Airflow.OnKill` method or a `StoppableTask` becomes `onKill`. Its authoring shape stays as
-   [ADR-0002](0002-native-dag-interface.md) defines it.
+1. An operator implements `Operator<R>`. `execute` is abstract. `preExecute`, `postExecute` and `onKill` are
+   default methods that do nothing.
+2. Arguments are `@Param` fields, filled before `preExecute`. `@Param(templated = true)` marks a template field.
+3. `onKill` keeps the `StoppableTask` contract. `Context.isCancelled` returns true first, then `onKill` runs once
+   on its own thread, while `execute` may still run.
+4. Scheduling arguments are set where the task is added: `@Airflow.Task(retries = 2)` in the annotation style,
+   `.config("retries", 2)` in the interface style.
+5. In the annotation style, a `@Airflow.Task` method that returns `OperatorTask<R>` adds a provider operator
+   task. It runs when the Dag is built, as a method that returns `TriggerDagRun` does.
+
+## Signature
 
 ```java
-public final class RunJobOperator implements Operator<String> {
-  @Param(required = true, templated = true)
-  public String name;
+package org.apache.airflow.sdk.provider;
 
-  private volatile String jobId;
+public interface Operator<R> {
+  R execute(OperatorContext context) throws Exception;
+
+  default void preExecute(OperatorContext context) throws Exception {}
+
+  default void postExecute(OperatorContext context, R result) throws Exception {}
+
+  default void onKill(OperatorContext context) throws Exception {}
+}
+
+// Kotlin class, as Java sees it
+public final class OperatorContext {
+  public final Context context;
+  public final Client client;
+  public void skipDownstream();
+}
+
+@Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
+public @interface ProviderOperator {
+  String module();
+  String name() default "";
+  String description() default "";
+  boolean canSkipDownstream() default false;
+}
+
+@Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD)
+public @interface Param {
+  String name() default "";
+  boolean required() default false;
+  boolean templated() default false;
+  String description() default "";
+  String[] choices() default {};
+}
+```
+
+## Tasks as operators
+
+```java
+package org.apache.airflow.sdk.execution;
+
+import org.apache.airflow.sdk.StoppableTask;
+import org.apache.airflow.sdk.Task;
+import org.apache.airflow.sdk.provider.Operator;
+import org.apache.airflow.sdk.provider.OperatorContext;
+
+// Runs a Task, written by hand or generated from @Airflow.Task or @Airflow.TaskHandler, as an Operator.
+final class TaskOperator implements Operator<Void> {
+  private final Task task;
+
+  TaskOperator(Task task) {
+    this.task = task;
+  }
+
+  @Override
+  public Void execute(OperatorContext context) throws Exception {
+    task.execute(context.context, context.client);
+    return null;
+  }
+
+  @Override
+  public void onKill(OperatorContext context) throws Exception {
+    if (task instanceof StoppableTask) ((StoppableTask) task).onKill(context.context);
+  }
+}
+```
+
+| Task | Becomes |
+|---|---|
+| `Task` / `StoppableTask` (interface style) | `new TaskOperator(task)` |
+| `@Airflow.Task`, with `@Airflow.OnKill` (annotation style) | the generated `Task` or `StoppableTask`, then `TaskOperator` |
+| `@Airflow.TaskHandler` | the generated `Task`, then `TaskOperator` |
+| `@ProviderOperator` class | the class itself |
+
+`runTask` in `execution/Task.kt` and `ProviderOperatorRunner.run` on the provider branch both call one runner of the
+ADR-0026 steps.
+
+## Reference implementations
+
+```java
+package org.apache.airflow.providers.example;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.apache.airflow.sdk.provider.Operator;
+import org.apache.airflow.sdk.provider.OperatorContext;
+import org.apache.airflow.sdk.provider.Param;
+import org.apache.airflow.sdk.provider.ProviderOperator;
+
+@ProviderOperator(module = "airflow.providers.java.example.operators")
+public class BashOperator implements Operator<String> {
+  @Param(required = true, templated = true)
+  public String bashCommand;
+
+  @Param(templated = true)
+  public Map<String, String> env = Map.of();
+
+  private volatile Process process;
 
   @Override
   public String execute(OperatorContext context) throws Exception {
-    jobId = submit(name);
-    return waitFor(jobId);
+    var builder = new ProcessBuilder("bash", "-c", bashCommand).redirectErrorStream(true);
+    builder.environment().putAll(env);
+    process = builder.start();
+    String last = "";
+    try (var out = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+      for (String line; (line = out.readLine()) != null; ) last = line;
+    }
+    int code = process.waitFor();
+    if (code != 0) throw new IllegalStateException("Bash command failed with exit code " + code);
+    return last;
   }
 
   @Override
   public void onKill(OperatorContext context) {
-    if (jobId != null) cancel(jobId);
+    Process running = process;
+    if (running != null) running.destroy();
   }
+}
+```
+
+```java
+package org.apache.airflow.providers.example;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import org.apache.airflow.sdk.Connection;
+import org.apache.airflow.sdk.provider.Operator;
+import org.apache.airflow.sdk.provider.OperatorContext;
+import org.apache.airflow.sdk.provider.Param;
+import org.apache.airflow.sdk.provider.ProviderOperator;
+
+@ProviderOperator(module = "airflow.providers.java.example.operators")
+public class SubmitJobOperator implements Operator<String> {
+  @Param public String connId = "job_default";
+
+  @Param(required = true, templated = true)
+  public String job;
+
+  private final HttpClient http = HttpClient.newHttpClient();
+  private String baseUrl;
+  private volatile String jobId;
+
+  @Override
+  public void preExecute(OperatorContext context) {
+    Connection conn = context.client.getConnection(connId);
+    baseUrl = "https://" + conn.host + ":" + conn.port;
+  }
+
+  @Override
+  public String execute(OperatorContext context) throws Exception {
+    var submit = HttpRequest.newBuilder(URI.create(baseUrl + "/jobs?wait=true"))
+        .POST(HttpRequest.BodyPublishers.ofString(job))
+        .build();
+    String[] idAndState = http.send(submit, HttpResponse.BodyHandlers.ofString()).body().split(" ", 2);
+    jobId = idAndState[0];
+    return idAndState[1];
+  }
+
+  @Override
+  public void onKill(OperatorContext context) throws Exception {
+    if (jobId == null) return;
+    http.send(HttpRequest.newBuilder(URI.create(baseUrl + "/jobs/" + jobId)).DELETE().build(),
+        HttpResponse.BodyHandlers.discarding());
+  }
+}
+```
+
+The spec generator writes the Dag-side binding, `org.apache.airflow.providers.java.example.operators.BashOperator`,
+with a builder per `@Param`. Both Dag styles use it.
+
+Interface style:
+
+```java
+package org.apache.airflow.example;
+
+import org.apache.airflow.providers.java.example.operators.BashOperator;
+import org.apache.airflow.sdk.Client;
+import org.apache.airflow.sdk.Context;
+import org.apache.airflow.sdk.DagDef;
+import org.apache.airflow.sdk.StoppableTask;
+
+public class ReferenceInterfaceDag {
+  // A StoppableTask runs as an Operator: execute is execute, onKill is onKill.
+  public static class Report implements StoppableTask {
+    @Override
+    public void execute(Context context, Client client) {
+      client.setXCom("done");
+    }
+
+    @Override
+    public void onKill(Context context) {}
+  }
+
+  public static DagDef build() {
+    var dag = new DagDef("reference_interface").config("queue", "java");
+    var hello =
+        dag.task("hello", BashOperator.builder().bashCommand("echo {{ run_id }}").build())
+            .config("retries", 2);
+    dag.task("report", Report.class).after(hello);
+    return dag;
+  }
+}
+```
+
+Annotation style:
+
+```java
+package org.apache.airflow.example;
+
+import org.apache.airflow.providers.java.example.operators.BashOperator;
+import org.apache.airflow.sdk.Airflow;
+import org.apache.airflow.sdk.provider.OperatorTask;
+
+@Airflow.Dag(id = "reference_annotation", queue = "java")
+public class ReferenceAnnotationDag {
+  // Runs when the Dag is built, as a TriggerDagRun task method does, and returns the operator task.
+  @Airflow.Task(id = "hello", retries = 2)
+  public OperatorTask<String> hello() {
+    return BashOperator.builder().bashCommand("echo {{ run_id }}").build();
+  }
+
+  // The processor generates a StoppableTask from these two methods, which runs as an Operator.
+  @Airflow.Task(id = "report")
+  public String report() {
+    return "done";
+  }
+
+  @Airflow.OnKill(task = "report")
+  public void stopReport() {}
 }
 ```
 
 ## Consequences
 
 - Existing operators keep working, since every new method has a default.
-- `onKill` runs while `execute` may still run, so shared fields must be safe across threads, as for
-  `StoppableTask`.
+- Fields shared by `execute` and `onKill` must be safe across threads, as for `StoppableTask`.
