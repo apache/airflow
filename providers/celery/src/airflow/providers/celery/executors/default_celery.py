@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import ssl
 from typing import TYPE_CHECKING, cast
+from urllib.parse import urlsplit
 
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError, NoSuchModuleError
@@ -67,6 +69,46 @@ _BROKER_TRANSPORT_DICT_OPTIONS = [
     "sentinel_kwargs",
     "sqs-creation-attributes",
 ]
+
+
+_LOCAL_HOST_NAMES = frozenset({"", "localhost", "127.0.0.1", "::1"})
+
+
+def _amqp_broker_host_name_can_be_checked(*broker_urls: Any) -> bool:
+    """
+    Return whether kombu can check the certificate of an AMQP broker against the broker host.
+
+    ``broker_urls`` are the effective ``broker_url``, ``broker_read_url`` and ``broker_write_url``
+    values (``None`` when not set); Celery accepts a string or a list of URLs for each.
+
+    kombu fills ``server_hostname`` from the broker host only after rewriting ``localhost`` to
+    ``127.0.0.1``, and it writes the value into the ``broker_use_ssl`` dict shared by all failover
+    brokers and by the read and write connections, so the check is left off for local brokers,
+    for broker lists (``;``-separated or given as a list), and when the URLs do not all point to
+    the same host. An empty ``broker_url`` counts as local: Celery then connects to ``localhost``
+    for every connection without its own URL.
+    """
+    hosts = set()
+    for position, value in enumerate(broker_urls):
+        if value is None or value == "":
+            if position == 0:
+                return False
+            continue
+        url = value
+        if isinstance(value, (list, tuple)):
+            if len(value) != 1:
+                return False
+            url = value[0]
+        if not isinstance(url, str) or ";" in url:
+            return False
+        try:
+            host = (urlsplit(url).hostname or "").lower()
+        except ValueError:
+            return False
+        if host in _LOCAL_HOST_NAMES:
+            return False
+        hosts.add(host)
+    return len(hosts) == 1
 
 
 def _broker_supports_visibility_timeout(url):
@@ -240,6 +282,7 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
             ssl_key = team_conf.get("celery", "SSL_KEY")
             ssl_cert = team_conf.get("celery", "SSL_CERT")
             ssl_cacert = team_conf.get("celery", "SSL_CACERT")
+            ssl_check_hostname = team_conf.getboolean("celery", "SSL_CHECK_HOSTNAME", fallback=True)
 
             if ssl_mutual_tls and (not ssl_key or not ssl_cert):
                 raise ValueError(
@@ -257,10 +300,31 @@ def get_default_celery_config(team_conf: AirflowSDKConfigParser | Any) -> dict[s
                     "Set SSL_MUTUAL_TLS=True if you intend to use mutual TLS."
                 )
 
-            broker_use_ssl: dict[str, str | int] = {}
+            broker_use_ssl: dict[str, str | int | None] = {}
 
             if broker_url and re.search(r"amqps?://", broker_url):
                 broker_use_ssl["cert_reqs"] = ssl.CERT_REQUIRED
+                if not ssl_check_hostname:
+                    log.warning(
+                        "SSL_CHECK_HOSTNAME is False. The broker certificate will not be checked "
+                        "against the broker host name."
+                    )
+                elif _amqp_broker_host_name_can_be_checked(
+                    # The values Celery uses: its environment variables take precedence over
+                    # the configuration, which includes any ``extra_celery_config`` overrides.
+                    os.environ.get("CELERY_BROKER_URL") or config.get("broker_url"),
+                    os.environ.get("CELERY_BROKER_READ_URL") or config.get("broker_read_url"),
+                    os.environ.get("CELERY_BROKER_WRITE_URL") or config.get("broker_write_url"),
+                ):
+                    # py-amqp only checks the certificate host name when ``server_hostname`` is set;
+                    # ``None`` makes kombu use the host of the broker it connects to.
+                    broker_use_ssl["server_hostname"] = None
+                else:
+                    log.info(
+                        "The broker certificate is not checked against the broker host name because "
+                        "the broker URLs list several brokers, point to a local broker, or do not "
+                        "all use the same broker host."
+                    )
                 if ssl_cacert:
                     broker_use_ssl["ca_certs"] = ssl_cacert
                 if ssl_mutual_tls:
