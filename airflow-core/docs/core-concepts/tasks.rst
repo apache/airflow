@@ -618,7 +618,8 @@ waits, not a worker slot:
 The policy looks for ``retry_after`` on the exception and on every exception in its chain
 (``raise ... from``, an exception raised while handling another, the members of an
 ``ExceptionGroup``), so a throttling error wrapped by the code between the hook and the task still
-counts. The first usable value wins: a non-negative, finite ``int`` or ``float``.
+counts. ``raise ... from None`` ends the chain. The first usable value wins: a non-negative, finite
+``int`` or ``float``.
 
 The wait replaces ``retry_delay``, the exponential backoff and ``max_retry_delay``, so a service
 could ask for a long one. ``max_delay`` caps it, at one hour by default.

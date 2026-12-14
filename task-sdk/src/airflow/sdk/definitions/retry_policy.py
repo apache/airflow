@@ -437,7 +437,11 @@ _WAITING_ACTIONS = frozenset({RetryAction.RETRY, RetryAction.RESCHEDULE})
 
 
 def _walk_exceptions(exception: BaseException) -> Iterator[BaseException]:
-    """Yield *exception*, the exceptions it was raised from and those inside exception groups, each once."""
+    """
+    Yield *exception*, the exceptions it was raised from and those inside exception groups, each once.
+
+    An exception that was being handled is skipped after a ``raise ... from``, as in a traceback.
+    """
     seen: set[int] = set()
     pending = [exception]
     while pending:
@@ -448,7 +452,10 @@ def _walk_exceptions(exception: BaseException) -> Iterator[BaseException]:
         yield current
         if isinstance(current, BaseExceptionGroup):
             pending.extend(current.exceptions)
-        pending.extend(e for e in (current.__cause__, current.__context__) if e is not None)
+        if current.__cause__ is not None:
+            pending.append(current.__cause__)
+        elif current.__context__ is not None and not current.__suppress_context__:
+            pending.append(current.__context__)
 
 
 def _find_retry_after(exception: BaseException) -> tuple[BaseException, float] | None:
@@ -474,7 +481,7 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
     its exception as ``retry_after``, a number of seconds. This policy reads it from the exception
     or from any exception in its chain (``__cause__``, ``__context__``, or a member of an
     ``ExceptionGroup``), so a failure wrapped by the code between the hook and the task still
-    counts.
+    counts. ``raise ... from None`` ends the chain.
 
     Rules are evaluated as in :class:`ExceptionRetryPolicy`, first match wins:
 

@@ -438,6 +438,28 @@ class TestRetryAfterPolicy:
         assert decision.retry_delay == timedelta(seconds=60)
         assert decision.reason == "ThrottledError asked to retry after 60s"
 
+    def test_raise_from_none_hides_the_wait(self):
+        try:
+            try:
+                raise ThrottledError(60)
+            except ThrottledError:
+                raise ValueError("unrelated") from None
+        except ValueError as unrelated:
+            decision = RetryAfterPolicy().evaluate(unrelated, try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.DEFAULT
+
+    def test_the_cause_hides_the_exception_being_handled(self):
+        try:
+            try:
+                raise ThrottledError(60)
+            except ThrottledError:
+                raise ValueError("unrelated") from KeyError("cause")
+        except ValueError as unrelated:
+            decision = RetryAfterPolicy().evaluate(unrelated, try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.DEFAULT
+
     def test_finds_the_wait_inside_an_exception_group(self):
         group = ExceptionGroup("several", [ValueError("x"), ThrottledError(45)])
 
