@@ -48,6 +48,8 @@ import type {
   TaskSpec,
   TaskStateStore,
   TaskStateStoreSetOpts,
+  TriggerRule,
+  WeightRule,
   XComSequence,
 } from "../src/index.js";
 import * as sdk from "../src/index.js";
@@ -58,6 +60,8 @@ import {
   getClient,
   getContext,
   getLoop,
+  isTriggerRule,
+  isWeightRule,
   Label,
   NEVER_EXPIRE,
   SUPERVISOR_API_VERSION,
@@ -93,6 +97,28 @@ describe("public API", () => {
     // serve() hands the bundle to the runtime, which needs the supervisor's
     // socket addresses that Airflow puts on argv.
     await expect(new Bundle(dag).serve()).rejects.toThrow("Missing --comm");
+  });
+
+  it("exports guards that narrow a rule only known at run time", () => {
+    const triggerRule: unknown = "one_failed";
+    const weightRule: unknown = "upstream";
+    if (!isTriggerRule(triggerRule) || !isWeightRule(weightRule)) throw new Error("not a rule");
+    expectTypeOf(triggerRule).toEqualTypeOf<TriggerRule>();
+    expectTypeOf(weightRule).toEqualTypeOf<WeightRule>();
+    const dag = new Dag("public_api_rules");
+    dag.task("t", async () => undefined, { triggerRule, weightRule });
+    expect(dag.taskIds).toEqual(["t"]);
+  });
+
+  it.each([
+    ["isTriggerRule", "one_succes", isTriggerRule],
+    ["isTriggerRule", "upstream", isTriggerRule],
+    ["isTriggerRule", 1, isTriggerRule],
+    ["isWeightRule", "upward", isWeightRule],
+    ["isWeightRule", "all_success", isWeightRule],
+    ["isWeightRule", 1, isWeightRule],
+  ])("%s rejects %j", (_name, value, guard) => {
+    expect(guard(value)).toBe(false);
   });
 
   // A detached `const { serve } = bundle` must say so here rather than fail
@@ -397,8 +423,15 @@ describe("public API", () => {
     expectTypeOf<Dag["taskGroup"]>().toEqualTypeOf<
       (groupId: string, options?: TaskGroupOptions) => TaskGroupRef
     >();
-    // Python's prefix_group_id, and the only option a group takes so far.
-    expectTypeOf<TaskGroupOptions>().toEqualTypeOf<{ readonly prefixGroupId?: boolean }>();
+    // The options of Python's TaskGroup, spelled in camelCase.
+    expectTypeOf<TaskGroupOptions>().toEqualTypeOf<{
+      readonly prefixGroupId?: boolean;
+      readonly groupDisplayName?: string;
+      readonly tooltip?: string;
+      readonly docMd?: string;
+      readonly uiColor?: string;
+      readonly uiFgColor?: string;
+    }>();
     expectTypeOf<TaskGroupRef["before"]>().toEqualTypeOf<
       (...downstream: readonly Node[]) => TaskGroupRef
     >();

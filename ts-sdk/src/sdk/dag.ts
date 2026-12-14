@@ -128,7 +128,11 @@ export interface DagSpec extends GeneratedDagFields {
  * The task id is here too, for a handler whose id is not given positionally.
  * Optional and record-only on the same terms as {@link DagSpec}.
  */
-export interface TaskSpec extends GeneratedTaskFields {
+export interface TaskSpec extends Omit<GeneratedTaskFields, "triggerRule" | "weightRule"> {
+  /** Maps to the schema key `trigger_rule` (schema default `"all_success"`). */
+  readonly triggerRule?: TriggerRule;
+  /** Maps to the schema key `weight_rule` (schema default `"downstream"`). */
+  readonly weightRule?: WeightRule;
   /**
    * Airflow task ID, when it should not be the handler's function name.
    *
@@ -224,6 +228,16 @@ export interface TaskGroupRef extends Node {
   readonly dagId: string;
   /** Group ID, including any enclosing group's prefix. */
   readonly groupId: string;
+  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   /** Declare a task in this group; its id carries the group prefix unless it is turned off. */
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskId: string,
@@ -235,16 +249,6 @@ export interface TaskGroupRef extends Node {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
-  /** Declare a task an operator runs, such as `triggerDagRun(...)`, prefixed the same way. */
-  task<TArgs extends object | void = void, TResult = unknown>(
-    taskId: string,
-    operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
-  task<TArgs extends object | void = void, TResult = unknown>(
-    operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
   /** Nest a group inside this one. */
   taskGroup(groupId: string, options?: TaskGroupOptions): TaskGroupRef;
   /** Declare a condition in this group; its id is prefixed as a task's is. */
@@ -370,6 +374,19 @@ export interface TaskGroupOptions {
    * across the Dag.
    */
   readonly prefixGroupId?: boolean;
+  /** Name the UI shows for the group instead of its id, as `group_display_name`. */
+  readonly groupDisplayName?: string;
+  /** Tooltip of the group's node in the UI. */
+  readonly tooltip?: string;
+  /** Markdown documentation of the group, shown in the UI. */
+  readonly docMd?: string;
+  /**
+   * Fill color of the group's node in the graph view: a raw color (a hex code
+   * or a CSS name) or a Chakra token such as `blue.500`, as `ui_color`.
+   */
+  readonly uiColor?: string;
+  /** Label color of the group's node in the graph view, in the same forms as `uiColor`. */
+  readonly uiFgColor?: string;
 }
 
 /**
@@ -403,8 +420,11 @@ export interface EdgeLabelling {
 // A task id cannot hold a NUL, so a joined pair cannot collide with one.
 const EDGE_KEY_SEPARATOR = "\u0000";
 
-/** Internal: one group of a Dag, and the tree beneath it. */
-export interface TaskGroupRecord {
+/**
+ * Internal: one group of a Dag, and the tree beneath it. The options the
+ * group was declared with, other than `prefixGroupId`, are carried as given.
+ */
+export interface TaskGroupRecord extends Omit<TaskGroupOptions, "prefixGroupId"> {
   /** Group ID, including any enclosing group's prefix. */
   readonly groupId: string;
   /** Enclosing group's ID, absent for a group declared on the Dag itself. */
@@ -900,6 +920,22 @@ export class Dag {
     return [...this.#tasks.keys()];
   }
 
+  // The handler overloads come last, here and on TaskGroupRef: when no overload matches, tsc
+  // reports only the last one, so a misspelled option is reported against TaskOptions rather
+  // than as a handler that is not an Operator.
+  /**
+   * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
+   * operator's own. It has no handler to take an id from, so the id is required.
+   */
+  task<TArgs extends object | void = void, TResult = unknown>(
+    taskId: string,
+    operator: Operator<TArgs, TResult>,
+    options?: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
+  task<TArgs extends object | void = void, TResult = unknown>(
+    operator: Operator<TArgs, TResult>,
+    options: TaskOptions,
+  ): TaskFactory<TArgs, TResult>;
   /**
    * Declare a task of this Dag, and return the factory that places it.
    *
@@ -930,19 +966,6 @@ export class Dag {
     handler: (args: TArgs) => TReturn | Promise<TReturn>,
     options?: TaskOptions,
   ): TaskFactory<TArgs, TReturn>;
-  /**
-   * Declare a task an operator runs, such as `triggerDagRun(spec)`. Its inputs and result are the
-   * operator's own. It has no handler to take an id from, so the id is required.
-   */
-  task<TArgs extends object | void = void, TResult = unknown>(
-    taskId: string,
-    operator: Operator<TArgs, TResult>,
-    options?: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
-  task<TArgs extends object | void = void, TResult = unknown>(
-    operator: Operator<TArgs, TResult>,
-    options: TaskOptions,
-  ): TaskFactory<TArgs, TResult>;
   task<TArgs extends object | void = void, TReturn = unknown>(
     taskIdOrHandler:
       string | ((args: TArgs) => TReturn | Promise<TReturn>) | Operator<never, unknown>,
@@ -1349,7 +1372,7 @@ export class Dag {
           "dashes and underscores",
       );
     }
-    const prefixGroupId = this.#prefixGroupIdOf(groupId, options);
+    const { prefixGroupId, ...fields } = this.#groupOptionsOf(groupId, options);
     if (this.#finalized) {
       throw new Error(
         `Task group "${groupId}" cannot be added to Dag "${this.dagId}" after the Dag was read; ` +
@@ -1362,6 +1385,7 @@ export class Dag {
       groupId: fullId,
       ...(parentGroupId !== undefined && { parentGroupId }),
       prefixGroupId,
+      ...fields,
       taskIds: [],
       childGroupIds: [],
     });
@@ -1372,26 +1396,33 @@ export class Dag {
   }
 
   // TypeScript is bypassable, as for #taskSpecOf, so a misspelled or mistyped
-  // option is rejected rather than read as the default.
-  #prefixGroupIdOf(groupId: string, options: TaskGroupOptions): boolean {
+  // option is rejected rather than read as the default. An option set to
+  // undefined counts as unset, as it does in a task spec.
+  #groupOptionsOf(
+    groupId: string,
+    options: TaskGroupOptions,
+  ): Omit<TaskGroupOptions, "prefixGroupId"> & { readonly prefixGroupId: boolean } {
     const value: unknown = options;
+    const owner = `for Dag "${this.dagId}" task group "${groupId}"`;
     if (!isPlainRecord(value)) {
-      throw new Error(`options for Dag "${this.dagId}" task group "${groupId}" must be an object`);
+      throw new Error(`options ${owner} must be an object`);
     }
+    const checked: Record<string, unknown> = { prefixGroupId: true };
     for (const key of Reflect.ownKeys(value)) {
-      if (key !== "prefixGroupId") {
-        throw new Error(
-          `Unknown option "${String(key)}" for Dag "${this.dagId}" task group "${groupId}"`,
-        );
+      if (typeof key !== "string" || (key !== "prefixGroupId" && !GROUP_TEXT_OPTIONS.has(key))) {
+        throw new Error(`Unknown option "${String(key)}" ${owner}`);
       }
+      const given = value[key];
+      if (given === undefined) continue;
+      if (key === "prefixGroupId" && typeof given !== "boolean") {
+        throw new Error(`prefixGroupId ${owner} must be a boolean`);
+      }
+      if (key !== "prefixGroupId" && typeof given !== "string") {
+        throw new Error(`${key} ${owner} must be a string`);
+      }
+      checked[key] = given;
     }
-    const { prefixGroupId = true } = value;
-    if (typeof prefixGroupId !== "boolean") {
-      throw new Error(
-        `prefixGroupId for Dag "${this.dagId}" task group "${groupId}" must be a boolean`,
-      );
-    }
-    return prefixGroupId;
+    return checked as Omit<TaskGroupOptions, "prefixGroupId"> & { readonly prefixGroupId: boolean };
   }
 
   // Python's TaskGroup.child_id: a group adds its ID in front of what it holds
@@ -2005,6 +2036,14 @@ const TASK_ID_CHARACTERS = /^[\p{L}\p{N}_.-]+$/u;
 // since the dot is what joins it to what it holds.
 const GROUP_ID_CHARACTERS = /^[\p{L}\p{N}_-]+$/u;
 const GROUP_ID_MAX_LENGTH = 200;
+// The options of a group other than prefixGroupId, each a string the serializer writes as given.
+const GROUP_TEXT_OPTIONS: ReadonlySet<string> = new Set([
+  "groupDisplayName",
+  "tooltip",
+  "docMd",
+  "uiColor",
+  "uiFgColor",
+]);
 
 function formatPath(path: readonly string[]): string {
   return path.map((id) => `"${id}"`).join(" -> ");
@@ -2076,7 +2115,7 @@ function rejectBlankQueue(queue: unknown, owner: string): void {
 
 // The Dag schema types trigger_rule and weight_rule as plain strings, so these mirror
 // airflow/task/trigger_rule.py and weight_rule.py; dag.test.ts checks they still match.
-export const TRIGGER_RULES: ReadonlySet<string> = new Set([
+const TRIGGER_RULE_VALUES = [
   "all_success",
   "all_failed",
   "all_done",
@@ -2090,8 +2129,18 @@ export const TRIGGER_RULES: ReadonlySet<string> = new Set([
   "always",
   "none_failed_min_one_success",
   "all_skipped",
-]);
-export const WEIGHT_RULES: ReadonlySet<string> = new Set(["downstream", "upstream", "absolute"]);
+] as const;
+/** A rule the scheduler uses to decide when a task runs, as its upstream tasks finish. */
+export type TriggerRule = (typeof TRIGGER_RULE_VALUES)[number];
+export const TRIGGER_RULES: ReadonlySet<string> = new Set(TRIGGER_RULE_VALUES);
+export const isTriggerRule = (value: unknown): value is TriggerRule =>
+  typeof value === "string" && TRIGGER_RULES.has(value);
+const WEIGHT_RULE_VALUES = ["downstream", "upstream", "absolute"] as const;
+/** How the scheduler computes a task's effective priority weight. */
+export type WeightRule = (typeof WEIGHT_RULE_VALUES)[number];
+export const WEIGHT_RULES: ReadonlySet<string> = new Set(WEIGHT_RULE_VALUES);
+export const isWeightRule = (value: unknown): value is WeightRule =>
+  typeof value === "string" && WEIGHT_RULES.has(value);
 
 // Airflow accepts an unknown rule when the Dag is saved: a trigger rule then leaves the task
 // never running and a weight rule fails every run of the Dag. A value that is not a string is

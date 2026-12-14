@@ -35,24 +35,26 @@ import datetime
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypeVar
 
-from airflow.sdk.importers.yaml_importer.models import (
+from airflow.sdk.importers.yaml_importer.models._mapping import (
     ConcatRef,
-    ConstRef,
     ExpandPlaceholder,
     ExpandRef,
-    FileRef,
     KwargsListSource,
-    Literal,
     LiteralListSource,
+    ZipRef,
+)
+from airflow.sdk.importers.yaml_importer.models._values import (
+    ConstRef,
+    FileRef,
+    Literal,
     TemplateRef,
     XComRef,
-    ZipRef,
 )
 
 if TYPE_CHECKING:
     from airflow.sdk import XComArg
     from airflow.sdk.definitions._internal.templater import LiteralValue
-    from airflow.sdk.importers.yaml_importer.models import Value, _MarkerFlags
+    from airflow.sdk.importers.yaml_importer.models._values import Value, _MarkerFlags
 
 _T = TypeVar("_T")
 

@@ -626,7 +626,10 @@ still works but is no longer recommended.
 - Run `git commit` without a message to update versions in `docs`.
 - Add supported Airflow version to `./scripts/ci/prek/supported_versions.py` and let prek do the job again.
   The `update-supported-versions` hook also rewrites the "Stable version" header and the installation
-  `pip install` / constraints pins in `README.md` - verify that installation instructions work fine.
+  `pip install` / constraints pins in `README.md`, and the latest published version constant in
+  `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts` - verify that
+  installation instructions work fine, and commit those files too.
 - Update the build status badge in `README.md` to point to the new `vX-Y-test` branch (the `3.x` row in the
   build status table). The `uv run dev/update_github_branch_config.py X Y` script does this automatically.
 - Add entry for default python version to `PROVIDERS_COMPATIBILITY_TESTS_MATRIX` in `src/airflow_breeze/global_constants.py`
@@ -884,7 +887,7 @@ be automatically derived from tag name. Normally both are automatically derived 
 One of the interesting features of publishing this way is that you can also rebuild historical version of
 the documentation with patches applied to the documentation (if they can be applied cleanly).
 
-Yoy should specify the `--apply-commits` parameter with the list of commits you want to apply
+You should specify the `--apply-commits` parameter with the list of commits you want to apply
 separated by commas and the workflow will apply those commits to the documentation before
 building it. (don't forget to add --skip-write-to-stable-folder if you are publishing
 previous version of the distribution). Example:
@@ -933,6 +936,9 @@ to have an environment prepared to build multi-platform images. You can achieve 
 
 Building the image is triggered by running the
 [Release PROD Images](https://github.com/apache/airflow/actions/workflows/release_dockerhub_image.yml) workflow.
+
+Run it from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``: the
+Docker Hub credentials are only available to runs from ``main`` and the ``vX-Y-stable`` branches.
 
 When you trigger it you need to pass Airflow Version (including the right `rc` suffix). The workflow will
 normalize and verify version passed. When you are testing or want to release image faster you can also
@@ -1694,7 +1700,7 @@ When you trigger it you need to pass:
 * Airflow Version
 * Optional "true" in skip latest field if you do not want to re-tag the latest image
 
-Make sure you use ``v3-*-test`` branch to run the workflow.
+Run the workflow from ``main`` or from the release line's ``vX-Y-stable`` branch, never from ``vX-Y-test``.
 
 ![Release prod image](images/release_prod_image.png)
 
@@ -1920,7 +1926,9 @@ If you don't have access to the account ask a PMC member to post.
 This includes:
 
 - Modify `./scripts/ci/prek/supported_versions.py` and let prek do the job (it also updates the stable
-  version pins in the `README.md` installation instructions).
+  version pins in the `README.md` installation instructions and the latest published version constant
+  in `airflow-core/src/airflow/utils/docs.py` and
+  `airflow-core/src/airflow/ui/src/constants/latestPublishedAirflowVersion.ts`; commit them all).
 - For major/minor release, update version in `airflow/__init__.py` and `docker-stack-docs/` to the next likely major version release.
   - New version should be, current major release + 1.0
 - Sync `RELEASE_NOTES.rst` (including deleting relevant `newsfragments`) and `README.md` changes.
