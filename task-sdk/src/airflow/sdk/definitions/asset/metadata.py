@@ -31,7 +31,13 @@ __all__ = ["Metadata"]
 
 @attrs.define(init=True)
 class Metadata:
-    """Metadata to attach to an AssetEvent."""
+    """
+    Metadata to attach to an AssetEvent.
+
+    ``asset`` should be in the task's ``outlets``. With ``alias`` set, the alias should be in ``outlets`` instead,
+    and ``asset`` can be one known only at runtime. ``[core] outlet_events_check_level`` decides what happens to
+    an event that breaks this rule.
+    """
 
     asset: Asset
     extra: dict[str, JsonValue] = attrs.field(factory=dict)

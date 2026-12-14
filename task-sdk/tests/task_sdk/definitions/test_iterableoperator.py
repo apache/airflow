@@ -108,6 +108,7 @@ from airflow.sdk.exceptions import (
     DagRunTriggerException,
     DownstreamTasksSkipped,
     TaskDeferred,
+    UndeclaredOutletError,
     UnmappableXComTypePushed,
 )
 from airflow.sdk.execution_time.comms import DeadlockImminentError, SetExecutionTimeout, SetTaskStateStore
@@ -127,6 +128,7 @@ from airflow.sdk.execution_time.task_runner import (
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.triggers.base import BaseTrigger
 
+from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.mock_context import mock_context as _mock_context_base
 
 if TYPE_CHECKING:
@@ -5320,7 +5322,59 @@ class AddsAnOutletWhileItRuns(BaseOperator):
         self.outlets.append(AssetAlias(name=f"alias-{self.arg1}"))
 
 
+class EmitsToAnOutletItAdds(BaseOperator):
+    """Operator that adds an outlet in ``execute`` and emits an event to it."""
+
+    def __init__(self, arg1=None, **kwargs):
+        super().__init__(**kwargs)
+        self.arg1 = arg1
+
+    def execute(self, context):
+        asset = Asset(name=self.arg1, uri=f"s3://bucket/{self.arg1}")
+        self.outlets.append(asset)
+        context["outlet_events"][asset].extra = {"from": self.arg1}
+
+
+class EmitsToAnAssetNotInItsOutlets(BaseOperator):
+    def __init__(self, arg1=None, **kwargs):
+        super().__init__(**kwargs)
+
+    def execute(self, context):
+        context["outlet_events"][Asset(name="undeclared", uri="s3://bucket/undeclared")].extra = {}
+
+
 class TestOutletsAddedWhileAnIndexedTaskRuns:
+    @conf_vars({("core", "outlet_events_check_level"): "raise"})
+    def test_an_event_to_an_outlet_the_indexed_task_added_reaches_the_parent(self):
+        """The parent's outlets gain the indexed task's own only once the run ends, after the merge."""
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag,
+                ListOfDictsExpandInput([{"arg1": "a"}]),
+                task_id="emits_to_an_added_outlet",
+                operator_class=EmitsToAnOutletItAdds,
+            )
+            with mock_context(task=iterable_op) as context:
+                context["outlet_events"] = OutletEventAccessors(iterable_op)
+                iterable_op.execute(context=context)
+
+        asset = Asset(name="a", uri="s3://bucket/a")
+        assert iterable_op.outlets == [asset]
+        assert context["outlet_events"][asset].extra == {"from": "a"}
+
+    @conf_vars({("core", "outlet_events_check_level"): "raise"})
+    def test_an_event_to_an_asset_not_in_the_indexed_tasks_outlets_fails_it(self):
+        with DAG("test_dag") as dag:
+            iterable_op = create_iterable_operator(
+                dag,
+                ListOfDictsExpandInput([{"arg1": "a"}]),
+                task_id="emits_to_an_undeclared_asset",
+                operator_class=EmitsToAnAssetNotInItsOutlets,
+            )
+            with mock_context(task=iterable_op) as context:
+                with pytest.raises(UndeclaredOutletError):
+                    iterable_op.execute(context=context)
+
     def test_the_outlet_of_an_indexed_task_that_skipped_is_not_reported(self):
         """Nothing was written to it: reporting it would register an asset event for it."""
 

@@ -56,6 +56,7 @@ from airflow._shared.observability.traces import (
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span
 from airflow.listeners import hookimpl
 from airflow.models.task_coordinates import TaskCoordinateResolver
+from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.standard.triggers.temporal import DateTimeTrigger
@@ -65,6 +66,7 @@ from airflow.sdk import (
     BaseOperatorLink,
     Connection,
     ExternalClearTarget,
+    Metadata,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -124,6 +126,10 @@ from airflow.sdk.exceptions import (
     TaskDeferred,
 )
 from airflow.sdk.execution_time import context as context_module, task_runner
+from airflow.sdk.execution_time.callback_runner import (
+    create_async_executable_runner,
+    create_executable_runner,
+)
 from airflow.sdk.execution_time.comms import (
     AssetEventResult,
     AssetEventsResult,
@@ -2833,6 +2839,157 @@ def test_run_with_asset_outlets(
     mock_supervisor_comms.send.assert_any_call(expected_msg)
 
 
+@conf_vars({("core", "outlet_events_check_level"): "raise"})
+def test_outlet_events_rejects_undeclared_outlet(create_runtime_ti, mock_supervisor_comms):
+    task = BashOperator(outlets=[Asset("declared")], task_id="asset-outlet-task", bash_command="echo 0")
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+
+    outlet_events[Asset("declared")].extra = {"k": "v"}
+    with pytest.raises(KeyError, match="is not an outlet of this task"):
+        outlet_events[Asset("undeclared")]
+
+    task.outlets.append(Asset("added-at-runtime"))
+    outlet_events[Asset("added-at-runtime")].extra = {"k": "v"}
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        pytest.param(Metadata(Asset("undeclared")), id="asset"),
+        pytest.param(
+            Metadata(Asset("declared"), alias=AssetAlias("undeclared-alias")), id="undeclared-alias"
+        ),
+    ],
+)
+@conf_vars({("core", "outlet_events_check_level"): "raise"})
+def test_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_supervisor_comms, metadata):
+    task = BashOperator(
+        outlets=[Asset("declared"), AssetAlias("declared-alias")],
+        task_id="asset-outlet-task",
+        bash_command="echo 0",
+    )
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+
+    def produce():
+        yield metadata
+
+    runner = create_executable_runner(produce, outlet_events, logger=structlog.get_logger())
+    with pytest.raises(KeyError, match="is not an outlet of this task"):
+        runner.run()
+
+
+@pytest.mark.parametrize(
+    ("outlets", "asset", "expected_keys"),
+    (
+        pytest.param(
+            [AssetAlias("declared-alias")],
+            Asset("runtime"),
+            [AssetAlias("declared-alias")],
+            id="undeclared",
+        ),
+        pytest.param(
+            [Asset(name="a", uri="s3://bucket/a"), AssetAlias("declared-alias")],
+            Asset(name="a", uri="s3://bucket/other"),
+            [AssetAlias("declared-alias")],
+            id="conflicting",
+        ),
+        pytest.param(
+            [Asset("declared"), AssetAlias("declared-alias")],
+            Asset("declared"),
+            [Asset("declared"), AssetAlias("declared-alias")],
+            id="declared",
+        ),
+    ),
+)
+def test_executable_runner_accepts_asset_through_alias(
+    create_runtime_ti, mock_supervisor_comms, cap_structlog, outlets, asset, expected_keys
+):
+    task = BashOperator(outlets=outlets, task_id="asset-outlet-task", bash_command="echo 0")
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+
+    def produce():
+        yield Metadata(asset, extra={"k": "v"}, alias=AssetAlias("declared-alias"))
+
+    create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
+
+    assert not [entry for entry in cap_structlog.entries if entry["log_level"] == "error"]
+    assert list(outlet_events) == expected_keys
+    if asset in expected_keys:
+        assert outlet_events[asset].extra == {"k": "v"}
+    assert outlet_events[AssetAlias("declared-alias")].asset_alias_events == [
+        AssetAliasEvent(
+            source_alias_name="declared-alias",
+            dest_asset_key=AssetUniqueKey.from_asset(asset),
+            dest_asset_extra={},
+            extra={"k": "v"},
+        )
+    ]
+
+
+def test_executable_runner_keeps_asset_through_alias_when_ref_lookup_fails(
+    create_runtime_ti, mock_supervisor_comms, monkeypatch
+):
+    monkeypatch.setattr(context_module._AssetRefResolutionMixin, "_asset_ref_cache", {})
+    task = BashOperator(
+        outlets=[Asset.ref(name="a"), AssetAlias("declared-alias")],
+        task_id="asset-outlet-task",
+        bash_command="echo 0",
+    )
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+    mock_supervisor_comms.send.return_value = ErrorResponse(error=ErrorType.API_SERVER_ERROR)
+
+    def produce():
+        yield Metadata(
+            Asset(name="a", uri="s3://bucket/x"), extra={"k": "v"}, alias=AssetAlias("declared-alias")
+        )
+
+    create_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
+
+    assert list(outlet_events) == [Asset(name="a", uri="s3://bucket/x"), AssetAlias("declared-alias")]
+    assert outlet_events[Asset(name="a", uri="s3://bucket/x")].extra == {"k": "v"}
+    assert len(outlet_events[AssetAlias("declared-alias")].asset_alias_events) == 1
+
+
+@pytest.mark.asyncio
+async def test_async_executable_runner_accepts_undeclared_asset_through_alias(
+    create_runtime_ti, mock_supervisor_comms
+):
+    task = BashOperator(
+        outlets=[AssetAlias("declared-alias")], task_id="asset-outlet-task", bash_command="echo 0"
+    )
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+
+    async def produce():
+        yield Metadata(Asset("runtime"), extra={"k": "v"}, alias=AssetAlias("declared-alias"))
+
+    await create_async_executable_runner(produce, outlet_events, logger=structlog.get_logger()).run()
+
+    assert list(outlet_events) == [AssetAlias("declared-alias")]
+    assert [e.dest_asset_key for e in outlet_events[AssetAlias("declared-alias")].asset_alias_events] == [
+        AssetUniqueKey.from_asset(Asset("runtime"))
+    ]
+
+
+@pytest.mark.asyncio
+async def test_async_executable_runner_rejects_undeclared_metadata(create_runtime_ti, mock_supervisor_comms):
+    task = BashOperator(outlets=[Asset("declared")], task_id="asset-outlet-task", bash_command="echo 0")
+    ti = create_runtime_ti(task=task, dag_id="dag_with_asset_outlet_task")
+    outlet_events = ti.get_template_context()["outlet_events"]
+
+    async def produce():
+        yield Metadata(Asset("undeclared"))
+
+    runner = create_async_executable_runner(produce, outlet_events, logger=structlog.get_logger())
+    with conf_vars({("core", "outlet_events_check_level"): "raise"}):
+        with pytest.raises(KeyError, match="is not an outlet of this task"):
+            await runner.run()
+
+
 def test_run_with_asset_inlets(create_runtime_ti, mock_supervisor_comms):
     """Test running a basic task that contains asset inlets."""
     asset_event_resp = AssetEventResult(
@@ -3339,6 +3496,17 @@ class TestIndexedTaskState:
         ]
         assert len(list(target.items())) == 2
 
+    @conf_vars({("core", "outlet_events_check_level"): "raise"})
+    def test_replay_outlet_events_skips_the_parents_outlet_check(self):
+        """An indexed task's own outlets join the parent's only once the run ends, after the replay."""
+        state = IndexedTaskState(status=TaskInstanceState.SUCCESS)
+        state.record_outlet_events(self._recorded_accessors())
+        target = OutletEventAccessors(BaseOperator(task_id="parent"))
+
+        IndexedTaskState.deserialize(state.serialize()).replay_outlet_events(target)
+
+        assert len(list(target.items())) == 2
+
     def test_replay_outlet_events_without_a_snapshot_does_nothing(self):
         target = OutletEventAccessors()
         IndexedTaskState(status=TaskInstanceState.SUCCESS).replay_outlet_events(target)
@@ -3669,10 +3837,14 @@ class TestIndexedTaskRunner:
         """Siblings emitting to one asset share its event: the last extra wins, the rest accumulates."""
         parent = OutletEventAccessors()
         asset = Asset(name="a", uri="s3://bucket/a")
-        first = IndexedTaskRunner(task_instance=make_indexed_ti(index=0))
+        first = IndexedTaskRunner(
+            task_instance=make_indexed_ti(index=0), outlet_events=OutletEventAccessors()
+        )
         first.outlet_events[asset].extra = {"rows": 1, "from": "first"}
         first.outlet_events[asset].add_partitions(["p1"])
-        second = IndexedTaskRunner(task_instance=make_indexed_ti(index=1))
+        second = IndexedTaskRunner(
+            task_instance=make_indexed_ti(index=1), outlet_events=OutletEventAccessors()
+        )
         second.outlet_events[asset].extra = {"rows": 2}
         second.outlet_events[asset].add_partitions(["p2"])
         second.outlet_events[AssetAlias(name="alias")].asset_alias_events.append(

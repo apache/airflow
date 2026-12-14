@@ -1,0 +1,26 @@
+Log an error for outlet events that Airflow cannot record
+
+A task used to drop these outlet events silently. It now logs an error for each such asset or asset alias. To fail the task instead, set the new ``[core] outlet_events_check_level`` option to ``raise``.
+
+Airflow cannot record:
+
+- An event for an asset or asset alias that is not in the task's ``outlets``. This includes yielded ``Metadata`` without ``alias``.
+- An event for an ``Asset`` that has the same name or URI as an outlet but is a different asset. An asset ref in ``outlets``, such as ``Asset.ref(name="x")``, matches only the active asset with that name (or URI).
+- A call to ``add()`` on an asset accessor. ``add()`` works only on an asset alias accessor.
+
+With ``raise``, these cases raise ``airflow.sdk.exceptions.InvalidOutletError`` (a ``KeyError`` subclass) or ``TypeError``. For such a key, ``outlet_events.get()`` returns ``None`` and ``in`` returns ``False``.
+
+Whatever the option is set to, ``outlet_events[...]`` with an asset ref that Airflow cannot find, such as ``Asset.ref(name="typo")``, raises ``airflow.sdk.exceptions.AirflowRuntimeError``.
+
+``yield Metadata(asset, extra, alias=alias)`` and ``outlet_events[alias].add(asset)`` still work for an asset that is not in ``outlets``, as long as the alias is. If that asset has the same name or URI as an outlet but is a different asset, the task logs a warning. The outlet gets no event, and a ref by that name or URI resolves to the outlet's asset.
+
+* Types of change
+
+  * [x] Dag changes
+  * [x] Config changes
+  * [ ] API changes
+  * [ ] CLI changes
+  * [x] Behaviour changes
+  * [ ] Plugin changes
+  * [ ] Dependency changes
+  * [ ] Code interface changes

@@ -402,7 +402,7 @@ class RuntimeTaskInstance(TaskInstance):
                 "task": self.task,
                 "task_instance": self,
                 "ti": self,
-                "outlet_events": OutletEventAccessors(),
+                "outlet_events": OutletEventAccessors(self.task),
                 "inlet_events": InletEventsAccessors(self.task.inlets),
                 "macros": macros_accessor,
                 "params": validated_params,
@@ -1181,14 +1181,16 @@ class IndexedTaskState:
         They land in the parent's accessors as :meth:`IndexedTaskRunner.merge_outlet_events_into`
         lands the live ones: one event per asset per task instance.
         """
+        accessors = cast("OutletEventAccessors", target)
         for event in self.outlet_events or ():
             if event["kind"] == "asset":
-                accessor = target[Asset(name=event["name"], uri=event["uri"])]
+                accessor = accessors._get_accessor(Asset(name=event["name"], uri=event["uri"]), check=False)
                 accessor.extra.update(event["extra"])
                 if event["partition_keys"]:
                     accessor.add_partitions(event["partition_keys"])
             else:
-                target[AssetAlias(name=event["source_alias_name"])].asset_alias_events.append(
+                alias = AssetAlias(name=event["source_alias_name"])
+                accessors._get_accessor(alias, check=False).asset_alias_events.append(
                     AssetAliasEvent(
                         source_alias_name=event["source_alias_name"],
                         dest_asset_key=AssetUniqueKey(**event["dest_asset_key"]),
@@ -1561,7 +1563,9 @@ class IndexedTaskRunner(LoggingMixin):
         """
         super().__init__()
         self.task_instance = task_instance
-        self.outlet_events = outlet_events if outlet_events is not None else OutletEventAccessors()
+        self.outlet_events = (
+            outlet_events if outlet_events is not None else OutletEventAccessors(task_instance.task)
+        )
         self._result: Any | None = None
         self._start_time: float | None = None
         self._context: Context | None = None
@@ -1584,8 +1588,11 @@ class IndexedTaskRunner(LoggingMixin):
         finish wrote, while partition keys and alias events accumulate. ``.expand()`` sends one
         event per mapped task instance instead; the docs page says so in its comparison table.
         """
+        # Checked when the indexed task emitted them, against its own outlets: the parent's lack
+        # those the indexed task added until the run ends.
+        accessors = cast("OutletEventAccessors", target)
         for asset_or_alias, accessor in self.outlet_events.items():
-            target_accessor = target[asset_or_alias]
+            target_accessor = accessors._get_accessor(asset_or_alias, check=False)
             target_accessor.extra.update(accessor.extra)
             target_accessor.asset_alias_events.extend(accessor.asset_alias_events)
             target_accessor.partition_keys.update(accessor.partition_keys)

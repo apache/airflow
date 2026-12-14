@@ -328,6 +328,18 @@ core:
       type: string
       example: ~
       default: "True"
+    outlet_events_check_level:
+      description: |
+        What a task does with an outlet event that Airflow cannot record: an event for an asset or asset
+        alias not in the task's ``outlets``, an event for an asset that shares only its name or URI with
+        an outlet, or a call to ``add()`` on an asset accessor instead of an asset alias accessor.
+
+        * ``log``: Log an error and drop the event. The task keeps running.
+        * ``raise``: Raise an error, which fails the task.
+      version_added: 3.5.0
+      type: string
+      example: ~
+      default: "log"
     dag_discovery_safe_mode:
       description: |
         If enabled, Airflow only scans files containing both ``DAG`` and ``airflow`` (case-insensitive)

@@ -227,6 +227,24 @@ There's minimal magic here---Airflow simply writes the yielded values to the exa
 
 .. note:: Asset event extra information can only contain JSON-serializable values (list and dict nesting is possible). This is due to the value being stored in the database.
 
+.. note::
+
+    ``outlet_events`` records events only for the assets and asset aliases in the task's ``outlets``. Airflow cannot record an event when:
+
+    - The asset or asset alias is not in ``outlets``.
+    - The ``Asset`` has the same name or URI as an outlet but is a different asset. An asset ref in ``outlets``, such as ``Asset.ref(name="x")``, matches only the active asset with that name (or URI).
+    - ``add()`` is called on an asset accessor. ``add()`` works only on an asset alias accessor.
+
+    By default, the task logs an error and drops the event. To fail the task instead, set :ref:`core.outlet_events_check_level <config:core__outlet_events_check_level>` to ``raise``. With ``raise``:
+
+    - ``outlet_events[...]`` raises ``airflow.sdk.exceptions.InvalidOutletError``, a ``KeyError`` subclass, and ``add()`` raises ``TypeError``.
+    - For such a key, ``outlet_events.get()`` returns ``None`` and ``in`` returns ``False``.
+    - If Airflow cannot look up an asset ref in ``outlets``, for example because of an API server error, ``outlet_events`` raises that ``airflow.sdk.exceptions.AirflowRuntimeError``.
+
+    Whatever the option is set to, ``outlet_events[...]`` with an asset ref that Airflow cannot find, such as ``Asset.ref(name="typo")``, raises ``airflow.sdk.exceptions.AirflowRuntimeError``.
+
+    If the task adds to ``outlets`` while running, ``outlet_events`` accepts the new entry. Airflow still records an event only for an asset it already knows, for example from a Dag file. To create new assets, use an asset alias (see :ref:`the AssetAlias section <dynamic_asset_events_through_asset_alias>`).
+
 .. _fetching_information_from_previously_emitted_asset_events:
 
 Fetching information from previously emitted asset events
@@ -363,6 +381,8 @@ The shorthand for this is ``@asset.multi``:
         """Split input into two."""
 
 
+.. _dynamic_asset_events_through_asset_alias:
+
 Dynamic data events emitting and asset creation through AssetAlias
 -----------------------------------------------------------------------
 Use ``AssetAlias`` when a task must declare an asset dependency before the Asset's fixed attributes
@@ -376,7 +396,8 @@ How to use AssetAlias
 
 ``AssetAlias`` has one single argument ``name`` that uniquely identifies the alias. The task must
 first declare the alias as an outlet, and then use ``outlet_events`` or yield ``Metadata`` during
-execution to associate the alias with the concrete assets it produced.
+execution to associate the alias with the concrete assets it produced. The concrete assets do not need
+to be in ``outlets``. If one has the same name or URI as an outlet but is a different asset, the task logs a warning. The outlet gets no event, and the alias's asset stays inactive while the outlet's asset is active, so a ref by that name or URI resolves to the outlet's asset.
 
 The following example creates an asset event against the S3 URI ``f"s3://bucket/my-task"``  with optional extra information ``extra``. If the asset does not exist, Airflow will dynamically create it and log a warning message.
 
