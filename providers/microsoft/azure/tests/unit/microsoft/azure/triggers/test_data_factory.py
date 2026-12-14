@@ -21,6 +21,7 @@ import time
 from unittest import mock
 
 import pytest
+from azure.core.exceptions import ServiceRequestError
 
 from airflow.providers.microsoft.azure.triggers.data_factory import (
     ADFPipelineRunStatusSensorTrigger,
@@ -199,6 +200,31 @@ class TestADFPipelineRunStatusSensorTrigger:
         task = [i async for i in self.TRIGGER.run()]
         assert len(task) == 1
         assert TriggerEvent({"status": "error", "message": "Test exception"}) in task
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.refresh_conn", autospec=True)
+    @mock.patch(
+        f"{MODULE}.hooks.data_factory.AzureDataFactoryAsyncHook.get_adf_pipeline_run_status", autospec=True
+    )
+    async def test_adf_pipeline_run_status_sensors_trigger_refreshes_conn_on_service_request_error(
+        self, mock_data_factory, mock_refresh_conn
+    ):
+        """A ServiceRequestError after a successful poll refreshes the connection once and keeps polling."""
+        mock_data_factory.side_effect = ["InProgress", ServiceRequestError("Token expired"), "Succeeded"]
+        trigger = ADFPipelineRunStatusSensorTrigger(
+            run_id=RUN_ID,
+            azure_data_factory_conn_id=AZURE_DATA_FACTORY_CONN_ID,
+            resource_group_name=RESOURCE_GROUP_NAME,
+            factory_name=DATAFACTORY_NAME,
+            poke_interval=0,
+        )
+
+        events = [event async for event in trigger.run()]
+
+        assert events == [
+            TriggerEvent({"status": "success", "message": f"Pipeline run {RUN_ID} has been Succeeded."})
+        ]
+        mock_refresh_conn.assert_awaited_once()
 
 
 class TestAzureDataFactoryTrigger:

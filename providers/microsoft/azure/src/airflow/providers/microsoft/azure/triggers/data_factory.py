@@ -97,7 +97,7 @@ class ADFPipelineRunStatusSensorTrigger(BaseTrigger):
                             resource_group_name=self.resource_group_name,
                             factory_name=self.factory_name,
                         )
-                        executed_after_token_refresh = False
+                        executed_after_token_refresh = True
                         event = self._build_trigger_event(pipeline_status)
                         if event:
                             yield event
