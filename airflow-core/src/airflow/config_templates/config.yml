@@ -1026,7 +1026,7 @@ logging:
       description: |
         Where to send Dag parser logs. If "file", logs are sent to log files in
         ``dag_processor_child_process_log_directory``. If "stdout", logs are sent to the Dag
-        processor's stdout, tagged with the Dag file and bundle name, and no log files are written.
+        processor's stdout, tagged with the Dag file and bundle name.
       version_added: 2.4.0
       type: string
       example: ~
