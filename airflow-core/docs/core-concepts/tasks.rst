@@ -610,7 +610,7 @@ waits, not a worker slot:
 
 * A rule that retries or reschedules waits the ``retry_after``, or its own ``retry_delay`` when
   that is longer. A RESCHEDULE keeps its bounds, so a throttled task can wait without using a
-  retry.
+  retry. Once a bound is reached, the task's own ``retry_delay`` applies, not the ``retry_after``.
 * A rule that fails or returns DEFAULT applies as it is.
 * A failure no rule matches is retried after its ``retry_after``, within the task's ``retries``.
   Without one, the policy's ``default`` applies.
@@ -621,7 +621,12 @@ The policy looks for ``retry_after`` on the exception and on every exception in 
 counts. The first usable value wins: a non-negative, finite ``int`` or ``float``.
 
 The wait replaces ``retry_delay``, the exponential backoff and ``max_retry_delay``, so a service
-could ask for a long one. ``max_delay`` caps it.
+could ask for a long one. ``max_delay`` caps it, at one hour by default.
+
+For HTTP requests, the HTTP provider's
+:class:`~airflow.providers.http.policies.retry.HttpStatusRetryPolicy` also decides from the response
+status, for instance to fail a ``404`` at once. ``RetryAfterPolicy`` only looks at ``retry_after``, so
+it works for any hook or operator that sets one.
 
 **For hook and operator authors:** to make a throttling failure work with this policy, raise
 it with a ``retry_after`` attribute holding the seconds the service asked for, or ``None``

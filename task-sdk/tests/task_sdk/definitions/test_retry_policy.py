@@ -469,6 +469,43 @@ class TestRetryAfterPolicy:
         assert decision.retry_delay == timedelta(minutes=10)
         assert decision.reason == ("ThrottledError asked to retry after 86400s, capped at max_delay=0:10:00")
 
+    @pytest.mark.parametrize("retry_after", [1.7e12, 1e14, 1e300])
+    @pytest.mark.parametrize(
+        ("policy_kwargs", "expected"),
+        [
+            pytest.param({}, timedelta(hours=1), id="default cap"),
+            pytest.param({"max_delay": timedelta(minutes=30)}, timedelta(minutes=30), id="explicit cap"),
+        ],
+    )
+    def test_max_delay_caps_a_wait_too_large_for_a_date_or_timedelta(
+        self, policy_kwargs, expected, retry_after
+    ):
+        policy = RetryAfterPolicy(**policy_kwargs)
+
+        decision = policy.evaluate(ThrottledError(retry_after), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RETRY
+        assert decision.retry_delay == expected
+
+    @pytest.mark.parametrize(
+        ("retry_after", "reason"),
+        [
+            pytest.param(600, "ThrottledError asked to retry after 600s", id="at the cap"),
+            pytest.param(
+                601,
+                "ThrottledError asked to retry after 601s, capped at max_delay=0:10:00",
+                id="above the cap",
+            ),
+        ],
+    )
+    def test_the_reason_names_the_cap_only_when_it_applies(self, retry_after, reason):
+        policy = RetryAfterPolicy(max_delay=timedelta(minutes=10))
+
+        decision = policy.evaluate(ThrottledError(retry_after), try_number=1, max_tries=3)
+
+        assert decision.retry_delay == timedelta(minutes=10)
+        assert decision.reason == reason
+
     def test_max_delay_does_not_shorten_a_rule_delay(self):
         policy = RetryAfterPolicy(
             rules=[RetryRule(exception=ThrottledError, retry_delay=timedelta(minutes=20))],

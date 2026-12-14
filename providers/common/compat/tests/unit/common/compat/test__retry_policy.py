@@ -485,6 +485,24 @@ class TestRetryAfterPolicyBackport:
 
         assert decision.retry_delay == timedelta(minutes=10)
 
+    @pytest.mark.parametrize("retry_after", [1.7e12, 1e14, 1e300])
+    @pytest.mark.parametrize(
+        ("policy_kwargs", "expected"),
+        [
+            pytest.param({}, timedelta(hours=1), id="default cap"),
+            pytest.param({"max_delay": timedelta(minutes=30)}, timedelta(minutes=30), id="explicit cap"),
+        ],
+    )
+    def test_max_delay_caps_a_wait_too_large_for_a_date_or_timedelta(
+        self, policy_kwargs, expected, retry_after
+    ):
+        policy = RetryAfterPolicy(**policy_kwargs)
+
+        decision = policy.evaluate(ThrottledError(retry_after), try_number=1, max_tries=3)
+
+        assert decision.action == RetryAction.RETRY
+        assert decision.retry_delay == expected
+
     def test_max_delay_must_be_positive(self):
         with pytest.raises(ValueError, match="max_delay must be positive"):
             RetryAfterPolicy(max_delay=timedelta(0))

@@ -479,7 +479,8 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
     Rules are evaluated as in :class:`ExceptionRetryPolicy`, first match wins:
 
     * A rule that retries or reschedules waits the ``retry_after``, or its own ``retry_delay`` when
-      that is longer. Without a ``retry_after``, the rule applies as it is.
+      that is longer. Without a ``retry_after``, the rule applies as it is. Once a reschedule
+      reaches its bound, the task's own ``retry_delay`` applies instead.
     * A rule that fails or returns DEFAULT applies as it is, whatever the exception carries.
     * When no rule matches and the exception carries a ``retry_after``, the task is retried after
       it, still within its ``retries``. Otherwise *default* applies.
@@ -490,21 +491,22 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
         def read_site(): ...
 
     The wait replaces the task's ``retry_delay``, its backoff and its ``max_retry_delay``, so a
-    service could ask for a long one; *max_delay* caps it.
+    service could ask for a long one; *max_delay* caps it. A capped retry comes back before the
+    service asked and may be refused again.
 
     :param rules: Rules evaluated in order before the ``retry_after`` of an unmatched failure.
     :param default: The action when no rule matches and the exception carries no ``retry_after``.
-    :param max_delay: The longest wait taken from a ``retry_after``. ``None`` takes it as it is.
+    :param max_delay: The longest wait taken from a ``retry_after``, one hour by default.
     """
 
     def __init__(
         self,
         rules: list[RetryRule] | None = None,
         default: RetryAction = RetryAction.DEFAULT,
-        max_delay: timedelta | None = None,
+        max_delay: timedelta = timedelta(hours=1),
     ) -> None:
         super().__init__(rules=rules or [], default=default)
-        if max_delay is not None and max_delay <= timedelta(0):
+        if max_delay <= timedelta(0):
             raise ValueError(f"max_delay must be positive, got {max_delay}.")
         self.max_delay = max_delay
 
@@ -526,9 +528,10 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
 
         source, seconds = found
         asked = f"{type(source).__name__} asked to retry after {seconds:g}s"
-        delay = timedelta(seconds=seconds)
-        if self.max_delay is not None and delay > self.max_delay:
-            delay = self.max_delay
+        max_seconds = self.max_delay.total_seconds()
+        # Cap the number, not the timedelta: a large enough number does not fit in one.
+        delay = timedelta(seconds=min(seconds, max_seconds))
+        if seconds > max_seconds:
             asked = f"{asked}, capped at max_delay={self.max_delay}"
         if decision.retry_delay is not None and decision.retry_delay > delay:
             delay = decision.retry_delay
@@ -540,8 +543,7 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
     def serialize(self) -> dict[str, Any]:
         result = super().serialize()
         result["__type"] = "RetryAfterPolicy"
-        if self.max_delay is not None:
-            result["max_delay"] = self.max_delay.total_seconds()
+        result["max_delay"] = self.max_delay.total_seconds()
         return result
 
     @classmethod
@@ -549,7 +551,7 @@ class RetryAfterPolicy(ExceptionRetryPolicy):
         return cls(
             rules=[RetryRule.deserialize(r) for r in data["rules"]],
             default=RetryAction(data.get("default", "default")),
-            max_delay=timedelta(seconds=data["max_delay"]) if "max_delay" in data else None,
+            max_delay=timedelta(seconds=data["max_delay"]),
         )
 
 
