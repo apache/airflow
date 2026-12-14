@@ -545,6 +545,10 @@ class messages:
         # since the previous sync; the runner releases the matching broker
         # advances on receipt.
         events_persisted: list[int] | None = None
+        # Seqs of shared-stream trigger events the supervisor discarded without persisting, as for a paused
+        # asset watcher; the runner lets the broker advance past them once their trigger leaves a stream
+        # others still read.
+        events_discarded: list[int] | None = None
 
 
 ToTriggerRunner = Annotated[
@@ -830,6 +834,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # Seqs of shared-stream trigger events persisted since the last state
     # sync; drained into TriggerStateSync.events_persisted.
     persisted_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
+    # Drained into TriggerStateSync.events_discarded.
+    discarded_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
 
     # Outbound queue of failed triggers
     failed_triggers: deque[tuple[int, list[str] | None]] = attrs.field(factory=deque, init=False)
@@ -945,6 +951,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             events_persisted: list[int] = []
             while self.persisted_event_seqs:
                 events_persisted.append(self.persisted_event_seqs.popleft())
+            events_discarded: list[int] = []
+            while self.discarded_event_seqs:
+                events_discarded.append(self.discarded_event_seqs.popleft())
 
             response = messages.TriggerStateSync(
                 to_create=[],
@@ -952,6 +961,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 to_release=self.releasing_triggers,
                 to_pause=self.pausing_triggers,
                 events_persisted=events_persisted or None,
+                events_discarded=events_discarded or None,
             )
 
             # Pull out of these dequeues in a thread-safe manner
@@ -1324,13 +1334,17 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 continue
             # Tell the model to wake up its tasks
             persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
-            # Only reached when on_trigger_event returned, i.e. the event was
-            # persisted; a raise above, or an event discarded because every watcher
-            # is paused, leaves the seq unconfirmed so the bound shared-stream
-            # advance fails out and the broker redelivers. An override that predates
-            # the return value returns None, which still confirms.
-            if entry.persist_seq is not None and persisted is not False:
-                self.persisted_event_seqs.append(entry.persist_seq)
+            # Only reached when on_trigger_event returned; a raise above leaves the seq
+            # unconfirmed so the bound shared-stream advance fails out and the broker
+            # redelivers. An event discarded because every watcher is paused is not
+            # confirmed either, but reported, so it does not hold back a stream other
+            # triggers still read. An override that predates the return value returns
+            # None, which still confirms.
+            if entry.persist_seq is not None:
+                if persisted is False:
+                    self.discarded_event_seqs.append(entry.persist_seq)
+                else:
+                    self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event
             stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
 
@@ -2535,6 +2549,8 @@ class TriggerRunner:
             self.to_pause.extend(resp.to_pause)
             if resp.events_persisted:
                 self._shared_streams.confirm_persisted(resp.events_persisted)
+            if resp.events_discarded:
+                self._shared_streams.mark_discarded(resp.events_discarded)
 
     async def asend(self, msg: messages.TriggerStateChanges) -> messages.TriggerStateSync | None:
         try:

@@ -4720,6 +4720,19 @@ class TestTriggerRunner:
         assert list(trigger_runner.to_release) == [2]
         assert list(trigger_runner.to_pause) == [3]
 
+    @pytest.mark.asyncio
+    async def test_sync_state_to_supervisor_passes_discarded_events_to_shared_streams(self) -> None:
+        trigger_runner = TriggerRunner()
+        trigger_runner.comms_decoder = AsyncMock(spec=TriggerCommsDecoder)
+        trigger_runner.comms_decoder.asend.return_value = messages.TriggerStateSync(
+            to_create=[], to_cancel=set(), events_discarded=[4, 8]
+        )
+
+        with mock.patch.object(trigger_runner._shared_streams, "mark_discarded", autospec=True) as mark:
+            await trigger_runner.sync_state_to_supervisor([])
+
+        mark.assert_called_once_with([4, 8])
+
     def test_run_trigger_on_kill_exception_does_not_swallow_cancelled_error(
         self, session, cap_structlog, mocker
     ) -> None:
@@ -6887,6 +6900,7 @@ def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher
     jobless_supervisor.handle_events()
 
     assert list(jobless_supervisor.persisted_event_seqs) == []
+    assert list(jobless_supervisor.discarded_event_seqs) == [7]
     assert _count_committed_asset_events() == 0
 
 
@@ -7196,6 +7210,7 @@ def test_emit_metrics_includes_team_name(supervisor_builder, mocker, team_name, 
 def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor):
     """The state-sync response carries pending confirmations once, then None when there are none."""
     jobless_supervisor.persisted_event_seqs.extend([3, 9])
+    jobless_supervisor.discarded_event_seqs.append(4)
 
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
         jobless_supervisor._handle_request(
@@ -7208,7 +7223,9 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted == [3, 9]
+    assert response.events_discarded == [4]
     assert len(jobless_supervisor.persisted_event_seqs) == 0
+    assert len(jobless_supervisor.discarded_event_seqs) == 0
 
     # The next sync has nothing pending and carries None.
     with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True) as mock_send:
@@ -7221,6 +7238,7 @@ def test_state_sync_carries_and_drains_persist_confirmations(jobless_supervisor)
     response = mock_send.call_args.args[1]
     assert isinstance(response, messages.TriggerStateSync)
     assert response.events_persisted is None
+    assert response.events_discarded is None
 
 
 def test_run_trigger_appends_none_seq_for_non_shared_trigger():
