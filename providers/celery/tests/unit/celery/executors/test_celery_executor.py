@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import contextlib
-import gc
 import json
 import logging
 import os
@@ -1564,16 +1563,11 @@ def test_end_synchronous_waits_for_workload_missing_from_fetch(mocker):
     sleep.assert_called_once_with(5)
 
 
-def test_gc_stays_frozen_after_worker_ready():
+@mock.patch("airflow.providers.celery.executors.celery_executor_utils.gc", autospec=True)
+def test_gc_stays_frozen_after_worker_ready(mock_gc):
     """Pool processes forked after the worker is ready (replacements, autoscaling) must inherit frozen objects too."""
-    gc.unfreeze()
-    try:
-        celery_executor_utils.on_celery_import_modules()
-        frozen = gc.get_freeze_count()
+    celery_executor_utils.on_celery_import_modules()
+    worker_ready.send(sender=None)
 
-        worker_ready.send(sender=None)
-
-        assert frozen > 0
-        assert gc.get_freeze_count() == frozen
-    finally:
-        gc.unfreeze()
+    mock_gc.freeze.assert_called_once_with()
+    mock_gc.unfreeze.assert_not_called()
