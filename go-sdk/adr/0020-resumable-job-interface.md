@@ -43,23 +43,43 @@ ADR records the Go spelling.
 ## Example
 
 ```go
+package main
+
+import "github.com/apache/airflow/go-sdk/airflow"
+
 type sparkJob struct{ spec AppSpec }
 
-func (j sparkJob) SubmitJob(actx airflow.Context) (any, error)                { return spark.Submit(actx, j.spec) }
-func (j sparkJob) JobStatus(actx airflow.Context, id any) (string, error)     { return spark.Status(actx, id.(string)) }
-func (sparkJob) IsJobActive(status string) bool                               { return status == "SUBMITTED" || status == "RUNNING" }
-func (sparkJob) IsJobSucceeded(status string) bool                            { return status == "FINISHED" }
-func (j sparkJob) PollUntilComplete(actx airflow.Context, id any) error       { return spark.Wait(actx, id.(string)) }
-func (sparkJob) JobResult(actx airflow.Context, id any) (any, error)          { return nil, nil }
+func (j sparkJob) SubmitJob(actx airflow.Context) (any, error) { return spark.Submit(actx, j.spec) }
+
+func (sparkJob) JobStatus(actx airflow.Context, id any) (string, error) {
+    return spark.Status(actx, id.(string))
+}
+
+func (sparkJob) IsJobActive(status string) bool    { return status == "SUBMITTED" || status == "RUNNING" }
+func (sparkJob) IsJobSucceeded(status string) bool { return status == "FINISHED" }
+
+func (sparkJob) PollUntilComplete(actx airflow.Context, id any) error {
+    return spark.Wait(actx, id.(string))
+}
+
+func (sparkJob) JobResult(airflow.Context, any) (any, error) { return nil, nil }
 
 func runSpark(actx airflow.Context) (any, error) {
     return airflow.ExecuteResumable(actx, sparkJob{spec: appSpec}, airflow.ExternalIDKey("spark_app_id"))
+}
+
+func newDag() *airflow.DagRef {
+    dag := airflow.Dag("spark_example", airflow.DagSpec{})
+    dag.Task(runSpark)
+    return dag
 }
 ```
 
 ## Signature
 
 ```go
+// package airflow
+
 type ResumableJob interface {
     SubmitJob(actx Context) (any, error)
     JobStatus(actx Context, id any) (string, error)
@@ -69,10 +89,16 @@ type ResumableJob interface {
     JobResult(actx Context, id any) (any, error)
 }
 
-// FailedJobResumer returns the ID to poll, or nil to submit a new job.
+// FailedJobResumer is optional. It returns the ID to poll, or nil to submit a new job.
 type FailedJobResumer interface {
     ResumeFailedJob(actx Context, id any, status string) (any, error)
 }
+
+type ResumableOption func(*resumableOptions)
+
+func ExternalIDKey(key string) ResumableOption // default "remote_job_id"
+func NotDurable() ResumableOption              // skip the __airflow_durable__ record
+func NoResumeOnRetry() ResumableOption         // always submit a new job
 
 func ExecuteResumable(actx Context, job ResumableJob, opts ...ResumableOption) (any, error)
 ```
