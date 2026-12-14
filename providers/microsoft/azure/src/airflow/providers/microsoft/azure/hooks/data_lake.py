@@ -20,6 +20,7 @@ from __future__ import annotations
 from functools import cached_property
 from typing import Any, cast
 
+from azure.core import MatchConditions
 from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
 from azure.datalake.store import core, multithread
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
@@ -551,9 +552,16 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param file_system_name: Name of the file system or instance of FileSystemProperties.
         :param file_name: Name of the file to be created, directories included.
         :param data: The bytes to write.
-        :param overwrite: Boolean flag to overwrite an existing file or not.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
         """
         file_client = self.get_file_system(file_system_name).get_file_client(file_name)
+        if not overwrite:
+            # upload_data creates the file only when it overwrites, so create it here, if absent. The
+            # etag keeps the write on the file created here.
+            created = file_client.create_file(match_condition=MatchConditions.IfMissing)
+            kwargs = {"etag": created["etag"], "match_condition": MatchConditions.IfNotModified, **kwargs}
         file_client.upload_data(data, overwrite=overwrite, **kwargs)
 
     async def aload_bytes(
@@ -572,12 +580,23 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param file_system_name: Name of the file system or instance of FileSystemProperties.
         :param file_name: Name of the file to be created, directories included.
         :param data: The bytes to write.
-        :param overwrite: Boolean flag to overwrite an existing file or not.
+        :param overwrite: Whether to replace an existing file. When False, the file is created only if
+            it does not exist yet, and an existing file is left as it is.
+        :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
         """
         client = await self.get_async_conn()
         try:
             async with client:
                 file_client = client.get_file_system_client(file_system_name).get_file_client(file_name)
+                if not overwrite:
+                    # upload_data creates the file only when it overwrites, so create it here, if
+                    # absent. The etag keeps the write on the file created here.
+                    created = await file_client.create_file(match_condition=MatchConditions.IfMissing)
+                    kwargs = {
+                        "etag": created["etag"],
+                        "match_condition": MatchConditions.IfNotModified,
+                        **kwargs,
+                    }
                 await file_client.upload_data(data, overwrite=overwrite, **kwargs)
         finally:
             # An account key is a string; a token credential holds a session of its own.
