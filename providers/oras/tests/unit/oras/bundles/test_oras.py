@@ -176,13 +176,21 @@ def test_airflow_3_0_compatibility_without_3_1_or_3_3_base_apis(
         refresh_interval: int = 300,
         version: str | None = None,
     ) -> None:
-        # Strict Airflow 3.0 BaseDagBundle.__init__ signature rejects view_url_template and version_data.
+        # Strict Airflow 3.0 BaseDagBundle.__init__ rejects view_url_template and version_data
+        # and does not initialize those attributes.
         real_init(self, name=name, refresh_interval=refresh_interval, version=version)
+        for attr in ("_view_url_template", "version_data"):
+            if hasattr(self, attr):
+                delattr(self, attr)
 
     monkeypatch.setattr(BaseDagBundle, "__init__", init_v3_0)
     monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_1_PLUS", False)
     monkeypatch.setattr(bundle_module, "AIRFLOW_V_3_3_PLUS", False)
     monkeypatch.delattr(bundle_module.bundle_base, "DagBundleRefreshError", raising=False)
+
+    default_bundle = build_configured_bundle(bundle_storage, name="oras-dags-default")
+    assert default_bundle.view_url_template() is None
+    assert default_bundle.view_url(DIGEST_A) is None
 
     template = "https://registry.test/example/dags/manifests/{version}"
     hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
