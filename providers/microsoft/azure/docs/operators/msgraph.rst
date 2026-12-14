@@ -80,6 +80,38 @@ Below is an example of using this operator to create an item schedule in Fabric.
     :start-after: [START howto_operator_ms_fabric_create_item_schedule]
     :end-before: [END howto_operator_ms_fabric_create_item_schedule]
 
+.. _howto/operator:MSGraphAsyncOperator:deferrable:
+
+Where the requests are sent from
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The operator is an async operator: it awaits its requests on the worker, page after page, and raises the
+exception of a failed request as it is, so a
+:ref:`retry policy <apache-airflow:concepts:retry-policies>` can tell a connection error from an error
+response. The task holds its worker slot until the last page is processed, and ``result_processor`` and
+``pagination_function`` run on the event loop.
+
+Set ``deferrable=True`` to send the requests from the triggerer instead, which frees the worker slot while a
+request is running. Every page then takes a trip to the triggerer and back to a worker, which is worth it for
+responses that take long, not for short calls.
+
+.. code-block:: python
+
+    report_task = MSGraphAsyncOperator(
+        task_id="usage_report",
+        conn_id="msgraph_api",
+        url="reports/getOffice365ActiveUserDetail(period='D180')",
+        response_type="bytes",
+        deferrable=True,
+    )
+
+The default is ``[operators] default_deferrable``, which is ``False`` unless configured. Whatever the value of
+``deferrable``, the operator defers when:
+
+* an ``event_handler`` or ``start_from_trigger=True`` is given, as both need a trigger;
+* Airflow is older than 3.2, which has no async operators;
+* ``durable=True`` is set and Airflow is older than 3.4.
+
 Durable execution
 ~~~~~~~~~~~~~~~~~
 
@@ -89,8 +121,8 @@ It keeps every processed page and the link to the next one in the
 it stopped at. For a request that is not a ``GET``, it also keeps the result, so a retry returns it instead
 of sending the request again. The pages and the link are removed from the store once the result is
 returned. A page that is no longer in the store, for instance because it expired under
-``[state_store] default_retention_days``, fails the try and removes the pages and the link, so the next try starts again
-from the first page.
+``[state_store] default_retention_days``, makes the task start again from the first page: in the same try when the
+requests are awaited on the worker, in the next one when the task defers.
 
 Pages are stored as they are, so pages larger than ``[state_store] max_value_storage_bytes`` need a state
 store backend that offloads large values. Durable execution requires Airflow 3.3 or newer.
@@ -100,7 +132,7 @@ store backend that offloads large values. Durable execution requires Airflow 3.3
 Starting from the triggerer
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The operator does all its requests in the triggerer, so the only thing it does on a worker at the start
+A deferred operator does all its requests in the triggerer, so the only thing it does on a worker at the start
 is to hand the first request over. With ``start_from_trigger=True`` the scheduler defers the task itself
 and that first worker run is skipped. The worker gets involved once the response is there, to process it
 and to follow the pagination.

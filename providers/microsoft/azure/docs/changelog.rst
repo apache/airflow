@@ -28,6 +28,15 @@ Changelog
 ---------
 
 .. note::
+  ``MSGraphAsyncOperator`` now awaits its requests on the worker on Airflow 3.2 and later, instead of always
+  sending them from the triggerer. A task holds its worker slot until the last page is processed, a failed
+  request raises its own exception instead of an ``AirflowException`` with its message, and the pages are
+  no longer pushed as an intermediate XCom under ``key``. Set ``deferrable=True`` on the operator, or
+  ``[operators] default_deferrable`` for all operators, to keep sending the requests from the triggerer. A
+  subclass that overrides ``execute_complete`` or ``trigger_next_link`` needs ``deferrable=True``, as only a
+  deferred task calls them. Tasks with an ``event_handler`` or ``start_from_trigger=True`` keep deferring.
+
+.. note::
   The Azure Service Bus connection now keeps its connection string in the password field, labeled
   "Connection String" in the connection form, where it is masked like any other password. The schema
   field, which held it before and is returned unmasked, is now labeled "Legacy Connection String"

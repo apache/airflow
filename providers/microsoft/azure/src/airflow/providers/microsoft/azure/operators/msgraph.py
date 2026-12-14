@@ -18,8 +18,9 @@
 from __future__ import annotations
 
 import warnings
-from collections.abc import Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import suppress
+from functools import cached_property
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -29,7 +30,8 @@ from typing import (
 )
 
 from airflow.exceptions import AirflowProviderDeprecationWarning
-from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, BaseOperator, TaskDeferred
+from airflow.providers.common.compat.sdk import XCOM_RETURN_KEY, TaskDeferred, conf
+from airflow.providers.common.compat.standard.operators import BaseAsyncOperator
 from airflow.providers.microsoft.azure.exceptions import MSGraphPageNotInTaskStateStoreError
 from airflow.providers.microsoft.azure.hooks.msgraph import KiotaRequestAdapterHook
 from airflow.providers.microsoft.azure.triggers.msgraph import (
@@ -37,7 +39,11 @@ from airflow.providers.microsoft.azure.triggers.msgraph import (
     ResponseSerializer,
     failure_from_event,
 )
-from airflow.providers.microsoft.azure.version_compat import AIRFLOW_V_3_3_PLUS, AIRFLOW_V_3_4_PLUS
+from airflow.providers.microsoft.azure.version_compat import (
+    AIRFLOW_V_3_2_PLUS,
+    AIRFLOW_V_3_3_PLUS,
+    AIRFLOW_V_3_4_PLUS,
+)
 from airflow.triggers.base import StartTriggerArgs
 
 if TYPE_CHECKING:
@@ -65,6 +71,63 @@ class _PaginationCursor(TypedDict):
     url: str
     query_parameters: dict[str, Any] | None
     pages: int
+
+
+class _KeptPages:
+    """
+    The pages a durable MSGraphAsyncOperator keeps in the task state store, accessed from an event loop.
+
+    They are stored under the same keys and in the same form as the pages of a deferred task, so a retry
+    can continue from the pages of an earlier try whichever way that try ran.
+    """
+
+    def __init__(self, task_state_store: TaskStateStoreAccessor):
+        self._task_state_store = task_state_store
+        self._count = 0
+
+    async def load(self) -> tuple[_PaginationCursor | None, list[Any]]:
+        """
+        Return where to continue and the results of the pages kept by an earlier try.
+
+        When a page is gone, or was kept by an earlier version of the provider, the pages are removed and
+        there is nothing to continue from.
+        """
+        cursor = cast("_PaginationCursor | None", await self._task_state_store.aget(_CURSOR_KEY))
+        if cursor is None:
+            return None, []
+        self._count = cursor["pages"]
+        results = []
+        if cursor.get("version") == _CURSOR_VERSION:
+            for page in range(self._count):
+                kept = await self._task_state_store.aget(f"{_PAGE_KEY_PREFIX}{page}")
+                if not isinstance(kept, dict) or "result" not in kept:
+                    break
+                results.append(kept["result"])
+            else:
+                return cursor, results
+        await self.remove()
+        return None, []
+
+    async def add(self, result: Any, next_url: str, next_query_parameters: dict[str, Any] | None) -> None:
+        """Keep a page, then the cursor that counts it, so a crash in between only fetches it again."""
+        await self._task_state_store.aset(f"{_PAGE_KEY_PREFIX}{self._count}", {"result": result})
+        self._count += 1
+        cursor: _PaginationCursor = {
+            "version": _CURSOR_VERSION,
+            "url": next_url,
+            "query_parameters": next_query_parameters,
+            "pages": self._count,
+        }
+        await self._task_state_store.aset(_CURSOR_KEY, cast("dict[str, Any]", cursor))
+
+    async def remove(self) -> None:
+        """Delete the pages and the cursor by their keys, see ``MSGraphAsyncOperator._remove_pages``."""
+        if not self._count:
+            return
+        for page in range(self._count):
+            await self._task_state_store.adelete(f"{_PAGE_KEY_PREFIX}{page}")
+        await self._task_state_store.adelete(_CURSOR_KEY)
+        self._count = 0
 
 
 def _is_plain_data(value: Any) -> bool:
@@ -147,11 +210,14 @@ def execute_callable(
         return func(context, value)  # type: ignore
 
 
-class MSGraphAsyncOperator(BaseOperator):
+class MSGraphAsyncOperator(BaseAsyncOperator):
     """
     A Microsoft Graph API operator which allows you to execute REST call to the Microsoft Graph API.
 
     https://learn.microsoft.com/en-us/graph/use-the-api
+
+    The requests are awaited on the worker, unless ``deferrable`` is set or Airflow is older than 3.2, in
+    which case they are sent from the triggerer.
 
         .. seealso::
             For more information on how to use this operator, take a look at the guide:
@@ -162,7 +228,8 @@ class MSGraphAsyncOperator(BaseOperator):
         `str`, `int`, `float`, `bool` and `datetime` (default is None).
     :param method: The HTTP method being used to do the REST call (default is GET).
     :param conn_id: The HTTP Connection ID to run the operator against (templated).
-    :param key: The key that will be used to store `XCom's` ("return_value" is default).
+    :param key: The key under which a deferred task keeps the pages it already processed as an `XCom`
+        ("return_value" is default).  Not used when the requests are awaited on the worker.
     :param timeout: The HTTP timeout being used by the `KiotaRequestAdapter` (default is None).
         When no timeout is specified or set to None then there is no HTTP timeout on each request.
     :param proxies: A dict defining the HTTP proxies to be used (default is None).
@@ -177,7 +244,8 @@ class MSGraphAsyncOperator(BaseOperator):
         event returned by the `MSGraphTrigger` has a failed status, an AirflowException is being raised with
         the message from the event, otherwise the response from the event payload is returned.  A throttled
         request's failure event also holds its ``status_code`` and ``retry_after``, and is raised as a
-        ThrottledRequestError.
+        ThrottledRequestError.  Only a deferred task has such an event, so a task with an event_handler
+        defers.
     :param serializer: Class which handles response serialization (default is ResponseSerializer).
         Bytes will be base64 encoded into a string, so it can be stored as an XCom.
     :param durable: Keep progress in the task state store, so that a retry, for instance after a worker
@@ -191,7 +259,13 @@ class MSGraphAsyncOperator(BaseOperator):
     :param start_from_trigger: Start the task directly from the triggerer, without first running it on a
         worker (default is False).  This requires Airflow 3.4 or later, and arguments which only hold plain
         values: when an argument is an ``XComArg``, a callable or a file-like object, or when ``durable`` is
-        set, the task starts on a worker as usual.  The templated fields are then rendered by the triggerer.
+        set, the task starts on a worker, which defers it.  The templated fields are then rendered by the
+        triggerer.
+    :param deferrable: Send the requests from the triggerer instead of awaiting them on the worker.  The
+        default is ``[operators] default_deferrable``, which is False unless configured.  The task always
+        defers when an ``event_handler`` or ``start_from_trigger`` is given, on Airflow before 3.2, which
+        has no async operators, and when it is ``durable`` on Airflow before 3.4, which cannot access the
+        task state store asynchronously.
     """
 
     # Durable execution implemented directly against task_state_store, without ResumableJobMixin.
@@ -231,6 +305,7 @@ class MSGraphAsyncOperator(BaseOperator):
         serializer: type[ResponseSerializer] = ResponseSerializer,
         durable: bool = False,
         start_from_trigger: bool = False,
+        deferrable: bool = conf.getboolean("operators", "default_deferrable", fallback=False),
         **kwargs: Any,
     ):
         super().__init__(**kwargs)
@@ -256,6 +331,13 @@ class MSGraphAsyncOperator(BaseOperator):
         self.event_handler = event_handler or default_event_handler
         self.serializer: ResponseSerializer = serializer()
         self.durable = durable
+        self.deferrable = (
+            deferrable
+            or start_from_trigger
+            or event_handler is not None
+            or not AIRFLOW_V_3_2_PLUS
+            or (durable and not AIRFLOW_V_3_4_PLUS)
+        )
         # A durable task resumes from the task state store in execute, which a task the scheduler
         # deferred never runs.
         self.start_trigger_args = (
@@ -265,7 +347,101 @@ class MSGraphAsyncOperator(BaseOperator):
         )
         self.start_from_trigger = self.start_trigger_args is not None
 
+    @property
+    def is_async(self) -> bool:
+        return not self.deferrable
+
+    @cached_property
+    def hook(self) -> KiotaRequestAdapterHook:
+        return KiotaRequestAdapterHook(
+            conn_id=self.conn_id,
+            timeout=self.timeout,
+            proxies=self.proxies,
+            scopes=self.scopes,
+            api_version=self.api_version,
+        )
+
     def execute(self, context: Context) -> Any:
+        if self.is_async:
+            # Not BaseAsyncOperator.execute: the hook caches its request adapter, which has to be closed
+            # on the event loop it was used on.
+            return self.hook.run_sync(self.aexecute(context))
+        return self._execute_deferrable(context)
+
+    async def aexecute(self, context: Context) -> Any:
+        """
+        Request and process every page on the running event loop.
+
+        The hook's request adapter is left open, as other coroutines on the loop may be using it.
+        """
+        url, query_parameters = self.url, self.query_parameters
+        results: list[Any] = []
+        kept_pages = None
+
+        if task_state_store := self.get_task_state_store(context):
+            if completed := await task_state_store.aget(_COMPLETED_KEY):
+                self.log.info("Returning the result of the request completed by an earlier try.")
+                return cast("dict[str, Any]", completed)["result"]
+            kept_pages = _KeptPages(task_state_store)
+            cursor, kept_results = await kept_pages.load()
+            if cursor:
+                url, query_parameters = cursor["url"], cursor["query_parameters"]
+                self.log.info("Resuming at page %s: %s", cursor["pages"] + 1, url)
+                await self.hook.assert_allowed_host(url)
+                for result in kept_results:
+                    self.append_result(results=results, result=result)
+        elif self.durable:
+            self._warn_no_task_state_store()
+
+        async for page, next_url, next_query_parameters in self._iter_pages(context, url, query_parameters):
+            result = self._process_response(page, context)
+            if next_url:
+                if kept_pages:
+                    await kept_pages.add(result, next_url, next_query_parameters)
+                self.append_result(results=results, result=result)
+            elif results:
+                self.append_result(results=results, result=result)
+            else:
+                results = result
+
+        if task_state_store and kept_pages:
+            # Written before the pages go, so a crash in between does not resend the request.
+            if self.method.upper() != "GET":
+                await task_state_store.aset(_COMPLETED_KEY, {"result": results})
+            await kept_pages.remove()
+        return results
+
+    async def _iter_pages(
+        self, context: Context, url: str, query_parameters: dict[str, Any] | None
+    ) -> AsyncIterator[tuple[Any, str | None, dict[str, Any] | None]]:
+        """Yield every page as the trigger would have returned it, with the link to the next one."""
+        page: Any = None
+        next_link: tuple[Any, dict[str, Any] | None] = (None, None)
+
+        def paginate(
+            response: Any, query_parameters: dict[str, Any] | None
+        ) -> tuple[Any, dict[str, Any] | None]:
+            # The hook resolves the next link right before it yields the response.
+            nonlocal page, next_link
+            if query_parameters is not None:
+                self.query_parameters = query_parameters
+            page = self.serializer.deserialize(self.serializer.serialize(response))
+            next_link = self._get_next_link(page, context)
+            return next_link
+
+        async for _ in self.hook.iter_paginated_run(
+            url=url,
+            response_type=self.response_type,
+            path_parameters=self.path_parameters,
+            method=self.method,
+            query_parameters=query_parameters,
+            headers=self.headers,
+            data=self.data,
+            pagination_function=paginate,
+        ):
+            yield page, *next_link
+
+    def _execute_deferrable(self, context: Context) -> Any:
         if task_state_store := self.get_task_state_store(context):
             if completed := task_state_store.get(_COMPLETED_KEY):
                 self.log.info("Returning the result of the request completed by an earlier try.")
@@ -285,11 +461,12 @@ class MSGraphAsyncOperator(BaseOperator):
                         method_name=self.execute_complete.__name__,
                     )
         elif self.durable:
-            self.log.warning(
-                "task_state_store not available in context, crash recovery is disabled for this run"
-            )
+            self._warn_no_task_state_store()
 
         self.defer(trigger=self._build_trigger(), method_name=self.execute_complete.__name__)
+
+    def _warn_no_task_state_store(self) -> None:
+        self.log.warning("task_state_store not available in context, crash recovery is disabled for this run")
 
     def _build_trigger(self) -> MSGraphTrigger:
         """Build the trigger which sends the first request, with the arguments as they are now."""
@@ -353,14 +530,7 @@ class MSGraphAsyncOperator(BaseOperator):
 
                 self.log.debug("deserialize response: %s", response)
 
-                result = execute_callable(
-                    self.result_processor,
-                    response,
-                    context,
-                    "result_processor signature has changed, result parameter should be defined before context!",
-                )
-
-                self.log.debug("processed response: %s", result)
+                result = self._process_response(response, context)
 
                 try:
                     self.trigger_next_link(
@@ -390,6 +560,16 @@ class MSGraphAsyncOperator(BaseOperator):
                 self._clean_up(task_state_store, results=results)
             return results
         return None
+
+    def _process_response(self, response: Any, context: Context) -> Any:
+        result = execute_callable(
+            self.result_processor,
+            response,
+            context,
+            "result_processor signature has changed, result parameter should be defined before context!",
+        )
+        self.log.debug("processed response: %s", result)
+        return result
 
     def get_task_state_store(self, context: Context) -> TaskStateStoreAccessor | None:
         """Return the task state store when this task is durable and the store is available."""
@@ -560,26 +740,31 @@ class MSGraphAsyncOperator(BaseOperator):
             query_parameters=operator.query_parameters,
         )
 
+    def _get_next_link(self, response: Any, context: Context) -> tuple[Any, dict[str, Any] | None]:
+        """Return the url and the query parameters of the page after ``response``, if there is one."""
+        if not isinstance(response, dict):
+            return None, None
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", category=DeprecationWarning)
+                warnings.filterwarnings("ignore", category=UserWarning)
+                url, query_parameters = self.pagination_function(self, response, **context)  # type: ignore
+        except TypeError:
+            warnings.warn(
+                "pagination_function signature has changed, context parameter should be a kwargs argument!",
+                AirflowProviderDeprecationWarning,
+                stacklevel=2,
+            )
+            url, query_parameters = self.pagination_function(self, response, context)  # type: ignore
+
+        self.log.debug("url: %s", url)
+        self.log.debug("query_parameters: %s", query_parameters)
+        return url, query_parameters
+
     def trigger_next_link(self, response, method_name: str, context: Context) -> None:
-        if isinstance(response, dict):
-            try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", category=DeprecationWarning)
-                    warnings.filterwarnings("ignore", category=UserWarning)
-                    url, query_parameters = self.pagination_function(self, response, **context)  # type: ignore
-            except TypeError:
-                warnings.warn(
-                    "pagination_function signature has changed, context parameter should be a kwargs argument!",
-                    AirflowProviderDeprecationWarning,
-                    stacklevel=2,
-                )
-                url, query_parameters = self.pagination_function(self, response, context)  # type: ignore
-
-            self.log.debug("url: %s", url)
-            self.log.debug("query_parameters: %s", query_parameters)
-
-            if url:
-                self.defer_to_next_link(url=url, query_parameters=query_parameters, method_name=method_name)
+        url, query_parameters = self._get_next_link(response, context)
+        if url:
+            self.defer_to_next_link(url=url, query_parameters=query_parameters, method_name=method_name)
 
     def defer_to_next_link(self, url: str, query_parameters: dict[str, Any] | None, method_name: str) -> None:
         self.defer(
