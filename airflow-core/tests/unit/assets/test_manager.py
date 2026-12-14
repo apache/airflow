@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import logging
 import threading
 from collections import Counter
@@ -785,7 +786,8 @@ class TestAssetManager:
                 for _ in range(2)
             ]
 
-        assert len(lookups) == (2 if allow_reuse else 0)
+        # Two lookups, and the lock of the pending row the second one finds.
+        assert len(lookups) == (3 if allow_reuse else 0)
         expected_count = 1 if allow_reuse else 2
         assert len({apdr.id for apdr in apdrs}) == expected_count
         assert session.scalar(select(func.count()).select_from(AssetPartitionDagRun)) == expected_count
@@ -853,6 +855,72 @@ class TestAssetManager:
                 .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == pending[0].id)
             )
             assert logged_events == 2
+        finally:
+            _clear_partition_db()
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.usefixtures("testing_dag_bundle")
+    def test_concurrent_events_updating_one_pending_apdr_both_register(self, dag_maker, session):
+        """Two writers that lock one pending APDR and then both update it must not deadlock.
+
+        Shared locks on MySQL would: each writer's update waits for the other's shared lock.
+        This guards the lock mode of ``_get_latest_pending_apdr``; an unlocked lookup passes too.
+        """
+        _clear_partition_db()
+        try:
+            asset = Asset(name="update-race-asset")
+            with dag_maker(
+                dag_id="update-race-consumer",
+                schedule=PartitionedAssetTimetable(assets=asset, batch_asset_events=True),
+                serialized=True,
+            ):
+                EmptyOperator(task_id="hi")
+            dag_maker.sync_dagbag_to_db()
+            # The pending APDR carries no partition_date, so each writer below sets one on it.
+            AssetManager.register_asset_change(asset=asset, partition_key="day-1", session=session)
+            session.commit()
+
+            both_locked = threading.Barrier(2)
+            real_reconcile = AssetManager._reconcile_partition_date
+
+            def reconcile_once_both_locked(**kwargs):
+                # When the second writer waits on the first one's lock, the barrier times out.
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    both_locked.wait(timeout=5)
+                real_reconcile(**kwargs)
+
+            def write():
+                with create_session(scoped=False) as writer_session:
+                    AssetManager.register_asset_change(
+                        asset=asset,
+                        partition_key="day-1",
+                        partition_date=timezone.datetime(2026, 1, 1),
+                        session=writer_session,
+                    )
+
+            with mock.patch.object(
+                AssetManager,
+                "_reconcile_partition_date",
+                autospec=True,
+                side_effect=reconcile_once_both_locked,
+            ):
+                with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                    writers = [pool.submit(write) for _ in range(2)]
+                    for writer in writers:
+                        writer.result(timeout=60)
+
+            apdr = session.scalars(
+                select(AssetPartitionDagRun).where(
+                    AssetPartitionDagRun.target_dag_id == "update-race-consumer"
+                )
+            ).one()
+            assert apdr.partition_date == timezone.datetime(2026, 1, 1)
+            logged_events = session.scalar(
+                select(func.count())
+                .select_from(PartitionedAssetKeyLog)
+                .where(PartitionedAssetKeyLog.asset_partition_dag_run_id == apdr.id)
+            )
+            assert logged_events == 3
         finally:
             _clear_partition_db()
 

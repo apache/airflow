@@ -26,7 +26,7 @@ from google.api_core.gapic_v1.method import DEFAULT, _MethodDefault
 from google.cloud.bigquery_datatransfer_v1 import TransferState
 
 from airflow.providers.common.compat.sdk import AirflowException, BaseSensorOperator
-from airflow.providers.google.cloud.hooks.bigquery_dts import BiqQueryDataTransferServiceHook
+from airflow.providers.google.cloud.hooks.bigquery_dts import BigQueryDataTransferServiceHook
 from airflow.providers.google.common.hooks.base_google import PROVIDE_PROJECT_ID
 
 if TYPE_CHECKING:
@@ -133,7 +133,7 @@ class BigQueryDataTransferServiceTransferRunSensor(BaseSensorOperator):
         return result
 
     def poke(self, context: Context) -> bool:
-        hook = BiqQueryDataTransferServiceHook(
+        hook = BigQueryDataTransferServiceHook(
             gcp_conn_id=self.gcp_cloud_conn_id,
             impersonation_chain=self.impersonation_chain,
             location=self.location,

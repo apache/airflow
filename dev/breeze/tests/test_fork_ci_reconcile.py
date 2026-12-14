@@ -68,6 +68,7 @@ from airflow_breeze.utils.fork_ci_messages import (
 )
 from airflow_breeze.utils.fork_ci_reconcile import (
     GATE_PROTECTED_PATHS,
+    GITHUB_ACTIONS_APP_ID,
     JOB_STATUS_FAILURE_RUNS_BEFORE_ALERT,
     JOB_STATUSES_FAILED_REASON,
     MAX_CI_RUN_STARTED_PER_RUN,
@@ -78,6 +79,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     RATE_LIMITED_NOTE,
     RATE_LIMITED_RUNS_BEFORE_ALERT,
     STALE_BEHIND_REASON,
+    UP_TO_DATE_QUERY,
     BaseGateConfigs,
     BypassFinder,
     DraftChange,
@@ -145,6 +147,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     report_project_ci_passed,
     report_project_ci_runs_started,
     run_reconcile,
+    search_discovery_candidates,
     stale_floor_reason,
     status_state,
 )
@@ -3118,6 +3121,43 @@ def test_state_comment_is_found_beyond_the_first_page(client):
     assert found.marker_comment_id == 3
     assert found.comments_cursor is None
     assert [c.args[1]["cursor"] for c in client.graphql.call_args_list] == ["c1", "c2"]
+
+
+def test_search_asks_for_smaller_pages_while_github_times_out(client):
+    timeout = GitHubError("gh api graphql still failing after 4 attempts: gh: HTTP 504")
+    client.graphql.side_effect = [
+        timeout,
+        timeout,
+        {"search": {"pageInfo": {"hasNextPage": True, "endCursor": "c1"}, "nodes": [{"number": 1}]}},
+        _search_result({"number": 2}),
+        _search_result({"number": 3}),
+    ]
+
+    nodes = list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert [node["number"] for node in nodes] == [1, 2, 3]
+    assert [
+        (c.args[1].get("first"), c.args[1]["cursor"], "$first: Int = 100" in c.args[0])
+        for c in client.graphql.call_args_list
+    ] == [(None, None, True), (25, None, True), (10, None, True), (10, "c1", True), (None, None, True)]
+
+
+@pytest.mark.parametrize(
+    ("errors", "expected_calls"),
+    [
+        pytest.param(
+            ["gh api graphql failed: Could not resolve to a Repository"], 1, id="not-a-server-error"
+        ),
+        pytest.param(["gh: HTTP 504"] * 3, 3, id="smallest-page-fails-too"),
+    ],
+)
+def test_search_gives_up(client, errors, expected_calls):
+    client.graphql.side_effect = [GitHubError(error) for error in errors]
+
+    with pytest.raises(GitHubError):
+        list(search_discovery_candidates(client, repo=REPO, now=NOW))
+
+    assert client.graphql.call_count == expected_calls
 
 
 def test_unreadable_fork_is_an_error_observation(client):
@@ -7578,12 +7618,23 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
             id="push-run-ignored",
         ),
         pytest.param(
+            [_passed_suite(5), _passed_suite(6, created="2026-11-10T11:00:00Z", conclusion=None)],
+            PassedRun(PROJECT_PASSED_URL, "2026-11-10T10:00:00Z", "2026-11-10T10:00:00Z"),
+            id="run-without-the-job-ignored",
+        ),
+        pytest.param(
             [_passed_suite(6, path=".github/workflows/other.yml")], None, id="other-workflow-ignored"
         ),
     ],
 )
 def test_find_passed_run(suites, expected):
     assert find_passed_run(_passed_node(suites=suites)) == expected
+
+
+def test_up_to_date_query_filters_check_suites_by_app_only():
+    query = UP_TO_DATE_QUERY % {"context": CI_PASSED_CONTEXT, "app_id": GITHUB_ACTIONS_APP_ID}
+
+    assert f"checkSuites(first: 20, filterBy: {{appId: {GITHUB_ACTIONS_APP_ID}}})" in query
 
 
 def _passed_runs_rest_get(checks, runs):
