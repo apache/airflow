@@ -109,7 +109,7 @@ airflow-core/tests/unit/models/test_dag_version.py::4
 airflow-core/tests/unit/models/test_dagbag.py::34
 airflow-core/tests/unit/models/test_dagcode.py::3
 airflow-core/tests/unit/models/test_dagrun.py::41
-airflow-core/tests/unit/models/test_deadline.py::14
+airflow-core/tests/unit/models/test_deadline.py::11
 airflow-core/tests/unit/models/test_deadline_alert.py::1
 airflow-core/tests/unit/models/test_mappedoperator.py::2
 airflow-core/tests/unit/models/test_renderedtifields.py::1
