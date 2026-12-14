@@ -14,13 +14,15 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The 10-K examples fetch each filing from SEC EDGAR as their spec says, and check it against the spec."""
+"""The 10-K examples save each filing from SEC EDGAR as their spec says, load it, and check it against the spec."""
 
 from __future__ import annotations
 
 import copy
 import importlib
+import inspect
 import io
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -28,7 +30,8 @@ import pytest
 
 from airflow.providers.common.ai.example_dags import sec_edgar
 from airflow.providers.common.ai.example_dags.document_spec import DocumentSpec
-from airflow.providers.common.compat.sdk import AirflowFailException
+from airflow.providers.common.ai.operators.document_loader import DocumentLoaderOperator
+from airflow.providers.common.compat.sdk import AirflowFailException, ObjectStoragePath
 
 SPEC = DocumentSpec.load(Path(sec_edgar.__file__).parent / "filings_10k.spec.yaml")
 USER_AGENT = "Jane Doe jane@example.com"
@@ -88,9 +91,9 @@ def _filing_html(without: str | None = None) -> str:
 
 
 def _as_text(item: str) -> str:
-    """The item as the example cuts it out: a line per block, entities decoded, up to the next item."""
+    """The item as the example cuts it out: a block per paragraph, entities decoded, up to the next item."""
     title, text = ITEMS[item]
-    return f"Item {item}. {title}\n{(text * 4).strip()}".replace("&#8217;", "\u2019")
+    return f"Item {item}. {title}\n\n{(text * 4).strip()}".replace("&#8217;", "\u2019")
 
 
 @pytest.fixture
@@ -102,30 +105,80 @@ def example():
         yield sec_edgar
 
 
+def _index_dag(name: str):
+    """The example's index Dag, as Airflow parses it."""
+    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
+    return module, getattr(module, f"{name}_index")()
+
+
+def _loader_settings(name: str) -> dict:
+    """The settings the Dag's load_filings task gives DocumentLoaderOperator, beside each filing's own."""
+    _, dag = _index_dag(name)
+    accepted = inspect.signature(DocumentLoaderOperator.__init__).parameters
+    partial = dag.get_task("load_filings").partial_kwargs
+    return {key: value for key, value in partial.items() if key in accepted and key != "task_id"}
+
+
+def _load(example, folder, html: str, spec: DocumentSpec = SPEC, name: str = EXAMPLES[0]) -> list[dict]:
+    """Save the filing as the Dag's download_filings task does, then load it as its load_filings does."""
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=html.encode()):
+        kwargs = example.download_filing("AAPL", str(folder), spec, USER_AGENT)
+    return DocumentLoaderOperator(task_id="load_filings", **_loader_settings(name), **kwargs).execute(
+        context={}
+    )
+
+
 @pytest.mark.parametrize("name", EXAMPLES)
-def test_both_examples_fetch_10ks_through_the_sec_edgar_source(name):
+def test_both_examples_use_the_sec_edgar_source_and_the_10k_spec(name):
     module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
 
-    assert module.fetch_filing is sec_edgar.fetch_filing
+    assert module.download_filing is sec_edgar.download_filing
+    assert module.check_filing is sec_edgar.check_filing
     assert module.SPEC == SPEC
 
 
-def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example):
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()) as get_text:
-        report = example.fetch_filing("AAPL", SPEC, USER_AGENT)
+def test_a_filing_is_saved_once_under_its_cik_and_accession_number(example, tmp_path):
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
+        first = example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+        second = example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
 
-    get_text.assert_called_once_with(
+    path = tmp_path / "320193" / "000032019325000079" / "aapl-20250927.htm"
+    get_bytes.assert_called_once_with(
         "https://www.sec.gov/Archives/edgar/data/320193/000032019325000079/aapl-20250927.htm", USER_AGENT
     )
+    assert path.read_bytes() == b"<p>10-K</p>"
+    # Nothing is left beside it from writing it.
+    assert [p.name for p in path.parent.iterdir()] == ["aapl-20250927.htm"]
+    assert (
+        first
+        == second
+        == {
+            "source_path": str(path),
+            "metadata_fields": {
+                "cik": "0000320193",
+                "ticker": "AAPL",
+                "company": "Apple Inc.",
+                "form_type": "10-K",
+                "fiscal_period_end": "2025-09-27",
+                "filing_date": "2025-10-31",
+            },
+        }
+    )
+
+
+def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(example, tmp_path):
+    report = example.check_filing(_load(example, tmp_path, _filing_html()), SPEC)
+
     assert report.held_back == {}
     metadata = {
+        "file_name": "aapl-20250927.htm",
+        "file_path": str(tmp_path / "320193" / "000032019325000079" / "aapl-20250927.htm"),
         "cik": "0000320193",
         "ticker": "AAPL",
         "company": "Apple Inc.",
         "form_type": "10-K",
         "fiscal_period_end": "2025-09-27",
         "filing_date": "2025-10-31",
-        "file_name": "aapl-20250927.htm",
     }
     assert report.passed == [
         {
@@ -136,57 +189,59 @@ def test_a_filing_that_meets_the_spec_becomes_one_labeled_document_per_item(exam
     ]
 
 
-def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(example, caplog):
+def test_a_filing_with_an_item_only_in_its_table_of_contents_is_held_back(example, tmp_path, caplog):
     # Embedding it would index the filing's cover pages and boilerplate in place of its risk factors.
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html(without="1A")):
-        report = example.fetch_filing("AAPL", SPEC, USER_AGENT)
+    loaded = _load(example, tmp_path, _filing_html(without="1A"))
+    caplog.clear()
+
+    report = example.check_filing(loaded, SPEC)
 
     assert report.passed == []
     assert report.held_back == {
-        "aapl-20250927.htm": ["Item 1A. Risk Factors has 23 characters, fewer than 200"]
+        "aapl-20250927.htm": ["Item 1A. Risk Factors has 31 characters, fewer than 200"]
     }
     assert caplog.messages == [
-        "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 23 characters, fewer than 200"
+        "Held back AAPL's 10-K (aapl-20250927.htm): Item 1A. Risk Factors has 31 characters, fewer than 200"
     ]
 
 
-def test_a_heading_split_across_spans_mid_word_is_found(example):
+def test_a_heading_split_across_spans_mid_word_is_found(example, tmp_path):
     # As in MSFT's 10-K, which used to read "RIS K FACTORS" and was held back on every run.
     split = _filing_html().replace(
         "<p><b>Item&#160;1A.&#160;&#160;Risk Factors</b></p>",
         '<div><span style="font-weight:700">ITEM&#160;1A.&#160;&#160;RIS</span>'
         '<span style="font-weight:700">K FACTORS</span></div>',
     )
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=split):
-        documents = example.fetch_filing("AAPL", SPEC, USER_AGENT).passed
+    documents = example.check_filing(_load(example, tmp_path, split), SPEC).passed
 
     assert documents
     assert documents[1]["text"].split("\n")[1] == "ITEM 1A. RISK FACTORS"
 
 
-def test_html_is_stripped_to_a_line_per_block():
-    html_text = (
-        "<div><span>ITEM&#160;1A. RIS</span><span>K FACTORS</span></div><p>Demand <b>can</b> fall.<br/>Again.</p>"
-        "<table><tr><td>Net sales</td><td>391,035</td></tr></table>"
+def test_a_heading_laid_out_as_a_table_row_is_found(example, tmp_path):
+    # Some filers align an item's number and title in a table; the parser writes it as a row.
+    as_row = _filing_html().replace(
+        "<p><b>Item&#160;1A.&#160;&#160;Risk Factors</b></p>",
+        "<table><tr><td>Item&#160;1A.</td><td>Risk Factors</td></tr></table>",
     )
+    documents = example.check_filing(_load(example, tmp_path, as_row), SPEC).passed
 
-    assert sec_edgar._strip_html_tags(html_text) == (
-        "ITEM 1A. RISK FACTORS\nDemand can fall.\nAgain.\nNet sales\n391,035"
-    )
+    assert documents
+    assert documents[1]["text"].split("\n")[1] == "| Item 1A. | Risk Factors |"
 
 
-def test_the_latest_10kt_is_fetched_too(example):
+def test_the_latest_10kt_is_fetched_too(example, tmp_path):
     # A 10-KT, for a changed fiscal year end, is one of the forms the spec's source names.
     submissions = copy.deepcopy(SUBMISSIONS)
     submissions["filings"]["recent"]["form"][2] = "10-KT"
     example._edgar_get_json.return_value = submissions
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()):
-        documents = example.fetch_filing("AAPL", SPEC, USER_AGENT).passed
+
+    documents = example.check_filing(_load(example, tmp_path, _filing_html()), SPEC).passed
 
     assert {doc["metadata"]["form_type"] for doc in documents} == {"10-KT"}
 
 
-def test_another_spec_fetches_other_forms_through_the_same_source(example):
+def test_another_spec_fetches_other_forms_through_the_same_source(example, tmp_path):
     # The 10-Q's Part II has an Item 1A, Risk Factors, too. Only the spec changes.
     quarterly = DocumentSpec.model_validate(
         {
@@ -204,36 +259,75 @@ def test_another_spec_fetches_other_forms_through_the_same_source(example):
             "chunk_label": "{ticker} | {form_type} | quarter ended {period_end}",
         }
     )
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()) as get_text:
-        documents = example.fetch_filing("AAPL", quarterly, USER_AGENT).passed
 
-    get_text.assert_called_once_with(
-        "https://www.sec.gov/Archives/edgar/data/320193/000032019326000006/aapl-20251227.htm", USER_AGENT
-    )
+    documents = example.check_filing(_load(example, tmp_path, _filing_html(), quarterly), quarterly).passed
+
+    path = tmp_path / "320193" / "000032019326000006" / "aapl-20251227.htm"
     assert documents == [
         {
             "text": f"AAPL | 10-Q | quarter ended 2025-12-27\n{_as_text('1A')}",
             "metadata": {
+                "file_name": "aapl-20251227.htm",
+                "file_path": str(path),
                 "cik": "0000320193",
                 "ticker": "AAPL",
                 "company": "Apple Inc.",
                 "form_type": "10-Q",
                 "period_end": "2025-12-27",
-                "file_name": "aapl-20251227.htm",
                 "section": "Item 1A. Risk Factors",
             },
         }
     ]
 
 
-def test_a_spec_without_a_source_fails_without_retrying(example):
+def test_a_spec_without_a_source_fails_without_retrying(example, tmp_path):
     no_source = SPEC.model_copy(update={"source": None})
 
     with pytest.raises(AirflowFailException, match="form_10k spec has no source.sec_edgar section"):
-        example.fetch_filing("AAPL", no_source, USER_AGENT)
+        example.download_filing("AAPL", str(tmp_path), no_source, USER_AGENT)
 
 
-@pytest.mark.parametrize("get", ["_edgar_get_json", "_edgar_get_text"])
+def test_a_filing_cut_off_while_it_is_written_is_downloaded_again(example, tmp_path):
+    # If the task is killed or the disk fills while the file is written, no partial file is left
+    # at its path for a later run to take as already saved.
+    path = tmp_path / "320193" / "000032019325000079" / "aapl-20250927.htm"
+    write_bytes = ObjectStoragePath.write_bytes
+
+    def write_half_then_fail(self, data):
+        write_bytes(self, data[: len(data) // 2])
+        raise OSError(28, "No space left on device")
+
+    with (
+        patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>"),
+        patch.object(ObjectStoragePath, "write_bytes", autospec=True, side_effect=write_half_then_fail),
+        pytest.raises(OSError, match="No space left"),
+    ):
+        example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+    assert not path.exists()
+
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
+        example.download_filing("AAPL", str(tmp_path), SPEC, USER_AGENT)
+
+    get_bytes.assert_called_once()
+    assert path.read_bytes() == b"<p>10-K</p>"
+
+
+def test_a_filing_without_a_ticker_is_held_back_with_the_reason(example, tmp_path, caplog):
+    # A replacement for download_filings may leave out metadata the spec requires; the check holds
+    # that filing back instead of failing for every company.
+    loaded = _load(example, tmp_path, _filing_html())
+    for doc in loaded:
+        del doc["metadata"]["ticker"]
+    caplog.clear()
+
+    with caplog.at_level(logging.WARNING, logger=example.__name__):
+        report = example.check_filing(loaded, SPEC)
+
+    assert report.held_back == {"aapl-20250927.htm": ["missing ticker"]}
+    assert caplog.messages == ["Held back a 10-K (aapl-20250927.htm): missing ticker"]
+
+
+@pytest.mark.parametrize("get", ["_edgar_get_json", "_edgar_get_bytes"])
 def test_every_request_to_sec_carries_the_user_agent(get):
     with patch.object(sec_edgar.urllib.request, "urlopen", autospec=True) as urlopen:
         urlopen.return_value.__enter__.return_value = io.BytesIO(b"{}")
@@ -265,26 +359,39 @@ def test_the_examples_read_the_user_agent_from_the_environment(name, monkeypatch
     assert reload_example(name).EDGAR_USER_AGENT == USER_AGENT
 
 
-def _fetch_filings_task(name: str):
-    """The index Dag's own fetch_filings function, as Airflow runs it."""
-    module = importlib.import_module(f"airflow.providers.common.ai.example_dags.{name}")
-    dag = getattr(module, f"{name}_index")()
-    return module, dag.get_task("fetch_filings").python_callable
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_download_filings_sends_the_dags_user_agent(name, example, tmp_path):
+    module, dag = _index_dag(name)
+    with patch.object(example, "_edgar_get_bytes", autospec=True, return_value=b"<p>10-K</p>") as get_bytes:
+        dag.get_task("download_filings").python_callable(
+            params={"tickers": "AAPL", "filings_path": str(tmp_path)}
+        )
+
+    assert get_bytes.call_args.args[1] == module.EDGAR_USER_AGENT
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
-def test_held_back_filings_go_to_xcom_and_the_rest_are_indexed(name, example):
-    module, fetch_filings = _fetch_filings_task(name)
-    ti = MagicMock(spec=["xcom_push"])
-    with patch.object(
-        example,
-        "_edgar_get_text",
-        autospec=True,
-        side_effect=[_filing_html(), _filing_html(without="1A")],
-    ) as get_text:
-        result = fetch_filings(params={"tickers": "AAPL, MSFT"}, ti=ti)
+def test_load_filings_skips_a_file_it_cannot_parse(name, tmp_path):
+    # A file the loader can't parse leaves an empty list for check_filings, not a failed task.
+    broken = tmp_path / "filing.docx"
+    broken.write_bytes(b"not a docx file")
 
-    assert [call.args[1] for call in get_text.call_args_list] == [module.EDGAR_USER_AGENT] * 2
+    loaded = DocumentLoaderOperator(
+        task_id="load_filings", source_path=str(broken), **_loader_settings(name)
+    ).execute(context={})
+
+    assert loaded == []
+
+
+@pytest.mark.parametrize("name", EXAMPLES)
+def test_check_filings_leaves_out_skipped_and_held_back_filings(name, example, tmp_path):
+    _, dag = _index_dag(name)
+    passed = _load(example, tmp_path / "passed", _filing_html(), name=name)
+    held_back = _load(example, tmp_path / "held_back", _filing_html(without="1A"), name=name)
+    ti = MagicMock(spec=["xcom_push"])
+
+    result = dag.get_task("check_filings").python_callable(loaded=[[], passed, held_back], ti=ti)
+
     assert len(result) == 1
     assert [doc["metadata"]["section"] for doc in result[0]["documents"]] == [
         section.heading for section in SPEC.required_sections
@@ -293,20 +400,20 @@ def test_held_back_filings_go_to_xcom_and_the_rest_are_indexed(name, example):
         key="held_back",
         value=[
             {
-                "ticker": "MSFT",
+                "ticker": "AAPL",
                 "file_name": "aapl-20250927.htm",
-                "reasons": ["Item 1A. Risk Factors has 23 characters, fewer than 200"],
+                "reasons": ["Item 1A. Risk Factors has 31 characters, fewer than 200"],
             }
         ],
     )
 
 
 @pytest.mark.parametrize("name", EXAMPLES)
-def test_held_back_is_pushed_empty_when_every_filing_passes(name, example):
+def test_held_back_is_pushed_empty_when_every_filing_passes(name, example, tmp_path):
     # So a reader of the XCom can tell "nothing held back" from "the task never got that far".
-    _, fetch_filings = _fetch_filings_task(name)
+    _, dag = _index_dag(name)
     ti = MagicMock(spec=["xcom_push"])
-    with patch.object(example, "_edgar_get_text", autospec=True, return_value=_filing_html()):
-        fetch_filings(params={"tickers": "AAPL"}, ti=ti)
+
+    dag.get_task("check_filings").python_callable(loaded=[_load(example, tmp_path, _filing_html())], ti=ti)
 
     ti.xcom_push.assert_called_once_with(key="held_back", value=[])

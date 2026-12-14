@@ -4123,6 +4123,39 @@ def test_defer_task_skips_trigger_team_name_when_multi_team_disabled(
     assert trigger.team_name is None
 
 
+@pytest.mark.parametrize(
+    ("queues_enabled", "expected_queue"),
+    [
+        pytest.param(True, "policy_queue", id="queues-enabled"),
+        pytest.param(False, None, id="queues-disabled"),
+    ],
+)
+def test_defer_task_registers_trigger_under_task_instance_queue(
+    create_task_instance, session, queues_enabled, expected_queue
+):
+    from airflow.models.trigger import Trigger
+    from airflow.triggers.base import StartTriggerArgs
+
+    ti = create_task_instance(
+        dag_id="test_defer_task_trigger_queue",
+        task_id="test_defer_task_trigger_queue_op",
+        start_from_trigger=True,
+        start_trigger_args=StartTriggerArgs(
+            trigger_cls="trigger_cls",
+            next_method="next_method",
+            trigger_kwargs={},
+        ),
+        session=session,
+    )
+    # What a task_instance_mutation_hook does: the task keeps the queue from the Dag file.
+    ti.queue = "policy_queue"
+
+    with conf_vars({("triggerer", "queues_enabled"): str(queues_enabled)}):
+        ti.defer_task(session=session)
+
+    assert session.get(Trigger, ti.trigger_id).queue == expected_queue
+
+
 class TestTaskInstanceRelationships:
     @pytest.mark.parametrize(
         "attr",

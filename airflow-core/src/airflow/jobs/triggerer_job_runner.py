@@ -31,6 +31,7 @@ import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Generator, Hashable, Iterable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from datetime import datetime
 from pathlib import Path
@@ -198,6 +199,17 @@ _ON_CANCEL_TIMEOUT: int = conf.getint("triggerer", "on_kill_timeout", fallback=3
 # after it, which a redelivered cancel would also abort.
 _CANCEL_REDELIVERY_DELAY: float = _ON_CANCEL_TIMEOUT + 5
 
+# Workers for the pool that uploads finished triggers' logs: enough to overlap
+# slow remote uploads without hitting the remote store with an unbounded burst.
+_LOG_UPLOAD_MAX_WORKERS: int = conf.getint("triggerer", "log_upload_workers")
+
+
+def _create_log_upload_executor() -> ThreadPoolExecutor:
+    if _LOG_UPLOAD_MAX_WORKERS <= 0:
+        raise ValueError("[triggerer] log_upload_workers must be at least 1")
+    return ThreadPoolExecutor(max_workers=_LOG_UPLOAD_MAX_WORKERS, thread_name_prefix="trigger-log-upload")
+
+
 # Task instance of the trigger whose request the supervisor is handling, sent to the API as
 # ``TRIGGER_TI_ID_HEADER``.
 _handling_trigger_ti_id: contextvars.ContextVar[UUID | None] = contextvars.ContextVar(
@@ -352,6 +364,7 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
                 self.trigger_runner._shutdown_socket_reads()
                 self.trigger_runner.cleanup_sockets_after_kill()
                 self.trigger_runner.close_trigger_log_files()
+                self.trigger_runner.drain_log_uploads()
             self.log.info("Exited trigger loop")
             if _prev_ctx is None:
                 os.environ.pop("_AIRFLOW_PROCESS_CONTEXT", None)
@@ -733,6 +746,29 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     # Watcher triggers' watched assets by trigger ID, so their lines can carry them.
     watched_assets: dict[int, dict[str, str]] = attrs.field(factory=dict, init=False)
+    # Finished triggers' logs are uploaded and closed on this pool instead of inline, so a
+    # slow remote store cannot stall the main loop (and its heartbeats) behind a batch of
+    # uploads. The small pool also bounds how hard the remote store is hit at once.
+    _log_upload_executor: ThreadPoolExecutor = attrs.field(
+        factory=_create_log_upload_executor,
+        init=False,
+        repr=False,
+    )
+
+    # Uploads submitted to ``_log_upload_executor`` that have not finished yet, by log path.
+    # A new trigger can reuse a finished one's log path (a re-created trigger, or a task
+    # that resumed and deferred again), so creation of such a trigger is deferred until
+    # every upload of that path has finished (see ``_create_workload``). Several futures
+    # can share one path, so each path maps to a list — overwriting one future with
+    # another would lose track of the first upload still in flight.
+    _pending_log_uploads: dict[str, list[Future[None]]] = attrs.field(factory=dict, init=False, repr=False)
+
+    # Guards ``_pending_log_uploads``: entries are added on the main loop and removed
+    # from the pool's worker threads in ``_on_log_upload_done``. An RLock because
+    # kill() can run in a signal handler on the main thread while it holds the lock,
+    # and cancelling a queued future there runs ``_on_log_upload_done`` on that
+    # same thread, which takes the lock again.
+    _pending_log_uploads_lock: threading.RLock = attrs.field(factory=threading.RLock, init=False, repr=False)
 
     # A list of triggers that we have told the async process to cancel. We keep them here until we receive the
     # FinishedTriggers message
@@ -1072,6 +1108,44 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Wrap the run loop. Subclasses can override to install setup/teardown."""
         yield
 
+    def kill(
+        self,
+        signal_to_send: signal.Signals = signal.SIGINT,
+        escalation_delay: float = 5.0,
+        force: bool = False,
+    ) -> None:
+        """Terminate the subprocess; a forced kill drops queued log uploads, in-flight ones finish."""
+        try:
+            super().kill(signal_to_send, escalation_delay, force)
+        finally:
+            if signal_to_send == signal.SIGKILL:
+                # Cancel from the snapshot, never shutdown(): its lock is held by an interrupted submit().
+                # In-flight uploads are not interrupted, so the exit still waits for them to finish.
+                with self._pending_log_uploads_lock:
+                    pending = [
+                        (log_path, future)
+                        for log_path, futures in self._pending_log_uploads.items()
+                        for future in futures
+                    ]
+                dropped: set[str] = set()
+                in_flight: set[str] = set()
+                for log_path, future in pending:
+                    if future.cancel():
+                        dropped.add(log_path)
+                    elif not future.done():
+                        in_flight.add(log_path)
+                if dropped:
+                    log.warning(
+                        "Forced exit dropped queued trigger log uploads; those logs are only on local disk",
+                        count=len(dropped),
+                        log_paths=sorted(dropped),
+                        in_flight_uploads=len(in_flight),
+                    )
+
+    def drain_log_uploads(self) -> None:
+        """Wait for pending trigger log uploads to finish, then shut the pool down."""
+        self._log_upload_executor.shutdown(wait=True)
+
     def should_stop(self) -> bool:
         """Return True when the run loop should exit."""
         return self.stop
@@ -1179,12 +1253,31 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             with attempt, create_session() as session:
                 Trigger.clean_unused(session=session)
 
+    def _is_log_upload_pending(self, log_path: str) -> bool:
+        """
+        Return True if an upload of ``log_path`` is still running.
+
+        A new logger for the path would truncate the file, and the remote handler
+        may delete it after upload, so callers must defer creating the trigger
+        until this returns False. The trigger is retried on the next pass.
+        """
+        with self._pending_log_uploads_lock:
+            pending = bool(self._pending_log_uploads.get(log_path))
+        if pending:
+            log.debug(
+                "Deferring trigger creation until the previous log upload finishes",
+                log_path=log_path,
+            )
+        return pending
+
     def finalize_trigger_log(self, trigger_id: int) -> None:
         """
         Upload and close the log file of a trigger that no longer runs here.
 
         Every path that drops an id from ``running_triggers`` has to call it: re-creation
-        reuses the log path, so a leftover entry is lost.
+        reuses the log path, so a leftover entry is lost. The entry is popped here, on the
+        main loop, and the upload itself runs on ``_log_upload_executor`` so a slow remote
+        store cannot block the loop behind a batch of finished triggers.
         """
         # A watcher's file outlives each instance; update_triggers closes it once the trigger leaves, after
         # the last lines have arrived.
@@ -1192,17 +1285,45 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             return
         self._trigger_log_errors_at.pop(trigger_id, None)
         if factory := self.logger_cache.pop(trigger_id, None):
+            future = self._log_upload_executor.submit(self._upload_and_close_trigger_log, factory, trigger_id)
+            with self._pending_log_uploads_lock:
+                self._pending_log_uploads.setdefault(factory.log_path, []).append(future)
+            future.add_done_callback(functools.partial(self._on_log_upload_done, factory.log_path))
+
+    def _on_log_upload_done(self, log_path: str, future: Future[None]) -> None:
+        # Safety net: _upload_and_close_trigger_log catches everything it can, but log
+        # anything unexpected that still escaped so a failed upload is never silent.
+        try:
+            exc = future.exception()
+        except Exception:
+            # A cancelled future raises here; there is nothing to log and the
+            # entry is removed below regardless.
+            exc = None
+        if exc is not None:
+            log.exception(
+                "Trigger log upload raised an unexpected exception", log_path=log_path, exc_info=exc
+            )
+        with self._pending_log_uploads_lock:
+            pending = self._pending_log_uploads.get(log_path)
+            if pending is not None and future in pending:
+                pending.remove(future)
+                if not pending:
+                    del self._pending_log_uploads[log_path]
+
+    @staticmethod
+    def _upload_and_close_trigger_log(factory: TriggerLoggingFactory, trigger_id: int) -> None:
+        """Upload a finished trigger's log to remote storage, then close its file."""
+        try:
+            factory.upload_to_remote()
+        except Exception:
+            log.exception("Failed to upload trigger logs to remote", trigger_id=trigger_id)
+        finally:
+            # Close the FD explicitly even if upload raised, otherwise the file handle
+            # leaks for every failed upload. close() flushes, so it can raise too.
             try:
-                factory.upload_to_remote()
+                factory.close()
             except Exception:
-                log.exception("Failed to upload trigger logs to remote", trigger_id=trigger_id)
-            finally:
-                # Close the FD explicitly even if upload raised, otherwise the file handle
-                # leaks for every failed upload. close() flushes, so it can raise too.
-                try:
-                    factory.close()
-                except Exception:
-                    log.exception("Failed to close trigger log file", trigger_id=trigger_id)
+                log.exception("Failed to close trigger log file", trigger_id=trigger_id)
 
     def check_for_unhandled_triggers(self, running_ids: set[int] | None) -> None:
         """
@@ -1316,6 +1437,13 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             capacity_left,
             tags=tags,
         )
+        with self._pending_log_uploads_lock:
+            pending_uploads = sum(len(futures) for futures in self._pending_log_uploads.values())
+        stats.gauge(
+            "triggerer.log_uploads.pending",
+            pending_uploads,
+            tags=tags,
+        )
         failing = Counter(self.trigger_kinds.get(trigger_id) for trigger_id in self.failure_tracker.failures)
         for kind in TriggerKind:
             stats.gauge("triggers.failing", failing[kind.value], tags={**tags, "trigger_kind": kind.value})
@@ -1381,8 +1509,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
             if callback := getattr(trigger, "callback", None):
                 # Log callback triggers to a file the UI callback logs endpoint can read.
+                callback_log_path = get_callback_trigger_log_relative_path(callback)
+                if self._is_log_upload_pending(callback_log_path):
+                    return None
                 self.logger_cache[trigger.id] = TriggerLoggingFactory(
-                    log_path=get_callback_trigger_log_relative_path(callback),
+                    log_path=callback_log_path,
                     trigger_id=trigger.id,
                     on_error=self._warn_trigger_log_error,
                 )
@@ -1433,8 +1564,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         # ``ti.triggerer_job.id``, which only resolves the int form — AIP-92 subclasses without a
         # metadata Job need their own log retrieval path.
         log_id = self.job.id if self.job is not None else self.id
+        trigger_log_path = f"{log_path}.trigger.{log_id}.log"
+        if self._is_log_upload_pending(trigger_log_path):
+            return None
         self.logger_cache[trigger.id] = TriggerLoggingFactory(
-            log_path=f"{log_path}.trigger.{log_id}.log",
+            log_path=trigger_log_path,
             ti=ser_ti,  # type: ignore
             trigger_id=trigger.id,
             on_error=self._warn_trigger_log_error,

@@ -1191,6 +1191,14 @@ workers:
 
 # Airflow scheduler settings
 scheduler:
+  # Set the component-level image for the scheduler container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
   #  hostAliases for the scheduler pod
   hostAliases: []
@@ -1625,6 +1633,14 @@ migrateDatabaseJob:
   env: []
 
 apiServer:
+  # Set the component-level image for the API server container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Kubernetes Gateway API (HTTPRoute) configuration for the API server.
@@ -1882,6 +1898,14 @@ apiServer:
 
 # Airflow Triggerer Config
 triggerer:
+  # Set the component-level image for the triggerer container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Number of Airflow triggerers in the Deployment
@@ -2135,6 +2159,14 @@ triggerer:
 
 # Airflow Dag Processor Config
 dagProcessor:
+  # Set the component-level image for the dag processor container. Sidecar and init
+  # containers keep using `images.airflow`. A digest is not inherited once any of
+  # repository/tag/digest is set.
+  image:
+    repository: ~
+    tag: ~
+    digest: ~
+    pullPolicy: ~
   enabled: true
 
   # Dag Bundle Configuration

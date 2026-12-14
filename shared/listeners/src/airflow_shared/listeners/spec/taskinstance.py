@@ -104,7 +104,9 @@ def on_task_instance_awaiting_input(
     The listener gets the task instance, not the request. The subject, body and assigned users
     of the request are not passed.
 
-    Nothing limits how long this runs. The park is already reported, so ``task_success_overtime``
-    and ``execution_timeout`` no longer apply, and the worker slot stays held until the listener
-    returns. A listener that calls another system needs its own timeout.
+    The task process is stopped ``[core] task_success_overtime`` seconds after the task parks,
+    as it is after a task succeeds. Everything the process still does shares that time, so a
+    listener has less than the full limit. One still running then is ended mid-call, with no
+    exception raised in it. The task is not affected and resumes once it is answered. Give a
+    call to another system a shorter timeout of its own.
     """
