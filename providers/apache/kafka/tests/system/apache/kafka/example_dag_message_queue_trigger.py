@@ -33,7 +33,7 @@ def apply_function(message):
 # Define a trigger that listens to an external message queue (Apache Kafka in this case)
 trigger = MessageQueueTrigger(
     scheme="kafka",
-    topics=["test1, test2"],
+    topics=["test1", "test2"],
     apply_function="example_dag_message_queue_trigger.apply_function",
 )
 
