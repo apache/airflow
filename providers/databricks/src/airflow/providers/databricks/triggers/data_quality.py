@@ -128,12 +128,14 @@ class DatabricksAnomalyDetectionTrigger(BaseTrigger):
             )
         return remaining
 
+    def _poll(self) -> str | None:
+        return _get_anomaly_status(self.table_name, self.databricks_conn_id, self._get_remaining_time())
+
     async def run(self) -> AsyncIterator[TriggerEvent]:
         while True:
             await sleep(min(self.poke_interval, self._get_remaining_time()))
-            status = await to_thread(
-                _get_anomaly_status, self.table_name, self.databricks_conn_id, self._get_remaining_time()
-            )
+            status = await to_thread(self._poll)
+            self._get_remaining_time()
             if status is not None:
                 yield TriggerEvent({"status": status})
                 return

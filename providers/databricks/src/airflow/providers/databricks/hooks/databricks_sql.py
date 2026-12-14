@@ -58,7 +58,7 @@ log = logging.getLogger(__name__)
 def create_timeout_thread(
     cur, execution_timeout: timedelta | None
 ) -> tuple[threading.Timer | None, threading.Event | None]:
-    """Create a timeout timer that cancels the running statement and sets a timeout flag."""
+    """Create a timeout timer that cancels the connection and sets a timeout flag."""
     if not execution_timeout:
         return None, None
 
@@ -66,7 +66,7 @@ def create_timeout_thread(
 
     def _cancel():
         timeout_event.set()
-        cur.cancel()
+        cur.connection.cancel()
 
     timer = threading.Timer(execution_timeout.total_seconds(), _cancel)
     timer.start()

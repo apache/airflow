@@ -23,7 +23,12 @@ from unittest.mock import patch
 import pytest
 import time_machine
 
-from airflow.providers.common.compat.sdk import AirflowSkipException, BaseSensorOperator, TaskDeferred
+from airflow.providers.common.compat.sdk import (
+    AirflowSensorTimeout,
+    AirflowSkipException,
+    BaseSensorOperator,
+    TaskDeferred,
+)
 from airflow.providers.databricks.exceptions import DatabricksDataQualityError, DatabricksDataQualityTimeout
 from airflow.providers.databricks.hooks.databricks_sql import DatabricksSqlHook
 from airflow.providers.databricks.sensors.data_quality import DatabricksAnomalyDetectionSensor
@@ -45,6 +50,7 @@ def test_wait_for_latest_result(run, sensor, row):
     assert sensor.poke({}) is False
     hook, sql = run.call_args.args
     assert hook.databricks_conn_id == "databricks_default"
+    assert hook.additional_params["use_inline_params"] is False
     assert run.call_args.kwargs["execution_timeout"] == timedelta(seconds=sensor.timeout)
     assert "ORDER BY event_time DESC LIMIT 1" in sql
     assert run.call_args.kwargs["parameters"] == ["main", "sales", "orders"]
@@ -211,3 +217,79 @@ async def test_trigger_limits_sleep_to_remaining_time(run, sleep):
             await anext(trigger.run())
     sleep.assert_awaited_once_with(10)
     run.assert_not_called()
+
+
+@pytest.mark.parametrize(("timeout", "elapsed"), [(60, 50), (12.5, 2.25)])
+@patch(VERSION, autospec=True, return_value=(3, 3, 0))
+@patch.object(DatabricksSqlHook, "run", autospec=True)
+def test_first_poll_counts_toward_deadline(run, version, timeout, elapsed):
+    sensor = DatabricksAnomalyDetectionSensor(
+        task_id="quality", table_name=TABLE, deferrable=True, timeout=timeout
+    )
+    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
+        run.side_effect = lambda *args, **kwargs: clock.shift(elapsed)
+        with pytest.raises(TaskDeferred) as exc:
+            sensor.execute(context={})
+    assert exc.value.timeout == timedelta(seconds=timeout - elapsed)
+    assert exc.value.trigger.end_time == 1735689600 + timeout
+
+
+@pytest.mark.parametrize("elapsed", [15, 16])
+@patch(VERSION, autospec=True, return_value=(3, 3, 0))
+@patch.object(DatabricksSqlHook, "run", autospec=True)
+def test_first_poll_exhausts_timeout(run, version, elapsed):
+    sensor = DatabricksAnomalyDetectionSensor(
+        task_id="quality", table_name=TABLE, deferrable=True, timeout=15
+    )
+    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
+        run.side_effect = lambda *args, **kwargs: clock.shift(elapsed)
+        with pytest.raises(AirflowSensorTimeout):
+            sensor.execute(context={})
+
+
+@patch(VERSION, autospec=True, return_value=(3, 3, 0))
+@patch.object(DatabricksSqlHook, "run", autospec=True, return_value=None)
+@patch.object(BaseSensorOperator, "execute", autospec=True)
+def test_backoff_uses_worker(execute, run, version):
+    sensor = DatabricksAnomalyDetectionSensor(
+        task_id="quality", table_name=TABLE, deferrable=True, exponential_backoff=True, max_wait=5
+    )
+    sensor.execute(context={})
+    execute.assert_called_once_with(sensor, {})
+    run.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch("airflow.providers.databricks.triggers.data_quality.to_thread", autospec=True)
+@patch.object(DatabricksSqlHook, "run", autospec=True)
+async def test_expiry_in_thread_queue_prevents_query(run, to_thread):
+    trigger = DatabricksAnomalyDetectionTrigger(
+        table_name=TABLE, databricks_conn_id="custom", poke_interval=0, end_time=1735689610
+    )
+    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
+
+        def delayed_start(func, *args):
+            clock.shift(11)
+            return func(*args)
+
+        to_thread.side_effect = delayed_start
+        with pytest.raises(DatabricksDataQualityTimeout):
+            await anext(trigger.run())
+    run.assert_not_called()
+
+
+@pytest.mark.asyncio
+@patch.object(DatabricksSqlHook, "run", autospec=True)
+async def test_trigger_rejects_late_healthy_result(run):
+    trigger = DatabricksAnomalyDetectionTrigger(
+        table_name=TABLE, databricks_conn_id="custom", poke_interval=0, end_time=1735689610
+    )
+    with time_machine.travel("2025-01-01T00:00:00Z", tick=False) as clock:
+
+        def late_result(*args, **kwargs):
+            clock.shift(11)
+            return ("Healthy",)
+
+        run.side_effect = late_result
+        with pytest.raises(DatabricksDataQualityTimeout):
+            await anext(trigger.run())
