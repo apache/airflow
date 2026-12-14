@@ -81,10 +81,16 @@ async def get_assets_by_alias(
         .execution_options(yield_per=_BY_ALIAS_BATCH_SIZE)
     )
     assets: list[AssetResponse] = []
-    async for rows in result.partitions():
-        assets.extend(
-            AssetResponse(name=name, uri=uri, group=group, extra=extra) for name, uri, group, extra in rows
-        )
+    try:
+        async for rows in result.partitions():
+            assets.extend(
+                AssetResponse(name=name, uri=uri, group=group, extra=extra)
+                for name, uri, group, extra in rows
+            )
+    finally:
+        # Close the cursor before the session rolls back, also when building a model fails with rows
+        # still unread, otherwise the rollback warns about an incomplete result.
+        await result.close()
     return assets
 
 

@@ -20,7 +20,9 @@ from __future__ import annotations
 import contextlib
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import event as sa_event, select
+from sqlalchemy.ext.asyncio import AsyncResult
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.routes import assets as assets_routes
@@ -175,6 +177,25 @@ class TestGetAssetsByAlias:
 
     def test_get_assets_by_alias_across_several_batches(self, client, session, monkeypatch):
         monkeypatch.setattr(assets_routes, "_BY_ALIAS_BATCH_SIZE", 2)
+        make_asset_response = assets_routes.AssetResponse
+        partitions = AsyncResult.partitions
+        assets_built = 0
+        batch_starts = []
+
+        def record_asset_response(**fields):
+            nonlocal assets_built
+            asset = make_asset_response(**fields)
+            assets_built += 1
+            return asset
+
+        async def record_partitions(result, size=None):
+            async for rows in partitions(result, size):
+                batch_starts.append(assets_built)
+                yield rows
+
+        monkeypatch.setattr(assets_routes, "AssetResponse", record_asset_response)
+        monkeypatch.setattr(AsyncResult, "partitions", record_partitions)
+
         alias = AssetAliasModel(name="big_alias", group="asset")
         # Created in reverse so that only the ORDER BY gives the id order in the response.
         alias.assets = [self._asset(f"asset_{i}", id=100 + i) for i in reversed(range(5))]
@@ -185,6 +206,40 @@ class TestGetAssetsByAlias:
 
         assert response.status_code == 200
         assert [asset["name"] for asset in response.json()] == [f"asset_{i}" for i in range(5)]
+        # Every batch's models are built before the next batch is fetched.
+        assert batch_starts == [0, 2, 4]
+
+    def test_closes_cursor_before_rollback_on_validation_error(
+        self, client, session, async_db_engine, monkeypatch
+    ):
+        monkeypatch.setattr(assets_routes, "_BY_ALIAS_BATCH_SIZE", 2)
+        alias = AssetAliasModel(name="bad_alias", group="asset")
+        alias.assets = [
+            self._asset("invalid_extra", id=10, extra=[]),
+            self._asset("valid", id=20),
+            self._asset("unread", id=30),
+        ]
+        session.add(alias)
+        session.commit()
+        events = []
+        close_result = AsyncResult.close
+
+        async def record_close(result):
+            await close_result(result)
+            events.append("close")
+
+        def record_rollback(_connection):
+            events.append("rollback")
+
+        monkeypatch.setattr(AsyncResult, "close", record_close)
+        sa_event.listen(async_db_engine.sync_engine, "rollback", record_rollback)
+        try:
+            with pytest.raises(ValidationError, match="extra"):
+                client.get("/execution/assets/by-alias", params={"alias_name": "bad_alias"})
+        finally:
+            sa_event.remove(async_db_engine.sync_engine, "rollback", record_rollback)
+
+        assert events == ["close", "rollback"]
 
     def test_alias_without_assets(self, client, session):
         session.add(AssetAliasModel(name="empty_alias", group="asset"))
