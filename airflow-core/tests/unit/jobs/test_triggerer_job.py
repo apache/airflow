@@ -6462,26 +6462,58 @@ def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_superviso
 
 
 @pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
-def test_run_drains_queued_batches_on_exit(jobless_supervisor, mocker, triggerer_clock, runner_died):
-    ids = range(TRIGGER_BATCH_SIZE * 2 + 1)
-    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in ids)
-    jobless_supervisor.failed_triggers.extend((i, None) for i in ids)
-    mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+def test_run_drains_queued_batches_on_exit(supervisor_builder, mocker, triggerer_clock, runner_died):
+    """Keep heartbeating through both queues even after the runner has gone silent."""
+    supervisor = supervisor_builder()
+    ids = range(TRIGGER_BATCH_SIZE + 1)
+    supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), None) for i in ids)
+    supervisor.failed_triggers.extend((i, None) for i in ids)
+    events = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
     failures = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+    heartbeats = []
 
-    jobless_supervisor.handle_events()
-    jobless_supervisor.handle_failed_triggers()
-    assert len(jobless_supervisor.failed_triggers) == TRIGGER_BATCH_SIZE + 1
+    def record_heartbeat(*args, **kwargs):
+        heartbeats.append((events.call_count, failures.call_count))
+
+    mocker.patch(
+        "airflow.jobs.triggerer_job_runner.perform_heartbeat", autospec=True, side_effect=record_heartbeat
+    )
+    supervisor._last_runner_comms = triggerer_clock() - supervisor.runner_health_check_threshold - 1
     if runner_died:
-        jobless_supervisor._exit_code = 1
+        supervisor._exit_code = 1
     else:
-        jobless_supervisor.stop = True
-    jobless_supervisor.run()
+        supervisor.stop = True
 
-    assert not jobless_supervisor.events
-    assert not jobless_supervisor.failed_triggers
-    assert list(jobless_supervisor.persisted_event_seqs) == list(ids)
+    supervisor.run()
+
+    assert heartbeats == [(0, 0), (TRIGGER_BATCH_SIZE, 0), (len(ids), 0), (len(ids), TRIGGER_BATCH_SIZE)]
+    assert [call.kwargs["trigger_id"] for call in events.call_args_list] == list(ids)
     assert [call.kwargs["trigger_id"] for call in failures.call_args_list] == list(ids)
+
+
+@pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
+def test_shutdown_leaves_unconfirmed_events_for_redelivery(
+    jobless_supervisor, mocker, triggerer_clock, runner_died
+):
+    """Only dispatch events that don't require another runner sync once shutdown starts."""
+    supervisor = jobless_supervisor
+    dispatch = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
+    supervisor.events.append(TriggerEventEntry(1, TriggerEvent(True), 7))
+    supervisor.handle_events()
+    supervisor.events.extend(
+        TriggerEventEntry(i, TriggerEvent(True), seq) for i, seq in [(2, None), (3, 0), (4, None), (5, 8)]
+    )
+    if runner_died:
+        supervisor._exit_code = 1
+    else:
+        supervisor.stop = True
+
+    supervisor.run()
+
+    assert not supervisor.events
+    assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == [1, 2, 4]
+    assert list(supervisor.persisted_event_seqs) == [7]
 
 
 def test_handle_events_enforces_count_limit(jobless_supervisor, mocker, triggerer_clock):

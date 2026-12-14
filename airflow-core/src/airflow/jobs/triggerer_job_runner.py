@@ -1120,10 +1120,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     log.error("Trigger runner process has died! Exiting.")
                     break
                 self.run_once()
-            # Persist all queued batches before exiting, without loading more triggers.
+            # Keep ownership while draining, without loading more triggers.
             while self.events:
+                self.heartbeat()
                 self.handle_events()
             while self.failed_triggers:
+                self.heartbeat()
                 self.handle_failed_triggers()
 
     @contextmanager
@@ -1173,6 +1175,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Return True when the run loop should exit."""
         return self.stop
 
+    def _is_shutting_down(self) -> bool:
+        return self.should_stop() or not self.is_alive()
+
     def run_once(self) -> None:
         """Perform a single iteration of the run loop."""
         self.load_triggers()
@@ -1214,6 +1219,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         if (
             self.runner_health_check_threshold > 0
             and elapsed > self.runner_health_check_threshold
+            # During the final drain we no longer service the runner, so silence is expected.
+            and not self._is_shutting_down()
             # The work of this loop since the sockets were last read can outlast the threshold on its
             # own. The runner is not silent while a request from it is still waiting to be read.
             and not self._has_unread_runner_request()
@@ -1260,6 +1267,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     def handle_events(self):
         """Dispatch a bounded batch of events to wake the relevant task instances."""
         for entry in _trigger_batch(self.events):
+            # A broker advance needs confirmation on the next runner sync. Once stopping,
+            # leave these events for redelivery instead of persisting them twice.
+            if entry.persist_seq is not None and self._is_shutting_down():
+                continue
             # Tell the model to wake up its tasks
             self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
             # Only reached when on_trigger_event returned, i.e. the event was
