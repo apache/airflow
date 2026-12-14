@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import closing
 from copy import copy
 from datetime import timedelta
+from time import monotonic
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -58,7 +59,7 @@ log = logging.getLogger(__name__)
 def create_timeout_thread(
     cur, execution_timeout: timedelta | None
 ) -> tuple[threading.Timer | None, threading.Event | None]:
-    """Create a timeout timer that cancels the connection and sets a timeout flag."""
+    """Create a timeout timer that cancels the running statement and sets a timeout flag."""
     if not execution_timeout:
         return None, None
 
@@ -66,7 +67,7 @@ def create_timeout_thread(
 
     def _cancel():
         timeout_event.set()
-        cur.connection.cancel()
+        cur.cancel()
 
     timer = threading.Timer(execution_timeout.total_seconds(), _cancel)
     timer.start()
@@ -348,8 +349,8 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
         :param return_last: Whether to return result for only last statement or for all after split
         :return: return only result of the LAST SQL expression if handler was provided unless return_last
             is set to False.
-        :param execution_timeout: max time allowed for the execution of this task instance, if it goes beyond
-            it will raise and fail.
+        :param execution_timeout: Time budget per statement, including connection setup.
+            A connection that opens after the deadline is closed without running the statement.
         """
         self.descriptions = []
         self.query_ids = []
@@ -369,15 +370,23 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
 
         conn = None
         results = []
-        for sql_statement in sql_list:
-            self.log.info("Running statement: %s, parameters: %s", sql_statement, parameters)
-            # when using AAD tokens, it could expire if previous query run longer than token lifetime
-            conn = self.get_conn()
-            with closing(conn.cursor()):
+        try:
+            for sql_statement in sql_list:
+                self.log.info("Running statement: %s, parameters: %s", sql_statement, parameters)
+                started = monotonic()
+                # when using AAD tokens, it could expire if previous query run longer than token lifetime
+                conn = self.get_conn()
                 self.set_autocommit(conn, autocommit)
 
                 with closing(conn.cursor()) as cur:
-                    timer, timeout_event = create_timeout_thread(cur, execution_timeout)
+                    remaining = execution_timeout
+                    if execution_timeout:
+                        remaining = execution_timeout - timedelta(seconds=monotonic() - started)
+                        if remaining <= timedelta(0):
+                            raise DatabricksSqlExecutionTimeout(
+                                "Timed out opening the Databricks SQL connection."
+                            )
+                    timer, timeout_event = create_timeout_thread(cur, remaining)
 
                     try:
                         self._run_command(cur, sql_statement, parameters)
@@ -397,6 +406,11 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
                         if timer:
                             timer.cancel()
 
+                    if timeout_event and timeout_event.is_set():
+                        raise DatabricksSqlExecutionTimeout(
+                            f"Timeout threshold exceeded for SQL statement: {sql_statement}"
+                        )
+
                     if query_id := cur.query_id:
                         self.log.info("Databricks query id: %s", query_id)
                         self.query_ids.append(query_id)
@@ -411,9 +425,10 @@ class DatabricksSqlHook(BaseDatabricksHook, DbApiHook):
                         else:
                             results.append(result)
                             self.descriptions.append(cur.description)
-        if conn:
-            conn.close()
-            self._sql_conn = None
+        finally:
+            if conn:
+                conn.close()
+                self._sql_conn = None
 
         if handler is None:
             return None
