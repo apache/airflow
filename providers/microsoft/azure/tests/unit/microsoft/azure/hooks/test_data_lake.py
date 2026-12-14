@@ -372,6 +372,17 @@ class TestAzureDataLakeStorageV2Hook:
 
         file_client.upload_data.assert_not_called()
 
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_file_system")
+    def test_load_bytes_replaces_a_file_with_no_bytes(self, mock_get_file_system):
+        file_client = mock.create_autospec(DataLakeFileClient, instance=True)
+        mock_get_file_system.return_value = mock.create_autospec(FileSystemClient, instance=True)
+        mock_get_file_system.return_value.get_file_client.return_value = file_client
+        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+
+        hook.load_bytes(self.file_system_name, "dir/file.jsonl", b"", overwrite=True)
+
+        file_client.create_file.assert_called_once_with()
+
     @staticmethod
     def async_service_client():
         """An async DataLakeServiceClient mock whose file client records the upload."""
@@ -555,6 +566,18 @@ class TestAzureDataLakeStorageV2Hook:
 
         file_client.upload_data.assert_not_awaited()
         client.__aexit__.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @mock.patch(f"{MODULE}.AzureDataLakeStorageV2Hook.get_async_conn", autospec=True)
+    async def test_aload_bytes_replaces_a_file_with_no_bytes(self, mock_get_async_conn):
+        client = self.async_service_client()
+        file_client = client.get_file_system_client.return_value.get_file_client.return_value
+        mock_get_async_conn.return_value = client
+        hook = AzureDataLakeStorageV2Hook(adls_conn_id=self.conn_id)
+
+        await hook.aload_bytes(self.file_system_name, "dir/file.jsonl", b"", overwrite=True)
+
+        file_client.create_file.assert_awaited_once_with()
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_a_service_principal(self):

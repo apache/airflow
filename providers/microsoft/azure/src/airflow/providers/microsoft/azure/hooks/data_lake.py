@@ -562,6 +562,9 @@ class AzureDataLakeStorageV2Hook(BaseHook):
             # etag keeps the write on the file created here.
             created = file_client.create_file(match_condition=MatchConditions.IfMissing)
             kwargs = {"etag": created["etag"], "match_condition": MatchConditions.IfNotModified, **kwargs}
+        elif not data:
+            # upload_data returns at once when there are no bytes, so replace the file here.
+            file_client.create_file()
         file_client.upload_data(data, overwrite=overwrite, **kwargs)
 
     async def aload_bytes(
@@ -597,6 +600,9 @@ class AzureDataLakeStorageV2Hook(BaseHook):
                         "match_condition": MatchConditions.IfNotModified,
                         **kwargs,
                     }
+                elif not data:
+                    # upload_data returns at once when there are no bytes, so replace the file here.
+                    await file_client.create_file()
                 await file_client.upload_data(data, overwrite=overwrite, **kwargs)
         finally:
             # An account key is a string; a token credential holds a session of its own.
