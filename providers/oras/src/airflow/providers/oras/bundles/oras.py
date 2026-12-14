@@ -41,6 +41,8 @@ log = structlog.get_logger(__name__)
 
 _DIGEST_FILENAME = "manifest-digest"
 _TRACKING_REVISION_PREFIX = "tracking-revision-"
+_STALE_TRACKING_STAGING_PREFIX = ".tracking."
+_STALE_VERSION_STAGING_PREFIXES = (".sha256:", ".sha512:")
 
 
 class OrasDagBundle(BaseDagBundle):
@@ -141,9 +143,11 @@ class OrasDagBundle(BaseDagBundle):
         """Materialize the requested artifact version before Airflow uses it."""
         with self.lock():
             if self.version is not None:
+                self._remove_stale_staging_dirs(self.versions_dir, prefixes=_STALE_VERSION_STAGING_PREFIXES)
                 digest = self.version
                 self._materialize(digest, storage_dir=self.versions_dir)
             else:
+                self._remove_stale_staging_dirs(self.base_dir, prefixes=(_STALE_TRACKING_STAGING_PREFIX,))
                 current = self._get_tracking_revision()
                 hook = self._get_hook()
                 digest = hook.resolve(self.tracking_ref)
@@ -169,6 +173,7 @@ class OrasDagBundle(BaseDagBundle):
         current = None
         try:
             with self.lock():
+                self._remove_stale_staging_dirs(self.base_dir, prefixes=(_STALE_TRACKING_STAGING_PREFIX,))
                 current = self._get_tracking_revision()
                 hook = self._get_hook()
                 digest = hook.resolve(self.tracking_ref)
@@ -247,7 +252,7 @@ class OrasDagBundle(BaseDagBundle):
             return False
 
         self.base_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
-        staging_root = Path(tempfile.mkdtemp(prefix=".tracking.", dir=self.base_dir))
+        staging_root = Path(tempfile.mkdtemp(prefix=_STALE_TRACKING_STAGING_PREFIX, dir=self.base_dir))
         promoted = False
         try:
             self._materialize(digest, storage_dir=staging_root, hook=hook)
@@ -342,6 +347,22 @@ class OrasDagBundle(BaseDagBundle):
         descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
         with os.fdopen(descriptor, "w", encoding="ascii") as marker_file:
             marker_file.write(digest)
+
+    def _remove_stale_staging_dirs(self, directory: Path, *, prefixes: tuple[str, ...]) -> None:
+        try:
+            if not directory.is_dir():
+                return
+            entries = list(directory.iterdir())
+        except OSError as error:
+            self._log.warning(
+                "could not inspect stale bundle staging directories",
+                directory=directory,
+                exc=error,
+            )
+            return
+        for entry in entries:
+            if not entry.is_symlink() and entry.is_dir() and entry.name.startswith(prefixes):
+                shutil.rmtree(entry, ignore_errors=True)
 
     def _remove_tracking_revision(self, revision: Path) -> None:
         try:

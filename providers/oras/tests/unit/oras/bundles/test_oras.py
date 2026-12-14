@@ -712,6 +712,111 @@ def test_refresh_prunes_revisions_older_than_the_previous_one(
     assert get_current_version(bundle) == DIGEST_A
 
 
+@pytest.mark.parametrize("operation", ["initialize", "refresh"])
+def test_tracking_sweeps_stale_staging_dirs_without_touching_revisions_or_symlinks(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    if operation == "refresh":
+        bundle.initialize()
+
+    bundle.base_dir.mkdir(parents=True, exist_ok=True)
+    stale_dir = bundle.base_dir / ".tracking.crashed"
+    (stale_dir / "partial").mkdir(parents=True)
+    (stale_dir / "partial" / "file").write_text("partial")
+    symlink_target = bundle_storage / "symlink-target"
+    symlink_target.mkdir()
+    symlinked_staging = bundle.base_dir / ".tracking.symlink"
+    symlinked_staging.symlink_to(symlink_target, target_is_directory=True)
+    unrelated_dir = bundle.base_dir / "keep-me"
+    unrelated_dir.mkdir()
+
+    if operation == "initialize":
+        bundle.initialize()
+    else:
+        bundle.refresh()
+
+    assert not stale_dir.exists()
+    assert symlinked_staging.is_symlink()
+    assert symlink_target.is_dir()
+    assert unrelated_dir.is_dir()
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+
+@pytest.mark.parametrize("already_cached", [False, True])
+def test_versioned_initialize_sweeps_stale_staging_dirs(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    already_cached: bool,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a")})
+    attach_hook(monkeypatch, hook)
+    if already_cached:
+        build_configured_bundle(bundle_storage, version=DIGEST_A).initialize()
+
+    bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
+    bundle.versions_dir.mkdir(parents=True, exist_ok=True)
+    stale_sha256 = bundle.versions_dir / f".{DIGEST_B}.crashed"
+    stale_sha256.mkdir(parents=True)
+    (stale_sha256 / "partial").write_text("partial")
+    stale_sha512 = bundle.versions_dir / f".{SHA512_DIGEST}.crashed"
+    stale_sha512.mkdir(parents=True)
+    unrelated_dotfile = bundle.versions_dir / ".unrelated"
+    unrelated_dotfile.mkdir()
+    symlink_target = bundle_storage / "version-symlink-target"
+    symlink_target.mkdir()
+    symlinked_staging = bundle.versions_dir / f".{DIGEST_A}.symlink"
+    symlinked_staging.symlink_to(symlink_target, target_is_directory=True)
+
+    bundle.initialize()
+
+    assert not stale_sha256.exists()
+    assert not stale_sha512.exists()
+    assert unrelated_dotfile.is_dir()
+    assert symlinked_staging.is_symlink()
+    assert symlink_target.is_dir()
+    assert get_current_version(bundle) == DIGEST_A
+    assert (bundle.path / "project" / "dag.py").read_text() == "VERSION = 'a'\n"
+
+
+def test_stale_staging_cleanup_error_logs_warning_and_continues(
+    bundle_storage: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hook = FakeOrasHook(DIGEST_A, {DIGEST_A: build_artifact("a"), DIGEST_B: build_artifact("b")})
+    bundle = build_configured_bundle(bundle_storage)
+    attach_hook(monkeypatch, hook)
+    bundle.initialize()
+    hook.current = DIGEST_B
+
+    warnings: list[str] = []
+    real_warning = bundle._log.warning
+
+    def record_warning(event: str, **kwargs: Any) -> Any:
+        warnings.append(event)
+        return real_warning(event, **kwargs)
+
+    real_iterdir = Path.iterdir
+
+    def fail_iterdir(self: Path) -> Any:
+        if self == bundle.base_dir:
+            raise PermissionError("simulated iterdir error")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(bundle._log, "warning", record_warning)
+    monkeypatch.setattr(Path, "iterdir", fail_iterdir)
+
+    bundle.refresh()
+
+    assert get_current_version(bundle) == DIGEST_B
+    assert "could not inspect stale bundle staging directories" in warnings
+
+
 def test_specific_version_cannot_be_refreshed(bundle_storage: Path) -> None:
     bundle = build_configured_bundle(bundle_storage, version=DIGEST_A)
 
