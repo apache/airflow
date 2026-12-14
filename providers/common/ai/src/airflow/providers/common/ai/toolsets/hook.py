@@ -254,9 +254,14 @@ class HookToolset(AirflowToolset):
 
             json_schema, encoded_params = _introspect_signature(method)
             description = _extract_description(method)
-            if return_doc := _parse_return_doc(method.__doc__ or ""):
-                description = f"{description} Returns: {return_doc}"
-            param_docs = _parse_param_docs(method.__doc__ or "")
+            doc = inspect.getdoc(method) or ""
+            if return_doc := _parse_return_doc(doc):
+                # Same shape pydantic-ai gives a function tool, so an agent mixing both sees one format.
+                description = (
+                    f"<summary>{description}</summary>\n"
+                    f"<returns>\n<description>{return_doc} {_SERIALIZED_RETURN_NOTE}</description>\n</returns>"
+                )
+            param_docs = _parse_param_docs(doc)
             properties = json_schema["properties"]
 
             # Enrich parameter descriptions from docstring.
@@ -490,9 +495,11 @@ def _extract_description(method: Callable[..., Any]) -> str:
     if not doc:
         return method.__name__.replace("_", " ").capitalize()
 
-    # First paragraph = everything up to the first blank line.
+    # First paragraph = everything up to the first blank line or the first Sphinx field.
     lines: list[str] = []
     for line in doc.splitlines():
+        if _SPHINX_FIELD_RE.match(line):
+            break
         if not line.strip():
             if lines:
                 break
@@ -504,6 +511,9 @@ def _extract_description(method: Callable[..., Any]) -> str:
 # Matches Sphinx-style `:param name:` and Google-style `name:` under an ``Args:`` block.
 _SPHINX_PARAM_RE = re.compile(r"^(\s*):param\s+(\w+):(.*)$")
 _GOOGLE_ARGS_RE = re.compile(r"^\s{2,}(\w+)\s*(?:\(.+?\))?:\s*(.+)", re.MULTILINE)
+_SPHINX_FIELD_RE = re.compile(r"^\s*:(?:param|type|returns?|rtype|raises?|yields?)\b")
+# The tool result reaches the model through ``serialize_for_llm``: a string as is, anything else as JSON.
+_SERIALIZED_RETURN_NOTE = "(Sent back as text: a string as is, any other value as JSON.)"
 _SPHINX_RETURN_RE = re.compile(r"^(\s*):returns?:(.*)$")
 _GOOGLE_RETURNS_RE = re.compile(r"^\s*Returns:\s*$")
 
