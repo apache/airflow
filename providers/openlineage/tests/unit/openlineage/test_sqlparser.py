@@ -98,27 +98,27 @@ class TestSQLParser:
     def test_get_tables_hierarchy(self):
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Table1"), DbTableMeta("Table2")], normalize_name_lower
-        ) == {None: {None: ["Table1", "Table2"]}}
+        ) == {None: {None: ["table1", "table2"]}}
 
         # base check with db, no cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Db.Schema1.Table1"), DbTableMeta("Db.Schema2.Table2")],
             normalize_name_lower,
-        ) == {None: {"schema1": ["Table1"], "schema2": ["Table2"]}}
+        ) == {None: {"schema1": ["table1"], "schema2": ["table2"]}}
 
         # same, with cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Db.Schema1.Table1"), DbTableMeta("Db.Schema2.Table2")],
             normalize_name_lower,
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table1"], "schema2": ["Table2"]}}
+        ) == {"db": {"schema1": ["table1"], "schema2": ["table2"]}}
 
         # explicit db, no cross db
         assert SQLParser._get_tables_hierarchy(
             [DbTableMeta("Schema1.Table1"), DbTableMeta("Schema1.Table2")],
             normalize_name_lower,
             database="Db",
-        ) == {None: {"schema1": ["Table1", "Table2"]}}
+        ) == {None: {"schema1": ["table1", "table2"]}}
 
         # explicit db, with cross db
         assert SQLParser._get_tables_hierarchy(
@@ -126,7 +126,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table1", "Table2"]}}
+        ) == {"db": {"schema1": ["table1", "table2"]}}
 
         # mixed db, with cross db
         assert SQLParser._get_tables_hierarchy(
@@ -134,7 +134,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {"schema1": ["Table2"]}, "db2": {"schema1": ["Table1"]}}
+        ) == {"db": {"schema1": ["table2"]}, "db2": {"schema1": ["table1"]}}
 
         # cross db, no db & schema parsed
         assert SQLParser._get_tables_hierarchy(
@@ -142,7 +142,7 @@ class TestSQLParser:
             normalize_name_lower,
             database="Db",
             is_cross_db=True,
-        ) == {"db": {None: ["Table1", "Table2"]}}
+        ) == {"db": {None: ["table1", "table2"]}}
 
     def test_normalize_sql(self):
         assert SQLParser.normalize_sql("select * from asdf") == "select * from asdf"
@@ -412,6 +412,63 @@ class TestSQLParser:
             }
         )
         assert metadata.job_facets["sql"].query.replace(" ", "") == formatted_sql.replace(" ", "")
+
+    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse")
+    def test_generate_metadata_reports_table_missing_from_information_schema(self, mock_parse):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock()
+        # The input is found in the information schema, the quoted mixed-case
+        # output is not, because Postgres stores it as "Sales"."Orders" while
+        # the lookup asks for the normalized schema.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [],
+        ]
+        mock_sql_meta = MagicMock()
+        mock_sql_meta.in_tables = [DbTableMeta("landing.orders")]
+        mock_sql_meta.out_tables = [DbTableMeta("Sales.Orders")]
+        mock_sql_meta.column_lineage = []
+        mock_sql_meta.errors = []
+        mock_parse.return_value = mock_sql_meta
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql='INSERT INTO "Sales"."Orders" SELECT * FROM landing.orders',
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
+        assert metadata.outputs == [
+            Dataset(namespace="postgres://host:5432", name="shop.Sales.Orders", facets={})
+        ]
+
+    @mock.patch("airflow.providers.openlineage.sqlparser.SQLParser.parse")
+    def test_generate_metadata_does_not_duplicate_case_folded_table(self, mock_parse):
+        parser = SQLParser(dialect="postgres", default_schema="public")
+        db_info = DatabaseInfo(scheme="postgres", authority="host:5432", database="shop")
+        hook = MagicMock()
+        # Postgres folds the unquoted Raw.Orders_Unquoted to
+        # raw.orders_unquoted, which the lookup now asks for and finds.
+        hook.get_conn.return_value.cursor.return_value.fetchall.side_effect = [
+            [("landing", "orders", "id", 1, "int4")],
+            [("raw", "orders_unquoted", "id", 1, "int4")],
+        ]
+        mock_sql_meta = MagicMock()
+        mock_sql_meta.in_tables = [DbTableMeta("landing.orders")]
+        mock_sql_meta.out_tables = [DbTableMeta("Raw.Orders_Unquoted")]
+        mock_sql_meta.column_lineage = []
+        mock_sql_meta.errors = []
+        mock_parse.return_value = mock_sql_meta
+
+        metadata = parser.generate_openlineage_metadata_from_sql(
+            sql="INSERT INTO Raw.Orders_Unquoted SELECT * FROM landing.orders",
+            hook=hook,
+            database_info=db_info,
+        )
+
+        assert [dataset.name for dataset in metadata.inputs] == ["shop.landing.orders"]
+        assert [dataset.name for dataset in metadata.outputs] == ["shop.raw.orders_unquoted"]
 
 
 class TestGetOpenlineageFacetsWithSql:
