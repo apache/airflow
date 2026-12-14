@@ -82,7 +82,9 @@ def convert_batch_results_to_serializable(
                 convert_bytes_to_str(col, encoding): convert_bytes_to_str(val, encoding)
                 for col, val in data.items()
             }
-        serializable_results.append({"row_key": convert_bytes_to_str(row_key, encoding), "data": converted_data})
+        serializable_results.append(
+            {"row_key": convert_bytes_to_str(row_key, encoding), "data": converted_data}
+        )
     return serializable_results
 
 
