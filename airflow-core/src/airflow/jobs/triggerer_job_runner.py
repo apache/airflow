@@ -836,6 +836,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     persisted_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
     # Drained into TriggerStateSync.events_discarded.
     discarded_event_seqs: deque[int] = attrs.field(factory=deque, init=False)
+    # Discarded seqs by trigger, until the trigger finishes or its watcher is resumed without it leaving.
+    held_discarded_seqs: dict[int, list[int]] = attrs.field(factory=dict, init=False)
 
     # Outbound queue of failed triggers
     failed_triggers: deque[tuple[int, list[str] | None]] = attrs.field(factory=deque, init=False)
@@ -943,6 +945,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 self.cancelling_triggers.discard(id)
                 self.releasing_triggers.discard(id)
                 self.pausing_triggers.discard(id)
+                self.held_discarded_seqs.pop(id, None)
                 self.finalize_trigger_log(id)
 
             self.check_for_unhandled_triggers(msg.running_ids)
@@ -1323,6 +1326,26 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         )
         ids = Trigger.ids_for_triggerer(self.job.id, queues=self.queues, team_name=self.team_name)
         self.update_triggers(set(ids))
+        self.release_resumed_discards(set(ids))
+
+    def release_resumed_discards(self, running_ids: set[int]) -> None:
+        """
+        Confirm the discarded seqs of triggers still running here whose watchers were resumed.
+
+        A pause and resume within one loop never release the trigger, so it never leaves its shared
+        stream; without this its discarded events would hold back the stream until it next leaves.
+        """
+        resumable = self.held_discarded_seqs.keys() & running_ids
+        if not resumable:
+            return
+        with create_session() as session:
+            paused = set(
+                session.scalars(
+                    select(Trigger.id).where(Trigger.id.in_(resumable), Trigger.is_paused_clause())
+                )
+            )
+        for trigger_id in resumable - paused:
+            self.persisted_event_seqs.extend(self.held_discarded_seqs.pop(trigger_id))
 
     def handle_events(self):
         """Dispatch a bounded batch of events to wake the relevant task instances."""
@@ -1343,6 +1366,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             if entry.persist_seq is not None:
                 if persisted is False:
                     self.discarded_event_seqs.append(entry.persist_seq)
+                    self.held_discarded_seqs.setdefault(entry.trigger_id, []).append(entry.persist_seq)
                 else:
                     self.persisted_event_seqs.append(entry.persist_seq)
             # Emit stat event

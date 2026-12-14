@@ -6901,7 +6901,49 @@ def test_handle_events_does_not_confirm_seq_of_event_discarded_by_paused_watcher
 
     assert list(jobless_supervisor.persisted_event_seqs) == []
     assert list(jobless_supervisor.discarded_event_seqs) == [7]
+    assert jobless_supervisor.held_discarded_seqs == {asset_watcher_trigger_id: [7]}
     assert _count_committed_asset_events() == 0
+
+
+@pytest.mark.parametrize(
+    ("still_paused", "running_here", "confirmed", "held"),
+    [
+        pytest.param(False, True, [7, 8], {}, id="resumed-without-leaving"),
+        pytest.param(True, True, [], {"trigger": [7, 8]}, id="still-paused"),
+        pytest.param(False, False, [], {"trigger": [7, 8]}, id="left-this-triggerer"),
+    ],
+)
+def test_release_resumed_discards_confirms_seqs_of_a_watcher_resumed_without_leaving(
+    jobless_supervisor, asset_watcher_trigger_id, still_paused, running_here, confirmed, held
+):
+    """A pause and resume within one loop keep the trigger here, so its discarded seqs must not wait."""
+    jobless_supervisor.held_discarded_seqs[asset_watcher_trigger_id] = [7, 8]
+    with create_session() as session:
+        session.execute(
+            update(AssetWatcherModel)
+            .where(AssetWatcherModel.trigger_id == asset_watcher_trigger_id)
+            .values(is_paused=still_paused)
+        )
+
+    jobless_supervisor.release_resumed_discards({asset_watcher_trigger_id} if running_here else set())
+
+    assert list(jobless_supervisor.persisted_event_seqs) == confirmed
+    assert jobless_supervisor.held_discarded_seqs == {
+        asset_watcher_trigger_id: seqs for seqs in held.values()
+    }
+
+
+def test_finished_trigger_forgets_its_discarded_seqs(jobless_supervisor):
+    jobless_supervisor.held_discarded_seqs[5] = [7]
+
+    with mock.patch.object(TriggerRunnerSupervisor, "send_msg", autospec=True):
+        jobless_supervisor._handle_request(
+            messages.TriggerStateChanges(events=None, failures=None, finished=[5]),
+            log=MagicMock(spec=FilteringBoundLogger),
+            req_id=1,
+        )
+
+    assert jobless_supervisor.held_discarded_seqs == {}
 
 
 def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_supervisor):
