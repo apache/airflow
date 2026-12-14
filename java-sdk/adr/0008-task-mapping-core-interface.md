@@ -182,8 +182,10 @@ The Go SDK's ADR 14 makes the same decisions for Go, under the same numbers.
     `TriggerDagRun`), `mapped-deciders` and, for Java only, `mapped-interface-tasks`. The Go SDK uses
     the same names for the kinds it shares. Turning `mapped-tasks` on raises `min_airflow_version` to
     the first Airflow release with ADR-0016's Execution API version and bumps
-    `supervisor_schema_version`, so a bundle that maps a task declares the Airflow it needs rather
-    than failing instance by instance on an older one.
+    `supervisor_schema_version`, so a mapped task needs a supported Airflow rather than failing
+    instance by instance on an older one. Both values belong to the SDK release, not to a bundle, so
+    the new floor applies to every bundle built on that release, whether or not it maps a task. A user
+    on an older Airflow stays on the previous SDK release.
 
 ## Consequences
 
