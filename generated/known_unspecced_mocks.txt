@@ -499,7 +499,7 @@ providers/apache/druid/tests/unit/apache/druid/operators/test_druid.py::2
 providers/apache/flink/tests/unit/apache/flink/operators/test_flink_kubernetes.py::6
 providers/apache/flink/tests/unit/apache/flink/sensors/test_flink_kubernetes.py::29
 providers/apache/hdfs/tests/unit/apache/hdfs/hooks/test_webhdfs.py::48
-providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::13
+providers/apache/hdfs/tests/unit/apache/hdfs/log/test_hdfs_task_handler.py::11
 providers/apache/hdfs/tests/unit/apache/hdfs/sensors/test_web_hdfs.py::4
 providers/apache/hive/tests/integration/apache/hive/transfers/test_mssql_to_hive.py::4
 providers/apache/hive/tests/unit/apache/hive/__init__.py::19

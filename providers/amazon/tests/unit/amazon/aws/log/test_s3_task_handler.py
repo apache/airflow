@@ -656,8 +656,12 @@ def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
     attempt1.write_text("try 1")
     attempt2.write_text("try 2")
 
-    subject = S3RemoteLogIO(remote_base="s3://bucket/remote", base_log_folder=tmp_path, delete_local_copy=True)
-    with mock.patch.object(S3RemoteLogIO, "write", return_value=True):
+    subject = S3RemoteLogIO(
+        remote_base="s3://bucket/remote",
+        base_log_folder=tmp_path,
+        delete_local_copy=True,
+    )
+    with mock.patch.object(S3RemoteLogIO, "write", autospec=True, return_value=True):
         subject.upload(attempt1)
 
     assert not attempt1.exists()

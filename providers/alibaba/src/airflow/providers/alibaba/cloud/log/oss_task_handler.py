@@ -95,10 +95,8 @@ class OSSRemoteLogIO(LoggingMixin):  # noqa: D101
             if has_uploaded and self.delete_local_copy:
                 local_loc.unlink(missing_ok=True)
                 if local_loc.parent != self.base_log_folder:
-                    try:
+                    with contextlib.suppress(OSError):
                         local_loc.parent.rmdir()
-                    except OSError:
-                        pass
 
     @cached_property
     def base_folder(self):

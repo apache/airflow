@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import inspect
 import logging
 import os
@@ -112,10 +113,8 @@ class S3RemoteLogIO(LoggingMixin):  # noqa: D101
             if has_uploaded and self.delete_local_copy:
                 local_loc.unlink(missing_ok=True)
                 if local_loc.parent != self.base_log_folder:
-                    try:
+                    with contextlib.suppress(OSError):
                         local_loc.parent.rmdir()
-                    except OSError:
-                        pass
             elif has_uploaded:
                 local_loc.write_text("")
 

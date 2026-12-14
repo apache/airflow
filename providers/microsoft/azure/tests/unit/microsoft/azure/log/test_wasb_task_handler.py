@@ -591,7 +591,7 @@ def test_upload_delete_local_copy_preserves_sibling_attempt_logs(tmp_path):
         delete_local_copy=True,
         wasb_container="container",
     )
-    with mock.patch.object(WasbRemoteLogIO, "write", return_value=True):
+    with mock.patch.object(WasbRemoteLogIO, "write", autospec=True, return_value=True):
         subject.upload(attempt1)
 
     assert not attempt1.exists()
