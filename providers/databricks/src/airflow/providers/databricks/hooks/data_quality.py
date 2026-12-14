@@ -169,7 +169,7 @@ def _get_anomaly_status(table_name: str, databricks_conn_id: str, timeout: float
     parts = table_name.lower().split(".")
     if len(parts) != 3 or not all(parts) or "`" in table_name:
         raise ValueError("table_name must be an unquoted three-level name: catalog.schema.table")
-    row = DatabricksSqlHook(databricks_conn_id=databricks_conn_id).run(
+    row = DatabricksSqlHook(databricks_conn_id=databricks_conn_id, use_inline_params=False).run(
         """
         SELECT status FROM system.data_quality_monitoring.table_results
         WHERE catalog_name = ? AND schema_name = ? AND table_name = ?

@@ -24,7 +24,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from airflow.providers.common.compat.sdk import BaseSensorOperator, conf
+from airflow.providers.common.compat.sdk import AirflowSensorTimeout, BaseSensorOperator, conf
 from airflow.providers.databricks.exceptions import DatabricksDataQualityError
 from airflow.providers.databricks.hooks.data_quality import _get_anomaly_status
 from airflow.providers.databricks.triggers.data_quality import DatabricksAnomalyDetectionTrigger
@@ -47,7 +47,7 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
     :param fail_on_training: Fail on Training instead of proceeding with a warning.
         Defaults to False.
     :param deferrable: Wait in the triggerer. Defaults to operators.default_deferrable.
-        With soft_fail, never_fail or silent_fail, the worker applies the base sensor failure policy.
+        With soft_fail, never_fail, silent_fail or exponential_backoff, the worker handles polling.
     """
 
     template_fields: Sequence[str] = ("table_name", "databricks_conn_id")
@@ -84,23 +84,34 @@ class DatabricksAnomalyDetectionSensor(BaseSensorOperator):
         return True
 
     def execute(self, context: Context) -> Any:
-        if not self.deferrable or self.soft_fail or self.never_fail or self.silent_fail:
+        if (
+            not self.deferrable
+            or self.soft_fail
+            or self.never_fail
+            or self.silent_fail
+            or self.exponential_backoff
+        ):
             return super().execute(context)
         if (3, 0, 0) <= get_base_airflow_version_tuple() < (3, 2, 2):
             self.log.warning(
                 "This Airflow triggerer cannot look up connections from a thread. Using worker mode."
             )
             return super().execute(context)
-        if not self.poke(context):
+        end_time = datetime.now(UTC).timestamp() + self.timeout
+        ready = self.poke(context)
+        remaining = end_time - datetime.now(UTC).timestamp()
+        if remaining <= 0:
+            raise AirflowSensorTimeout(f"Timed out waiting for anomaly detection for {self.table_name}.")
+        if not ready:
             self.defer(
                 trigger=DatabricksAnomalyDetectionTrigger(
                     table_name=self.table_name,
                     databricks_conn_id=self.databricks_conn_id,
                     poke_interval=self.poke_interval,
-                    end_time=datetime.now(UTC).timestamp() + self.timeout,
+                    end_time=end_time,
                 ),
                 method_name="execute_complete",
-                timeout=timedelta(seconds=self.timeout),
+                timeout=timedelta(seconds=remaining),
             )
 
     def execute_complete(self, context: Context, event: dict[str, Any]) -> None:

@@ -107,10 +107,16 @@ Both ``table_name`` and ``databricks_conn_id`` support templating. The connectio
 Airflow 3.0.0 through 3.2.1 use the worker for polling because those triggerers cannot
 safely resolve connections from a thread.
 
-Setting ``soft_fail``, ``never_fail`` or ``silent_fail`` also keeps polling on the worker so that
-the base sensor applies the same failure policy on every check.
+During a rolling upgrade, keep ``deferrable=False`` until the triggerers also support
+connection lookups from a thread. The worker can check only its own Airflow version.
+Setting ``soft_fail``, ``never_fail``, ``silent_fail`` or ``exponential_backoff`` also keeps polling
+on the worker so that the base sensor applies the configured failure and backoff policies.
 
-The SQL hook requests cancellation of a running statement when its timeout expires.
-Worker checks use the sensor timeout for each statement. After deferral, each statement
-uses the time remaining until the deferral deadline. The statement timer starts after
-the SQL connection opens.
+Set an explicit ``timeout`` and ``poke_interval`` to limit warehouse usage. A misspelled table
+name can return no rows on every poll. The sensor uses native SQL parameters even when
+the connection enables ``use_inline_params``.
+
+In deferrable mode, the first check and all subsequent polls share one deadline.
+The trigger passes the remaining time to the SQL hook for each poll. The sensor
+rejects results that arrive after the deadline. A connection attempt can delay
+timeout reporting.
