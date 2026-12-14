@@ -30,7 +30,9 @@ Proposed.
 What a mapped task is, what each process does with it, and the authoring rules every SDK follows are
 in [`airflow-core/adr/lang-sdk/0016`](../../airflow-core/adr/lang-sdk/0016-mapped-tasks-across-lang-sdks.md).
 This ADR records the Go spelling of them, for a Dag definition
-([ADR 8](0008-native-dag-interface.md)).
+([ADR 8](0008-native-dag-interface.md)): what an author writes, and what the compiler and `dag.MappedTask`
+check. What the SDK then writes for the Dag processor, and what its runtime exchanges with the
+supervisor, are in [ADR 14](0014-task-mapping-core-interface.md), proposed alongside this one.
 
 A Python Dag whose stub task is mapped needs no new spelling from a Go task handler's author. The
 handler receives one finished value per parameter, bound as
@@ -44,9 +46,9 @@ Three facts about the Go SDK shape it.
 - **A Go task binds by position.** `airflow.Inputs` fills the parameters after the `airflow.Context`
   in order, and package reflect cannot read a Go function's parameter names, so `_arg_bindings` names
   them `arg0`, `arg1`, …. ADR-0016 (*Authoring interface*) has an SDK that cannot split arguments by
-  keyword mark each expanded argument in place, under one marker name shared by every such SDK, and
-  treat every unmarked argument as a `partial` one. The Go marker is `airflow.Expand`, and the Java
-  SDK's mapping ADR, proposed alongside this one, uses the same name, `expand`.
+  keyword mark each expanded argument in place, and treat every unmarked argument as a `partial` one.
+  A call that binds by position cannot say which parameter an argument after the call fills, so the
+  marker has to sit on the input itself.
 - **`*airflow.TaskRef` is not generic.** A handler registers as `fn any`, and a `TaskRef` records its
   result type as a `reflect.Type`. Go methods cannot take type parameters either. So, as in ADR 8 and
   [ADR 9](0009-task-loop-authoring-interface.md), what an argument receives is checked when the task is
@@ -56,20 +58,37 @@ Three facts about the Go SDK shape it.
   every iteration of a loop task read from outside the loop. A mapped task's whole output is the same
   sequence.
 
+Every name below is Airflow core's name for the same thing, in Go's casing: `Expand` for an input
+that varies, `Map`, `Zip`, `Concat` and `FillValue` for the transforms, `ExpandKwargs` for what this
+ADR leaves out, `SetRenderedMapIndex` and `ExpandedTICount`. A mapped task is what core calls a
+mapped task. Only what Go forces differs from Python: an input is marked in place because Go binds by
+position, and an instance skips itself by returning `airflow.SkipTask`, Go's sentinel-error form of
+`AirflowSkipException`, named as the SDK already names `sdk.TaskTimeout`.
+
+A mapped task runs many times where the call reads as one, so the call says so where a reader looks
+first, and not only inside its inputs: `dag.MappedTask` adds it, as `dag.If` and `dag.Switch` add
+the other kinds of task that run differently, and `airflow.Expand` on an input says that it varies,
+as passing it to Python's `.expand(...)` does.
+
 ## Decision
 
-1. **`airflow.Expand(in)` marks an expanded argument in place, inside `airflow.Inputs`.** `in` is an
-   `airflow.Expandable`: a `*TaskRef`, or the value `airflow.Literal` returns. Every other input is the
-   same at every instance, as an argument of Python's `partial()` is. A task with at least one `Expand`
-   among its inputs is mapped, and two make a cross product, as two keys of Python's `expand()` do.
-   Python's `transform.partial(region="eu").expand(row=rows)` is
-   `dag.Task(transform, airflow.Inputs(airflow.Literal("eu"), airflow.Expand(rows)))`.
-2. **A mapped task is still a `*TaskRef`.** `dag.Task` has one return type, so the SDK records that the
-   task is mapped and checks each later use of it, as ADR 9 does for a loop body task. A mapped
-   `*TaskRef` goes on an edge (`Before`, `After`), into `IfRef.Then`, `IfRef.Else` and `SwitchRef.Case`,
-   since a branch runs or skips a mapped task as a whole, and into `airflow.Expand` for one instance per
-   upstream instance that pushed a result, nil included (decision 12). Passed plainly to
-   `airflow.Inputs`, it is a reduce, and it is accepted only for an `airflow.XComSequence` parameter.
+1. **`dag.MappedTask` adds a mapped task, and `airflow.Expand(in)` marks each input that varies.**
+   `dag.MappedTask` takes what `dag.Task` takes and returns a `*TaskRef`; `TaskGroupRef` gains the
+   same method. Inside its `airflow.Inputs`, `airflow.Expand(in)` marks an expanded argument in place.
+   `in` is an `airflow.Expandable`: a `*TaskRef`, or the value `airflow.Literal` returns. Every other
+   input is the same at every instance, as an argument of Python's `partial()` is. Two expanded inputs
+   make a cross product, as two keys of Python's `expand()` do. Python's
+   `transform.partial(region="eu").expand(row=rows)` is
+   `dag.MappedTask(transform, airflow.Inputs(airflow.Literal("eu"), airflow.Expand(rows)))`.
+   `dag.Task` with an `Expand` among its inputs panics with a message that names `dag.MappedTask`,
+   and so does `dag.MappedTask` with none, so the method a task is added with always says whether it
+   is mapped.
+2. **A mapped task is still a `*TaskRef`.** The SDK records that the task is mapped and checks each
+   later use of it, as ADR 9 does for a loop body task. A mapped `*TaskRef` goes on an edge (`Before`,
+   `After`), into `IfRef.Then`, `IfRef.Else` and `SwitchRef.Case`, since a branch runs or skips a
+   mapped task as a whole, and into `airflow.Expand` for one instance per upstream instance that pushed a
+   result, nil included (ADR 14, decision 14). Passed plainly to `airflow.Inputs`, it is a reduce, and
+   it is accepted only for an `airflow.XComSequence` parameter.
 3. **What each instance receives is checked against its parameter when the task is added.** The
    element of an `Expand` is:
    - the element type, for an unmapped task whose result type is a slice or an array, other than a
@@ -78,15 +97,26 @@ Three facts about the Go SDK shape it.
    - a key and its value, for an unmapped task whose result type is a map with string keys
      (decision 4);
    - the result type, for a mapped task. A nil result reaches its downstream instance as null
-     (decision 12), so for a result type that can be nil, such as a pointer, the parameter must hold
-     nil too. The SDK checks that when the task is added, as it checks `Padding(nil)` (decision 7),
+     (ADR 14, decision 14), so for a result type that can be nil, such as a pointer, the parameter must hold
+     nil too. The SDK checks that when the task is added, as it checks `FillValue(nil)` (decision 7),
      rather than leave the binder to fail each instance that receives null;
    - each item, for a literal slice, and each `Entry`, for a literal map. An item must decode into
      the parameter as an `airflow.Literal` must today.
 
-   A result type that is an interface, such as `any`, says nothing about its elements, so those are
-   checked when the task runs. Any other result type, such as a string, panics: Python's
-   `is_mappable_value` rejects it, and the supervisor would fail the producer at run time.
+   A literal whose JSON copy is neither an array nor an object, such as `Literal("x")`,
+   `Literal(42)` or `Literal([]byte{…})`, which `encoding/json` writes as a base64 string, panics, as
+   Python rejects a value it cannot map when the Dag is parsed. A result type that is an interface,
+   such as `any`, says nothing about its elements, so those are checked when the task runs, and the
+   supervisor fails a producer whose value is not a list or a dict (ADR 14, decision 8).
+
+   Any other result type panics. For a string, a `[]byte` or a number, that is Python's rule:
+   `is_mappable_value` rejects it. For a map whose keys are not strings, a struct, or a type with its
+   own `MarshalJSON` or `MarshalText`, it is a Go choice, stricter than `is_mappable_value`, which
+   accepts anything written as a list or a dict. `encoding/json` turns a `map[int]V`'s keys into
+   strings, a struct into an object of its fields, and a custom marshaler's value into whatever it
+   writes, so the SDK cannot name the element a parameter must take, and checking it is what this
+   decision is for. A producer that needs one of them returns a slice or a `map[string]V`, or
+   declares `any` to be checked when the task runs.
 4. **A map expands into key and value pairs, which `airflow.Entry[V]` names.** ADR-0016 gives each
    instance of a dict expansion a `[key, value]` pair, which a runtime receives as a two-item array.
    `Entry` decodes from that array into named fields, so a handler reads `entry.Key` and `entry.Value`
@@ -101,17 +131,13 @@ Three facts about the Go SDK shape it.
    result type is or holds an `Entry` panics when it is added: an XCom is written as `encoding/json`
    writes it, and `Entry` has no `MarshalJSON`, so the pair would be pushed as an object.
 
-   ADR-0016 needs every instance of a task to read a literal map's keys in the same order: two orders
-   could give two instances the same combination of a cross product. Resolution reads key order from
-   the Dag the worker sends, never from storage (ADR-0016, *What the sidecar resolves*), so every
-   instance reads the order the SDK writes. ADR-0016 has an SDK write insertion order, which a Go map
-   does not keep, so the SDK writes the keys sorted, as `encoding/json` does. The stored Dag may list
-   them in another order, since on Postgres it is JSONB, but nothing resolves from it.
+   A literal map's keys are written sorted, as `encoding/json` writes them, so every instance reads
+   one order (ADR 14, decision 7).
 5. **`Map`, `Zip` and `Concat` are methods of the source `Expand` returns, each returning its own
    type**, so the shapes ADR-0016 decision 4 rejects do not compile:
    - **`Map` stays outermost.** A `*MapRef` offers only `Map`, and chained calls add callables to one
      wrapper.
-   - **No `Zip` inside a `Zip`.** A `*ZipRef` offers only `Map` and `Padding`, and is not an
+   - **No `Zip` inside a `Zip`.** A `*ZipRef` offers only `Map` and `FillValue`, and is not an
      `airflow.ListSource`, which is what `Zip` and `Concat` take.
    - **No whole-argument use.** A source is only ever an argument to `Inputs`, where it is always an
      expanded one, so it cannot reach a task as one value or as a `partial` argument. A source is not
@@ -120,7 +146,7 @@ Three facts about the Go SDK shape it.
    `Map`, `Zip` and `Concat` work only over another task's output. Core reads every argument of a
    `map`, `zip` or `concat` as a reference to an XCom, and a literal has no task to read, just as
    Python's `map()` exists only on an `XComArg`. `Expand` has one return type whether it wraps a
-   `*TaskRef` or a literal, since Go has no overloading and ADR-0016 wants one marker name. So `Map`,
+   `*TaskRef` or a literal, since Go has no overloading. So `Map`,
    `Zip` and `Concat` on an `Expand` of a literal, and a literal's `Expand` passed to `Zip` or
    `Concat`, panic when the task is added rather than failing to compile.
 
@@ -133,12 +159,10 @@ Three facts about the Go SDK shape it.
    named. They still chain in declaration order, which is what the rule asks for.
 
    `Map` works over a map, with each `Entry` as its element. `Zip` and `Concat` do not: a `ListSource`
-   over a map panics when the task is added. Inside `zip()` and `concat()` a dict does not give its
-   pairs: `concat()` gives its keys, and `zip()` looks each index up as a key (ADR-0016, *What the
-   sidecar resolves*), which no Go author reading `Entry` pairs elsewhere would expect. A producer whose
-   result type is an interface is not checked, so a map it returns reaches them as Python reads it.
-   This differs from the TypeScript SDK, whose `zip` and `concat` take a record and give its
-   `[key, value]` pairs.
+   over a map panics when the task is added. Resolution there is Python's, where `concat()` gives a
+   dict's keys and `zip()` looks each index up as a key (ADR-0016, *What the sidecar resolves*), not
+   the `Entry` pairs a Go author gets from a map everywhere else. A producer whose result type is an
+   interface is not checked, so a map it returns reaches them as Python reads it.
 6. **A `Map` callable is a `func(T) (U, error)`.** `T` takes the element, which is checked when the
    task is added, and `U` is the element the task receives after it. In a chain, each callable's `T`
    takes the `U` before it, and the last `U` must be assignable to the parameter. After a `Zip`, `T`
@@ -146,20 +170,22 @@ Three facts about the Go SDK shape it.
    first callable's `T` as it decodes an argument, and hands each `U` on as a Go value. The callable
    runs in the task's own runtime, found by the binding's name (ADR-0016, *map()*), so a function
    literal is fine. It skips its instance by returning `airflow.SkipTask`, or an error that wraps it,
-   and fails the instance with any other error. It is serialized as its name from `runtime.FuncForPC`,
-   such as `main.trimRow` or `main.main.func1`, because a compiled Go function keeps no source, and
-   core reads the string only to show the transform.
+   and fails the instance with any other error. How it is named in the Dag the SDK writes, and how a
+   failure or a panic in it ends the instance, are in ADR 14 (decisions 5 and 11).
 7. **A `Zip` element is a slice of the parts in zip order.** The parameter that takes it is a slice
    or an array whose element type every part's element can be assigned to, so `[]any` always works
    and `[]string` works for parts that are all strings. An array's length must equal the number of
    parts. `encoding/json` decodes an array into a slice or an array, never into a struct, which is why
    the element is not a struct. A `Concat` element is one part's element, so the parameter's type must
-   take every part's element. `Padding(v)` makes the zip as long as its longest part, with `v`
+   take every part's element. `FillValue(v)` makes the zip as long as its longest part, with `v`
    standing in for the missing items, as Python's `fillvalue` does; without it the zip is as long as
-   its shortest part. `v` is a JSON value, as for `airflow.Literal`, and is serialized as `fillvalue`.
-   `Padding(nil)` pads with null, which needs an element type that can hold nil, such as `any` or a
-   pointer. The SDK checks that when the task is added, because `encoding/json` would quietly decode
-   null into a `string` element as `""`.
+   its shortest part. `v` is a JSON value, as for `airflow.Literal` (ADR 14, decision 6). When the
+   task is added, the SDK decodes `v` into the element type of the parameter, so
+   `Expand(a).Zip(Expand(b)).FillValue(123)` into a `[]string` parameter panics there, rather than
+   failing only the padded instances, and only when the parts differ in length. `FillValue(nil)` pads
+   with null, which needs an element type that can hold nil, such as `any` or a pointer. The SDK
+   checks that too, because `encoding/json` would quietly decode null into a `string` element as
+   `""`.
 8. **There is no `ExpandKwargs`.** ADR-0016 lets Go offer `expandKwargs` only for a handler whose
    parameter names it can read, such as the fields of a struct argument. A `kwargs` entry exists so
    that a runtime can spread each instance's dict into a handler's named arguments, letting the
@@ -169,12 +195,15 @@ Three facts about the Go SDK shape it.
    gets one object, decoded as any struct argument is. A Python Dag that calls `expand_kwargs()` on a
    stub with a Go task handler needs nothing here: the handler receives one value per stub parameter,
    as for any stub.
-9. **The instance label is a client call, and `MapIndexTemplate` leaves `TaskSpec`.**
-   `actx.Client().SetRenderedMapIndex(actx, label)` sends `SetRenderedMapIndex` (ADR-0016, decision 7).
-   `TaskSpec` is generated from the serialization schema (ADR 8, decision 12), and the generate step adds
-   `map_index_template` to its exclusion list, since nothing renders the Jinja it holds. A Dag that
-   still sets the field no longer compiles. `TaskSpec` keeps `MaxActiveTisPerDagrun`, an ordinary task
-   setting. Jinja templating needs an equivalent in each task language, for this field and every other
+9. **The instance label is a client call, and `MapIndexTemplate` is deprecated until 2.0.**
+   `actx.Client().SetRenderedMapIndex(actx, label)` labels the instance (ADR-0016, decision 7), and
+   ADR 14 (decision 15) keeps the label when the task ends. Nothing renders the Jinja
+   `map_index_template` holds, but `TaskSpec`, which is generated from the serialization schema (ADR 8,
+   decision 12), shipped `MapIndexTemplate` in `go-sdk/v1.0.0`, so removing it would break
+   compilation in a minor release. Until 2.0 it stays as a deprecated no-op: its doc comment starts
+   `Deprecated:` and names `SetRenderedMapIndex`, and the value is dropped with a warning (ADR 14,
+   decision 17). 2.0 adds `map_index_template` to the generate step's exclusion list. `TaskSpec`
+   keeps `MaxActiveTisPerDagrun`, an ordinary task setting. Jinja templating needs an equivalent in each task language, for this field and every other
    one Python templates; a later ADR specifies it for every SDK.
 10. **`airflow.TaskInstance` gains `ExpandedTICount *int`**, beside `MapIndex`, for "instance 3 of 10".
     It is nil for a task that is not mapped, as Python's count is `None` and the TypeScript SDK's is
@@ -185,36 +214,31 @@ Three facts about the Go SDK shape it.
     about itself.
 11. **`airflow.XComSequence` gains `Slice` and `UnmarshalSlice`**, for ADR-0016's `GetXComSequenceSlice`,
     beside ADR 9's `Len`, `At` and `UnmarshalAt`. Its elements are in map-index order. An instance
-    that pushed no value is not one of them, and a nil result is one, read as null. An offset runs
-    from 0 to `Len() - 1`: Go slices take no negative index, so neither does the sequence. `At`, and
-    `Slice` with bounds a Go slice expression would reject, return an error rather than panic. It is valid
-    only in the handler call that received it, because it reads through that call's client.
-12. **A mapped instance whose result is nil is an element like any other.** A function that returns a
-    nil pointer, a nil interface or a nil `any` pushes null
-    ([#77281](https://github.com/apache/airflow/pull/77281)). A later `Expand` gives that instance's
-    downstream instance null, and a reduce reads it as null, as ADR-0016 (*Read path*) specifies for a
-    null the producer stores. This differs from Python, where a task that returns `None` writes no row
-    and so gives no downstream instance. A Go function with a result writes a row whenever it
-    returns without an error, even for a nil result. A nil slice or map pushes an empty one (also
-    #77281), so it gives an instance with an empty value; a type with its own `MarshalJSON` or
-    `MarshalText` pushes what that method writes. The TypeScript SDK's ADR-0004 leaves such an instance out, as Python does; this ADR
-    follows ADR-0016 (*Read path*). An unmapped task that a later `Expand`
-    reads must return a slice, an array or a map (decision 3).
-13. **A mapped task in a loop body is still a `*TaskRef`.** Inside the loop, `Expand` reads one
-    iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
+    that pushed no value is not one of them, and a nil result is one, read as null. `Slice` takes
+    `stop` exclusive, as a slice expression does, but clamps a bound past the end, as a Python slice
+    and the server do. `At` past the end, and a negative offset or bound, return an error rather than
+    panic (ADR 14, decision 13). It is valid only in the handler call that received it, because it
+    reads through that call's client.
+12. **A mapped instance whose result is nil is an element like any other** (ADR 14, decision 14).
+    For a result type that can be nil, the parameter a later `Expand` fills must hold nil too, which
+    decision 3 checks. An unmapped task that a later `Expand` reads must return a slice, an array or a
+    map (decision 3).
+13. **A mapped task in a loop body is still a `*TaskRef`.** `refine.MappedTask(score, …)` adds one to the
+    loop's task group. Inside the loop, `Expand` reads one iteration's instances, and a reduce reads that iteration's sequence. From outside the loop, a
     reduce reads every instance of every iteration, ordered by iteration, then by map index (ADR-0016,
     *Reduce*). An `Expand` over a body task from outside its loop panics when the task is added, which
     is ADR-0017 decision 3 checked early.
 14. **`airflow.TriggerRuleAlways` is rejected on a task that expands over another task's output**,
     when the task is added, as Python rejects it when the Dag is read: `always` runs the task even
     when that upstream failed and left nothing to expand over.
-15. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4):
+15. **Three things are not mapped, each behind its own capability flag** (ADR-0016, decision 4),
+    declared unsupported in `capabilities.yaml` from the start (ADR 14, decision 18):
     - **Task groups.** ADR 8 has a mapped task group come through a method of its own, not through
       `TaskGroup`'s variadic, and `TaskGroup` takes no `Inputs` today. A later ADR designs it, with
-      ADR-0016's rules for groups: no `Expand` inside a mapped group, no loop inside one, and the
+      ADR-0016's rules for groups: no mapped task inside a mapped group, no loop inside one, and the
       deeper-nesting rule.
-    - **Tasks from `airflow.TriggerDagRun`.** They take no `Inputs`, and `dag.Task` already panics on
-      one, so there is nothing to expand.
+    - **Tasks from `airflow.TriggerDagRun`.** They take no `Inputs`, and `dag.MappedTask` panics on one,
+      as `dag.Task` already does, so there is nothing to expand.
     - **Deciders.** `If` and `Switch`, on a Dag or a task group, panic on an `Expand` among their
       inputs, and so does a loop's `airflow.Until` gate, which ADR-0017 (decision 3) refuses when it
       is mapped.
@@ -386,50 +410,50 @@ otherFiles := dag.Task(listOtherFiles)
 moreFiles := dag.Task(listMoreFiles)
 owners := dag.Task(listOwners)
 
-// Expand over an upstream's slice. "raw" is the same at every instance, as partial() is in Python.
-// At most two instances run at once in one Dag run.
-sizes := dag.Task(measure, airflow.TaskSpec{TaskID: "measure_file", MaxActiveTisPerDagrun: 2},
+// dag.MappedTask adds a mapped task. "raw" is the same at every instance, as partial() is in Python,
+// and Expand(files) gives every instance one file. At most two instances run at once in one Dag run.
+sizes := dag.MappedTask(measure, airflow.TaskSpec{TaskID: "measure_file", MaxActiveTisPerDagrun: 2},
     airflow.Inputs(airflow.Literal("raw"), airflow.Expand(files)))
 
 // Two expanded arguments: a cross product, four instances.
-dag.Task(measure, airflow.TaskSpec{TaskID: "measure_grid"}, airflow.Inputs(
+dag.MappedTask(measure, airflow.TaskSpec{TaskID: "measure_grid"}, airflow.Inputs(
     airflow.Expand(airflow.Literal([]string{"raw", "eu"})),
     airflow.Expand(airflow.Literal([]string{"a.csv", "b.csv"})),
 ))
 
 // One audit per measure_file instance.
-dag.Task(audit, airflow.Inputs(airflow.Expand(sizes)))
+dag.MappedTask(audit, airflow.Inputs(airflow.Expand(sizes)))
 
 // One airflow.Entry per key. Every instance reads the keys sorted.
-dag.Task(tag, airflow.Inputs(airflow.Expand(airflow.Literal(map[string]string{"team": "data", "env": "prod"}))))
+dag.MappedTask(tag, airflow.Inputs(airflow.Expand(airflow.Literal(map[string]string{"team": "data", "env": "prod"}))))
 
 // One object per instance, decoded into a struct parameter.
-dag.Task(copyFile, airflow.Inputs(airflow.Expand(dag.Task(listCopyJobs))))
+dag.MappedTask(copyFile, airflow.Inputs(airflow.Expand(dag.Task(listCopyJobs))))
 
 // A reduce: the mapped task passed plainly, to an airflow.XComSequence parameter.
 dag.Task(summarize, airflow.Inputs(sizes))
-dag.Task(report, airflow.Inputs(sizes, airflow.Expand(airflow.Literal([]string{"csv", "pdf"}))))
+dag.MappedTask(report, airflow.Inputs(sizes, airflow.Expand(airflow.Literal([]string{"csv", "pdf"}))))
 
 // A nil result is an element: countLarge reads it as null.
-large := dag.Task(sizeIfLarge, airflow.Inputs(airflow.Expand(files)))
+large := dag.MappedTask(sizeIfLarge, airflow.Inputs(airflow.Expand(files)))
 dag.Task(countLarge, airflow.Inputs(large))
 
 // Sources built with Map, Zip and Concat, over task outputs only.
-dag.Task(measure, airflow.TaskSpec{TaskID: "measure_trimmed"},
+dag.MappedTask(measure, airflow.TaskSpec{TaskID: "measure_trimmed"},
     airflow.Inputs(airflow.Literal("raw"), airflow.Expand(files).Map(trimmed).Map(lower)))
-dag.Task(label, airflow.TaskSpec{TaskID: "label_owner"},
+dag.MappedTask(label, airflow.TaskSpec{TaskID: "label_owner"},
     airflow.Inputs(airflow.Expand(owners).Map(ownerLabel)))
-dag.Task(pair, airflow.Inputs(airflow.Expand(files).Zip(airflow.Expand(sizes)).Padding(nil)))
+dag.MappedTask(pair, airflow.Inputs(airflow.Expand(files).Zip(airflow.Expand(sizes)).FillValue(nil)))
 rest := airflow.Expand(otherFiles).Concat(airflow.Expand(moreFiles))
-dag.Task(label, airflow.TaskSpec{TaskID: "label_pair"},
+dag.MappedTask(label, airflow.TaskSpec{TaskID: "label_pair"},
     airflow.Inputs(airflow.Expand(files).Zip(rest).Map(describe)))
 all := airflow.Expand(files).Concat(airflow.Expand(otherFiles)).Concat(airflow.Expand(moreFiles))
-dag.Task(measure, airflow.TaskSpec{TaskID: "measure_all"},
+dag.MappedTask(measure, airflow.TaskSpec{TaskID: "measure_all"},
     airflow.Inputs(airflow.Literal("raw"), all.Map(trimmed)))
 
 // A mapped task in a loop body. Inside the loop, Expand and a reduce read one iteration.
 refine := dag.TaskGroup("refine")
-scores := refine.Task(score, airflow.Inputs(airflow.Expand(files)))
+scores := refine.MappedTask(score, airflow.Inputs(airflow.Expand(files)))
 top := refine.Task(best, airflow.Inputs(scores))
 refine.Loop(3, airflow.Until(goodEnough, airflow.Inputs(top)))
 
@@ -442,12 +466,17 @@ sizes.Before(dag.Task(cleanup))
 ```
 
 `measure`, `label` and `summarize` each back several tasks, so every task after a function's first
-sets its own task_id: `dag.Task` panics on a task_id the Dag already has.
+sets its own task_id: `dag.Task` and `dag.MappedTask` panic on a task_id the Dag already has.
 
 ## Signature
 
 ```go
 package airflow
+
+// MappedTask adds a mapped task: fn runs once per element of the inputs marked with Expand. It takes
+// the options Task takes, and panics, naming the task, when no input is marked with Expand.
+func (d *DagRef) MappedTask(fn any, opts ...TaskOption) *TaskRef
+func (g *TaskGroupRef) MappedTask(fn any, opts ...TaskOption) *TaskRef
 
 // Expandable is what Expand takes: a *TaskRef, or the value Literal returns. It is sealed, and no
 // source implements it, so Expand cannot wrap a source.
@@ -460,12 +489,12 @@ type Expandable interface {
 // passes a literal to Inputs compiles as before.
 func Literal(value any) Expandable
 
-// Expand marks the input it wraps as an expanded argument: the task is mapped, and each instance
-// receives one element of in.
+// Expand marks the input it wraps as an expanded argument of a task added with MappedTask: each
+// instance receives one element of in.
 func Expand(in Expandable) *ExpandRef
 
-// ExpandRef, MapRef, ZipRef and ConcatRef are sources. Each implements Input, so it goes into
-// Inputs, where it is always an expanded argument. Each offers only the methods that keep
+// ExpandRef, MapRef, ZipRef and ConcatRef are sources. Every one implements Input, so it goes into
+// Inputs, where it is always an expanded argument, and offers only the methods that keep
 // ADR-0016 decision 4's shapes out.
 type ExpandRef struct{ /* unexported */ }
 type MapRef struct{ /* unexported */ }
@@ -487,9 +516,9 @@ func (m *MapRef) Map(fn any) *MapRef
 
 func (z *ZipRef) Map(fn any) *MapRef
 
-// Padding makes the zip as long as its longest part, with value standing in for the missing
+// FillValue makes the zip as long as its longest part, with value standing in for the missing
 // items. value is a JSON value, as for Literal. Call it at most once.
-func (z *ZipRef) Padding(value any) *ZipRef
+func (z *ZipRef) FillValue(value any) *ZipRef
 
 func (c *ConcatRef) Map(fn any) *MapRef
 func (c *ConcatRef) Concat(others ...ListSource) *ConcatRef
@@ -547,105 +576,43 @@ type Client interface {
 
 ## Implementation notes
 
-Every task of a Go Dag is written with `is_stub: true`, since the Go runtime runs it, so a mapped one
-is what ADR-0016 calls a mapped stub task. What it writes matches what `serialize_mapped_operator`
-writes for a decorated Python task, so core reads one shape. It is also the shape the TypeScript
-SDK's ADR-0004 specifies for its own mapped tasks, which that SDK does not write yet:
+The checks of decisions 1, 3 to 7, 13 and 14 run when a task is added, as ADR 9's do, and panic with a
+message that names the task and the parameter. The check of decision 4 runs in package `airflow`,
+which can recognize an `Entry` instantiation by asserting an unexported interface that `Entry`
+implements, and read its `V` through it. The same assertion is the test `airflow` registers with
+`pkg/binding`, which cannot import package `airflow`, so that the runtime decodes an `Entry` as one
+value (ADR 14, decision 12).
 
-- `_is_mapped: true`, with the task's settings under `partial_kwargs` instead of at the top level,
-  and `_expand_input_attr: "op_kwargs_expand_input"` and `_disallow_kwargs_override: false`, as
-  `expand()` writes them. Core reads both without a default.
-- The expand input under `op_kwargs_expand_input`, as `dict-of-lists`, one key per `Expand`, named
-  after its parameter: `arg1` for the second parameter after the `Context`. A `*TaskRef` is an
-  `xcomref` and a literal is its items, in Python's `{__type, __var}` encoding (ADR-0016, decision
-  2), every dict inside an item included: core reads `op_kwargs_expand_input` with
-  `BaseSerialization.deserialize`, which fails on a bare dict. This differs from `_arg_bindings`,
-  whose literals `serializeArgBindings` writes bare.
-- Every other input under `partial_kwargs.op_kwargs`, under the same `argN` names and in the same
-  encoding, since Python serializes every `partial_kwargs` value. A `*TaskRef` there
-  is an `xcomref` too. A mapped one, as `report` takes `sizes` above, reaches the handler as a
-  `sequence` binding: Python's resolution of a mapped upstream's whole output gives a lazy sequence,
-  which ADR-0016 (*What the sidecar resolves*) returns as a `sequence` binding.
-- `_arg_bindings` with one `param` entry per parameter after the `Context`, in declaration order,
-  named `arg0`, `arg1`, …. Order is all a Go runtime binds by, so it is the order of the function's
-  parameters. No entry carries `default`, since a Go function declares none. No entry carries
-  `value_schema` either, as the Go serializer writes none today; the runtime decodes into the
-  parameter's own type.
-- Each `Map` callable as its `runtime.FuncForPC` name, and a `Padding` value as `fillvalue`.
-
-`Literal` copies a value through `encoding/json` into a `map[string]any`, and the frame encoder
-writes a Go map in Go's random order today. So the frame encoder sorts map keys
-(`SetSortMapKeys`), which keeps decision 4's one order in every Dag the runtime sends.
-
-An unmapped task that reduces a mapped one writes a `sequence` entry for that parameter, with the
-producer's `task_id`, beside its ordinary `literal` and `xcom` entries. `serializeArgBindings` writes
-only those two kinds today. A `sequence` entry needs the Execution API version that ADR-0016 adds,
-like every other part of mapping.
-
-At run time, a task with a map index of 0 or more follows ADR-0016's *Runtime steps*, including its
-rule that a binding kind or field the runtime does not know fails the task before the handler runs,
-without retry. Today, an argument the runtime cannot convert fails the task with a retry.
-It takes its arguments from the bindings resolution returns, not from its own `Inputs`. Its own
-`Inputs` supply only the `Map` callables: for a binding with `apply_map`, the runtime finds the source
-that fills that binding's `argN` parameter and applies its callables in order. It then binds the
-values by position, as `binding.AnalyzePositional` binds a Dag definition's task today.
-
-`pkg/binding` changes in four places:
-
-- `classifyParam` rejects an interface with methods today. It accepts `airflow.XComSequence`, which ADR 9
-  needs too. `pkg/binding` cannot import package `airflow`, so `airflow` registers the type and the
-  constructor that builds one from a `sequence` binding, as it registers `NewContext` through
-  `binding.RegisterTaskContext` today, and `binding.Arg`, sealed to `XComArg` and `LiteralArg` today,
-  gains a sequence kind.
-- `collectStructFields` skips an untagged field whose type it cannot decode, so an
-  `airflow.XComSequence` field would register and then stay nil. It rejects such a field, tagged or
-  not, when the handler registers: a reduce reaches a handler only as a parameter of its own.
-- `Analyze`, which binds a stub task handler, treats a lone struct parameter as fields to fill by
-  name. It leaves an `Entry` to decode as one value, so a task handler can take an `Entry` too. Only
-  an `Entry`: any other lone struct, one with `UnmarshalJSON` included, is still bound by field, so no
-  handler that registers today binds differently. `pkg/binding` cannot import package `airflow`, so
-  `airflow` registers the test that recognizes an `Entry`, as it registers `XComSequence`.
-- A returned `airflow.SkipTask` ends the task with `TaskState` skipped, which the runtime sends today
-  only for a task from `airflow.TriggerDagRun`.
-
-The check of decision 4 runs in package `airflow`, which can recognize an `Entry` instantiation by
-asserting an unexported interface that `Entry` implements, and read its `V` through it. That
-assertion is the test it registers with `pkg/binding`.
-
-ADR-0016, as amended by [#70570](https://github.com/apache/airflow/pull/70570), has the runtime send
-`ResolveArgBindings` with its serialized Dag before it binds anything. Apart from decision 4's key
-order, which every serialization keeps the same, nothing in this ADR depends on which process
-resolves the bindings.
-
-`capabilities.yaml` keeps `mapped-tasks` unsupported in both authoring modes until the serializer and
-the runtime above ship, and adds a flag for each part of decision 15 when it is designed.
+What the serializer writes for a mapped task, and what the runtime does with it, are in ADR 14.
 
 ## Consequences
 
+- **A mapped task says so first.** It is added with `dag.MappedTask`, so a reader sees a mapped task
+  before reading its inputs, and `Expand` sits on each input that varies.
 - **The rejected shapes fail to compile.** `Expandable`, `ListSource` and the method sets of decision 5
-  keep a `Map` that is not outermost, a `Zip` inside a `Zip`, a source wrapped in `Expand`, and a
-  source used whole out of the language.
+  keep a `Map` that is not outermost, a `Zip` inside a `Zip`, a source wrapped in `Expand`, and a source
+  used whole out of the language.
 - **Everything else fails when the task is added**, with a panic that names the task and the
   parameter:
-  - an element that the parameter cannot take, or a producer whose result cannot be expanded;
+  - an `Expand` among the inputs of a task added with `dag.Task`, and a task added with `dag.MappedTask`
+    with no `Expand`;
+  - an element that the parameter cannot take, a producer whose result cannot be expanded, or a
+    literal whose JSON copy is neither an array nor an object;
   - a parameter that cannot hold nil for a mapped producer whose result can be nil;
   - a task whose result type is or holds an `airflow.Entry`;
   - a mapped task passed plainly to a parameter that is not an `airflow.XComSequence`;
   - a `Map` callable of the wrong shape, or whose `T` does not take the element;
   - `Map`, `Zip` or `Concat` over a literal;
-  - a `ListSource` over a map, a `Padding` value that is not JSON, `Padding` called twice, and
-    `Padding(nil)` with an element type that cannot hold nil;
-  - an `Expand` in a decider's or a loop gate's inputs, `TriggerRuleAlways` with an upstream to
-    expand over, and an `Expand` over a loop body task from outside its loop.
+  - a `ListSource` over a map, a `FillValue` value that does not decode into the element type,
+    `FillValue` called twice, and `FillValue(nil)` with an element type that cannot hold nil;
+  - an `Expand` in a decider's or a loop gate's inputs, `TriggerRuleAlways` with an upstream to expand
+    over, and an `Expand` over a loop body task from outside its loop.
 
   Go has no type that says a task is mapped, so none of these is a compile error, as none of ADR 9's
   is. A stub task handler with an `airflow.XComSequence` struct field fails when it registers.
-- **A nil result reaches its consumer, where Python's `None` does not.** A Python task that returns
-  `None` writes no row, so it gives no downstream instance. A Go function with a result writes a row
-  whenever it returns without an error, even for a nil result, so a downstream instance receives null
-  and has to handle it.
-- **Nothing in Go carries the element type of a reduce.** ADR 9 already says so for a loop:
-  `UnmarshalAt` and `UnmarshalSlice` name the type at the read.
+- **Some types Python can map are refused.** A producer that returns a `map[int]V`, a struct or a
+  type with a custom marshaler cannot be expanded over (decision 3); it returns a slice or a
+  `map[string]V`, or declares `any`.
 - **A struct parameter replaces `ExpandKwargs`, with two differences from Python.** A key that the
   struct does not declare fails the instance, as the binder's strict decode fails any unknown field
   today, and as Python fails an unknown keyword. But a key the object leaves out gives its field the
@@ -653,33 +620,39 @@ the runtime above ship, and adds a flag for each part of decision 15 when it is 
   `partial` value can fill one of the struct's fields, so there is no merge with `partial()` and no
   "mapping already partial" error: a value that every instance shares goes into each object, or into
   a parameter of its own.
-- **`Literal` returns `Expandable` instead of `Input`.** Every existing call compiles unchanged, since
-  an `Expandable` is an `Input`. Only code that names the function's type, such as a
-  `func(any) airflow.Input` variable, has to change.
+- **`DagRef` and `TaskGroupRef` gain `Expand`, and `Literal` returns `Expandable` instead of
+  `Input`.** Every existing call compiles unchanged, since an `Expandable` is an `Input`. Only code
+  that names `Literal`'s type, such as a `func(any) airflow.Input` variable, has to change.
 - **`sdk.Client` gains a method.** Code that implements the interface itself, such as a test fake,
   has to add `SetRenderedMapIndex`.
-- **Removing `MapIndexTemplate` from `TaskSpec` breaks a Dag that sets it.** It no longer compiles.
-  Today that Dag serializes a template nothing renders, so the break surfaces a setting that never
-  worked.
+- **`MapIndexTemplate` warns until 2.0.** A Dag that sets it keeps compiling, and the value, which
+  nothing has ever rendered, is dropped with a warning when the task is added. 2.0 removes it.
 - **`SkipTask` is the runtime's first general skip.** Until now only a task from
   `airflow.TriggerDagRun` ended `skipped`.
 
 ## Alternatives
 
-- **A `Partial` and an `Expand` call on the task, as Python and the TypeScript SDK spell them.**
-  Rejected: `Inputs` fills parameters by position, so a split by keyword would need positions written
-  out or names Go does not have. ADR-0016 has an SDK that binds by position mark expanded arguments in
-  place, under a marker shared with every other such SDK.
-- **A `dag.MappedTask` method that returns a `*MappedTaskRef`.** Rejected: `Inputs` takes the `Input`
-  interface, which both types would implement, so a second type would catch nothing more when the code
-  compiles, and every check would still run when the task is added. It would also give a Dag two ways
-  to add a task. ADR 9 keeps a loop body task a `*TaskRef` for the same reason.
+- **`Expand` chained after the task**, such as `dag.Task(fn, airflow.Inputs(a)).Expand(b)`, the
+  closest Go spelling of Python's `.partial(...).expand(...)` and the TypeScript SDK's. Rejected:
+  `Inputs` fills parameters by position, so `Expand(b)` could only fill the parameters left over, and
+  every expanded parameter would have to come last in its function. `dag.Task` has also already added
+  an unmapped task by the time `Expand` runs, so the chain would change a task that other code may
+  already hold. `dag.MappedTask` keeps what the chained form is for, a call that reads as mapped first,
+  and adds the task once.
+- **A `Partial` and an `Expand` call that split inputs by keyword.** Rejected: a split by keyword
+  needs names Go does not have, or positions written out.
+- **A marker on the input alone**, `dag.Task(fn, airflow.Inputs(a, airflow.Expand(b)))`, as an earlier
+  draft of this ADR had. Rejected: a mapped task read like an unmapped one apart from one input.
+- **A `*MappedTaskRef` returned by `dag.MappedTask`.** Rejected: `Inputs` takes the `Input` interface,
+  which both types would implement, so a second type would catch nothing more when the code compiles,
+  and every check would still run when the task is added. ADR 9 keeps a loop body task a `*TaskRef`
+  for the same reason.
 - **`Expand` taking any `Input`, leaving `Literal`'s return type alone.** Rejected: every source has to
   be an `Input` to go into `Inputs`, so `Expand(x.Map(f))` and `Expand(a.Zip(b))` would compile, and the
   shapes ADR-0016 rejects would fail only when the task is added.
-- **Generic sources, such as `airflow.Expand[T]` and `Map[T, U]`.** Rejected: a `Map` method cannot
-  take type parameters, and a `*TaskRef` knows its result type only at run time, so a type parameter
-  on `Expand` could not be inferred from one.
+- **Generic sources, such as `airflow.Expand[T]` and `Map[T, U]`.** Rejected: a `Map` method cannot take
+  type parameters, and a `*TaskRef` knows its result type only at run time, so a type parameter on
+  `Expand` could not be inferred from one.
 - **`Map`, `Zip` and `Concat` as package functions, `airflow.Zip(a, b)`.** Rejected by ADR-0016,
   *Authoring interface*: methods chain in declaration order. Method sets are also what make the
   rejected shapes fail to compile.
@@ -693,9 +666,10 @@ the runtime above ship, and adds a flag for each part of decision 15 when it is 
   always strings, so `K` would admit only named string types, and it would cost a second check when
   the task is added. A handler converts the `string` key itself.
 - **A separate function to expand a literal, returning a source without `Map`, `Zip` and `Concat`.**
-  It would make decision 5's literal rule a compile error. Rejected: ADR-0016 has every SDK that
-  binds by position mark an expanded argument under one shared name, and Go has no overloading to
-  give `Expand` two return types.
+  It would make decision 5's literal rule a compile error. Rejected: `Literal` is already how a Go Dag
+  writes a literal input, so `Expand(Literal(…))` combines two things a reader already knows, where a
+  second function would be a third. The check it would move to the compiler already runs when the
+  task is added.
 - **An `ExpandKwargs` over a struct parameter, written as ADR-0016's `kwargs` entry.** Rejected by
   decision 8: a Go function has no defaults for the entry to let through, and decoding into a struct
   parameter already spreads each object into its fields.
@@ -703,5 +677,5 @@ the runtime above ship, and adds a flag for each part of decision 15 when it is 
   instance except a panic.
 - **Negative offsets on `XComSequence`.** Rejected: no Go indexing takes one, and the TypeScript
   SDK takes them only because JavaScript's `Array.prototype.at` does.
-- **Deprecating `MapIndexTemplate` before removing it.** Rejected: nothing has ever rendered it, so a
-  warning period would only keep a setting that does nothing.
+- **Removing `MapIndexTemplate` in 1.x.** Rejected: it shipped in `go-sdk/v1.0.0`, so removing it
+  would break compilation in a minor release, for a setting that has never done anything.
