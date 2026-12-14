@@ -45,6 +45,7 @@ from airflow.models.errors import ParseImportError
 from airflow.models.team import Team
 from airflow.utils.session import create_session
 
+from tests_common.test_utils.asserts import capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_connections,
@@ -424,6 +425,106 @@ def test_sync_bundles_to_db_partial_config_does_not_disable_other_bundles(clear_
     ]
 
 
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG),
+    }
+)
+def test_sync_bundles_to_db_when_another_processor_inserts_the_bundle_first(clear_db):
+    """Another Dag processor commits the same new bundle after this one first reads the bundles."""
+    with create_session() as session:
+        scalars = session.scalars
+        other_processor_ran = False
+
+        def _scalars_then_other_processor_commits(*args, **kwargs):
+            nonlocal other_processor_ran
+            result = scalars(*args, **kwargs)
+            if not other_processor_ran:
+                other_processor_ran = True
+                # Not the scoped session: that is this same session, and committing it would end its transaction.
+                with create_session(scoped=False) as other_session:
+                    other_session.add(DagBundleModel(name="my-test-bundle"))
+            return result
+
+        with patch.object(
+            session, "scalars", autospec=True, side_effect=_scalars_then_other_processor_commits
+        ):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(
+            select(DagBundleModel.name, DagBundleModel.active, DagBundleModel.template_params)
+        ).all() == [("my-test-bundle", True, {})]
+
+
+@pytest.fixture
+def clear_db_with_import_errors():
+    clear_db_dag_bundles()
+    clear_db_import_errors()
+    yield
+    clear_db_dag_bundles()
+    clear_db_import_errors()
+
+
+@pytest.mark.db_test
+@pytest.mark.backend("mysql")
+@pytest.mark.parametrize(
+    "classpath",
+    [
+        pytest.param("unit.dag_processing.bundles.test_dag_bundle_manager.BasicBundle", id="template_works"),
+        pytest.param(
+            "unit.dag_processing.bundles.test_dag_bundle_manager.FailingBundle", id="template_fails"
+        ),
+    ],
+)
+def test_sync_bundles_to_db_rejects_name_matching_stored_bundle_with_trailing_space(
+    clear_db_with_import_errors, session, classpath
+):
+    """
+    Sync fails and keeps the stored bundle active with its import errors.
+
+    MySQL compares names ignoring trailing spaces, so the configured name has no row of its own.
+    """
+    session.add_all(
+        [
+            DagBundleModel(name="my-test-bundle"),
+            ParseImportError(bundle_name="my-test-bundle", filename="dag.py", stacktrace="error"),
+        ]
+    )
+    session.commit()
+
+    config = [{"name": "my-test-bundle ", "classpath": classpath, "kwargs": {"refresh_interval": 1}}]
+    with conf_vars(
+        {("core", "LOAD_EXAMPLES"): "False", ("dag_processor", "dag_bundle_config_list"): json.dumps(config)}
+    ):
+        with pytest.raises(AirflowConfigException, match="treats as equal to the stored Dag bundles"):
+            DagBundlesManager().sync_bundles_to_db()
+
+    session.expire_all()
+    assert session.execute(select(DagBundleModel.name, DagBundleModel.active)).all() == [
+        ("my-test-bundle", True)
+    ]
+    assert session.scalar(select(func.count(ParseImportError.id))) == 1
+
+
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(
+            BASIC_BUNDLE_CONFIG + SECOND_BUNDLE_CONFIG + OTHER_BUNDLE_CONFIG
+        ),
+    }
+)
+def test_sync_bundles_to_db_loads_teams_of_all_bundles_in_one_query(clear_db):
+    with capture_orm_selects("team") as statements:
+        DagBundlesManager().sync_bundles_to_db()
+
+    assert len(statements) == 1
+
+
 @conf_vars({("dag_processor", "dag_bundle_config_list"): json.dumps(BASIC_BUNDLE_CONFIG)})
 @pytest.mark.parametrize("version", [None, "hello"])
 def test_view_url(version):
@@ -663,6 +764,40 @@ def test_multiple_bundles_one_fails(clear_db, session):
         manager.sync_bundles_to_db()
         bundle_names = {b.name for b in session.scalars(select(DagBundleModel)).all()}
         assert bundle_names == {"my-test-bundle"}
+
+
+@pytest.mark.db_test
+@conf_vars(
+    {
+        ("core", "LOAD_EXAMPLES"): "False",
+        ("dag_processor", "dag_bundle_config_list"): json.dumps(FAILING_BUNDLE_CONFIG),
+    }
+)
+def test_sync_bundles_to_db_when_another_processor_inserts_a_bundle_whose_template_fails_here(clear_db):
+    """Another Dag processor commits the bundle after this one, which cannot create it, read the bundles."""
+    with create_session() as session:
+        scalars = session.scalars
+        calls = 0
+
+        def _scalars_then_other_processor_commits(*args, **kwargs):
+            nonlocal calls
+            result = scalars(*args, **kwargs)
+            calls += 1
+            # The second read loads the stored bundles; the name check comes after it.
+            if calls == 2:
+                with create_session(scoped=False) as other_session:
+                    other_session.add(DagBundleModel(name="failing-bundle"))
+            return result
+
+        with patch.object(
+            session, "scalars", autospec=True, side_effect=_scalars_then_other_processor_commits
+        ):
+            DagBundlesManager().sync_bundles_to_db(session=session)
+
+    with create_session() as session:
+        assert session.execute(select(DagBundleModel.name, DagBundleModel.active)).all() == [
+            ("failing-bundle", True)
+        ]
 
 
 class BundleReadingConnection(BasicBundle):

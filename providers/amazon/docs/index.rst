@@ -117,8 +117,8 @@ PIP package                                 Version required
 ``apache-airflow-providers-common-compat``  ``>=1.23.0``
 ``apache-airflow-providers-common-sql``     ``>=1.32.0``
 ``apache-airflow-providers-http``
-``boto3``                                   ``>=1.43.6``
-``botocore``                                ``>=1.43.6``
+``boto3``                                   ``>=1.43.26``
+``botocore``                                ``>=1.43.26``
 ``inflection``                              ``>=0.5.1``
 ``watchtower``                              ``>=3.3.1,<4``
 ``jsonpath_ng``                             ``>=1.5.3``
@@ -130,6 +130,7 @@ PIP package                                 Version required
 ``jmespath``                                ``>=0.7.0``
 ``sagemaker-studio``                        ``>=1.0.25,<1.1.0``
 ``marshmallow``                             ``>=3``
+``python-slugify``                          ``>=5.0``
 ==========================================  ======================================
 
 Optional cross provider package dependencies

@@ -63,7 +63,10 @@ export interface OperatorContext {
   runInScope<T>(fn: () => T): T;
   /** Bind the task's declared inputs, applying the `withArgNames` renames of `argNames`. */
   resolveArgs(argNames?: ReadonlyMap<string, string>): Promise<object>;
-  /** Push `value` under `return_value` when it is given, then succeed, sending `loopDecision` if any. */
+  /**
+   * Push `value` under `return_value` when it is given and `doXcomPush` is not false, then succeed,
+   * sending `loopDecision` if any.
+   */
   succeed(value?: JsonValue, options?: OperatorEndOptions): Promise<RuntimeSucceedTask>;
   /**
    * Fail, or hand the task back for retry when it has retries left and `retry` is not false. A

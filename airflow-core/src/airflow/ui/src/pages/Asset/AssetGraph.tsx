@@ -91,12 +91,12 @@ export const AssetGraph = ({
 
   return (
     <ReactFlow
-      colorMode={colorMode}
       defaultEdgeOptions={{ zIndex: 1 }}
       edges={edges}
       edgeTypes={edgeTypes}
       // Fit view to selected task or the whole graph on render
       fitView
+      forceColorMode={colorMode}
       maxZoom={1.5}
       minZoom={0.25}
       nodes={nodes}

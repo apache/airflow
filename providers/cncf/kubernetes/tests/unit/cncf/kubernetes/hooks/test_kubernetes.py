@@ -23,6 +23,7 @@ import json
 import os
 import socket
 import ssl
+import sys
 import tempfile
 from asyncio import Future
 from unittest import mock
@@ -2409,9 +2410,51 @@ class TestAsyncKubernetesHook:
 
         assert len({id(client) for client in clients}) == 3
         assert mock_create_ssl.call_count == 3
-        assert mock_load_config.await_count == 3
+        # The kubeconfig is parsed once; later calls reuse its loader (and its exec token).
+        assert mock_load_config.await_count == 1
+        mock_load_config.return_value.load_and_set.assert_awaited_with(hook.client_configuration)
+        assert mock_load_config.return_value.load_and_set.await_count == 2
         assert hook._cached_kube_client is None
         assert not hook._client_cacheable
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("third_access_at", "expected_exec_runs"),
+        [
+            pytest.param("2026-01-01T00:09:00Z", 1, id="token_still_valid"),
+            # kubernetes_asyncio refreshes an exec token 5 minutes before it expires.
+            pytest.param("2026-01-01T00:11:00Z", 2, id="token_about_to_expire"),
+        ],
+    )
+    async def test_exec_auth_runs_exec_plugin_once_per_token(
+        self, tmp_path, time_machine, third_access_at, expected_exec_runs
+    ):
+        time_machine.move_to("2026-01-01T00:00:00Z", tick=False)
+        runs_file = tmp_path / "runs"
+        credential = {
+            "apiVersion": "client.authentication.k8s.io/v1beta1",
+            "kind": "ExecCredential",
+            "status": {"token": "exec-token", "expirationTimestamp": "2026-01-01T00:15:00Z"},
+        }
+        exec_plugin = tmp_path / "get-token"
+        exec_plugin.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib\n"
+            f"runs = pathlib.Path({str(runs_file)!r})\n"
+            "runs.write_text(str(int(runs.read_text()) + 1) if runs.exists() else '1')\n"
+            f"print({json.dumps(credential)!r})\n"
+        )
+        exec_plugin.chmod(0o755)
+        config = json.loads(json.dumps(self.EXEC_AUTH_CONFIG_DICT))
+        config["users"][0]["user"]["exec"]["command"] = str(exec_plugin)
+        hook = AsyncKubernetesHook(conn_id=None, in_cluster=False, config_dict=config)
+
+        for access_at in ("2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z", third_access_at):
+            time_machine.move_to(access_at, tick=False)
+            async with hook.get_conn() as client:
+                assert client.configuration.api_key["BearerToken"] == "Bearer exec-token"
+
+        assert int(runs_file.read_text()) == expected_exec_runs
 
     @pytest.mark.asyncio
     async def test_close_releases_cached_client_and_is_idempotent(self, hook):

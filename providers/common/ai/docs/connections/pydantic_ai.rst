@@ -73,6 +73,12 @@ Host (optional)
       use the dedicated :doc:`pydantic_ai_azure` connection instead.
     - Any OpenAI-compatible API: the base URL of that service
 
+    ``openai-codex:`` and ``openai-chatgpt:`` models are rejected when Host is set.
+    These providers take no credential from the connection: they authenticate with
+    the worker's own Codex CLI or ChatGPT sign-in, which would then be sent to the
+    host. To send it there on purpose, for example through a proxy you run, set
+    ``"allow_ambient_oauth_host": true`` in Extra.
+
 Extra (JSON, optional)
     A JSON object with additional configuration. Programmatic users can set the
     model directly in extra:
