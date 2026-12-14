@@ -1102,6 +1102,10 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     log.error("Trigger runner process has died! Exiting.")
                     break
                 self.run_once()
+            else:
+                # On graceful shutdown, persist all queued batches without loading more triggers.
+                while self.events:
+                    self.handle_events()
 
     @contextmanager
     def run_context(self) -> Iterator[None]:

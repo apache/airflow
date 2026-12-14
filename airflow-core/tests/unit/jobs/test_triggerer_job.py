@@ -6401,6 +6401,21 @@ def test_handle_events_does_not_confirm_seq_when_persist_fails(jobless_superviso
     assert list(jobless_supervisor.persisted_event_seqs) == []
 
 
+def test_run_drains_queued_events_on_stop(jobless_supervisor, mocker):
+    """A stop between batches must not leave queued events unpersisted."""
+    jobless_supervisor.events.extend(TriggerEventEntry(i, TriggerEvent(True), i) for i in range(101))
+    mocker.patch("airflow.jobs.triggerer_job_runner.time.monotonic", autospec=True, return_value=0.0)
+    mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_event", autospec=True)
+
+    jobless_supervisor.handle_events()
+    assert len(jobless_supervisor.events) == 51
+    jobless_supervisor.stop = True
+    jobless_supervisor.run()
+
+    assert not jobless_supervisor.events
+    assert list(jobless_supervisor.persisted_event_seqs) == list(range(101))
+
+
 def test_handle_events_enforces_count_limit(jobless_supervisor, mocker):
     """Verify handle_events stops after MAX_EVENTS even with more events queued.
 
