@@ -2843,6 +2843,33 @@ class TestDagFileProcessorManager:
         assert "dag_file=my_dag.py" in lines[0]
         assert "bundle_name=testing" in lines[0]
 
+    def test_create_process_stdout_target_keeps_prints_with_processor_level_warning(self, tmp_path, caplog):
+        (tmp_path / "my_dag.py").write_text(
+            textwrap.dedent(
+                """
+                from airflow.sdk import DAG
+
+                print("print-marker")
+
+                DAG(dag_id="my_dag", schedule=None)
+                """
+            )
+        )
+        with (
+            conf_vars({("logging", "dag_processor_log_target"): "stdout"}),
+            # The same as ``[logging] namespace_levels = processor=WARNING``.
+            caplog.at_level(logging.WARNING, logger="processor"),
+            selectors.DefaultSelector() as selector,
+        ):
+            manager = DagFileProcessorManager(max_runs=1, processor_timeout=60, base_log_dir=str(tmp_path))
+            manager.selector = selector
+            dag_file = DagFileInfo(bundle_name="testing", rel_path=Path("my_dag.py"), bundle_path=tmp_path)
+            proc = manager._create_process(dag_file, source=DagParseSource(), team_name=None)
+            while not proc.is_ready:
+                proc._service_subprocess(0.1)
+
+        assert {"event": "print-marker", "logger": "dag_processor.stdout", "log_level": "info"} in caplog
+
     def test_terminate_orphan_processes_kills_then_closes_processor(self):
         manager = DagFileProcessorManager(max_runs=1)
         processor, _ = self.mock_processor()
