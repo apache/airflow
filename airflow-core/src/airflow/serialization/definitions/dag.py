@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import copy
+import datetime
 import functools
 import itertools
 import operator
@@ -65,7 +66,7 @@ from airflow.serialization.decoders import (
 from airflow.serialization.definitions.deadline import DeadlineAlertFields, SerializedReferenceModels
 from airflow.serialization.definitions.param import SerializedParamsDict
 from airflow.serialization.helpers import TimetableNotRegistered
-from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction
+from airflow.timetables.base import DagRunInfo, DataInterval, SkippedIntervalsSummary, TimeRestriction
 from airflow.utils.helpers import prune_dict
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import PROHIBIT_COMMIT_ERROR_MESSAGE
@@ -73,7 +74,6 @@ from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunType
 
 if TYPE_CHECKING:
-    import datetime
     from collections.abc import Collection, Iterable, Sequence
     from typing import Any, Literal
     from uuid import UUID
@@ -140,6 +140,7 @@ class SerializedDAG:
     fail_fast: bool = False
     has_on_failure_callback: bool = False
     has_on_success_callback: bool = False
+    has_on_skipped_intervals_callback: bool = False
     is_paused_upon_creation: bool | None = None
     max_active_runs: int = 16
     max_active_tasks: int = 16
@@ -555,7 +556,11 @@ class SerializedDAG:
             )
             return
 
-        restriction = TimeRestriction(earliest, latest, catchup=True)
+        # Pass latest=None so timetables that apply TimeRestriction to run_after
+        # (e.g. _TriggerTimetable with a non-zero interval) do not stop early.
+        # The logical_date filter below enforces the documented [earliest, latest]
+        # contract for every non-partitioned timetable.
+        restriction = TimeRestriction(earliest, latest=None, catchup=True)
 
         info = None
         try:
@@ -564,16 +569,65 @@ class SerializedDAG:
                     last_dagrun_info=info,
                     restriction=restriction,
                 )
-                if info:
-                    yield info
-                else:
+                if info is None:
                     break
+                logical_date = info.logical_date
+                if logical_date is not None:
+                    if logical_date < earliest:
+                        continue
+                    if logical_date > latest:
+                        break
+                yield info
         except Exception:
             log.exception(
                 "Failed to fetch run info",
                 last_dagrun_info=info,
                 dag_id=self.dag_id,
             )
+
+    def summarize_skipped_intervals_between(
+        self,
+        prev_info: DagRunInfo,
+        new_info: DagRunInfo,
+    ) -> SkippedIntervalsSummary | None:
+        """
+        Summarize intervals skipped between two automated Dag runs.
+
+        Asks the timetable for the immediate successor of *prev_info* with
+        catchup enabled. Returns a summary only when that expected successor's
+        logical date is strictly earlier than *new_info*'s logical date — i.e.
+        when at least one scheduled run was skipped.
+
+        Returns ``None`` when there is no schedulable gap (including consecutive
+        zero-width trigger-timetable runs, where wall-clock endpoints differ
+        but the expected next logical date matches the new run). Overlapping
+        data intervals (for example a trigger timetable whose interval is
+        longer than its cadence) are not treated as a reason to skip detection;
+        only the logical-date comparison decides.
+
+        The returned ``skipped_range`` starts at the first skipped run's logical
+        date and ends just before *new_info*'s logical date, so passing its
+        bounds to :meth:`iter_dagrun_infos_between` yields exactly the skipped
+        runs.
+        """
+        if prev_info.data_interval is None or new_info.data_interval is None:
+            return None
+        if new_info.logical_date is None:
+            return None
+
+        expected = self.next_dagrun_info(last_automated_run_info=prev_info, restricted=False)
+        if expected is None or expected.logical_date is None:
+            return None
+        if expected.logical_date >= new_info.logical_date:
+            return None
+
+        # iter_dagrun_infos_between includes both bounds, so the end must stop short of the new run.
+        return SkippedIntervalsSummary(
+            skipped_range=DataInterval(
+                start=coerce_datetime(expected.logical_date),
+                end=coerce_datetime(new_info.logical_date) - datetime.timedelta(microseconds=1),
+            ),
+        )
 
     @provide_session
     def get_concurrency_reached(self, *, session=NEW_SESSION) -> bool:

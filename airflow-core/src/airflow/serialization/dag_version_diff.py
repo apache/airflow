@@ -334,6 +334,7 @@ _DIFF_V1_DAG_FIELD_CATEGORIES: dict[str, DiffCategory] = {
     "fail_fast": "schedule",
     "fileloc": "provenance",
     "has_on_failure_callback": "callback",
+    "has_on_skipped_intervals_callback": "callback",
     "has_on_success_callback": "callback",
     "is_paused_upon_creation": "schedule",
     "max_active_runs": "schedule",
