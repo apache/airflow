@@ -35,9 +35,10 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 
 ## Decision
 
-1. **A sensor is an operator (ADR-0026) whose author writes `poke` instead of `execute`.** The SDK owns
-   `execute` and runs the loop. A sensor is written as a function, like `@task.sensor`, or as a
-   class a provider ships (ADR-0025).
+1. **A sensor is an operator (ADR-0026), as `BaseSensorOperator` is a `BaseOperator`.** Each SDK has a base
+   sensor whose `execute` runs the poke loop, and the author writes only `poke`. A function sensor, like
+   `@task.sensor`, is a base sensor made from a poke function. A provider sensor is a provider operator built
+   on the base sensor.
 2. **`poke` returns done or not done, and may carry a value when done.** The value is pushed as
    `return_value`, as with `PokeReturnValue`.
 3. **Sensor settings keep Python's names, defaults and meaning:** `poke_interval` (60 seconds),
@@ -55,10 +56,11 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 6. **Backoff follows Python's formula**, capped by `max_wait` and by the time left before `timeout`.
    In reschedule mode the poke count comes from the elapsed time, as in Python. The jitter does not
    have to match Python's.
-7. **A Dag definition writes `_is_sensor: true` and `reschedule`** on a sensor task, as Python does,
-   so the scheduler adds `ReadyToRescheduleDep`. In a Python Dag with a stub TaskHandler, the
-   settings live with the Lang SDK `poke` and the stub needs no flag: the scheduler waits for
-   `reschedule_date` for any task instance in `up_for_reschedule`.
+7. **A sensor goes wherever a task goes.** A Dag definition task and a stub TaskHandler take a sensor and run it
+   as the operator, where a task function would be wrapped as one, so there is no separate sensor handler. The settings travel with the sensor. A Dag
+   definition writes `_is_sensor: true` and `reschedule` on the task, as Python does. A Python stub task needs
+   no flag: the scheduler checks `reschedule_date` for every task instance in `up_for_reschedule`, and reads
+   `reschedule` only to skip that check for a task in no state.
 
 Deferrable sensors are out of scope (ADR-0028).
 
