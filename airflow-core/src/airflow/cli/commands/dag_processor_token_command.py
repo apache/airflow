@@ -38,6 +38,8 @@ from airflow.utils.providers_configuration_loader import providers_configuration
 
 log = logging.getLogger(__name__)
 
+RENEWAL_CHECK_INTERVAL = 5.0
+
 
 def write_token_file(path: Path, token: str) -> None:
     """Atomically replace the token file, keeping its mode and group, or leave the old file untouched."""
@@ -106,4 +108,6 @@ def dag_processor_token(args) -> None:
         failures = 0
         if not args.rotate:
             return
-        time.sleep(valid_for / 2)
+        renew_at = time.time() + valid_for / 2
+        while (remaining := renew_at - time.time()) > 0:
+            time.sleep(min(remaining, RENEWAL_CHECK_INTERVAL))
