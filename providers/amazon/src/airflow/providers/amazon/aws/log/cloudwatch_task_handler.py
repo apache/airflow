@@ -116,6 +116,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
     _stream_names_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
     _stream_dirs: dict[Path, str] = attrs.field(init=False, factory=dict, repr=False)
     _stream_dirs_lock: threading.Lock = attrs.field(init=False, factory=threading.Lock, repr=False, eq=False)
+    _warned_flush_fallback: bool = attrs.field(init=False, default=False, repr=False)
 
     @log_group.default
     def _(self):
@@ -270,25 +271,30 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ValueError:
                 return
 
-        queues = getattr(handler, "queues", None)
-        if isinstance(queues, dict):
-            q = queues.get(rel.as_posix().replace(":", "_"))
-            if q is None:
+        direct = rel.as_posix().replace(":", "_")
+        with self._stream_dirs_lock:
+            dir_stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
+
+        try:
+            queues = handler.queues
+            q = queues.get(direct)
+            if q is None and dir_stream is not None:
                 # Rotated and held watcher files share the live file's stream under its producer dir.
-                with self._stream_dirs_lock:
-                    stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
-                q = queues.get(stream) if stream is not None else None
+                q = queues.get(dir_stream)
             if q is not None:
                 q.put(handler.FLUSH)
                 with q.all_tasks_done:
                     q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
-            return
-
-        # Degrade to a full flush if watchtower no longer exposes per-stream queues.
-        with self._stream_dirs_lock:
-            has_stream = rel.parent in self._stream_dirs or rel.parent.parent in self._stream_dirs
-        if has_stream:
-            handler.flush()
+        except (AttributeError, TypeError):
+            if dir_stream is not None:
+                if not self._warned_flush_fallback:
+                    self._warned_flush_fallback = True
+                    self.log.warning(
+                        "watchtower handler does not expose expected per-stream queue attributes; "
+                        "falling back to full handler.flush()",
+                        exc_info=True,
+                    )
+                handler.flush()
 
     def upload(self, path: os.PathLike | str, ti: RuntimeTI | None = None) -> None:
         """Upload the given log path to the remote storage."""
