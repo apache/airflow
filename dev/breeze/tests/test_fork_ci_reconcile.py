@@ -52,6 +52,7 @@ from airflow_breeze.utils.fork_ci_messages import (
     CI_RUN_STARTED_DESCRIPTION,
     CI_RUN_STARTED_PROJECT_DESCRIPTION,
     JOB_STATUS_CONTEXT_PREFIX,
+    MAX_BEHIND_COMMITS,
     STALE_JOB_STATUS,
     STATUS_CONTEXT,
     STATUS_STATES,
@@ -89,12 +90,14 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     GateChangeFinder,
     HeadCommit,
     JobStatusReporter,
+    MainUnreadableError,
     PassedRun,
     Plan,
     Projection,
     PullRequestChangedError,
     PullRequestSnapshot,
     RebaseCutoff,
+    StaleBaseFinder,
     _is_bot,
     apply_plan,
     build_job_statuses,
@@ -685,6 +688,61 @@ def test_ci_passed_reports_trusted_green_on_a_current_base_only(
     )
 
     assert plan.ci_passed == expected
+
+
+UNREADABLE = object()
+STALE_REBASE_NEEDED = ("pending", RUN_URL, f"Author's turn: rebase and push - {STALE_BEHIND_REASON}")
+
+
+@pytest.mark.parametrize(
+    ("base_ref", "stale", "ci_passed_before", "expected"),
+    [
+        pytest.param(
+            "main",
+            STALE_BEHIND_REASON,
+            CI_PASSED,
+            STALE_REBASE_NEEDED,
+            id="main-moved-on-revokes",
+        ),
+        pytest.param("main", None, CI_PASSED, None, id="still-current-keeps"),
+        pytest.param("v3-4-test", STALE_BEHIND_REASON, CI_PASSED, None, id="other-base"),
+        pytest.param("main", UNREADABLE, CI_PASSED, None, id="main-unreadable-keeps-success"),
+        pytest.param("main", UNREADABLE, STALE_REBASE_NEEDED, None, id="main-unreadable-keeps-rebase"),
+        pytest.param("main", UNREADABLE, REBASE_NEEDED, None, id="main-unreadable-keeps-overlap-rebase"),
+    ],
+)
+def test_green_on_a_base_main_left_behind_asks_to_rebase(base_ref, stale, ci_passed_before, expected):
+    state, _, description = ci_passed_before
+    judged: list[str] = []
+
+    def find_stale_base(sha: str) -> str | None:
+        judged.append(sha)
+        if stale is UNREADABLE:
+            raise MainUnreadableError("HTTP 502")
+        return stale
+
+    plan = classify(
+        _pr(
+            base_ref=base_ref,
+            ci_passed_state=state,
+            ci_passed_description=description,
+            current_status=GREEN_STATUS,
+            marker=Marker("green", "abc123", NOW, base=CURRENT_BASE),
+        ),
+        GREEN,
+        config=CONFIG,
+        now=NOW,
+        repo=REPO,
+        find_bypass_run=lambda: None,
+        changes_ci_files=lambda: False,
+        compare_base=lambda: pytest.fail("the base was compared again"),
+        find_stale_base=find_stale_base,
+    )
+
+    assert plan.ci_passed == expected
+    assert judged == ([CURRENT_BASE.sha] if base_ref == "main" else [])
+    # The reason is judged again on every run, so the marker keeps the base as compared.
+    assert parse_marker(plan.marker_comment).base == CURRENT_BASE
 
 
 def test_green_whose_base_cannot_be_compared_is_reported():
@@ -7588,6 +7646,76 @@ def test_find_rebase_cutoff(client, behind_date, floor_prs, expected):
     assert client.graphql.call_args.args[1]["q"] == (
         f'repo:{REPO} is:pr is:merged base:main label:"must rebase"'
     )
+
+
+MAIN_SHAS = [f"m{index:03d}" for index in range(MAX_BEHIND_COMMITS + 30)]
+MAIN_PAGES = -(-MAX_BEHIND_COMMITS // 100)
+
+
+def _main_pages(*_args, **_kwargs):
+    url = _args[-1]
+    page = int(url.rsplit("page=", 1)[1])
+    return [{"sha": sha} for sha in MAIN_SHAS[(page - 1) * 100 : page * 100]]
+
+
+def _floor_commit_pr(number, merged, oid):
+    return {"number": number, "mergedAt": merged, "mergeCommit": {"oid": oid}}
+
+
+@pytest.mark.parametrize(
+    ("floor_prs", "sha", "expected"),
+    [
+        pytest.param([], "m000", None, id="tip"),
+        pytest.param([], MAIN_SHAS[MAX_BEHIND_COMMITS - 1], None, id="just-close-enough"),
+        pytest.param([], MAIN_SHAS[MAX_BEHIND_COMMITS], STALE_BEHIND_REASON, id="too-far-behind"),
+        pytest.param([], "unknown", STALE_BEHIND_REASON, id="not-on-recent-main"),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050")], "m050", None, id="the-floor-itself"
+        ),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050")],
+            "m051",
+            stale_floor_reason(8),
+            id="before-the-floor",
+        ),
+        pytest.param(
+            [
+                _floor_commit_pr(7, "2026-11-12T08:00:00Z", "m030"),
+                _floor_commit_pr(8, "2026-11-11T08:00:00Z", "m050"),
+            ],
+            "m040",
+            stale_floor_reason(7),
+            id="newest-floor-wins",
+        ),
+        pytest.param(
+            [_floor_commit_pr(8, "2026-11-01T08:00:00Z", "older")],
+            "m150",
+            None,
+            id="floor-older-than-the-window",
+        ),
+    ],
+)
+def test_stale_base_finder(client, floor_prs, sha, expected):
+    client.rest_get.side_effect = _main_pages
+    client.graphql.return_value = _search_result(*floor_prs)
+    finder = StaleBaseFinder(client, REPO)
+
+    assert finder.find_reason(sha) == expected
+    assert finder.find_reason(sha) == expected
+    assert [call.args[0] for call in client.rest_get.call_args_list] == [
+        f"repos/{REPO}/commits?sha=main&per_page=100&page={page}" for page in range(1, MAIN_PAGES + 1)
+    ]
+
+
+def test_stale_base_finder_says_when_main_cannot_be_read(client):
+    client.rest_get.side_effect = GitHubError("HTTP 502")
+    finder = StaleBaseFinder(client, REPO)
+
+    with pytest.raises(MainUnreadableError):
+        finder.find_reason("m500")
+    with pytest.raises(MainUnreadableError):
+        finder.find_reason("m500")
+    client.rest_get.assert_called_once()
 
 
 @pytest.mark.parametrize(

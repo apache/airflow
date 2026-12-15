@@ -130,17 +130,20 @@ class BaseCheck:
         None when GitHub listed too many changed files on either side to tell. Not checked for a
         merged run, which tested the base branch's changes until ``sha`` with the pull request.
     :param merged: whether the run tested the head commit merged with ``sha``, as project CI does.
+    :param stale: why ``sha`` is now too old to merge on, judged again on every run as ``main`` moves;
+        None while it is not. Not kept in the marker.
     """
 
     sha: str
     behind: int
     overlap: tuple[str, ...] | None = ()
     merged: bool = False
+    stale: str | None = None
 
     @property
     def is_current(self) -> bool:
         """Whether the run tested close enough to the merged result for `CI passed`."""
-        return self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
+        return self.stale is None and self.behind < MAX_BEHIND_COMMITS and (self.merged or self.overlap == ())
 
 
 @dataclass(frozen=True)
@@ -536,6 +539,8 @@ def tested_base_text(base: BaseCheck, *, base_ref: str) -> str:
 
 def _build_rebase_reason(base: BaseCheck) -> str:
     """Why a green run's base is not current; plain text, as it is also a status description."""
+    if base.stale is not None:
+        return base.stale
     if base.behind >= MAX_BEHIND_COMMITS:
         return f"the tested base is {base.behind} commits behind"
     if base.overlap is None:
@@ -561,6 +566,13 @@ def ci_passed_description(base: BaseCheck, *, base_ref: str) -> str:
 
 def rebase_needed_description(base: BaseCheck) -> str:
     return f"{_REBASE_NEEDED_PREFIX}{_build_rebase_reason(base)}"
+
+
+def find_rebase_reason(description: str | None) -> str | None:
+    """The reason in a `CI passed` description that asks a green fork run to rebase, None for others."""
+    if description and description.startswith(_REBASE_NEEDED_PREFIX):
+        return description[len(_REBASE_NEEDED_PREFIX) :]
+    return None
 
 
 def stale_ci_passed_description(reason: str) -> str:
