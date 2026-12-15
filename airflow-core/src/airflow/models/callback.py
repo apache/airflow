@@ -314,9 +314,16 @@ class TriggererCallback(Callback):
                 self.trigger = None
                 output = event.payload.get(PAYLOAD_BODY_KEY)
                 # The column is text, and an async callback can return anything, e.g. a dict.
-                self.output = (
-                    output if output is None or isinstance(output, str) else json.dumps(output, default=str)
-                )
+                if output is not None and not isinstance(output, str):
+                    try:
+                        output = json.dumps(output, default=str)
+                    except (TypeError, ValueError) as e:
+                        # default= is not applied to dict keys, such as the tuple keys to_dict() returns after
+                        # a pandas groupby on several columns. Fail the callback with the reason, as when
+                        # msgpack can't send its result.
+                        status = self.state = CallbackState.FAILED
+                        output = f"The callback's result cannot be stored: {type(e).__name__}: {e}"
+                self.output = output
                 stats.incr(**self.get_metric_info(status, self.output, team_name=team_name))
 
             session.add(self)

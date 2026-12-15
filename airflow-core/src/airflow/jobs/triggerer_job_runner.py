@@ -84,7 +84,7 @@ from airflow.jobs.job import perform_heartbeat
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
 from airflow.models.task_coordinates import TaskCoordinateResolver
-from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind
+from airflow.models.trigger import RecordedFailure, Trigger, TriggerKind, UnstorableTriggerEventError
 from airflow.observability.metrics import stats_utils
 from airflow.sdk._shared.secrets_masker import redact  # noqa: SDK001
 from airflow.sdk.bases.xcom import _current_trigger_ti
@@ -1388,7 +1388,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             try:
                 # Tell the model to wake up its tasks
                 persisted = self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
-            except DataError as e:
+            except (DataError, UnstorableTriggerEventError) as e:
                 # MySQL refuses a NaN or Infinity in an event with OperationalError, which still raises;
                 # tracked at https://github.com/apache/airflow/issues/78596
                 self._fail_trigger_of_refused_event(entry.trigger_id, e)
@@ -1397,7 +1397,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             else:
                 # Emit stat event
                 stats.incr("triggers.succeeded", tags=self._trigger_kind_tags(entry.trigger_id))
-            # Only reached when on_trigger_event returned or the database refused the event for good; any
+            # Only reached when on_trigger_event returned or the event was refused for good; any
             # other raise leaves the seq unconfirmed so the bound shared-stream advance fails out and the
             # broker redelivers. An event discarded because every watcher is paused is dropped:
             # not confirmed but reported, so it does not hold back a stream other
@@ -1410,19 +1410,21 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                 else:
                     self.persisted_event_seqs.append(entry.persist_seq)
 
-    def _fail_trigger_of_refused_event(self, trigger_id: int, error: DataError) -> None:
-        """Fail the trigger of an event the database refuses, as it would refuse it on every retry."""
-        cause = error.orig or error
-        # Postgres adds a CONTEXT line that quotes the refused JSON, and the API shows the reason.
-        message = str(cause).partition("\nCONTEXT:")[0].strip()
-        reason = f"The database refused the trigger event: {type(cause).__name__}: {message}"
+    def _fail_trigger_of_refused_event(
+        self, trigger_id: int, error: DataError | UnstorableTriggerEventError
+    ) -> None:
+        """Fail the trigger of an event that cannot be stored, as storing it would fail on every retry."""
+        statement = None
+        if isinstance(error, DataError):
+            cause = error.orig or error
+            # Postgres adds a CONTEXT line that quotes the refused JSON, and the API shows the reason.
+            message = str(cause).partition("\nCONTEXT:")[0].strip()
+            reason = f"The database refused the trigger event: {type(cause).__name__}: {message}"
+            statement = error.statement
+        else:
+            reason = str(error)
         # Not log.exception: the error's text includes the refused values, which are logged only at DEBUG.
-        log.error(
-            "Trigger event refused by the database",
-            trigger_id=trigger_id,
-            reason=reason,
-            statement=error.statement,
-        )
+        log.error("Trigger event cannot be stored", trigger_id=trigger_id, reason=reason, statement=statement)
         # The same intake as a failure the runner sends, so the success recorded when the event arrived
         # cannot clear it.
         self.failed_triggers.append((trigger_id, [f"{reason}\n"]))
