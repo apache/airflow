@@ -41,10 +41,11 @@ import {
 import { PluginActionsProvider } from "src/components/PluginActions/PluginActionsProvider";
 import { SearchBar } from "src/components/SearchBar";
 
-import { DAGS_LIST_DISPLAY_KEY, DAGS_LIST_SHOW_FOLDERS_KEY } from "src/constants/localStorage";
+import { DAGS_LIST_SHOW_FOLDERS_KEY } from "src/constants/localStorage";
 import { SearchParamsKeys, type SearchParamsKeysType } from "src/constants/searchParams";
 import { useAdvancedSearch } from "src/hooks/useAdvancedSearch";
 import { usePluginActions } from "src/hooks/usePluginActions";
+import { useDagsListDisplay } from "src/hooks/useUserSettings";
 import { useConfig } from "src/queries/useConfig";
 import { useDagFolders } from "src/queries/useDagFolders";
 import { useDagRunStateCounts } from "src/queries/useDagRunStateCounts";
@@ -160,7 +161,7 @@ export const DagsList = () => {
   useDocumentTitle(translate("common:nav.dags"));
 
   const [searchParams, setSearchParams] = useSearchParams();
-  const [display, setDisplay] = useLocalStorage<"card" | "table">(DAGS_LIST_DISPLAY_KEY, "card");
+  const [display, setDisplay] = useDagsListDisplay();
   const dagRunsLimit = display === "card" ? MAX_RECENT_RUNS : 1;
 
   const multiTeamEnabled = Boolean(useConfig("multi_team"));

@@ -64,6 +64,7 @@ expected_config_response = {
     "require_confirmation_dag_change": False,
     "default_wrap": False,
     "default_match_anywhere": False,
+    "default_dags_list_display": "card",
     "test_connection": "Disabled",
     "dashboard_alert": [],
     "show_external_log_redirect": False,
@@ -170,6 +171,23 @@ class TestGetConfig:
 
         assert response.status_code == 200
         assert response.json()["default_match_anywhere"] is True
+
+    @pytest.mark.parametrize(
+        ("configured", "expected"),
+        [
+            ("table", "table"),
+            (" Table ", "table"),
+            ("card", "card"),
+            ("grid", "card"),
+        ],
+    )
+    def test_get_config_returns_default_dags_list_display(self, test_client, configured, expected):
+        """The server-side default Dags list display is reflected, with unknown values falling back to card."""
+        with conf_vars({("api", "default_dags_list_display"): configured}):
+            response = test_client.get("/config")
+
+        assert response.status_code == 200
+        assert response.json()["default_dags_list_display"] == expected
 
     def test_get_config_should_response_401(self, unauthenticated_test_client):
         response = unauthenticated_test_client.get("/config")

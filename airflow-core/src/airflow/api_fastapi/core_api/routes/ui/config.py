@@ -44,6 +44,11 @@ API_CONFIG_KEYS = [
 ]
 
 
+def _get_default_dags_list_display() -> str:
+    display = conf.get("api", "default_dags_list_display", fallback="card").strip().lower()
+    return display if display in ("card", "table") else "card"
+
+
 @config_router.get(
     "/config",
     responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
@@ -70,6 +75,7 @@ def get_configs() -> ConfigResponse:
         "external_log_name": getattr(task_log_reader.log_handler, "log_name", None),
         "theme": loads(conf.get("api", "theme", fallback="{}")) or None,
         "multi_team": conf.getboolean("core", "multi_team"),
+        "default_dags_list_display": _get_default_dags_list_display(),
         # Return None when the option isn't explicitly set so the UI hook can apply
         # its own fallback (False for clear/rerun, True for backfills).
         "rerun_with_latest_version": (

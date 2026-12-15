@@ -25,6 +25,7 @@ import {
   CLEAR_PREVENT_RUNNING_TASK_KEY,
   CLEAR_RUN_DEFAULT_OPTIONS_KEY,
   CLEAR_TASK_INSTANCE_DEFAULT_OPTIONS_KEY,
+  DAGS_LIST_DISPLAY_KEY,
   DAGS_LIST_SHOW_RECENT_TASKS_KEY,
   DEFAULT_GRAPH_DIRECTION_KEY,
   DEFAULT_MATCH_ANYWHERE_KEY,
@@ -38,6 +39,9 @@ import { useConfig } from "src/queries/useConfig";
 
 /** Page shown at the app root. */
 export type LandingPageOption = "dags" | "dashboard";
+
+/** Layout of the Dags list. */
+export type DagsListDisplay = "card" | "table";
 
 /**
  * User-configurable defaults surfaced in the Settings page and consumed as
@@ -90,3 +94,13 @@ export const useDefaultLandingPage = () =>
 /** Whether the Dags list shows recent tasks; off also skips fetching them. */
 export const useShowDagsListRecentTasks = () =>
   useLocalStorage<boolean>(DAGS_LIST_SHOW_RECENT_TASKS_KEY, true);
+
+/**
+ * Card or table layout of the Dags list. The user's stored choice wins; when they never saved one,
+ * the admin's server-side default ([api] default_dags_list_display) is used.
+ */
+export const useDagsListDisplay = () =>
+  useLocalStorage<DagsListDisplay>(
+    DAGS_LIST_DISPLAY_KEY,
+    useConfig("default_dags_list_display") === "table" ? "table" : "card",
+  );
