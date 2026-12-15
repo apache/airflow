@@ -270,8 +270,8 @@ class TestTrinoHookConn:
         TrinoHook().get_conn()
         self.assert_connection_called_with(mock_connect, extra_credential=extras["extra_credential"])
 
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_extra_credential_as_json_string(self, mock_connect, mock_get_connection):
         """The connection form stores the field as a string holding the list as JSON."""
         extra_credential = [["a.username", "bar"], ["a.password", "foo"]]
@@ -281,16 +281,16 @@ class TestTrinoHookConn:
         self.assert_connection_called_with(mock_connect, extra_credential=extra_credential)
 
     @pytest.mark.parametrize("extra_credential", [None, "", "[]", []])
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_empty_extra_credential(self, mock_connect, mock_get_connection, extra_credential):
         extras = {"extra_credential": extra_credential}
         self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
         TrinoHook().get_conn()
         self.assert_connection_called_with(mock_connect, extra_credential=None)
 
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_invalid_extra_credential_string(self, mock_connect, mock_get_connection):
         extras = {"extra_credential": "a.password=foo"}
         self.set_get_connection_return_value(mock_get_connection, extra=json.dumps(extras))
@@ -312,8 +312,8 @@ class TestTrinoHookConn:
             [["a.password", None]],
         ],
     )
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_extra_credential_not_list_of_pairs(
         self, mock_connect, mock_get_connection, extra_credential
     ):
@@ -330,9 +330,9 @@ class TestTrinoHookConn:
             json.dumps([["a.username", "bar"], ["a.password", "foo"]]),
         ],
     )
-    @patch("airflow.providers.trino.hooks.trino.mask_secret")
-    @patch(HOOK_GET_CONNECTION)
-    @patch(TRINO_DBAPI_CONNECT)
+    @patch("airflow.providers.trino.hooks.trino.mask_secret", autospec=True)
+    @patch(HOOK_GET_CONNECTION, spec=TrinoHook.get_connection)
+    @patch(TRINO_DBAPI_CONNECT, autospec=True)
     def test_get_conn_extra_credential_values_are_masked(
         self, mock_connect, mock_get_connection, mock_mask_secret, extra_credential
     ):
