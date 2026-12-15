@@ -21,7 +21,7 @@ from functools import cached_property
 from typing import Any, cast
 
 from azure.core import MatchConditions
-from azure.core.exceptions import ResourceExistsError, ResourceNotFoundError
+from azure.core.exceptions import AzureError, ResourceExistsError, ResourceNotFoundError
 from azure.datalake.store import core, multithread
 from azure.identity import ClientSecretCredential, DefaultAzureCredential
 from azure.identity.aio import (
@@ -573,7 +573,8 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param file_name: Name of the file to be created, directories included.
         :param data: The bytes to write.
         :param overwrite: Whether to replace an existing file. When False, the file is created only if
-            it does not exist yet, and an existing file is left as it is.
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
         :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
             apply to the file being replaced, so they need ``overwrite``.
         :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
@@ -586,7 +587,15 @@ class AzureDataLakeStorageV2Hook(BaseHook):
             "etag": created["etag"],
             "match_condition": MatchConditions.IfNotModified,
         }
-        file_client.upload_data(data, **upload_options, **unchanged)
+        try:
+            file_client.upload_data(data, **upload_options, **unchanged)
+        except BaseException:
+            if not overwrite:
+                try:
+                    file_client.delete_file(**unchanged)
+                except AzureError:
+                    self.log.warning("Could not delete %s after its upload failed", file_name, exc_info=True)
+            raise
 
     async def aload_bytes(
         self,
@@ -605,7 +614,8 @@ class AzureDataLakeStorageV2Hook(BaseHook):
         :param file_name: Name of the file to be created, directories included.
         :param data: The bytes to write.
         :param overwrite: Whether to replace an existing file. When False, the file is created only if
-            it does not exist yet, and an existing file is left as it is.
+            it does not exist yet, and an existing file is left as it is. If the upload then fails,
+            the created file is deleted, so that a retry can create it again.
         :param kwargs: Options of ``DataLakeFileClient.upload_data``. Access conditions such as ``etag``
             apply to the file being replaced, so they need ``overwrite``.
         :raises ~azure.core.exceptions.ResourceExistsError: when the file exists and ``overwrite`` is False.
@@ -622,7 +632,17 @@ class AzureDataLakeStorageV2Hook(BaseHook):
                     "etag": created["etag"],
                     "match_condition": MatchConditions.IfNotModified,
                 }
-                await file_client.upload_data(data, **upload_options, **unchanged)
+                try:
+                    await file_client.upload_data(data, **upload_options, **unchanged)
+                except BaseException:
+                    if not overwrite:
+                        try:
+                            await file_client.delete_file(**unchanged)
+                        except AzureError:
+                            self.log.warning(
+                                "Could not delete %s after its upload failed", file_name, exc_info=True
+                            )
+                    raise
         finally:
             # An account key is a string; a token credential holds a session of its own.
             close = getattr(client.credential, "close", None)

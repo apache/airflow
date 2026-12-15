@@ -27,6 +27,7 @@ from azure.core.exceptions import (
     HttpResponseError,
     ResourceExistsError,
     ResourceModifiedError,
+    ServiceRequestError,
 )
 from azure.core.pipeline.policies._universal import ProxyPolicy
 from azure.identity.aio import (
@@ -406,6 +407,24 @@ class TestAzureDataLakeStorageV2Hook:
             b"data", max_concurrency=2, timeout=30, **CREATED_FILE
         )
 
+    @pytest.mark.parametrize("delete_error", [None, HttpResponseError("The delete failed.")])
+    def test_load_bytes_deletes_the_file_it_created_when_the_upload_fails(self, file_client, delete_error):
+        file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+        file_client.delete_file.side_effect = delete_error
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            self.load_bytes()
+
+        file_client.delete_file.assert_called_once_with(**CREATED_FILE)
+
+    def test_load_bytes_keeps_the_file_it_replaced_when_the_upload_fails(self, file_client):
+        file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            self.load_bytes(overwrite=True)
+
+        file_client.delete_file.assert_not_called()
+
     @staticmethod
     def async_service_client():
         """An async DataLakeServiceClient mock whose file client records the upload."""
@@ -635,6 +654,28 @@ class TestAzureDataLakeStorageV2Hook:
         async_file_client.upload_data.assert_awaited_once_with(
             b"data", max_concurrency=2, timeout=30, **CREATED_FILE
         )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("delete_error", [None, HttpResponseError("The delete failed.")])
+    async def test_aload_bytes_deletes_the_file_it_created_when_the_upload_fails(
+        self, async_file_client, delete_error
+    ):
+        async_file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+        async_file_client.delete_file.side_effect = delete_error
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            await self.aload_bytes()
+
+        async_file_client.delete_file.assert_awaited_once_with(**CREATED_FILE)
+
+    @pytest.mark.asyncio
+    async def test_aload_bytes_keeps_the_file_it_replaced_when_the_upload_fails(self, async_file_client):
+        async_file_client.upload_data.side_effect = ServiceRequestError("The upload failed.")
+
+        with pytest.raises(ServiceRequestError, match="The upload failed."):
+            await self.aload_bytes(overwrite=True)
+
+        async_file_client.delete_file.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_get_async_conn_with_a_service_principal(self):
