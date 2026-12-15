@@ -538,6 +538,79 @@ def test_serialized_chained_exception_console_output(structlog_config, explicit_
     assert "error_detail=" not in written
 
 
+@pytest.mark.parametrize(
+    ("exception", "expected_lines"),
+    [
+        pytest.param(
+            ValueError("Invalid input"),
+            ["ValueError: Invalid input", "Additional exception context"],
+            id="notes",
+        ),
+        pytest.param(
+            ExceptionGroup("Multiple errors", [ValueError("First error"), TypeError("Second error")]),
+            [
+                "ExceptionGroup: Multiple errors (2 sub-exceptions)",
+                "--- Sub-exception 1 ---",
+                "ValueError: First error",
+                "--- Sub-exception 2 ---",
+                "TypeError: Second error",
+            ],
+            id="exception-group",
+        ),
+    ],
+)
+def test_serialized_exception_details_console_output(structlog_config, exception, expected_lines):
+    """Test that exception notes and grouped exceptions are rendered in order."""
+    if not isinstance(exception, ExceptionGroup):
+        exception.add_note("Additional exception context")
+
+    try:
+        raise exception
+    except Exception:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(show_locals=False, use_rich=False)
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+    positions = [written.index(line) for line in expected_lines]
+    assert positions == sorted(positions)
+    assert "error_detail=" not in written
+
+
+def test_serialized_exception_skipped_frames_console_output(structlog_config):
+    """Test that truncated tracebacks render a readable skipped-frame marker."""
+
+    def recurse(depth):
+        if depth:
+            recurse(depth - 1)
+        else:
+            raise ValueError("Deep error")
+
+    try:
+        recurse(10)
+    except ValueError:
+        transformer = structlog.tracebacks.ExceptionDictTransformer(
+            show_locals=False, use_rich=False, max_frames=4
+        )
+        error_detail = transformer(sys.exc_info())
+
+    with structlog_config(colors=False) as sio:
+        structlog.get_logger("logger").error("Error", error_detail=error_detail)
+
+    written = sio.getvalue()
+    assert "... Skipped frames: 8" in written
+    assert 'File "", line -1' not in written
+    assert (
+        written.index("in test_serialized_exception_skipped_frames_console_output")
+        < written.index("... Skipped frames: 8")
+        < written.rindex("in recurse")
+        < written.index("ValueError: Deep error")
+    )
+    assert "error_detail=" not in written
+
+
 def test_malformed_serialized_exception(structlog_config):
     """Test that malformed serialized exceptions do not prevent logging."""
     error_detail = [{"unexpected": "value"}]

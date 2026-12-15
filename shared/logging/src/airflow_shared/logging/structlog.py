@@ -390,8 +390,15 @@ def _format_serialized_traceback(stacks: list[dict[str, Any]]) -> str:
 
         if frames := stack.get("frames"):
             lines.append("Traceback (most recent call last):\n")
-            summary = StackSummary.from_list(
-                [
+            summary = StackSummary()
+            for frame in frames:
+                if frame["lineno"] == -1 and frame["filename"] == "":
+                    lines.extend(summary.format())
+                    summary.clear()
+                    lines.append(f"  ... {frame['name']}\n")
+                    continue
+
+                summary.append(
                     FrameSummary(
                         filename=frame["filename"],
                         lineno=frame["lineno"],
@@ -399,9 +406,7 @@ def _format_serialized_traceback(stacks: list[dict[str, Any]]) -> str:
                         line=frame.get("line") or "",
                         lookup_line=False,
                     )
-                    for frame in frames
-                ]
-            )
+                )
             lines.extend(summary.format())
 
         exc_type = stack["exc_type"]
@@ -411,7 +416,8 @@ def _format_serialized_traceback(stacks: list[dict[str, Any]]) -> str:
         for note in stack.get("exc_notes", []):
             lines.append(f"{note}\n")
 
-        for exceptions in stack.get("exceptions", []):
+        for sub_index, exceptions in enumerate(stack.get("exceptions", []), start=1):
+            lines.append(f"\n--- Sub-exception {sub_index} ---\n")
             lines.append(_format_serialized_traceback(exceptions) + "\n")
 
     return "".join(lines).rstrip("\n")
