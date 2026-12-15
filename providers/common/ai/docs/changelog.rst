@@ -61,8 +61,17 @@ Changelog
   In 1.3.0 an ``env`` value reached the sandbox as written. Under ``AgentOperator`` a value
   that contains ``{{``, ``{%`` or ``{#`` is now a Jinja template, rendered when the task runs. A
   literal that has to keep one of them is written ``{% raw %}...{% endraw %}``. A value without
-  these markers is unchanged, also when the Dag renders templates natively. A template that
-  renders to ``None``, such as the password of a connection that has none, fails the task.
+  these markers is unchanged, also when the Dag renders templates natively.
+
+  * A template that renders to a number or a bool is passed as its ``str()``.
+  * An expression that evaluates to ``None``, such as the password of a connection that has
+    none, fails the task, also when it sits inside text. ``{{ value | default('') }}`` does not
+    replace ``None``; use ``{{ value or '' }}``.
+  * A ``SandboxToolset`` whose ``env`` has a template, or whose ``spec`` is a function, is
+    refused when the Dag loads if it is not in ``toolsets`` or in a top-level ``Toolset``
+    capability, such as inside a wrapper capability: it is not rendered there. A literal
+    ``{{``, ``{%`` or ``{#`` in such an ``env`` loaded in 1.3.0 and now has to move to
+    ``toolsets``.
 
 1.3.0
 .....

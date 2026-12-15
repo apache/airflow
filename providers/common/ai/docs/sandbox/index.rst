@@ -267,7 +267,7 @@ you picked in advance; the opening of this page lists what to use instead.
 - **A file the agent built leaves through** ``exports`` **or a task**, never through
   the model's context, which is text-only and capped (:ref:`sandbox-results`).
 - **A credential comes in through** ``SandboxSpec.env``. ``AgentOperator`` renders
-  values in a directly supplied spec at run time. A function passed as ``spec``
+  the values in a directly supplied spec that contain Jinja markers at run time. A function passed as ``spec``
   (:ref:`sandbox-callable-spec`) or a task that provisions a sandbox for attachment can
   read the connection itself. Anything injected is readable by the model
   (:ref:`sandbox-credentials`).

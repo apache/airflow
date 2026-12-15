@@ -271,24 +271,40 @@ this one job:
 These templates apply to a ``SandboxSpec`` passed directly. Only the values are
 rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
 rendered values are not stored with the task's rendered fields. A literal value that
-has to contain one of the three markers is written with ``{% raw %}...{% endraw %}``.
+has to contain one of the three markers is written with ``{% raw %}...{% endraw %}``. The
+markers are Jinja's default delimiters: on a Dag whose ``jinja_environment_kwargs`` change
+them, an ``env`` value is still checked for ``{{``, ``{%`` and ``{#``, so a value written
+with the custom delimiters is not treated as a template.
 
 ``AgentOperator`` renders only a toolset in ``toolsets`` (also behind ``.prefixed()`` or
-``.filtered()``) or one in a top-level ``Toolset`` capability. A ``SandboxToolset`` inside
-a wrapper capability whose ``env`` has a template, or whose ``spec`` is a function, is
-refused when the Dag loads: it would reach the sandbox unrendered, with
-``{{ conn.my_api.password }}`` as the text of the credential. Move it to ``toolsets`` or a
-top-level ``Toolset`` capability. Inside a wrapper, a toolset whose ``env`` has no
+``.filtered()``) or one in a top-level ``Toolset`` capability. A ``SandboxToolset`` that
+any other capability contributes, such as one inside a wrapper capability, is refused when
+the Dag loads if its ``env`` has a template or its ``spec`` is a function: it would reach
+the sandbox unrendered, with ``{{ conn.my_api.password }}`` as the text of the credential.
+The error names the capability and the ``env`` keys. Move the toolset to ``toolsets`` or a
+top-level ``Toolset`` capability. A toolset in such a capability whose ``env`` has no
 templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
 
-What a template may render to, in both rendering modes: a string is used as it is, and a
-number or bool (which native rendering can produce) is converted with ``str()``. A
-template that renders to ``None``, such as the password of a connection that has none,
-fails the task before the sandbox is created, with an error that names the ``env`` key and
-no value. Under native rendering Jinja also reads a value that looks like a Python literal
-as that literal before the conversion, so a value such as ``"1_0"`` reaches the sandbox as
-``"10"``; keep a secret whose text could be read that way out of a template, or render
-without ``render_template_as_native_obj``. Where you can, use the
+What a template may render to: a string is used as it is, and a number or bool (which
+native rendering can produce) is converted with ``str()``. An expression in the value that
+evaluates to ``None``, such as the password of a connection that has none, fails the task
+before the sandbox is created, with an error that names the ``env`` key and no value. That
+holds in both rendering modes and also when the expression sits inside text, as in
+``Bearer {{ conn.my_api.password }}``. ``{{ value | default('') }}`` does not help, because
+``default`` replaces only an undefined name, not ``None``; write
+``{{ value | default('', true) }}`` or ``{{ value or '' }}``, which give an empty string. A
+template Jinja cannot parse fails the task the same way, naming the key.
+
+The two modes differ in two cases. A template that outputs nothing, such as
+``{% if false %}x{% endif %}``, gives an empty string on a default Dag and is refused on a
+native Dag. A value whose whole text is ``None`` (``{{ 'None' }}``) is the text on a
+default Dag and is read as ``None`` and refused on a native Dag. Under native rendering Jinja
+also reads a value that looks like a Python literal as that literal before the conversion,
+so a value such as ``"1_0"`` reaches the sandbox as ``"10"``; keep a secret whose text could
+be read that way out of a template, or render without ``render_template_as_native_obj``. A
+``{% raw %}`` block on a native Dag works for text such as ``{{ x }}``, but fails with a
+``TypeError`` when the text is itself a Python literal Jinja cannot evaluate, such as
+``{{ 1 }}``. Where you can, use the
 secret in a task to fetch the data, write the data into the sandbox, and give the
 sandbox no secret at all.
 
@@ -351,7 +367,9 @@ The operator still sees the ``SandboxToolset`` when the Dag loads, so the checks
 that ``durable`` and ``enable_hitl_review`` make on a sandbox apply to it. Use
 ``Toolset(factory)`` when more than the spec, such as the backend or the toolset itself,
 has to be chosen per run: the operator cannot look inside a toolset built when the run
-starts, so those checks do not see it.
+starts, so those checks do not see it, and it does not render its ``env`` either, so a
+``{{ ... }}`` there reaches the sandbox as text without an error. Build the value
+yourself inside the factory.
 
 How it behaves:
 
