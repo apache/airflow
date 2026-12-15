@@ -99,4 +99,23 @@ describe("ClearRunDialog", () => {
     expect(clearBody?.only_new).toBe(true);
     expect(clearBody?.keep_task_state).toBe(false);
   });
+
+  it.each([
+    { expected: true, state: "success" as const },
+    { expected: true, state: "failed" as const },
+    { expected: false, state: "running" as const },
+    { expected: false, state: "queued" as const },
+  ])("shows finished run warning=$expected when dagRun.state=$state", ({ expected, state }) => {
+    render(<ClearRunDialog dagRun={{ ...dagRun, state }} onClose={vi.fn()} open />, {
+      wrapper: Wrapper,
+    });
+
+    const warning = screen.queryByText(/finishedRunWarning/iu);
+
+    if (expected) {
+      expect(warning).toBeVisible();
+    } else {
+      expect(warning).toBeNull();
+    }
+  });
 });
