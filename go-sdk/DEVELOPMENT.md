@@ -35,12 +35,14 @@ just generate-specs    # regenerate the Dag, task and task group specs
 
 ## Newsfragments
 
-A pull request with a user-visible change to the SDK adds a newsfragment to
-`go-sdk/newsfragments/`, named `<PR number>.<type>.rst`; the release notes are
-built from them. How and when to add one is described in
+Do not add a newsfragment by default. Only a change users must read before
+upgrading the SDK, such as a behaviour change, a removal, a new default or a
+change that needs migration steps, adds a `significant` one to
+`go-sdk/newsfragments/`, named `<PR number>.significant.rst`. The release notes
+are built from them. The full rules are in
 [Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
-in the Airflow contribution workflow, and it applies to the SDK as it does to
-Airflow core.
+in the Airflow contribution workflow, and apply to the SDK as they do to Airflow
+core.
 
 ## How it works
 
