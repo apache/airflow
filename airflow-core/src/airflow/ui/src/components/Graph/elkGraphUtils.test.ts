@@ -20,7 +20,7 @@ import { describe, expect, it } from "vitest";
 
 import type { EdgeResponse, NodeResponse } from "openapi/requests/types.gen";
 
-import { generateElkGraph, hasUniformExternalConnectivity } from "./elkGraphUtils";
+import { generateElkGraph, getGroupHeaderWidth, hasUniformExternalConnectivity } from "./elkGraphUtils";
 import type { FormattedNode } from "./elkGraphUtils";
 
 // Minimal NodeResponse builder — fills the fields the layout pipeline actually reads.
@@ -428,5 +428,55 @@ describe("generateElkGraph — expanded mapped task", () => {
 
   it("still leaves room for a row while the page loads", () => {
     expect(layout({ load: 0 }).load?.height).toBeGreaterThan(layout().load?.height ?? 0);
+  });
+});
+
+const buildLoopGroup = (loopMaxIterations: number) =>
+  buildNode({
+    children: [buildNode({ id: "body", label: "body" })],
+    id: "refine",
+    is_loop: true,
+    label: "refine_forecast",
+    loop_max_iterations: loopMaxIterations,
+  });
+
+describe("open loop group header", () => {
+  const font = "12px sans-serif";
+  const getMinimumWidth = (node: NodeResponse) => {
+    const root = generateElkGraph({
+      direction: "RIGHT",
+      edges: [],
+      font,
+      nodes: [node],
+      openGroupIds: [node.id],
+    });
+    const group = (root.children as Array<FormattedNode>).find((child) => child.id === node.id);
+
+    return group?.layoutOptions;
+  };
+
+  it("reserves the header width on an open loop group so its children cannot make it too narrow", () => {
+    const options = getMinimumWidth(buildLoopGroup(10));
+
+    expect(options?.["elk.nodeSize.constraints"]).toBe("MINIMUM_SIZE");
+    expect(options?.["elk.nodeSize.minimum"]).toBe(
+      `(${getGroupHeaderWidth({ childCount: 1, font, isLoop: true, label: "refine_forecast", loopMaxIterations: 10 })}, 0)`,
+    );
+  });
+
+  it("does not constrain an open group that is not a loop", () => {
+    const options = getMinimumWidth(
+      buildNode({ children: [buildNode({ id: "body", label: "body" })], id: "plain", label: "plain" }),
+    );
+
+    expect(options).not.toHaveProperty("elk.nodeSize.minimum");
+  });
+
+  it("budgets the loop icon and the widest ran/max count", () => {
+    const base = { childCount: 3, font, label: "refine_forecast" };
+    const plain = getGroupHeaderWidth({ ...base, isLoop: false });
+    const loop = getGroupHeaderWidth({ ...base, isLoop: true, loopMaxIterations: 10 });
+
+    expect(loop).toBeGreaterThan(plain);
   });
 });

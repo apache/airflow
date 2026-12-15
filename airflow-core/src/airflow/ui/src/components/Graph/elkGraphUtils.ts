@@ -87,6 +87,33 @@ const getTextWidth = (text: string, font: string) => {
   return Math.max(200, text.length * 9);
 };
 
+// Icons, gaps and padding around a group header's name, plus the loop icon that precedes the iteration count.
+const HEADER_ICONS_WIDTH_PX = 16;
+const LOOP_ICON_WIDTH_PX = 20;
+
+export const getGroupHeaderWidth = ({
+  childCount,
+  font,
+  isLoop,
+  label,
+  loopMaxIterations,
+}: {
+  childCount: number;
+  font: string;
+  isLoop: boolean;
+  label: string;
+  loopMaxIterations?: number | null;
+}): number => {
+  // The loop count renders as "ran/max" while a run is in view, so budget the widest form.
+  const loopSuffix = isLoop ? ` ${loopMaxIterations ?? ""}/${loopMaxIterations ?? ""}` : "";
+
+  return (
+    getTextWidth(`${label}${loopSuffix} + ${childCount} tasks`, font) +
+    HEADER_ICONS_WIDTH_PX +
+    (isLoop ? LOOP_ICON_WIDTH_PX : 0)
+  );
+};
+
 // ---------------------------------------------------------------------------
 // Edge helpers
 // ---------------------------------------------------------------------------
@@ -360,6 +387,19 @@ export const generateElkGraph = ({
         isOpen,
         label: node.label,
         layoutOptions: {
+          // An open group is sized by its children, so a loop group also needs room for its own header.
+          ...(node.is_loop
+            ? {
+                "elk.nodeSize.constraints": "MINIMUM_SIZE",
+                "elk.nodeSize.minimum": `(${getGroupHeaderWidth({
+                  childCount,
+                  font,
+                  isLoop: true,
+                  label: node.label,
+                  loopMaxIterations: node.loop_max_iterations,
+                })}, 0)`,
+              }
+            : {}),
           "elk.padding": "[top=80,left=15,bottom=15,right=15]",
           ...(direction === "RIGHT" ? { "elk.portConstraints": "FIXED_SIDE" } : {}),
         },
