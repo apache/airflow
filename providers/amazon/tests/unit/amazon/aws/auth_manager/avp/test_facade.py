@@ -231,7 +231,10 @@ class TestAwsAuthManagerAmazonVerifiedPermissionsFacade:
 
     @pytest.mark.parametrize("entity_id", [None, ""])
     def test_batch_is_authorized_defaults_empty_entity_id_to_wildcard(self, facade, entity_id):
-        mock_batch_is_authorized = Mock(return_value={"results": [{"decision": "ALLOW"}]})
+        mock_batch_is_authorized = Mock(
+            spec=facade.avp_client.batch_is_authorized,
+            return_value={"results": [{"decision": "ALLOW"}]},
+        )
         facade.avp_client.batch_is_authorized = mock_batch_is_authorized
 
         result = facade.batch_is_authorized(
