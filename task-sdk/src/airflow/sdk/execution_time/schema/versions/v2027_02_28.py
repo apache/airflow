@@ -34,6 +34,8 @@ New bodies in this version:
 - ``EvaluateRetryPolicy``: a runtime sends the error of a failed task and a Python retry policy reference to
   have the policy evaluated.
 - ``RetryDecisionResult``: the supervisor's reply to ``EvaluateRetryPolicy``, with what to do with the task.
+- ``NormalizeAssetUris``: a runtime sends the asset URIs it builds at run time to have them normalized.
+- ``NormalizedAssetUris``: the supervisor's reply to ``NormalizeAssetUris``, with the normalized URIs.
 """
 
 from __future__ import annotations

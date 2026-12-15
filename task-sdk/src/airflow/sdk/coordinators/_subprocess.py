@@ -70,6 +70,7 @@ from airflow.sdk.coordinators._params import (
 )
 from airflow.sdk.coordinators._sidecar.client import SidecarClient
 from airflow.sdk.coordinators._sidecar.comms import ReplyT, SidecarCall, SidecarCallFailed
+from airflow.sdk.coordinators._sidecar.jobs.assets import NormalizeAssetUriCall
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs, should_resolve_mapped_bindings
 from airflow.sdk.coordinators._sidecar.jobs.xcom import (
     LoadManyXCom,
@@ -95,6 +96,8 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    NormalizeAssetUris,
+    NormalizedAssetUris,
     ResolveArgBindings,
     RetryTask,
     SetXCom,
@@ -1134,6 +1137,22 @@ class _PopenActivitySubprocess(ActivitySubprocess):
             req_id,
         )
 
+    def _handle_normalize_asset_uris(
+        self, msg: NormalizeAssetUris, log: FilteringBoundLogger, req_id: int
+    ) -> RequestResult | ResponseSent:
+        """
+        Have the Python sidecar normalize the asset URIs that the runtime built.
+
+        Only the sidecar runs the URI handlers of providers, so the supervisor never normalizes a URI itself.
+        """
+        if not msg.uris:
+            return NormalizedAssetUris(uris={}), {}
+        return self._call_sidecar(
+            NormalizeAssetUriCall(uris=msg.uris),
+            lambda reply: (NormalizedAssetUris(uris=reply.uris), {}),
+            req_id,
+        )
+
     def _handle_get_xcom(
         self, msg: GetXCom, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult | ResponseSent:
@@ -1225,6 +1244,7 @@ class _PopenActivitySubprocess(ActivitySubprocess):
                 register_request_method(ResolveArgBindings, _handle_resolve_arg_bindings),
                 register_request_method(GetXComSequenceItem, _handle_get_xcom_sequence_item),
                 register_request_method(GetXComSequenceSlice, _handle_get_xcom_sequence_slice),
+                register_request_method(NormalizeAssetUris, _handle_normalize_asset_uris),
                 register_request_method(SetXCom, _handle_set_xcom),
                 register_request_method(SucceedTask, _handle_finished_task),
             ]

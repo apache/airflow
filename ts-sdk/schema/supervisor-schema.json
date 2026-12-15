@@ -3712,6 +3712,52 @@
       "title": "MaskSecret",
       "type": "object"
     },
+    "NormalizeAssetUris": {
+      "description": "Normalize asset URIs that the runtime builds, as a Python ``Asset`` does.\n\nSend a URI that is not in ``task_assets``, such as the destination of an alias, or the declared assets of\nthe task when ``task_assets`` is None. A URI that is not valid fails the request with an error.",
+      "properties": {
+        "type": {
+          "const": "NormalizeAssetUris",
+          "default": "NormalizeAssetUris",
+          "title": "Type",
+          "type": "string"
+        },
+        "uris": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Uris",
+          "type": "array"
+        }
+      },
+      "required": [
+        "uris"
+      ],
+      "title": "NormalizeAssetUris",
+      "type": "object"
+    },
+    "NormalizedAssetUris": {
+      "description": "The supervisor's reply to ``NormalizeAssetUris``.",
+      "properties": {
+        "type": {
+          "const": "NormalizedAssetUris",
+          "default": "NormalizedAssetUris",
+          "title": "Type",
+          "type": "string"
+        },
+        "uris": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Uris",
+          "type": "object"
+        }
+      },
+      "required": [
+        "uris"
+      ],
+      "title": "NormalizedAssetUris",
+      "type": "object"
+    },
     "OKResponse": {
       "properties": {
         "ok": {

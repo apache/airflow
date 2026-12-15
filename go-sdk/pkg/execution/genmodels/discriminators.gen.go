@@ -85,6 +85,8 @@ const (
 	TypeHITLDetailResponseResult    = "HITLDetailResponseResult"
 	TypeInactiveAssetsResult        = "InactiveAssetsResult"
 	TypeMaskSecret                  = "MaskSecret"
+	TypeNormalizeAssetUris          = "NormalizeAssetUris"
+	TypeNormalizedAssetUris         = "NormalizedAssetUris"
 	TypeOKResponse                  = "OKResponse"
 	TypePrevSuccessfulDagRunResult  = "PrevSuccessfulDagRunResult"
 	TypePreviousDagRunResult        = "PreviousDagRunResult"
@@ -313,6 +315,12 @@ func EnsureType(m any) any {
 		return b
 	case MaskSecret:
 		b.Type = TypeMaskSecret
+		return b
+	case NormalizeAssetUris:
+		b.Type = TypeNormalizeAssetUris
+		return b
+	case NormalizedAssetUris:
+		b.Type = TypeNormalizedAssetUris
 		return b
 	case OKResponse:
 		b.Type = TypeOKResponse

@@ -67,6 +67,11 @@ from airflow.sdk.coordinators._sidecar.comms import (
     SidecarCallFailed,
 )
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.assets import (
+    AssetUriError,
+    NormalizeAssetUriCall,
+    NormalizedUris,
+)
 from airflow.sdk.coordinators._sidecar.jobs.mapping import ResolveTaskArgs
 from airflow.sdk.coordinators._sidecar.jobs.xcom import LoadXCom, PurgeXCom, XComBackendError
 from airflow.sdk.coordinators._sidecar.process import answer_call, read_reply
@@ -92,6 +97,7 @@ from airflow.sdk.execution_time.comms import (
     GetXCom,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    NormalizeAssetUris,
     ResolveArgBindings,
     RetryTask,
     SetTaskStateStore,
@@ -3478,6 +3484,137 @@ class TestPopenActivitySubprocessMappedArguments:
         assert sidecar.calls == []
         body = _sent_body(proc)
         assert (body["type"], body["outcome"]) == ("ArgBindingsFailed", "fail_without_retry")
+
+
+class TestPopenActivitySubprocessNormalizeAssetUris:
+    """The supervisor has the Python sidecar normalize the asset URIs that a runtime builds."""
+
+    @pytest.fixture
+    def make_proc(self):
+        procs: list[_PopenActivitySubprocess] = []
+
+        def make(sidecar: Any = None) -> tuple[_PopenActivitySubprocess, Any]:
+            ti = _make_ti()
+            process = MagicMock(spec=ProcessTracker)
+            process.pid = 12345
+            proc = _PopenActivitySubprocess(
+                id=ti.id,
+                pid=12345,
+                process=process,
+                process_log=structlog.get_logger(logger_name="task"),
+                stdin=MagicMock(spec=socket.socket),
+                client=MagicMock(spec=Client),
+                comm_server=MagicMock(spec=socket.socket),
+                logs_server=MagicMock(spec=socket.socket),
+            )
+            proc.ti = ti  # type: ignore[assignment]
+            proc._open_sockets[proc.stdin] = "requests"
+            if sidecar is None:
+                sidecar = _InProcessXComBackend(BaseXCom)
+            proc._sidecar_client = sidecar  # type: ignore[assignment]
+            procs.append(proc)
+            return proc, sidecar
+
+        yield make
+        for proc in procs:
+            proc.selector.close()
+
+    def test_normalizes_the_uris_in_the_sidecar(self, make_proc):
+        proc, sidecar = make_proc()
+
+        proc._handle_request(
+            NormalizeAssetUris(uris=["GS://bucket/key/", "plain", "gs://b/x?z=1&a=2"]), log, 7
+        )
+
+        assert _sent_body(proc) == {
+            "type": "NormalizedAssetUris",
+            "uris": {
+                "GS://bucket/key/": "gs://bucket/key",
+                "plain": "plain",
+                "gs://b/x?z=1&a=2": "gs://b/x?a=2&z=1",
+            },
+        }
+        assert [type(call) for call in sidecar.calls] == [NormalizeAssetUriCall]
+        assert sidecar.calls[0].uris == ["GS://bucket/key/", "plain", "gs://b/x?z=1&a=2"]
+
+    def test_applies_the_uri_handler_of_a_provider_in_the_sidecar_only(self, make_proc):
+        def lowercase_bucket(parsed):
+            return parsed._replace(netloc=parsed.netloc.lower())
+
+        proc, _ = make_proc()
+
+        with patch(
+            "airflow.sdk.definitions.asset._get_uri_normalizer",
+            autospec=True,
+            side_effect=lambda scheme: lowercase_bucket if scheme == "s3" else None,
+        ):
+            proc._handle_request(NormalizeAssetUris(uris=["s3://BUCKET/key"]), log, 7)
+
+        assert _sent_body(proc)["uris"] == {"s3://BUCKET/key": "s3://bucket/key"}
+
+    def test_never_normalizes_in_the_supervisor(self, make_proc):
+        reply = NormalizedUris(uris={"s3://b/k/": "s3://b/k"})
+        proc, sidecar = make_proc(_ScriptedSidecar(reply))
+
+        with patch("airflow.sdk.definitions.asset._sanitize_uri", autospec=True) as sanitize:
+            proc._handle_request(NormalizeAssetUris(uris=["s3://b/k/"]), log, 7)
+
+        sanitize.assert_not_called()
+        assert _sent_body(proc) == {"type": "NormalizedAssetUris", "uris": {"s3://b/k/": "s3://b/k"}}
+        assert len(sidecar.calls) == 1
+
+    def test_a_request_without_uris_is_answered_without_the_sidecar(self, make_proc):
+        proc, sidecar = make_proc()
+
+        proc._handle_request(NormalizeAssetUris(uris=[]), log, 7)
+
+        assert _sent_body(proc) == {"type": "NormalizedAssetUris", "uris": {}}
+        assert sidecar.calls == []
+
+    def test_a_uri_that_is_not_valid_answers_an_error(self, make_proc):
+        proc, _ = make_proc()
+
+        proc._handle_request(NormalizeAssetUris(uris=["gs://b/ok/", "airflow://reserved"]), log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["exception_type"] == AssetUriError.__name__
+        assert error["detail"]["message"] == (
+            "AssetUriError: Invalid asset URI at position 1: ValueError: Asset scheme 'airflow' is reserved"
+        )
+
+    def test_a_sidecar_that_fails_answers_an_error(self, make_proc):
+        proc, _ = make_proc(_ScriptedSidecar(SidecarCallFailed(error="The Python sidecar exited")))
+
+        proc._handle_request(NormalizeAssetUris(uris=["gs://b/k/"]), log, 7)
+
+        error = _sent_error(proc)
+        assert error["error"] == ErrorType.GENERIC_ERROR.value
+        assert error["detail"]["exception_type"] == AssetUriError.__name__
+        assert error["detail"]["message"] == "The Python sidecar exited"
+
+    @patch(
+        "airflow.sdk.coordinators._sidecar.process.task_process_uses_exec", autospec=True, return_value=False
+    )
+    def test_a_real_sidecar_takes_the_call(self, _, make_proc):
+        proc, _ = make_proc()
+        client = proc._sidecar_client = _create_sidecar_client(proc)
+        answer: list[Any] = []
+        try:
+            client.call(NormalizeAssetUriCall(uris=["GS://bucket/key/"]), answer.append)
+            sidecar = client._current
+            assert sidecar is not None
+            deadline = time.monotonic() + 10
+            while not answer and time.monotonic() < deadline:
+                sidecar.service(0.1)
+        finally:
+            client.close()
+
+        assert answer == [NormalizedUris(uris={"GS://bucket/key/": "gs://bucket/key"})]
+
+    def test_only_a_language_sdk_supervisor_takes_the_request(self):
+        assert NormalizeAssetUris in _PopenActivitySubprocess._request_handlers
+        assert NormalizeAssetUris not in ActivitySubprocess._request_handlers
 
 
 class TestResolveArtifactBundle:
