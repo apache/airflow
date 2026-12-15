@@ -529,8 +529,8 @@ class TestSnowflakeSqlApiHook:
             ("%2e%2e", None, "/api/v2/statements/%252e%252e"),
         ],
     )
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_get_request_url_header_params_encodes_query_id(
         self, mock_get_header, mock_conn_param, query_id, url_suffix, expected_path
     ):
@@ -543,8 +543,8 @@ class TestSnowflakeSqlApiHook:
         assert urlsplit(requests.Request("GET", url, params=params).prepare().url).path == expected_path
 
     @pytest.mark.parametrize("query_id", ["", ".", ".."])
-    @mock.patch(f"{HOOK_PATH}._get_conn_params")
-    @mock.patch(f"{HOOK_PATH}.get_headers")
+    @mock.patch(f"{HOOK_PATH}._get_conn_params", autospec=True)
+    @mock.patch(f"{HOOK_PATH}.get_headers", autospec=True)
     def test_get_request_url_header_params_rejects_dot_segments(
         self, mock_get_header, mock_conn_param, query_id
     ):
