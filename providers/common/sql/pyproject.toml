@@ -162,6 +162,9 @@ apache-airflow-providers-standard = {workspace = true}
 [project.entry-points."apache_airflow_provider"]
 provider_info = "airflow.providers.common.sql.get_provider_info:get_provider_info"
 
+[project.entry-points."airflow.plugins"]
+common_sql = "airflow.providers.common.sql.plugins.check_metrics:CommonSQLCheckMetricsPlugin"
+
 [tool.flit.module]
 name = "airflow.providers.common.sql"
 
