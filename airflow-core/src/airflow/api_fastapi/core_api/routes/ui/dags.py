@@ -269,7 +269,7 @@ def get_dags(
                     ranked.c.state,
                 )
                 .where(ranked.c.rn <= dag_runs_limit)
-                .order_by(ranked.c.run_after.desc())
+                .order_by(ranked.c.run_after.desc(), ranked.c.id.desc())
             )
         )
 
