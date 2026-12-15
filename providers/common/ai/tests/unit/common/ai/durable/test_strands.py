@@ -193,16 +193,29 @@ class TestInvokeDurably:
         assert "needs a human" not in str(exc_info.value)
 
     @pytest.mark.parametrize(
-        ("interrupt_in", "expected_calls"),
+        ("interrupt_in", "calls_before_clear", "expected_calls"),
         [
-            pytest.param(("first",), {"first": 1, "second": 1, "third": 1}, id="no tool finished first"),
-            pytest.param(("third",), {"first": 1, "second": 2, "third": 1}, id="a tool finished first"),
+            pytest.param(
+                ("first",),
+                {},
+                {"first": 1, "second": 1, "third": 1},
+                id="no tool finished first",
+            ),
+            pytest.param(
+                ("third",),
+                {"first": 1, "second": 1},
+                {"first": 1, "second": 2, "third": 1},
+                id="a tool finished first",
+            ),
         ],
     )
-    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(self, task, interrupt_in, expected_calls):
+    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(
+        self, task, interrupt_in, calls_before_clear, expected_calls
+    ):
         with pytest.raises(UnsupportedToolDeferralError):
             task.run(interrupt_in=interrupt_in)
         assert task.store.store
+        assert task.tool_calls == calls_before_clear
 
         assert task.run() == "done"
 
