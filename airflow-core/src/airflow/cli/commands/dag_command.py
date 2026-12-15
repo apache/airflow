@@ -796,10 +796,10 @@ def dag_list_jobs(args, dag: DAG | None = None, *, session: Session = NEW_SESSIO
 @providers_configuration_loaded
 @provide_session
 def dag_list_dag_runs(args, dag: DAG | None = None, *, session: Session = NEW_SESSION) -> None:
-    """List dag runs for a given DAG."""
+    """List dag runs for a given DAG or across all DAGs."""
     if dag:
         args.dag_id = dag.dag_id
-    else:
+    elif args.dag_id:
         dag = DagModel.get_dagmodel(args.dag_id, session=session)
 
         if not dag:
