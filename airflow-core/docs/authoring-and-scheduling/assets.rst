@@ -116,6 +116,8 @@ With ``@asset.multi``, ``description`` describes only the Dag, and each outlet c
 
 Only a description written on an asset in a Dag file is stored. An asset that a task adds at runtime through an ``AssetAlias`` is stored without one.
 
+A task can read the stored description from an asset it looks up, such as ``self.description`` in an ``@asset`` function, and from the asset of an event in ``inlet_events``. The assets in ``triggering_asset_events`` do not carry it.
+
 Like ``extra``, the description does **NOT** affect the identity of an asset, so a Dag that only consumes the asset can name it without repeating the description:
 
 .. code-block:: python

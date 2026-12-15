@@ -389,6 +389,7 @@ class Test_AssetMainOperator:
                 uri="s3://bucket/object",
                 group="MLModel",
                 extra={"k": "v"},
+                description="One row per order",
             ),
             AssetResult(name="inlet_asset_1", uri="s3://bucket/object1", group="asset", extra=None),
             AssetResult(name="inlet_asset_2", uri="inlet_asset_2", group="asset", extra=None),
@@ -409,6 +410,7 @@ class Test_AssetMainOperator:
             uri="s3://bucket/object",
             group="MLModel",
             extra={"k": "v"},
+            description="One row per order",
         )
         assert kwargs["context"] is context
         assert kwargs["inlet_asset_1"] == Asset(name="inlet_asset_1", uri="s3://bucket/object1")
