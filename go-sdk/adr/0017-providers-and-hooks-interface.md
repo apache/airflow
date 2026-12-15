@@ -17,7 +17,6 @@
  under the License.
  -->
 
-
 # 17. Providers and hooks interface
 
 Date: 2026-12-14
@@ -29,17 +28,26 @@ Proposed. It records the Go spelling of core ADR-0025.
 ## Context
 
 Go cannot load code at run time. A Dag definition's executable links the providers it imports. A task of a Python
-Dag runs a provider through its plugin executable in `go_providers_path`.
+Dag runs a provider through the provider's own executable in `go_providers_path`.
 
 ## Decision
 
 1. `airflow.Hook` is a struct to embed. It lives in package `airflow`, because `Connection` takes an
-   `airflow.Context`.
+   `airflow.Context`. Every hook implements `airflow.ConnHook[C]`, whose `Conn` returns the library client, as
+   `getConn()` does in TypeScript and Java.
 2. A provider is its own Go module, `github.com/apache/airflow/go-sdk/providers/<name>`, so the SDK module depends on
    no provider. Its root package calls `provider.Register` in `init()`. Importing a hooks or operators package
    directly links only that package.
-3. The registry is internal. A Dag executable and a provider plugin both print their registrations as part of
-   `--airflow-metadata`, so the coordinator can read them without running a task.
+3. `provider.Define(meta, newOperator)` declares an operator under its Python class path and returns the function a
+   Dag calls to add it as a task. `newOperator` runs once per task run, so each run gets a fresh operator (Go
+   ADR 18). With a nil `newOperator`, the result binds an operator that Python or another SDK implements (core
+   ADR-0026). Argument struct fields carry the Python name in an `airflow:"name[,required]"` tag.
+4. The registry is internal. A provider executable prints its registrations when run with `--airflow-metadata`,
+   so the coordinator learns which executable has which operator without starting a task. No factory runs.
+5. `go_providers_path` has the same layout as Java's `java_providers_path`: one directory per provider, named after
+   the provider ID. The SDK's `airflow-provider-runner` sits at the root. For a task that no bundle declares, the
+   runner reads `--airflow-metadata` from each provider executable and starts the one that registers the task's
+   class path.
 
 ## Signature
 
@@ -57,10 +65,27 @@ type Hook struct {
 
 // Connection reads the hook's connection through actx.Client(), once per hook.
 func (h *Hook) Connection(actx Context) (sdk.Connection, error)
+
+// ConnHook is what every hook implements.
+type ConnHook[C any] interface {
+    // Conn returns the library client, as Python's get_conn() does.
+    Conn(actx Context) (C, error)
+}
 ```
 
 ```go
 package provider
+
+// Meta names an operator's Python class.
+type Meta struct {
+    Module    string
+    ClassName string
+    IsSensor  bool
+}
+
+// Define declares an operator. newOperator runs once per task run. A nil newOperator binds an operator
+// implemented elsewhere.
+func Define[A, R any](meta Meta, newOperator func() airflow.Operator[A, R]) func(args A) airflow.OperatorTask
 
 // Registration is what a provider package registers from init(). Each factory runs on first use.
 type Registration struct {
@@ -68,11 +93,11 @@ type Registration struct {
     ID string
     // PythonPackage is the Python wrapper distribution, or empty when there is none.
     PythonPackage string
-    // Operators is keyed by the operator's Python class path (ADR-0026).
+    // Operators is keyed by the operator's Python class path. A factory returns what Define returned.
     Operators map[string]func() any
     // Hooks is keyed by conn_type. A factory takes the connection ID, or "" for the hook's default.
     Hooks map[string]func(connID string) any
-    // Storage is keyed by URL scheme (ADR-0030).
+    // Storage is keyed by URL scheme (core ADR-0031).
     Storage map[string]func() any
 }
 
@@ -96,7 +121,7 @@ type Registry interface {
 
 ## Example
 
-The provider registers itself and exports the hook:
+The provider registers itself and exports the hook and the operator:
 
 ```go
 // github.com/apache/airflow/go-sdk/providers/amazon
@@ -104,7 +129,10 @@ func init() {
     provider.Register(provider.Registration{
         ID:            "go.amazon",
         PythonPackage: "apache-airflow-providers-go-amazon",
-        Hooks:         map[string]func(string) any{"aws": func(id string) any { return hooks.NewS3Hook(id) }},
+        Operators: map[string]func() any{
+            "airflow.providers.go.amazon.operators.s3.S3ListOperator": func() any { return operators.S3ListOperator },
+        },
+        Hooks: map[string]func(string) any{"aws": func(id string) any { return hooks.NewS3Hook(id) }},
     })
 }
 ```
@@ -112,6 +140,8 @@ func init() {
 ```go
 // github.com/apache/airflow/go-sdk/providers/amazon/hooks
 type S3Hook struct{ airflow.Hook }
+
+var _ airflow.ConnHook[*s3.Client] = (*S3Hook)(nil)
 
 // NewS3Hook returns a hook for connID, or for "aws_default" when connID is "".
 func NewS3Hook(connID string) *S3Hook {
@@ -121,7 +151,6 @@ func NewS3Hook(connID string) *S3Hook {
     return &S3Hook{airflow.Hook{ConnID: connID, ConnTypes: []string{"aws"}}}
 }
 
-// Conn returns an S3 client, as Python's get_conn() does.
 func (h *S3Hook) Conn(actx airflow.Context) (*s3.Client, error) {
     conn, err := h.Connection(actx)
     if err != nil {
@@ -140,6 +169,40 @@ func (h *S3Hook) Conn(actx airflow.Context) (*s3.Client, error) {
         Credentials: credentials.NewStaticCredentialsProvider(login, password, ""),
     }), nil
 }
+```
+
+```go
+// github.com/apache/airflow/go-sdk/providers/amazon/operators
+type S3ListOperatorArgs struct {
+    Bucket    airflow.Templated[string] `airflow:"bucket,required"`
+    Prefix    airflow.Templated[string] `airflow:"prefix"`
+    AwsConnID string                    `airflow:"aws_conn_id"`
+}
+
+type s3List struct{}
+
+func (s3List) Execute(actx airflow.Context, args S3ListOperatorArgs) ([]string, error) {
+    client, err := hooks.NewS3Hook(args.AwsConnID).Conn(actx)
+    if err != nil {
+        return nil, err
+    }
+    out, err := client.ListObjectsV2(actx, &s3.ListObjectsV2Input{
+        Bucket: aws.String(args.Bucket.Value()),
+        Prefix: aws.String(args.Prefix.Value()),
+    })
+    if err != nil {
+        return nil, err
+    }
+    keys := make([]string, 0, len(out.Contents))
+    for _, object := range out.Contents {
+        keys = append(keys, aws.ToString(object.Key))
+    }
+    return keys, nil
+}
+
+var S3ListOperator = provider.Define(provider.Meta{
+    Module: "airflow.providers.go.amazon.operators.s3", ClassName: "S3ListOperator",
+}, func() airflow.Operator[S3ListOperatorArgs, []string] { return s3List{} })
 ```
 
 A Dag definition adds it with `go get github.com/apache/airflow/go-sdk/providers/amazon` and imports what it uses.
@@ -163,6 +226,10 @@ func countReports(actx airflow.Context) (int32, error) {
 
 func main() {
     dag := airflow.Dag("s3_report", airflow.DagSpec{Schedule: "@daily"})
+    dag.Task(operators.S3ListOperator(operators.S3ListOperatorArgs{
+        Bucket: airflow.Of("reports"),
+        Prefix: airflow.Of("daily/{{ ds }}/"),
+    }), airflow.TaskSpec{TaskID: "list_reports"})
     dag.Task(countReports)
 
     bundle := airflow.Bundle()
@@ -173,15 +240,15 @@ func main() {
 }
 ```
 
-For Python Dags and other SDKs, the worker image holds the provider runner and the provider's plugin executable
-under `go_providers_path`:
+For Python Dags and other SDKs, the worker image holds the runner and one directory per provider under
+`go_providers_path`:
 
 ```
 /opt/airflow/go-providers/airflow-provider-runner
-/opt/airflow/go-providers/plugins/airflow-provider-go-amazon
+/opt/airflow/go-providers/go-amazon/airflow-provider-go-amazon
 ```
 
 ## Consequences
 
-- A Python Dag's task can only use providers that are installed as plugin executables.
+- A Python Dag's task can only use providers whose executables are in `go_providers_path`.
 - A hook factory must not dial any service. It only builds the hook.

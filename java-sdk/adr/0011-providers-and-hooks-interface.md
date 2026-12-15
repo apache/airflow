@@ -17,7 +17,6 @@
  under the License.
  -->
 
-
 # ADR-0011: Java Providers and Hooks Interface
 
 ## Status
@@ -29,7 +28,11 @@ Proposed. It records the Java spelling of core ADR-0025.
 1. `org.apache.airflow.sdk.Hook<C>` is an abstract class. A task passes its injected `Client` to the hook.
 2. A provider is the Maven artifact `org.apache.airflow:airflow-provider-java-<name>`, with the SDK as a `provided`
    dependency. Its classes live in `org.apache.airflow.providers.java.<name>`.
-3. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
+3. An operator is a class annotated with `@ProviderOperator` that implements `Operator<R>` (Java ADR-0012), with
+   `@Param` fields for its arguments. The annotation processor generates its Dag-side binding in the package that
+   mirrors the Python module, with a builder per `@Param`. A binding for an operator that Python implements has the
+   same shape (core ADR-0026).
+4. A provider jar carries `META-INF/airflow/provider.json`. The registry reads it from the bundle's jars and from each
    directory under `java_providers_path`, which gets its own `URLClassLoader`. It loads a class by name on first use.
    A hook class has a public `(Client, String connId)` constructor, so the registry can build it.
 
@@ -53,6 +56,35 @@ public abstract class Hook<C> {
   /** Returns the library client, as Python's get_conn() does. */
   public abstract C getConn() throws Exception;
 }
+```
+
+```java
+package org.apache.airflow.sdk.provider;
+
+/** Declares an operator under the Python class path module + "." + name. */
+@Retention(RetentionPolicy.RUNTIME) @Target(ElementType.TYPE)
+public @interface ProviderOperator {
+  /** The Python module. */
+  String module();
+  /** The Python class name. Empty takes the annotated class's simple name. */
+  String name() default "";
+  String description() default "";
+  boolean canSkipDownstream() default false;
+}
+
+/** An operator argument. */
+@Retention(RetentionPolicy.RUNTIME) @Target(ElementType.FIELD)
+public @interface Param {
+  /** The Python argument name. Empty converts the field name to snake_case. */
+  String name() default "";
+  boolean required() default false;
+  boolean templated() default false;
+  String description() default "";
+  String[] choices() default {};
+}
+
+/** What a binding's build() returns. dag.task(id, operatorTask) adds it. */
+public interface OperatorTask<R> {}
 ```
 
 Internal to the runtime:
@@ -79,12 +111,14 @@ interface ProviderRegistry {
 ```json
 {"provider": "java.amazon",
  "pythonPackage": "apache-airflow-providers-java-amazon",
+ "operators": {"airflow.providers.java.amazon.operators.s3.S3ListOperator":
+               "org.apache.airflow.providers.java.amazon.operators.S3List"},
  "hooks": {"aws": "org.apache.airflow.providers.java.amazon.hooks.S3Hook"}}
 ```
 
 ## Example
 
-The provider's hook:
+The provider's hook and operator:
 
 ```java
 package org.apache.airflow.providers.java.amazon.hooks;
@@ -109,12 +143,41 @@ public final class S3Hook extends Hook<S3Client> {
 }
 ```
 
-A Dag definition adds `implementation("org.apache.airflow:airflow-provider-java-amazon:<version>")` to its build. The
-bundle carries the jar, so workers need nothing more. Annotation style:
+```java
+package org.apache.airflow.providers.java.amazon.operators;
+
+@ProviderOperator(module = "airflow.providers.java.amazon.operators.s3", name = "S3ListOperator")
+public class S3List implements Operator<List<String>> {
+  @Param(required = true, templated = true)
+  public String bucket;
+
+  @Param(templated = true)
+  public String prefix = "";
+
+  @Param public String awsConnId = "aws_default";
+
+  @Override
+  public List<String> execute(OperatorContext context) {
+    try (var s3 = new S3Hook(context.client, awsConnId).getConn()) {
+      var request = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix).build();
+      return s3.listObjectsV2(request).contents().stream().map(S3Object::key).collect(Collectors.toList());
+    }
+  }
+}
+```
+
+The processor generates `org.apache.airflow.providers.java.amazon.operators.s3.S3ListOperator`. A Dag definition
+adds `implementation("org.apache.airflow:airflow-provider-java-amazon:<version>")` to its build. The bundle carries
+the jar, so workers need nothing more. Annotation style:
 
 ```java
 @Airflow.Dag(id = "s3_report", schedule = "@daily")
 public class S3ReportAnnotation {
+  @Airflow.Task(id = "list_reports")
+  public OperatorTask<List<String>> listReports() {
+    return S3ListOperator.builder().bucket("reports").prefix("daily/{{ ds }}/").build();
+  }
+
   @Airflow.Task(id = "count_reports")
   public int countReports(Client client) {
     try (var s3 = new S3Hook(client).getConn()) {
@@ -141,6 +204,7 @@ public class S3ReportInterface {
 
   public static DagDef build() {
     var dag = new DagDef("s3_report").config("schedule", "@daily");
+    dag.task("list_reports", S3ListOperator.builder().bucket("reports").prefix("daily/{{ ds }}/").build());
     dag.task("count_reports", CountReports.class);
     return dag;
   }

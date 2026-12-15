@@ -46,7 +46,8 @@ bind core interfaces and apply to every language SDK, not just the Java SDK.
 - [ADR-0018](0018-task-execution-context-across-lang-sdks.md): task execution context across Lang SDKs — one read-only `ti` with a nested `dagRun`, every value stored once.
 - [ADR-0021](0021-retry-policies-across-lang-sdks.md): retry policies across Lang SDKs, evaluated by the runtime, with Python policies run in the Python sidecar.
 - [ADR-0022](0022-callback-routing-across-lang-sdks.md): callback routing across Lang SDKs: a Dag-level `executor`, `callback_queue` and `callback_executor`, and a queue and executor per Python reference and deadline callback.
-- [ADR-0025](0025-providers-and-hooks-across-lang-sdks.md): providers and hooks across Lang SDKs: one implementation per provider, a hook over `getConnection`, a provider registry per runtime, and where to install.
+- [ADR-0025](0025-providers-and-hooks-across-lang-sdks.md): providers implemented in a Lang SDK: one implementation per provider, a hook over `getConnection`, a provider registry per runtime, and where to install.
+- [ADR-0026](0026-python-provider-operators-in-lang-sdk-dags.md): Python provider operators in Lang SDK Dags: a binding package per provider, and a Python worker that builds the operator from the run context.
 
 Decisions specific to a single SDK stay next to that SDK — for example, the Go SDK's bundle-format
 decisions live in [`go-sdk/adr/`](../../../go-sdk/adr). Java-SDK-only interface-design decisions —
