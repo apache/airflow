@@ -123,6 +123,26 @@ is handy for one-off or pre-release builds. Either way, `main` should stay on a
 `-SNAPSHOT` version between releases: a snapshot sorts after `<VERSION>` and
 before the GA, so no extra bump is needed after a beta.
 
+### Build the release notes
+
+A pull request with a user-visible change to the SDK adds a newsfragment to
+`java-sdk/newsfragments/`, named `<PR number>.<type>.rst`. The types, and when a
+change deserves one, are the same as for
+[Airflow core](../contributing-docs/18_contribution_workflow.rst#newsfragments).
+
+Before tagging the first release candidate of a version, preview the notes
+towncrier builds from them:
+
+```bash
+uv run --project devel-common towncrier build --draft --version <VERSION> \
+  --date <YYYY-MM-DD> --dir java-sdk --config java-sdk/newsfragments/config.toml
+```
+
+Then run the same command without `--draft`. It adds the version's notes to
+`java-sdk/RELEASE_NOTES.rst` and removes the newsfragments it used; commit both
+before tagging, so the tagged commit carries them. With no newsfragments, the
+notes for the version read "No significant changes."
+
 ### Tag the release candidate
 
 Tag the release commit, keeping the RC number in the tag name so a failed vote
@@ -298,6 +318,9 @@ on release candidate <VERSION>-rc<N>.
 
 Changes since <the last release>: <a one-line description>
 
+Release notes:
+https://github.com/apache/airflow/blob/java-sdk/<VERSION>-rc<N>/java-sdk/RELEASE_NOTES.rst
+
 The release candidate contains the following Maven artifacts, all under group id org.apache.airflow:
 
 - Main SDK API
@@ -351,6 +374,7 @@ Pre-send checklist:
 
 * Every staged artifact above resolves in the Nexus staging repository. Cross
   check against the BOM, not just this list from memory.
+* `java-sdk/RELEASE_NOTES.rst` at the tag has a section for `<VERSION>`.
 * `Changes since rc<N-1>` and the vote deadline are filled in. Compute the
   deadline rather than typing it, 72 hours from when you send the email:
 
@@ -567,4 +591,5 @@ regression test reproducing the bug before fixing it.
   new/changed fields.
 - Add or update tests for every changed behaviour.
 - For user-visible changes to `task-sdk/`, add a newsfragment under
-  `airflow-core/newsfragments/`.
+  `airflow-core/newsfragments/`, and for those to the Java SDK, under
+  `java-sdk/newsfragments/`.
