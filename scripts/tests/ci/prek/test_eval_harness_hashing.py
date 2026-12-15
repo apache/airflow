@@ -17,111 +17,170 @@
 from __future__ import annotations
 
 import pytest
+from eval_harness.exceptions import EvalSetupError
 from eval_harness.hashing import (
-    compute_guidance_hash,
-    compute_skill_hash,
+    HASH_FILE_NAME,
+    compute_suite_hash,
+    eval_command,
+    list_suite_files,
     read_recorded_hash,
+    read_suite_content,
     write_recorded_hash,
 )
 
-SKILL = "draft-text"
+SKILL = ".agents/skills/demo"
 
 
-def test_compute_guidance_hash_is_deterministic(guidance):
-    agents_file, cases_dir = guidance
+def test_list_suite_files_has_own_and_group_files_but_no_sibling_suite(suites_repo):
+    write_recorded_hash("abc", suites_repo.xx / HASH_FILE_NAME)
 
-    assert compute_guidance_hash(agents_file, cases_dir) == compute_guidance_hash(agents_file, cases_dir)
+    assert list_suite_files(suites_repo.xx, suites_repo.suites, suites_repo.root) == [
+        "suites/demo/locales/xx/cases.yaml",
+        "suites/demo/schema.json",
+    ]
 
 
-def test_compute_guidance_hash_is_unchanged_for_existing_inputs(guidance):
-    """Hashes already recorded on main must keep matching after skill suites were added."""
-    agents_file, cases_dir = guidance
-    # Bytes, not text: write_text would turn the newlines into CRLF on Windows.
-    agents_file.write_bytes(b"golden rule\n")
-    (cases_dir / "newsfragment.yaml").write_bytes(b"- description: case\n")
-
-    assert (
-        compute_guidance_hash(agents_file, cases_dir)
-        == "498518ff92a26c7a4ff3fcd2f4a2093f1a760613543c4243ea95bfc07b192f1b"
+def test_compute_suite_hash_is_deterministic(suites_repo):
+    assert compute_suite_hash(suites_repo.xx, suites_repo.suites, suites_repo.root, 1) == compute_suite_hash(
+        suites_repo.xx, suites_repo.suites, suites_repo.root, 1
     )
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("suite", "edit"),
     [
+        pytest.param("agents_md", lambda root: (root / "AGENTS.md").write_text("revised\n"), id="agents-md"),
         pytest.param(
-            lambda agents_file, cases_dir: agents_file.write_text("golden rule, revised\n"),
-            id="agents-content",
+            "dev", lambda root: (root / "dev/AGENTS.md").write_text("revised\n"), id="nested-agents-md"
         ),
         pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "newsfragment.yaml").write_text(
-                "- description: revised case\n"
-            ),
+            "agents_md",
+            lambda root: (root / "AGENTS.md").write_text("golden rule\n<!-- a comment the agent reads -->\n"),
+            id="agents-md-comment",
+        ),
+        pytest.param(
+            "xx", lambda root: (root / SKILL / "SKILL.md").write_text("revised\n"), id="skill-entry"
+        ),
+        pytest.param(
+            "xx", lambda root: (root / SKILL / "locales/xx.md").write_text("revised\n"), id="own-locale-guide"
+        ),
+        pytest.param(
+            "xx",
+            lambda root: (root / "suites/demo/locales/xx/cases.yaml").write_text("- description: revised\n"),
             id="case-content",
         ),
         pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "routing.yaml").write_text(
-                "- description: another case\n"
-            ),
-            id="case-added",
+            "xx",
+            lambda root: (root / "suites/demo/locales/xx/extra.json").write_text("{}\n"),
+            id="suite-file-added",
         ),
         pytest.param(
-            lambda agents_file, cases_dir: (cases_dir / "newsfragment.yaml").rename(
-                cases_dir / "renamed.yaml"
+            "xx",
+            lambda root: (root / "suites/demo/locales/xx/cases.yaml").rename(
+                root / "suites/demo/locales/xx/renamed.yaml"
             ),
-            id="case-renamed",
+            id="suite-file-renamed",
+        ),
+        pytest.param(
+            "xx",
+            lambda root: (root / "suites/demo/schema.json").write_text(
+                '{"type": "object", "required": ["a"]}'
+            ),
+            id="group-file-value",
+        ),
+        pytest.param("xx", lambda root: (root / ".claude/skills/demo").unlink(), id="skill-link-removed"),
+        pytest.param(
+            "xx",
+            lambda root: [
+                (root / ".claude/skills/demo").unlink(),
+                (root / ".claude/skills/demo").symlink_to("../../.agents/skills/other"),
+            ],
+            id="skill-link-retargeted",
         ),
     ],
 )
-def test_compute_guidance_hash_changes_when_inputs_change(guidance, mutate):
-    agents_file, cases_dir = guidance
-    before = compute_guidance_hash(agents_file, cases_dir)
+def test_compute_suite_hash_changes_with_what_the_suite_tests_or_its_cases(suites_repo, suite, edit):
+    suite_dir = getattr(suites_repo, suite)
+    before = compute_suite_hash(suite_dir, suites_repo.suites, suites_repo.root, 1)
 
-    mutate(agents_file, cases_dir)
+    edit(suites_repo.root)
 
-    assert compute_guidance_hash(agents_file, cases_dir) != before
+    assert compute_suite_hash(suite_dir, suites_repo.suites, suites_repo.root, 1) != before
 
 
 @pytest.mark.parametrize(
-    "mutate",
+    ("suite", "edit"),
     [
         pytest.param(
-            lambda skill_file, suite_dir: skill_file.write_text("draft rules, revised\n"),
-            id="skill-content",
+            "xx", lambda root: (root / "AGENTS.md").write_text("revised\n"), id="agents-md-for-skill"
         ),
         pytest.param(
-            lambda skill_file, suite_dir: (suite_dir / "output-schema.json").write_text(
-                '{"type": "object", "required": ["title"]}\n'
-            ),
-            id="schema-content",
+            "xx",
+            lambda root: (root / SKILL / "locales/yy.md").write_text("revised\n"),
+            id="other-locale-guide",
         ),
         pytest.param(
-            lambda skill_file, suite_dir: (suite_dir / "cases" / "titles.yaml").write_text(
-                "- description: revised case\n"
-            ),
-            id="case-content",
+            "agents_md",
+            lambda root: (root / SKILL / "SKILL.md").write_text("revised\n"),
+            id="skill-for-agents-md",
         ),
         pytest.param(
-            lambda skill_file, suite_dir: (suite_dir / "cases" / "comments.yaml").write_text(
-                "- description: another case\n"
-            ),
-            id="case-added",
+            "agents_md", lambda root: (root / "dev/AGENTS.md").write_text("revised\n"), id="nested-for-root"
+        ),
+        pytest.param("dev", lambda root: (root / "AGENTS.md").write_text("revised\n"), id="root-for-nested"),
+        pytest.param("xx", lambda root: (root / "README.md").write_text("not tested\n"), id="other-file"),
+        pytest.param(
+            "xx",
+            lambda root: write_recorded_hash("abc", root / "suites/demo/locales/xx" / HASH_FILE_NAME),
+            id="hash-file",
         ),
         pytest.param(
-            lambda skill_file, suite_dir: (suite_dir / "cases" / "titles.yaml").rename(
-                suite_dir / "cases" / "renamed.yaml"
+            "xx",
+            lambda root: (root / "suites/demo/locales/yy/cases.yaml").write_text("- description: x\n"),
+            id="sibling-suite",
+        ),
+        pytest.param(
+            "xx",
+            lambda root: [
+                (root / ".gitignore").write_text(".DS_Store\n"),
+                (root / "suites/demo/locales/xx/.DS_Store").write_text("finder state\n"),
+            ],
+            id="ignored-file",
+        ),
+        pytest.param(
+            "xx",
+            lambda root: (root / "suites/demo/locales/xx/cases.yaml").write_text(
+                "# Why this case exists.\n- description: case  # inline note\n"
             ),
-            id="case-renamed",
+            id="yaml-comment",
+        ),
+        pytest.param(
+            "xx",
+            lambda root: (root / "suites/demo/locales/xx/cases.yaml").write_text("[{description: case}]\n"),
+            id="yaml-formatting",
+        ),
+        pytest.param(
+            "xx",
+            lambda root: (root / "suites/demo/schema.json").write_text(
+                '{\n  "required": [],\n  "type": "object"\n}\n'
+            ),
+            id="json-formatting-and-key-order",
         ),
     ],
 )
-def test_compute_skill_hash_changes_when_inputs_change(skill, mutate):
-    skill_file, suite_dir = skill
-    before = compute_skill_hash(skill_file, suite_dir)
+def test_compute_suite_hash_ignores_what_the_suite_does_not_use(suites_repo, suite, edit):
+    suite_dir = getattr(suites_repo, suite)
+    before = compute_suite_hash(suite_dir, suites_repo.suites, suites_repo.root, 1)
 
-    mutate(skill_file, suite_dir)
+    edit(suites_repo.root)
 
-    assert compute_skill_hash(skill_file, suite_dir) != before
+    assert compute_suite_hash(suite_dir, suites_repo.suites, suites_repo.root, 1) == before
+
+
+def test_compute_suite_hash_changes_with_the_run_version(suites_repo):
+    assert compute_suite_hash(suites_repo.xx, suites_repo.suites, suites_repo.root, 2) != compute_suite_hash(
+        suites_repo.xx, suites_repo.suites, suites_repo.root, 1
+    )
 
 
 def test_read_recorded_hash_returns_none_when_missing(tmp_path):
@@ -129,20 +188,25 @@ def test_read_recorded_hash_returns_none_when_missing(tmp_path):
 
 
 def test_write_then_read_roundtrip(tmp_path):
-    hash_file = tmp_path / "last-eval-hash.txt"
+    hash_file = tmp_path / HASH_FILE_NAME
 
     write_recorded_hash("abc123", hash_file)
 
     assert read_recorded_hash(hash_file) == "abc123"
     assert hash_file.read_text().startswith("# Generated by dev/skill-evals/eval.py")
-    assert "SKILL_NAME" not in hash_file.read_text()
+    assert f"Run `{eval_command()}` to regenerate." in hash_file.read_text()
     assert hash_file.read_text().endswith("abc123\n")
 
 
-def test_a_skill_hash_file_names_the_run_that_regenerates_it(tmp_path):
-    hash_file = tmp_path / "last-eval-hash.txt"
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        pytest.param("cases.yaml", "- description: [unclosed\n", id="yaml"),
+        pytest.param("schema.json", "{not json", id="json"),
+    ],
+)
+def test_read_suite_content_rejects_files_it_cannot_read_as_data(tmp_path, name, content):
+    (tmp_path / name).write_text(content)
 
-    write_recorded_hash("abc123", hash_file, skill_name=SKILL)
-
-    assert f"SKILL_NAME={SKILL} prek run run-skill-eval" in hash_file.read_text()
-    assert read_recorded_hash(hash_file) == "abc123"
+    with pytest.raises(EvalSetupError, match="cannot be read as data"):
+        read_suite_content(tmp_path / name)

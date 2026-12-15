@@ -14,7 +14,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""The pinned promptfoo: where its state lives, finding the agent SDKs next to it, reading its report."""
+"""promptfoo, which asks the agents the cases: its pinned version, config, command and results."""
 
 from __future__ import annotations
 
@@ -30,12 +30,12 @@ from eval_harness.repo import run
 
 if TYPE_CHECKING:
     from eval_harness.runtimes import Runtime
+    from eval_harness.suites import Run, Suite
 
 PROMPTFOO_VERSION = "0.121.17"
-
-
-# Tool state lives under .build (repo-scoped, established cleanup culture);
-# per-run reports go to files/ per the AGENTS.md output convention.
+# Every case gives the agent its task in the ``request`` variable.
+PROMPT = "{{request}}"
+# promptfoo's history, kept between runs for its viewer.
 PROMPTFOO_STATE_DIR = repo.BUILD_DIR / "promptfoo"
 
 
@@ -48,7 +48,7 @@ def find_sdk_modules(runtime: Runtime) -> Path:
     Only the hook's own install root counts, never promptfoo's nested
     node_modules: promptfoo declares both SDKs as optional dependencies, so a
     prek env holds two copies of each, and its bundled Codex build ships a
-    binary whose Developer ID certificate Apple has revoked — macOS kills it on
+    binary whose Developer ID certificate Apple has revoked, so macOS kills it on
     exec. Resolving by location rather than by version keeps the pins in
     .pre-commit-config.yaml the single source of truth.
     """
@@ -79,6 +79,18 @@ def find_sdk_modules(runtime: Runtime) -> Path:
     )
 
 
+def build_promptfoo_config(run_plan: Run, providers: list[dict], suite: Suite) -> dict:
+    default_test: dict = {"options": {"disableVarExpansion": True}}
+    if suite.skill:
+        default_test["assert"] = [{"type": "skill-used", "value": suite.skill}]
+    return {
+        "prompts": [PROMPT],
+        "providers": providers,
+        "defaultTest": default_test,
+        "tests": [case.test for case in run_plan.cases],
+    }
+
+
 def build_promptfoo_command(config_path: Path, results_file: Path, args: list[str]) -> list[str]:
     """Return the ``promptfoo eval`` command for one run, with the user's promptfoo ``args`` last."""
     # --no-cache: an answer must come from this run's agent, never from promptfoo's
@@ -93,3 +105,12 @@ def count_provider_errors(results_file: Path) -> int:
     except (OSError, KeyError, ValueError):
         return 0
     return sum(1 for r in results if (r.get("response") or {}).get("error"))
+
+
+def combine_returncodes(returncodes: list[int]) -> int:
+    """Return the first real failure, else 100 if any assertion failed, else 0."""
+    # promptfoo exits 100 when some assertions failed: the eval still completed.
+    failures = [code for code in returncodes if code not in (0, 100)]
+    if failures:
+        return failures[0]
+    return 100 if 100 in returncodes else 0

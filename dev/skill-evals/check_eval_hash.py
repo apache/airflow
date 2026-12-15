@@ -15,72 +15,47 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Verify the skill-eval ran against the current guidance files.
+"""Check that every skill-eval suite was rerun after what it tests or its cases changed.
 
-``dev/skill-evals/eval.py`` records a hash of its inputs in
-``dev/skill-evals/last-eval-hash.txt`` after every completed run. This hook
-recomputes the hash from the current file contents and fails when AGENTS.md
-or the eval cases changed without a re-run. A skill with its own suite under
-``dev/skill-evals/skills/<name>/`` is checked the same way against the hash in
-that suite, recorded by a ``SKILL_NAME=<name>`` run. The hash proves the eval
-*ran* on this exact content — not that all cases passed.
-
-The comparison is pure file content — no git state — so the hook behaves
-identically at commit time, at push time, and in CI (``prek --all-files``).
+``eval.py`` records a hash of each suite after a complete run. This hook recomputes
+each hash and fails when any of them changed since. The hash is computed from the files
+alone, so it shows that a rerun is due; it cannot prove that one happened, and it says
+nothing about whether the cases passed. Files that no suite tests are not checked.
+``eval_harness.subjects`` says what each suite tests, and ``eval_harness.hashing`` what
+its hash covers.
 """
 
 from __future__ import annotations
 
 import sys
 
-from eval_harness.hashing import (
-    compute_guidance_hash,
-    compute_skill_hash,
-    eval_command,
-    read_recorded_hash,
-    skill_suites,
-)
-from eval_harness.repo import REPO_ROOT
-
-AGENTS_FILE = REPO_ROOT / "AGENTS.md"
-CASES_DIR = REPO_ROOT / "dev" / "skill-evals" / "cases"
-HASH_FILE = REPO_ROOT / "dev" / "skill-evals" / "last-eval-hash.txt"
-SKILLS_DIR = REPO_ROOT / ".agents" / "skills"
-SKILL_EVALS_DIR = REPO_ROOT / "dev" / "skill-evals" / "skills"
+from eval_harness import hashing, repo, subjects
+from eval_harness.exceptions import EvalSetupError
+from eval_harness.hashing import eval_command, is_suite_stale
+from eval_harness.subjects import find_suite_dirs, get_suite_name
 
 
 def main() -> int:
-    stale: list[str] = []
-    if compute_guidance_hash(AGENTS_FILE, CASES_DIR) != read_recorded_hash(HASH_FILE):
-        stale.append(
-            "AGENTS.md or dev/skill-evals/cases/ changed without re-running the"
-            " skill-eval\n(dev/skill-evals/last-eval-hash.txt does not match).\n"
-            "\n"
-            f"  Run:  {eval_command()}\n"
-            "        then commit the updated dev/skill-evals/last-eval-hash.txt"
-        )
-    for suite_dir in skill_suites(SKILL_EVALS_DIR):
-        name = suite_dir.name
-        skill_file = SKILLS_DIR / name / "SKILL.md"
-        if not skill_file.is_file():
-            stale.append(
-                f"dev/skill-evals/skills/{name}/ has cases, but .agents/skills/{name}/SKILL.md"
-                " does not exist.\n  Rename or remove the suite along with the skill."
-            )
-            continue
-        hash_file = suite_dir / "last-eval-hash.txt"
-        if compute_skill_hash(skill_file, suite_dir) != read_recorded_hash(hash_file):
-            stale.append(
-                f"The {name} skill or its cases changed without re-running its skill-eval\n"
-                f"(dev/skill-evals/skills/{name}/last-eval-hash.txt does not match).\n"
-                "\n"
-                f"  Run:  {eval_command(name)}\n"
-                f"        then commit the updated dev/skill-evals/skills/{name}/last-eval-hash.txt"
-            )
+    suites_dir = subjects.SUITES_DIR
+    try:
+        stale = [
+            get_suite_name(suite_dir, suites_dir)
+            for suite_dir in find_suite_dirs(suites_dir)
+            if is_suite_stale(suite_dir, suites_dir, repo.REPO_ROOT, hashing.RUN_VERSION)
+        ]
+    except EvalSetupError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
     if not stale:
         return 0
+    names = ", ".join(stale)
     print(
-        "\n\n".join(stale) + "\n"
+        f"Skill-eval suite(s) changed without a rerun: {names}\n"
+        "(what they test, their cases or the eval's RUN_VERSION differ from <suite>/last-eval-hash.txt).\n"
+        "\n"
+        f"  Run:  {eval_command()}\n"
+        "        (it runs exactly the suites listed above)\n"
+        "        then commit the updated dev/skill-evals/suites/<suite>/last-eval-hash.txt\n"
         "\n"
         "  WIP commit: SKIP=check-eval-hash git commit ...\n"
         "  Can't run the eval? Ask a maintainer to run it and push the updated\n"
