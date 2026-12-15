@@ -270,24 +270,21 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
             except ValueError:
                 return
 
-        direct = rel.as_posix().replace(":", "_")
         queues = getattr(handler, "queues", None)
-        if isinstance(queues, dict) and hasattr(handler, "FLUSH") and hasattr(handler, "FLUSH_TIMEOUT"):
-            q = queues.get(direct)
+        if isinstance(queues, dict):
+            q = queues.get(rel.as_posix().replace(":", "_"))
             if q is None:
                 # Rotated and held watcher files share the live file's stream under its producer dir.
                 with self._stream_dirs_lock:
                     stream = self._stream_dirs.get(rel.parent) or self._stream_dirs.get(rel.parent.parent)
                 q = queues.get(stream) if stream is not None else None
-            if q is None:
-                return
-            if hasattr(q, "all_tasks_done") and hasattr(q, "unfinished_tasks"):
+            if q is not None:
                 q.put(handler.FLUSH)
                 with q.all_tasks_done:
                     q.all_tasks_done.wait_for(lambda: q.unfinished_tasks == 0, timeout=handler.FLUSH_TIMEOUT)
-                return
+            return
 
-        # Degrade to a full flush if watchtower no longer exposes per-stream queue internals.
+        # Degrade to a full flush if watchtower no longer exposes per-stream queues.
         with self._stream_dirs_lock:
             has_stream = rel.parent in self._stream_dirs or rel.parent.parent in self._stream_dirs
         if has_stream:

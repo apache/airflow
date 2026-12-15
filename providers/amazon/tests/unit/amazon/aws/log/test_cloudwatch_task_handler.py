@@ -875,20 +875,11 @@ class TestCloudWatchPerStreamFlush:
             mock_put.assert_not_called()
             mock_flush.assert_not_called()
 
-    @pytest.mark.parametrize(
-        "extra_attrs",
-        [
-            pytest.param({}, id="missing-queues"),
-            pytest.param(
-                {"queues": {TRIGGER_STREAM: object()}, "FLUSH": object(), "FLUSH_TIMEOUT": 10},
-                id="unexpected-queue-type",
-            ),
-        ],
-    )
-    def test_upload_falls_back_to_handler_flush_when_watchtower_shape_changes(self, tmp_path, extra_attrs):
+    def test_upload_falls_back_to_handler_flush_when_queues_missing(self, tmp_path):
         subject = self._make_io(tmp_path)
-        base_spec = ["log_stream_name", "handle", "flush", "shutting_down"]
-        fake_handler = mock.Mock(spec=[*base_spec, *extra_attrs], shutting_down=False, **extra_attrs)
+        fake_handler = mock.Mock(
+            spec=["log_stream_name", "handle", "flush", "shutting_down"], shutting_down=False
+        )
         subject._cached_handler = fake_handler
 
         with conf_vars({("logging", "base_log_folder"): tmp_path.as_posix()}):
