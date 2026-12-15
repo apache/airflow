@@ -379,7 +379,7 @@ XCom references should be defined inside the Python Dag (they are task dependenc
 actually read the values out in the language implementation, and vice versa. See specific language SDK
 documentation on how to do this correctly.
 
-A stub task can be the Dag run's result. Put :func:`@result <airflow.sdk.result>` on top of ``@task.stub``. Airflow tells the runtime when it starts the task, and a runtime that supports this marks the XCom it pushes, so the ``/wait`` API returns the value. No language SDK runtime marks the result yet. Once one does, the API server and the worker's Task SDK must both be on a version with this support, because older clients do not receive the flag. See :ref:`dag-result`.
+No language SDK runtime supports :func:`@result <airflow.sdk.result>` on a stub task yet. A stub task marked with it still runs and succeeds, but the ``/wait`` API returns no result for it and no error. To get a stub task's return value now, name the task in the request: ``/wait?interval=1&result=<task_id>``. Once a runtime supports ``@result``, put it on top of ``@task.stub``. The API server and the worker's Task SDK must then both be on a version with this support, because older clients do not receive the flag. See :ref:`dag-result`.
 
 .. note::
 
@@ -586,6 +586,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
      - ✗
+   * - ``dag-result`` (MAY †)
+     - ✗
+     - ✗
+     - ✗
 
 .. list-table:: Python Dag with stub TaskHandler
    :header-rows: 1
@@ -612,6 +616,10 @@ shows the SDK release that shipped it. Each row and its tier (MUST, SHOULD, MAY)
      - ✗
      - ✗
    * - ``task-callbacks`` (MAY)
+     - ✗
+     - ✗
+     - ✗
+   * - ``dag-result`` (MAY)
      - ✗
      - ✗
      - ✗
