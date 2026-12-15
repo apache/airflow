@@ -105,10 +105,12 @@ instead, which on Docker means each sandbox's direct endpoint. That is
 ``use_server_proxy`` off: the worker calls the sandbox, so it also needs network access
 to the hosts the sandboxes run on.
 
-``SandboxSpec.env`` is sent to the server when the sandbox is created. The sandbox
-starts from ``image``, ``python:3.12-slim`` by default; an image with your packages
-already installed needs no network at all, which is the alternative to the PyPI
-allowlist in the next example.
+``SandboxSpec.env`` is sent to the server when the sandbox is created. That happens before
+the backend reads the enforced network policy back, so when the server does not enforce a
+deny-all or allowlist policy, the sandbox is destroyed and the task fails, but ``env`` has
+already reached the server. The sandbox starts from ``image``, ``python:3.12-slim`` by
+default; an image with your packages already installed needs no network at all, which is
+the alternative to the PyPI allowlist in the next example.
 
 Run an agent on it
 ------------------
