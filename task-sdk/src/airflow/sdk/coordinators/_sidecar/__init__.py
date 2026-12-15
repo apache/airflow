@@ -16,11 +16,12 @@
 # specific language governing permissions and limitations
 # under the License.
 """
-The Python sidecar of the tasks of a language SDK runtime.
+The Python sidecar of a language SDK runtime.
 
 Some jobs of a language SDK task need Python code that the runtime cannot run, such as the configured XCom
 backend. The supervisor runs them in a sidecar process of the task, so the long-lived supervisor process
-keeps none of their state.
+keeps none of their state. The Dag processor runs a sidecar of its own while it parses a Dag file, for the
+values that only Python can resolve, such as an asset URI.
 
 - ``client``: the supervisor side, which queues the calls, and starts, watches and replaces the process.
 - ``breaker``: the circuit breaker that stops the client restarting a sidecar that keeps failing.
@@ -30,4 +31,5 @@ keeps none of their state.
 - ``context``: what the sidecar hands each handler.
 - ``jobs``: one module per job, each a set of calls and the handlers that run them.
 - ``task``: the sidecar of a task, with the jobs it runs.
+- ``parse``: the sidecar of a Dag file parse, with the jobs it runs.
 """
