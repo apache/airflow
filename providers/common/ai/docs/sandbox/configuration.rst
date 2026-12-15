@@ -325,6 +325,13 @@ hostname:
     :start-after: [START howto_sandbox_spec_callable_credential]
     :end-before: [END howto_sandbox_spec_callable_credential]
 
+Use a function for ``spec`` when only the sandbox's own settings depend on the run.
+The operator still sees the ``SandboxToolset`` when the Dag loads, so the checks
+that ``durable`` and ``enable_hitl_review`` make on a sandbox apply to it. Use
+``Toolset(factory)`` when more than the spec, such as the backend or the toolset itself,
+has to be chosen per run: the operator cannot look inside a toolset built when the run
+starts, so those checks do not see it.
+
 How it behaves:
 
 - The function is called when the task is first rendered on the worker, never when the
@@ -339,7 +346,10 @@ How it behaves:
   ``SandboxSpec`` fails the task with an error naming the function and the type it
   returned; a spec with an ``owner`` is refused.
 - A backend that cannot enforce a field of the returned spec still refuses it when the
-  toolset provisions the sandbox, before anything is created.
+  toolset provisions the sandbox, before anything is created. The exception is a network
+  policy that the backend can only check on the sandbox it has created: OpenSandbox and
+  OpenShell create the sandbox, with ``env`` already sent, then read the enforced policy
+  back and destroy the sandbox if it differs from the one requested.
 - The task log records the network policy the function chose (``block_network``,
   ``allow_egress_to``, ``allow_egress_to_cidrs``), never ``env``.
 - A function cannot be combined with ``attach_to``, and it is not supported for a
