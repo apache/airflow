@@ -17,7 +17,6 @@
  under the License.
  -->
 
-
 # ADR-0011: TypeScript Providers and Hooks Interface
 
 ## Status
@@ -26,12 +25,17 @@ Proposed. It records the TypeScript spelling of core ADR-0025.
 
 ## Decision
 
-1. `Hook<TClient>` and `registerProvider()` are exported from `@apache-airflow/ts-sdk`. `getConn()` keeps the Python
-   hook name, because `getClient()` already returns the Airflow client.
+1. `Hook<TClient>`, `registerProvider()` and `defineProviderOperator()` are exported from `@apache-airflow/ts-sdk`.
+   `getConn()` keeps the Python hook name, because `getClient()` already returns the Airflow client.
 2. A provider is the npm package `@apache-airflow/providers-ts-<name>`, with `@apache-airflow/ts-sdk` as a peer
    dependency. Its entry module (`.`) calls `registerProvider()` and imports nothing else eagerly. Its
    `package.json` has an `airflow` field, so the provider runner knows to import that entry.
-3. The registry is internal to the runtime.
+3. `defineProviderOperator(meta, OperatorClass)` declares an operator under its Python class path, and returns the
+   function a Dag calls to add it as a task. The class extends `BaseOperator` (TS ADR-0012). Without a class, the
+   result binds an operator that Python or another SDK implements (core ADR-0026).
+4. The provider runner is a second entry point of `@apache-airflow/ts-sdk`, `airflow-ts-provider-runner`. The Node
+   coordinator starts it, in place of a bundle, for a task that no bundle declares, such as a Python Dag's task.
+5. The registry is internal to the runtime.
 
 ## Signature
 
@@ -48,6 +52,25 @@ export abstract class Hook<TClient> {
   abstract getConn(): Promise<TClient>;
 }
 
+export interface ProviderOperatorMeta<TArgs extends object> {
+  /** The Python module and class name of the operator's class path. */
+  readonly module: string;
+  readonly className: string;
+  /** The Python argument name of each TypeScript argument. */
+  readonly params: { readonly [K in keyof TArgs]-?: { readonly name: string; readonly required?: boolean } };
+  /** Python names of the arguments that Airflow renders. */
+  readonly templateFields?: readonly string[];
+  readonly isSensor?: boolean;
+}
+
+/** Called in a Dag with the task's inputs. `dag.task(taskId, operatorTask)` adds it. */
+export type ProviderOperator<TArgs extends object, TResult> = (args: TaskInputs<TArgs>) => OperatorTask<TResult>;
+
+export function defineProviderOperator<TArgs extends object, TResult = unknown>(
+  meta: ProviderOperatorMeta<TArgs>,
+  operator?: new () => BaseOperator<TArgs, TResult>,
+): ProviderOperator<TArgs, TResult>;
+
 export type HookClass = (new (connId?: string) => Hook<unknown>) & { readonly connTypes: readonly string[] };
 
 /** What a provider registers when its entry module is imported. Each value loads its module on first use. */
@@ -56,11 +79,11 @@ export interface ProviderInfo {
   readonly provider: string;
   /** The Python wrapper distribution, when the provider has one. */
   readonly pythonPackage?: string;
-  /** Keyed by the Python class path of the operator (ADR-0026). */
-  readonly operators?: Readonly<Record<string, () => Promise<unknown>>>;
+  /** Keyed by the Python class path of the operator. */
+  readonly operators?: Readonly<Record<string, () => Promise<ProviderOperator<never, unknown>>>>;
   /** Keyed by `conn_type`. */
   readonly hooks?: Readonly<Record<string, () => Promise<HookClass>>>;
-  /** Keyed by URL scheme (ADR-0030). */
+  /** Keyed by URL scheme (core ADR-0031). */
   readonly storage?: Readonly<Record<string, () => Promise<unknown>>>;
 }
 
@@ -75,7 +98,7 @@ export interface ProviderRegistry {
   /** Every registered provider. Loads no provider module. */
   list(): readonly ProviderInfo[];
   /** Each lookup loads the module on first use, and throws an error naming the package when nothing matches. */
-  operator(classpath: string): Promise<unknown>;
+  operator(classpath: string): Promise<ProviderOperator<never, unknown>>;
   hook(connType: string): Promise<HookClass>;
   storageBackend(scheme: string): Promise<unknown>;
 }
@@ -86,7 +109,7 @@ export function loadProviderRegistry(nodeModules: readonly string[]): Promise<Pr
 
 ## Example
 
-The provider's hook and entry module:
+The provider's hook, operator and entry module:
 
 ```ts
 // @apache-airflow/providers-ts-amazon, hooks/s3.ts
@@ -112,12 +135,51 @@ export class S3Hook extends Hook<S3Client> {
 ```
 
 ```ts
+// @apache-airflow/providers-ts-amazon, operators/s3.ts
+import { BaseOperator, defineProviderOperator } from "@apache-airflow/ts-sdk";
+import { ListObjectsV2Command } from "@aws-sdk/client-s3";
+import { S3Hook } from "../hooks/s3.js";
+
+export interface S3ListOperatorArgs {
+  readonly bucket: string;
+  readonly prefix?: string;
+  readonly awsConnId?: string;
+}
+
+class S3List extends BaseOperator<S3ListOperatorArgs, string[]> {
+  async execute({ bucket, prefix, awsConnId }: S3ListOperatorArgs): Promise<string[]> {
+    const s3 = await new S3Hook(awsConnId).getConn();
+    const out = await s3.send(new ListObjectsV2Command({ Bucket: bucket, Prefix: prefix }));
+    return (out.Contents ?? []).map((object) => object.Key ?? "");
+  }
+}
+
+export const S3ListOperator = defineProviderOperator<S3ListOperatorArgs, string[]>(
+  {
+    module: "airflow.providers.ts.amazon.operators.s3",
+    className: "S3ListOperator",
+    params: {
+      bucket: { name: "bucket", required: true },
+      prefix: { name: "prefix" },
+      awsConnId: { name: "aws_conn_id" },
+    },
+    templateFields: ["bucket", "prefix"],
+  },
+  S3List,
+);
+```
+
+```ts
 // @apache-airflow/providers-ts-amazon, index.ts
 import { registerProvider } from "@apache-airflow/ts-sdk";
 
 registerProvider({
   provider: "ts.amazon",
   pythonPackage: "apache-airflow-providers-ts-amazon",
+  operators: {
+    "airflow.providers.ts.amazon.operators.s3.S3ListOperator": async () =>
+      (await import("./operators/s3.js")).S3ListOperator,
+  },
   hooks: { aws: async () => (await import("./hooks/s3.js")).S3Hook },
 });
 ```
@@ -129,9 +191,12 @@ imports the entry module too only when the runtime has to find something by name
 ```ts
 import { Dag } from "@apache-airflow/ts-sdk";
 import { S3Hook } from "@apache-airflow/providers-ts-amazon/hooks/s3";
+import { S3ListOperator } from "@apache-airflow/providers-ts-amazon/operators/s3";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 
 export const dag = new Dag("s3_report", { schedule: "@daily" });
+
+dag.task("list_reports", S3ListOperator({ bucket: "reports", prefix: "daily/{{ ds }}/" }))();
 
 dag.task("count_reports", async () => {
   const s3 = await new S3Hook().getConn();
