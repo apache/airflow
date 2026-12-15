@@ -35,6 +35,7 @@ import os
 import pickle
 import re
 import reprlib
+import shlex
 import shutil
 import signal
 import sys
@@ -49,11 +50,13 @@ from types import FrameType
 from typing import TYPE_CHECKING, Any, NoReturn, TextIO, TypeVar
 
 import structlog
+import tenacity
 from jsonschema.exceptions import SchemaError
 from packaging.version import Version
-from sqlalchemy import inspect, select, text, update
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy import event, inspect, select, text, update
+from sqlalchemy.exc import DBAPIError, IntegrityError, PendingRollbackError
 from sqlalchemy.orm import joinedload
+from sqlalchemy.orm.exc import StaleDataError
 
 from airflow import settings
 from airflow._shared.timezones import timezone
@@ -73,6 +76,7 @@ from airflow.local_run.logs import (
     read_attempt_failure,
     record_startup_events,
 )
+from airflow.local_run.ownership import LOCAL_RUN_JOB_TYPE, assign_local_trigger_queue
 from airflow.local_run.runtimes import (
     check_native_task_routes,
     check_project_coordinators,
@@ -84,12 +88,14 @@ from airflow.local_run.runtimes import (
 )
 from airflow.local_run.secrets_backend import LocalRunSecretsBackend
 from airflow.local_run.supervised import SupervisedTries, find_descendants, stop_processes
+from airflow.local_run.ui import build_run_url, read_live_ui_url
 from airflow.models.dag import DagModel
+from airflow.models.dagbag import DBDagBag
 from airflow.models.dagrun import DagRun
 from airflow.models.dynamic_region import load_region_ancestry
 from airflow.models.task_coordinates import enclosing_loop
 from airflow.models.taskinstance import TaskInstance, TaskInstanceNote, find_task_markers_to_clear
-from airflow.models.trigger import resolve_input_timeout
+from airflow.models.trigger import Trigger, resolve_input_timeout
 from airflow.models.xcom import XCOM_RETURN_KEY, XComModel
 from airflow.sdk import DAG
 from airflow.sdk._shared.secrets_masker import redact
@@ -98,8 +104,10 @@ from airflow.sdk.definitions.dag import _run_dag_run_to_completion
 from airflow.sdk.definitions.local_run import (
     LAUNCHER_DIRECTORY_PREFIX,
     LOCAL_RUN_ENV,
+    PROJECT_HOME_NAME,
     allow_classes_defined_in,
     find_loaded_module,
+    find_project_root,
     get_setup_error_kind,
     is_ide_debugger_attached,
     refuse_breakpoint,
@@ -142,8 +150,6 @@ PARENT_POLL_SECONDS = 1.0
 # What stops a run: Ctrl-C, and the SIGTERM and SIGHUP that reach its process group when the launcher is
 # terminated or its terminal closes. Left to their defaults they would end this process, not its tries.
 INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
-# The job a local run's process registers, and records as its run's creator while it drives the run.
-LOCAL_RUN_JOB_TYPE = "LocalRunJob"
 # How the note of a task instance that a selection left out, or stood in for with inputs, begins. A later
 # rerun reads from the note that the task did not run: nothing else records it.
 NOT_SELECTED_NOTE = "Not selected: "
@@ -407,6 +413,9 @@ def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None
                     run_conf=request.get("run_conf"),
                     triggered_by=triggered_by,
                 )
+        # From here on every trigger this process creates is for one of its tries; those created while storing
+        # the Dags, for asset watchers, are the project triggerer's.
+        event.listen(Trigger, "before_insert", assign_local_trigger_queue)
         interrupted = threading.Event()
         tries = SupervisedTries(session=session, fork_server=fork_server)
 
@@ -425,6 +434,9 @@ def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None
             for ti in instances:
                 if ti.state == TaskInstanceState.AWAITING_INPUT:
                     if ti.trigger_timeout is None:
+                        if keep_history:
+                            # The project UI can still supply an answer, even if it starts later.
+                            continue
                         raise UsageSetupError(
                             f"Task {ti.task_id!r} needs human input. Set a response timeout for a local run."
                         )
@@ -493,6 +505,17 @@ def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None
             outcome, log_path = tries.run(ti, task)
             report_attempt(ti, _state_name(outcome), log_path)
 
+        def announce_input_wait(tis: list[TaskInstance]) -> None:
+            ui_url = read_live_ui_url(home)
+            report(
+                describe_input_wait(
+                    [get_task_label(ti.task_id, ti.map_index) for ti in tis],
+                    run_url=build_run_url(ui_url, dag_run.dag_id, dag_run.run_id) if ui_url else None,
+                    root=root,
+                    cwd=Path.cwd(),
+                )
+            )
+
         install_interrupt_handlers(handle_interrupt)
         report(heading)
         started = time.monotonic()
@@ -506,6 +529,8 @@ def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None
                 on_idle=resolve_waits,
                 task_context=capture_try_in_process if debug else None,
                 execute_try=run_try_in_process if debug else run_supervised_try,
+                # A run without history has no project UI to answer in.
+                on_awaiting_input=announce_input_wait if keep_history else None,
             )
         except (KeyboardInterrupt, Exception) as error:
             # A task interrupted in this process, in debug mode, leaves what it started running, such as a
@@ -549,8 +574,14 @@ def run_requested_dag(request: dict[str, Any], *, fork_server: ForkServer | None
         # the project lock, which every start takes, so that none sees it half-way.
         with project_lock(home):
             get_run_lock_path(home, dag_run.id).unlink(missing_ok=True)
+        ui_url = read_live_ui_url(home) if keep_history else None
+        run_url = build_run_url(ui_url, dag_run.dag_id, dag_run.run_id) if ui_url else None
         total = time.monotonic() - request["started_at"]
-        report(summarize_run(payload, time.monotonic() - started, total, home if keep_history else None))
+        report(
+            summarize_run(
+                payload, time.monotonic() - started, total, home if keep_history else None, run_url=run_url
+            )
+        )
         return payload
     finally:
         session.close()
@@ -561,6 +592,19 @@ def install_interrupt_handlers(handler: Callable[[int, FrameType | None], None])
         # A hangup that was ignored on purpose, as nohup does, stays ignored.
         if interrupt != signal.SIGHUP or signal.getsignal(interrupt) != signal.SIG_IGN:
             signal.signal(interrupt, handler)
+
+
+def get_start_attempts() -> tenacity.Retrying:
+    """
+    Return the retries of a start: those of ``run_with_db_retries``, and of a ``PendingRollbackError`` too.
+
+    The project's Dag processor stores the Dags of a new file in the moment a start does. The one that
+    inserts a Dag second fails with an ``IntegrityError``, which storing the Dags retries without rolling
+    back, so it ends in a ``PendingRollbackError``. A second attempt sees the Dag.
+    """
+    return run_with_db_retries().copy(
+        retry=tenacity.retry_if_exception_type((DBAPIError, StaleDataError, PendingRollbackError))
+    )
 
 
 def start_run(
@@ -579,22 +623,27 @@ def start_run(
 
     Starts in one project take turns. A run that is already executing can still commit between this step's
     reads and its writes, which SQLite in WAL mode reports at once as a locked database instead of waiting;
-    only a new transaction gets past it.
+    only a new transaction gets past it. The new run's lock is taken before the project lock is released, so
+    a later start never mistakes this run for an abandoned one.
     """
     if TYPE_CHECKING:
         assert settings.Session is not None
     session = settings.Session()
-    for attempt in run_with_db_retries():
+    # Kept across attempts: an attempt that failed the runs has committed that, so the next finds none.
+    abandoned: list[DagRun] = []
+    for attempt in get_start_attempts():
         with attempt, project_lock(home):
             try:
+                abandoned.extend(fail_abandoned_runs(home, session=session))
                 register_dags(parsed, source, root, bundles, session=session)
                 session.commit()
                 scheduler_dag, dag_run = create_dag_run(dag, run_conf, triggered_by, session=session)
                 session.commit()
-            except DBAPIError:
+            except (DBAPIError, PendingRollbackError):
                 session.rollback()
                 raise
             lock_run(home, dag_run)
+    report_abandoned_runs(abandoned)
     return scheduler_dag, dag_run
 
 
@@ -647,15 +696,18 @@ def start_selected_run(
 
     The selected tasks rerun in the run that has their inputs, as Clear does, unless a new conf is given or
     no earlier run has those inputs: a new run then runs them and the tasks they need. Inputs given with the
-    request run them alone in a new run. Takes turns with other starts in the project, as :func:`start_run`
-    does.
+    request run them alone in a new run. Takes turns with other starts in the project, and records the runs
+    whose process ended, as :func:`start_run` does.
     """
     if TYPE_CHECKING:
         assert settings.Session is not None
     session = settings.Session()
-    for attempt in run_with_db_retries():
+    # Kept across attempts: an attempt that failed the runs has committed that, so the next finds none.
+    abandoned: list[DagRun] = []
+    for attempt in get_start_attempts():
         with attempt, project_lock(home):
             try:
+                abandoned.extend(fail_abandoned_runs(home, session=session))
                 register_dags(parsed, source, root, bundles, session=session)
                 session.commit()
                 scheduler_dag = build_scheduler_dag(dag)
@@ -699,6 +751,7 @@ def start_selected_run(
                 session.rollback()
                 raise
             lock_run(home, dag_run)
+    report_abandoned_runs(abandoned)
     # Clearing gives a run the latest Dag version from the database, which lacks the callbacks.
     dag_run.dag = scheduler_dag
     return scheduler_dag, dag_run, heading
@@ -1270,6 +1323,72 @@ def lock_run(home: Path, dag_run: DagRun) -> None:
         raise BlockingIOError(f"The lock of run {dag_run.run_id} is held by another process")
 
 
+def is_run_lock_held(path: Path) -> bool:
+    """Whether a process holds the run lock at ``path``: the process that drives the run is still there."""
+    try:
+        lock_file = path.open("r")
+    except FileNotFoundError:
+        return False
+    with lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
+def fail_abandoned_runs(home: Path, *, session: Session) -> list[DagRun]:
+    """
+    Record as failed, and return, each run whose process ended before the run did; fail that process's job.
+
+    A run's process holds the run's lock until it ends, and the operating system releases the lock however it
+    ends. The process can end before recording the run's outcome when it is killed, or in debug mode when a
+    task ends it, e.g. with ``os._exit``. It can also end after recording the outcome but before ending its
+    job, which would keep the project's scheduler away from the run for good; that job is failed too. A run
+    whose process still holds its lock is left alone. Call under the project lock, which every start and the
+    process that drives a run's end take, so that none is seen half-way, and which a start holds until it has
+    taken the lock of a run it reruns, so that removing a lock file here cannot remove that one's.
+
+    Failing a run commits the session, as ``set_dag_run_state_to_failed`` changes nothing otherwise; the
+    caller commits the rest.
+    """
+    candidates = list(
+        session.execute(
+            select(Job, DagRun)
+            .join(DagRun, DagRun.creating_job_id == Job.id)
+            .where(Job.job_type == LOCAL_RUN_JOB_TYPE, Job.state == JobState.RUNNING)
+        )
+    )
+    abandoned = []
+    dag_bag = DBDagBag()
+    for job, dag_run in candidates:
+        if is_run_lock_held(get_run_lock_path(home, dag_run.id)):
+            continue
+        if dag_run.state not in State.finished_dr_states:
+            if (scheduler_dag := dag_bag.get_dag_for_run(dag_run, session=session)) is not None:
+                set_dag_run_state_to_failed(
+                    dag=scheduler_dag, run_id=dag_run.run_id, commit=True, session=session
+                )
+            else:
+                # The API's way of ending a run's tries needs the run's Dag, so without it they stay as they were.
+                dag_run.set_state(DagRunState.FAILED)
+            abandoned.append(dag_run)
+        # The file is free, so no process holds it; one that takes it next creates it again.
+        get_run_lock_path(home, dag_run.id).unlink(missing_ok=True)
+        job.state = JobState.FAILED
+        job.end_date = timezone.utcnow()
+    return abandoned
+
+
+def report_abandoned_runs(dag_runs: list[DagRun]) -> None:
+    """Say which runs ``fail_abandoned_runs`` recorded as failed, once that is committed."""
+    for dag_run in dag_runs:
+        report(
+            f"Recorded run {dag_run.run_id} of Dag {dag_run.dag_id!r} as failed: its process ended before "
+            "the run finished"
+        )
+
+
 def drop_retries(ti: TaskInstance, *, session: Session) -> None:
     """
     Make the attempt about to start the task instance's last, whatever its ``retries`` say.
@@ -1340,6 +1459,22 @@ def report_task(
         report(f"  · {label} {state}")
 
 
+def describe_input_wait(labels: Sequence[str], *, run_url: str | None, root: Path, cwd: Path) -> str:
+    """Say which tasks wait for a response, and how to give it in the project's UI, which may not be running."""
+    waiting = (
+        f"Waiting for a response to {labels[0]}."
+        if len(labels) == 1
+        else f"Waiting for responses to {', '.join(labels)}."
+    )
+    if run_url is not None:
+        return f"{waiting} Respond in the project UI: {run_url}"
+    command = "airflow standalone --project"
+    # The command finds its project from the folder it runs in.
+    if find_project_root(cwd / PROJECT_HOME_NAME) != root:
+        command = f"cd {shlex.quote(str(root))} && {command}"
+    return f"{waiting} To respond, start the project UI in another terminal: {command}"
+
+
 def suggest_allowed_class(failure: str) -> str | None:
     """Say how the project allows a class that a task failed to deserialize, given the task's error."""
     match = re.match(r"ImportError: (\S+) was not found in allow list for deserialization imports", failure)
@@ -1350,13 +1485,16 @@ def suggest_allowed_class(failure: str) -> str | None:
     return f'To allow it, add it to pyproject.toml: [tool.airflow] allowed_deserialization_classes = ["{pattern}"]'
 
 
-def summarize_run(payload: dict[str, Any], elapsed: float, total: float, home: Path | None) -> str:
+def summarize_run(
+    payload: dict[str, Any], elapsed: float, total: float, home: Path | None, *, run_url: str | None = None
+) -> str:
     """
     Say how the run ended, and where its history is.
 
     ``elapsed`` is the time its tasks took, and ``total`` that of the whole run, from the call that started it.
-    ``home`` is None for a run that kept no history. Under an IDE's debugger, a run whose tasks failed also says
-    how to have the debugger stop where they failed.
+    ``home`` is None for a run that kept no history, and ``run_url`` is the run's page in the project's UI when
+    its server is running. Under an IDE's debugger, a run whose tasks failed also says how to have the debugger
+    stop where they failed.
     """
     times = f"{elapsed:.1f}s ({total:.1f}s total)"
     hint = ""
@@ -1377,7 +1515,9 @@ def summarize_run(payload: dict[str, Any], elapsed: float, total: float, home: P
                 "\nTo stop where a task fails, turn on User Uncaught Exceptions in VS Code's Breakpoints view, "
                 "or On raise and Ignore library files on PyCharm's Python exception breakpoint."
             )
-    if home:
+    if run_url:
+        where = f"View it at {run_url}"
+    elif home:
         where = f"History: {home}"
     else:
         where = "No history kept"

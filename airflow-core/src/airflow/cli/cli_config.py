@@ -649,6 +649,18 @@ ARG_REPLACE_MICRO = Arg(
     default=True,
 )
 
+# standalone
+ARG_STANDALONE_PROJECT = Arg(
+    ("--project",),
+    help="Serve and schedule the project in the current directory instead",
+    action="store_true",
+)
+ARG_STANDALONE_PORT = Arg(
+    ("-p", "--port"),
+    type=int,
+    help="With --project, the port to serve on, e.g. to keep a bookmark; a free one if left out",
+)
+
 # db
 ARG_DB_TABLES = Arg(
     ("-t", "--tables"),
@@ -2560,8 +2572,17 @@ core_commands: list[CLICommand] = [
     ActionCommand(
         name="standalone",
         help="Run an all-in-one copy of Airflow",
+        description=(
+            "Run an all-in-one copy of Airflow on AIRFLOW_HOME. With --project, serve Airflow's UI instead on "
+            "the runs kept in .airflow/ next to the project's pyproject.toml, found from the current "
+            "directory, and run a scheduler, a Dag processor and a triggerer for the project, which log to "
+            ".airflow/logs/. That server listens on 127.0.0.1 only, on a free port unless --port names one, "
+            "and needs no login: it accepts changes such as unpausing, Trigger and Clear from its own pages "
+            "and from programs on this machine, and refuses them from pages of other sites. While it runs, "
+            "runs in the project print a link to their page."
+        ),
         func=lazy_load_command("airflow.cli.commands.standalone_command.standalone"),
-        args=(),
+        args=(ARG_STANDALONE_PROJECT, ARG_STANDALONE_PORT),
     ),
     ActionCommand(
         name="bootstrap",

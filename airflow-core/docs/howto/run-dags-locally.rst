@@ -421,6 +421,105 @@ agent's ``Tool call: query``, but not Airflow's other informational lines. With 
 outputs from, ``--task`` runs the selected tasks in a new run with the tasks they need, or alone with the
 outputs you give with ``--input``, and ``--run-id`` is refused.
 
+.. _run-dags-locally:project-ui:
+
+See the history in the UI and schedule the Dags
+-----------------------------------------------
+
+To look at the runs of your scripts in Airflow's UI, and to run the project's Dags on their schedules, start the
+UI on the project's history from the project's folder, or a folder below it:
+
+.. code-block:: bash
+
+    uv run airflow standalone --project
+
+It prints the address it serves and runs until you stop it with Ctrl-C:
+
+.. code-block:: text
+
+    Airflow UI for /path/to/demo: http://127.0.0.1:53712/  (Ctrl-C to stop)
+
+The UI shows every run in the history, with its task states, logs and graph, whether a script, ``airflow run`` or
+the schedule started it. While it serves, the summary of a run you start from a script ends with ``View it at``
+and the address of the run's page.
+
+The server also starts a scheduler, a Dag processor and a triggerer for the project, each logging to
+``.airflow/logs/``, and stops them when it stops. They use the project's database and its ``LocalExecutor``, so the
+Dags of the project are scheduled as they are in a deployment: a Dag is paused when it is first stored, so unpause
+a Dag with a schedule in the UI, and its scheduled runs are added to the same history as the runs of your scripts.
+
+The server is for development, for you alone, on a machine you do not share:
+
+* It binds ``127.0.0.1`` only, on a free port unless you choose one with ``--port``, and records its address and
+  process in ``.airflow/ui.json``, which it removes when it stops. A project has one server: run
+  ``airflow standalone --project`` again in the project while it serves, and it prints the address of the running
+  server, or says that one is starting or stopping.
+* There is no sign-in: every request is the local user's, an admin. It answers only to the names ``127.0.0.1`` and
+  ``localhost``, and refuses a change, such as unpausing a Dag, when it comes from a page of any other origin, so a
+  web page open in your browser cannot change the project. A program that you run yourself, such as ``curl`` or
+  ``airflowctl``, is not a browser and is not refused; it could open the project's database anyway. Nor is a
+  program of another user of the machine, who would be the local user too and could run the project's Dags as you,
+  so do not serve a project on a machine whose other users you do not trust, and do not forward its port to other
+  machines. To run Airflow for more than one person, see :doc:`/installation/index`.
+* The server and its components follow the settings of a run, described in :ref:`run-dags-locally:settings`, and
+  answer for themselves in what a deployment's shell would otherwise set. What the shell says about the UI and the
+  API, such as ``[api] theme`` and ``instance_name``, applies to the server, and what you set in
+  ``[tool.airflow.api]`` wins over it. Every other setting passes through as the shell says, including
+  ``[core] default_impersonation``: a scheduled task runs as that user, through ``sudo -E -H -u``, as the task of a
+  script does, so a shell with that setting needs ``sudo`` to work here too.
+
+  The server fixes what it needs to serve the project's history and run its own components. These settings are
+  the project's, not a deployment's:
+
+  * The address, ``127.0.0.1``, and an empty ``[api] base_url``: a path in the base URL of a deployment would move
+    the Execution API that the components call.
+  * No certificate files, which every Execution API client of a component would load and fail the task when this
+    machine has none, and no cross-origin settings, which would let the pages of a deployment's sites read what
+    the server gives its local user.
+  * ``[triggerer] queues_enabled``, off, so that the project's triggerer takes the triggers that have no queue.
+  * For the Dag processor, the log directory ``.airflow/logs/dag_processor`` (the project's home), the setting
+    ``[dag_processor] use_execution_api`` off, so that it reads and writes the project's database itself, and a
+    ``refresh_interval`` that looks for new Dag files each time a bundle could be refreshed.
+
+  Options for these, from the shell or from a ``[tool.airflow]`` table, have no effect. The server logs at
+  ``WARNING``, so that a line per request does not bury its address; its components log at the level the shell or
+  the project gives. Whatever the shell or the project says, the server and its components use ``LocalExecutor``
+  and the local-user sign-in.
+
+  When the shell names a proxy in ``http_proxy``, ``https_proxy`` or ``all_proxy``, the components reach the
+  Execution API on the loopback without it; a ``NO_PROXY`` of ``*`` already does that and is left as it is. A proxy
+  that only the settings of the operating system name is not handled: behind one, set ``http_proxy`` and
+  ``https_proxy`` in the shell, so that the server can add the loopback exception.
+
+  A shell set up for a deployment can start the server and leave that deployment alone, with these exceptions,
+  which a run shares: settings that name a class or send telemetry are used as the shell says, so that a class
+  that cannot be imported stops the server, and an OpenLineage, OpenTelemetry or Sentry endpoint receives what the
+  project's tasks report. A plugins folder the shell names is loaded as well, by the server too: a plugin of a
+  deployment can add its own sign-in or other handling of requests to the server.
+* The Dag processor reads the Dags from the files of the project. Before it starts, the server writes an
+  ``.airflowignore`` file into the folders that hold the files of tools, such as ``.git``, ``node_modules`` and
+  virtual environments, so that their Python files are not read as Dags. A virtual environment you create while
+  the server serves has none: restart the server.
+
+A scheduled run of a Dag and a run of the same Dag that a script starts can run at the same time. Each task attempt
+runs once: while the process of a script is running a run, the run and its tasks belong to that process. The
+project's scheduler leaves them alone, and the project's triggerer leaves alone the triggers the process
+creates, which it runs itself. Everything else is the schedule's. Rerun a task of a scheduled run from its source
+file with ``uv run airflow run pipeline.py --task consume``, and the run belongs to that process until it ends,
+as it does for a run the script started; then the run is an ordinary run again, and clearing a task in the UI
+hands it to the scheduler.
+
+A task that waits for a response, such as an ``ApprovalOperator``, leaves the run waiting in the terminal of the
+script, which says which tasks wait and where to respond: the run's page in the UI while it serves, or else the
+command that starts it, to run in another terminal. Respond in the UI, and the run goes on in the script: the
+project's scheduler leaves the answered task to the script's process, as it leaves the rest of the run. A run with
+``--no-history`` has no project UI to answer in, and prints no such message.
+
+If the process of a script ends before the run records how it ended, for example because it was killed, the next
+run in the project, or the server within about ten seconds, records the run as failed and says so on the terminal:
+``Recorded run manual__... of Dag 'example' as failed: its process ended before the run finished``. A run whose
+process still runs is left alone.
+
 .. _run-dags-locally:settings:
 
 Settings of a run
@@ -624,7 +723,8 @@ Limits
 * A Dag that a factory function in another module builds runs from the script that binds it to a name at
   module level. Bind each Dag you run that way to a name in the file you run: a Dag held only in a list is
   not found. If the module that created the Dag also binds it to a name, the run uses that module's file.
-* Tasks awaiting human input need a response timeout. When it expires, the run uses the configured
-  defaults or fails the task if there are none.
+* With ``--no-history``, tasks awaiting human input need a response timeout because the project UI
+  cannot supply an answer. When a timeout expires, the run uses the configured defaults or fails
+  the task if there are none.
 * If a failed previous run blocks a task with ``depends_on_past=True``, fix that run or use ``--no-history``
   to try the file with a fresh database.

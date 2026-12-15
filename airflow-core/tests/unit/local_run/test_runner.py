@@ -39,7 +39,7 @@ import sys
 import textwrap
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -47,7 +47,7 @@ import psutil
 import pytest
 import time_machine
 from alembic.util import CommandError
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import OperationalError, PendingRollbackError
 from sqlalchemy.orm import Session, scoped_session
 
 from airflow.dag_processing.bundles.manager import DagBundlesManager
@@ -56,6 +56,7 @@ from airflow.local_run import runner
 from airflow.local_run.logs import TaskFailure
 from airflow.models.dag import DagModel
 from airflow.models.dagcode import DagCode
+from airflow.models.dagrun import DagRun
 from airflow.models.taskinstance import TaskInstance
 from airflow.sdk import DAG, Param, task, task_group
 from airflow.sdk.definitions.local_run import (
@@ -660,6 +661,55 @@ def test_failed_run_raises_with_result(project, capfd, debug):
     for noise in ("Task failed with exception", "No tasks to run"):
         assert noise not in out + err
     assert ": boom. History: " in err
+
+
+@pytest.mark.parametrize(
+    ("labels", "run_url", "cwd", "expected"),
+    [
+        pytest.param(
+            ["approve"],
+            "http://127.0.0.1:8080/dags/pipeline/runs/manual__1",
+            "my project",
+            "Waiting for a response to approve. "
+            "Respond in the project UI: http://127.0.0.1:8080/dags/pipeline/runs/manual__1",
+            id="ui running",
+        ),
+        pytest.param(
+            ["approve"],
+            None,
+            "my project",
+            "Waiting for a response to approve. "
+            "To respond, start the project UI in another terminal: airflow standalone --project",
+            id="ui not running",
+        ),
+        pytest.param(
+            ["review", "approve"],
+            None,
+            "my project/steps",
+            "Waiting for responses to review, approve. "
+            "To respond, start the project UI in another terminal: airflow standalone --project",
+            id="several tasks, in a folder of the project",
+        ),
+        pytest.param(
+            ["approve"],
+            None,
+            "other",
+            "Waiting for a response to approve. To respond, start the project UI in another terminal: "
+            "cd '{root}' && airflow standalone --project",
+            id="in another project",
+        ),
+    ],
+)
+def test_a_run_waiting_for_a_response_says_how_to_give_it(tmp_path, labels, run_url, cwd, expected):
+    root = tmp_path / "my project"
+    (root / "steps").mkdir(parents=True)
+    (tmp_path / "other").mkdir()
+    for folder in (root, tmp_path / "other"):
+        (folder / "pyproject.toml").touch()
+
+    message = runner.describe_input_wait(labels, run_url=run_url, root=root, cwd=tmp_path / cwd)
+
+    assert message == expected.format(root=root)
 
 
 def test_retried_attempt_is_reported_on_one_line(project, capfd):
@@ -3188,10 +3238,14 @@ def test_breakpoint_in_debug_mode_opens_the_debugger(project, tmp_path):
     assert "(Pdb) 410" in child.stdout
 
 
+@mock.patch.object(runner, "report_abandoned_runs", autospec=True)
+@mock.patch.object(runner, "fail_abandoned_runs", autospec=True, return_value=[])
 @mock.patch.object(runner, "lock_run", autospec=True)
 @mock.patch.object(runner, "create_dag_run", autospec=True)
 @mock.patch.object(runner, "register_dags", autospec=True)
-def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(register, create, lock, tmp_path):
+def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(
+    register, create, lock, fail_abandoned, report_abandoned, tmp_path
+):
     session = mock.create_autospec(Session, instance=True)
     locked = OperationalError("INSERT INTO dag_run", {}, sqlite3.OperationalError("database is locked"))
     create.side_effect = [locked, (mock.sentinel.scheduler_dag, mock.sentinel.dag_run)]
@@ -3211,6 +3265,8 @@ def test_start_run_retries_in_a_new_transaction_when_the_database_is_locked(regi
 
     assert started == (mock.sentinel.scheduler_dag, mock.sentinel.dag_run)
     assert register.call_count == 2
+    assert fail_abandoned.call_count == 2
+    report_abandoned.assert_called_once_with([])
     lock.assert_called_once_with(tmp_path, mock.sentinel.dag_run)
     session.rollback.assert_called_once_with()
 
@@ -3226,6 +3282,115 @@ def test_a_user_the_system_has_no_name_for_runs_without_a_name(getuser, error):
 @mock.patch.object(runner.getpass, "getuser", autospec=True, return_value="ada")
 def test_the_login_name_is_the_users(getuser):
     assert runner.find_login_name() == "ada"
+
+
+# What storing the Dags of a new file leaves of an attempt that lost the insert to the Dag processor's.
+LOST_INSERT = PendingRollbackError(
+    "This Session's transaction has been rolled back due to a previous exception"
+)
+
+
+def is_project_locked(home: Path) -> bool:
+    with open(home / ".lock", "w") as lock_file:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+
+
+@pytest.mark.db_test
+@pytest.mark.parametrize("start", ["start_run", "start_selected_run"])
+class TestStartingARun:
+    @pytest.fixture
+    def collaborators(self, tmp_path):
+        """What a start calls, patched, and the start's session; the rest of a start is the same for both."""
+        dag_run = mock.create_autospec(DagRun, instance=True)
+        patched = {
+            "report_abandoned_runs": {},
+            "fail_abandoned_runs": {"return_value": []},
+            "lock_run": {},
+            "register_dags": {},
+            "create_dag_run": {"return_value": (mock.sentinel.scheduler_dag, dag_run)},
+            "build_scheduler_dag": {},
+            "expand_task_selection": {"return_value": []},
+            "find_reused_upstream": {"return_value": []},
+            "find_rerun_target": {"return_value": None},
+            "describe_new_run": {"return_value": "heading"},
+            "start_run_for_selection": {"return_value": (mock.sentinel.scheduler_dag, dag_run, [])},
+        }
+        with ExitStack() as stack:
+            mocks = {
+                name: stack.enter_context(mock.patch.object(runner, name, autospec=True, **kwargs))
+                for name, kwargs in patched.items()
+            }
+            session = mock.create_autospec(Session, instance=True)
+            stack.enter_context(
+                mock.patch.object(runner.settings, "Session", spec=scoped_session, return_value=session)
+            )
+            mocks["session"] = session
+            mocks["dag_run"] = dag_run
+            yield mocks
+
+    @staticmethod
+    def start(start: str, home: Path):
+        arguments = {
+            "source": home / "pipeline.py",
+            "root": home,
+            "home": home,
+            "bundles": mock.sentinel.bundles,
+            "run_conf": None,
+            "triggered_by": DagRunTriggeredByType.TEST,
+        }
+        if start == "start_run":
+            return runner.start_run(mock.sentinel.bag, mock.sentinel.dag, **arguments)
+        selection = runner.TaskSelection(
+            task_ids=("task",),
+            task_group_ids=(),
+            include_upstream=False,
+            include_downstream=False,
+            run_id=None,
+        )
+        return runner.start_selected_run(mock.sentinel.bag, mock.sentinel.dag, selection, **arguments)
+
+    def test_retries_when_the_dag_processor_stored_the_dag_first(self, collaborators, start, tmp_path):
+        collaborators["register_dags"].side_effect = [LOST_INSERT, None]
+
+        self.start(start, tmp_path)
+
+        assert collaborators["register_dags"].call_count == 2
+        collaborators["session"].rollback.assert_called_once_with()
+        collaborators["lock_run"].assert_called_once_with(tmp_path, collaborators["dag_run"])
+
+    def test_reports_the_runs_an_attempt_recorded_as_failed_though_it_is_retried(
+        self, collaborators, start, tmp_path
+    ):
+        collaborators["fail_abandoned_runs"].side_effect = [[mock.sentinel.abandoned], []]
+        collaborators["register_dags"].side_effect = [LOST_INSERT, None]
+
+        self.start(start, tmp_path)
+
+        collaborators["report_abandoned_runs"].assert_called_once_with([mock.sentinel.abandoned])
+
+    def test_records_abandoned_runs_and_locks_its_run_under_the_project_lock(
+        self, collaborators, start, tmp_path
+    ):
+        held = []
+
+        def fail_abandoned_runs(home, *, session):
+            held.append(("recorded", is_project_locked(home)))
+            return []
+
+        def lock_run(home, dag_run):
+            held.append(("locked", is_project_locked(home)))
+
+        collaborators["fail_abandoned_runs"].side_effect = fail_abandoned_runs
+        collaborators["lock_run"].side_effect = lock_run
+
+        self.start(start, tmp_path)
+
+        assert held == [("recorded", True), ("locked", True)]
+        assert not is_project_locked(tmp_path)
 
 
 class TestEnsureDatabase:
@@ -3377,6 +3542,16 @@ def test_summarize_run(payload, expected):
     summary = runner.summarize_run(payload, 1.49, 4.16, Path("/p/.airflow"))
 
     assert summary == f"{expected}. History: /p/.airflow"
+
+
+def test_summarize_run_links_to_the_runs_page_when_the_ui_serves():
+    payload = {"cancelled": False, "state": "success", "task_states": {}}
+
+    summary = runner.summarize_run(
+        payload, 1.49, 4.16, Path("/p/.airflow"), run_url="http://127.0.0.1:8080/dags/e/runs/r"
+    )
+
+    assert summary == "Succeeded in 1.5s (4.2s total). View it at http://127.0.0.1:8080/dags/e/runs/r"
 
 
 @mock.patch.object(runner, "is_ide_debugger_attached", autospec=True)

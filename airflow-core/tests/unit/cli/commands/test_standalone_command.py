@@ -19,16 +19,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 from collections import deque
 from importlib import reload
+from pathlib import Path
 from unittest import mock
 
 import psutil
 import pytest
+import yaml
 
+import airflow
+from airflow.cli import cli_parser
+from airflow.cli.commands import standalone_command
 from airflow.cli.commands.standalone_command import StandaloneCommand, SubCommand
 from airflow.configuration import conf
 from airflow.executors import executor_loader
@@ -873,3 +879,251 @@ class TestStandaloneCommand:
         env = cmd.calculate_env()
 
         assert "AIRFLOW__CORE__EXECUTOR" not in env
+
+
+class TestStandaloneEntrypoint:
+    @classmethod
+    def setup_class(cls):
+        cls.parser = cli_parser.get_parser()
+
+    @mock.patch.object(StandaloneCommand, "run", autospec=True)
+    @mock.patch.object(standalone_command, "serve_project_history", autospec=True)
+    def test_without_project_runs_every_component(self, mock_serve_project_history, mock_run):
+        args = self.parser.parse_args(["standalone"])
+
+        args.func(args)
+
+        mock_run.assert_called_once()
+        mock_serve_project_history.assert_not_called()
+
+    @mock.patch.object(StandaloneCommand, "run", autospec=True)
+    def test_port_without_project_is_refused(self, mock_run):
+        args = self.parser.parse_args(["standalone", "--port", "8091"])
+
+        with pytest.raises(SystemExit, match="--port needs --project"):
+            args.func(args)
+
+        mock_run.assert_not_called()
+
+
+class TestStandaloneProject:
+    @classmethod
+    def setup_class(cls):
+        cls.parser = cli_parser.get_parser()
+
+    @pytest.mark.parametrize(
+        ("has_pyproject", "cwd"),
+        [
+            pytest.param(True, "pipelines", id="pyproject-above"),
+            pytest.param(False, ".", id="history-without-pyproject"),
+        ],
+    )
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_starts_the_server_for_the_project_around_the_current_directory(
+        self, mock_execve, tmp_path, monkeypatch, has_pyproject, cwd
+    ):
+        if has_pyproject:
+            (tmp_path / "pyproject.toml").touch()
+        else:
+            (tmp_path / ".airflow").mkdir()
+        (tmp_path / cwd).mkdir(exist_ok=True)
+        monkeypatch.chdir(tmp_path / cwd)
+        for name in (
+            "AIRFLOW__API__BASE_URL",
+            "AIRFLOW__API__ACCESS_CONTROL_ALLOW_ORIGINS",
+            "AIRFLOW__API__ACCESS_CONTROL_ALLOW_ORIGIN_REGEX",
+            "AIRFLOW__API__ACCESS_CONTROL_ALLOW_METHODS",
+            "AIRFLOW__API__ACCESS_CONTROL_ALLOW_HEADERS",
+            "AIRFLOW__API__SSL_CERT",
+            "AIRFLOW__API__SSL_KEY",
+            "AIRFLOW__API__SSL_CA_FILE",
+            "AIRFLOW__API__CLIENT_SSL_CERT",
+            "AIRFLOW__API__CLIENT_SSL_KEY",
+            "AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE",
+        ):
+            monkeypatch.setenv(name, "https://airflow.example.com/airflow/")
+        monkeypatch.setenv("AIRFLOW__CORE__EXECUTOR", "CeleryExecutor")
+        monkeypatch.setenv("AIRFLOW__TRIGGERER__QUEUES_ENABLED", "True")
+        monkeypatch.setenv("AIRFLOW__LOGGING__DAG_PROCESSOR_CHILD_PROCESS_LOG_DIRECTORY", "/deployment/logs")
+        monkeypatch.setenv("AIRFLOW__LOGGING__LOGGING_LEVEL", "DEBUG")
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        args.func(args)
+
+        mock_execve.assert_called_once_with(
+            sys.executable, [sys.executable, "-P", "-m", "airflow.local_run.ui_server"], mock.ANY
+        )
+        env = mock_execve.call_args.args[2]
+        assert env["AIRFLOW_HOME"] == str(tmp_path / ".airflow")
+        assert env["AIRFLOW__CORE__DAGS_FOLDER"] == str(tmp_path)
+        assert env.items() >= standalone_command.PROJECT_SERVER_ENVIRONMENT.items()
+        assert env["AIRFLOW__CORE__EXECUTOR"] == "LocalExecutor"
+        assert env["AIRFLOW__API__BASE_URL"] == ""
+        assert env["AIRFLOW__API__ACCESS_CONTROL_ALLOW_ORIGINS"] == ""
+        assert env["AIRFLOW__API__SSL_CERT"] == ""
+        assert env["AIRFLOW__API__CLIENT_SSL_CERT"] == ""
+        assert env["AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE"] == ""
+        assert env["AIRFLOW__TRIGGERER__QUEUES_ENABLED"] == "False"
+        assert env["AIRFLOW__LOGGING__DAG_PROCESSOR_CHILD_PROCESS_LOG_DIRECTORY"] == str(
+            tmp_path / ".airflow" / "logs" / "dag_processor"
+        )
+        # The server logs little; the components take the level the project, or the shell, chose.
+        assert env["AIRFLOW__LOGGING__LOGGING_LEVEL"] == "WARNING"
+        assert env["_AIRFLOW_LOCAL_RUN_COMPONENT_LOGGING_LEVEL"] == "DEBUG"
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_server_follows_the_shell_for_its_ui_and_api_except_what_it_or_the_project_decides(
+        self, mock_execve, tmp_path, monkeypatch
+    ):
+        (tmp_path / "pyproject.toml").write_text(
+            "[tool.airflow.api]\nexpose_config = true\n[tool.airflow.triggerer]\nqueues_enabled = true\n"
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("AIRFLOW__API__THEME", '{"tokens": {"colors": {}}}')
+        monkeypatch.setenv("AIRFLOW__API__INSTANCE_NAME", "the deployment")
+        monkeypatch.setenv("AIRFLOW__API__EXPOSE_CONFIG", "False")
+        monkeypatch.setenv("AIRFLOW__API__SSL_CERT", "/deployment/server.pem")
+        monkeypatch.setenv("AIRFLOW__SCHEDULER__JOB_HEARTBEAT_SEC", "17")
+        monkeypatch.setenv("AIRFLOW__CORE__DEFAULT_IMPERSONATION", "deployment")
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        args.func(args)
+
+        env = mock_execve.call_args.args[2]
+        assert env["AIRFLOW__API__THEME"] == '{"tokens": {"colors": {}}}'
+        assert env["AIRFLOW__API__INSTANCE_NAME"] == "the deployment"
+        assert env["AIRFLOW__SCHEDULER__JOB_HEARTBEAT_SEC"] == "17"
+        assert env["AIRFLOW__CORE__DEFAULT_IMPERSONATION"] == "deployment"
+        # What the project sets for itself is its own; and what the server decides stays the server's.
+        assert env["AIRFLOW__API__EXPOSE_CONFIG"] == "True"
+        assert env["AIRFLOW__API__SSL_CERT"] == ""
+        assert env["AIRFLOW__TRIGGERER__QUEUES_ENABLED"] == "False"
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_every_option_that_defaults_into_the_airflow_home_is_the_projects(
+        self, mock_execve, tmp_path, monkeypatch
+    ):
+        """A new such option in the config is a place the server would write in or read from outside."""
+        (tmp_path / "pyproject.toml").touch()
+        monkeypatch.chdir(tmp_path)
+        args = self.parser.parse_args(["standalone", "--project"])
+        # Options that the project's server does not use in the way their default suggests.
+        not_the_projects = {
+            ("core", "plugins_folder"): "the plugins of a deployment are loaded, as for a run (documented)",
+            (
+                "dag_processor",
+                "health_check_file",
+            ): "written only when the Dag processor uses the Execution API",
+        }
+        config_file = Path(airflow.__file__).parent / "config_templates" / "config.yml"
+        description = yaml.safe_load(config_file.read_text())
+
+        args.func(args)
+
+        env = mock_execve.call_args.args[2]
+        under_home = {
+            (section, option)
+            for section, body in description.items()
+            for option, details in body["options"].items()
+            if "{AIRFLOW_HOME}" in str(details.get("default"))
+        }
+        assert under_home >= not_the_projects.keys()
+        values = {
+            (section, option): env.get(f"AIRFLOW__{section.upper()}__{option.upper()}", "")
+            for section, option in under_home - not_the_projects.keys()
+        }
+        assert [option for option, value in values.items() if str(tmp_path) not in value] == []
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_invalid_project_secrets_backend_is_refused(self, mock_execve, tmp_path, monkeypatch, capsys):
+        (tmp_path / "pyproject.toml").write_text("[tool.airflow.secrets]\nbackend = 1\n")
+        monkeypatch.chdir(tmp_path)
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        with pytest.raises(SystemExit) as ctx:
+            args.func(args)
+
+        assert ctx.value.code == 4
+        assert re.match(r"Error: \[tool\.airflow\.secrets\] in .* takes backend", capsys.readouterr().err)
+        mock_execve.assert_not_called()
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_port_is_passed_to_the_server(self, mock_execve, tmp_path, monkeypatch):
+        (tmp_path / "pyproject.toml").touch()
+        monkeypatch.chdir(tmp_path)
+        args = self.parser.parse_args(["standalone", "--project", "--port", "8091"])
+
+        args.func(args)
+
+        assert mock_execve.call_args.args[1] == [
+            sys.executable,
+            "-P",
+            "-m",
+            "airflow.local_run.ui_server",
+            "8091",
+        ]
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    @mock.patch.object(standalone_command, "read_live_ui_url", autospec=True)
+    def test_running_ui_is_reused(self, mock_read_live_ui_url, mock_execve, tmp_path, monkeypatch, capsys):
+        (tmp_path / "pyproject.toml").touch()
+        monkeypatch.chdir(tmp_path)
+        mock_read_live_ui_url.return_value = "http://127.0.0.1:8080/"
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        args.func(args)
+
+        mock_execve.assert_not_called()
+        assert (
+            capsys.readouterr().out == f"The UI for {tmp_path} is already running: http://127.0.0.1:8080/\n"
+        )
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    @mock.patch.object(standalone_command, "read_live_ui_url", autospec=True)
+    def test_port_is_ignored_for_a_running_ui(
+        self, mock_read_live_ui_url, mock_execve, tmp_path, monkeypatch, capsys
+    ):
+        (tmp_path / "pyproject.toml").touch()
+        monkeypatch.chdir(tmp_path)
+        mock_read_live_ui_url.return_value = "http://127.0.0.1:8080/"
+        args = self.parser.parse_args(["standalone", "--project", "--port", "8091"])
+
+        args.func(args)
+
+        mock_execve.assert_not_called()
+        assert capsys.readouterr().out == (
+            f"The UI for {tmp_path} is already running: http://127.0.0.1:8080/ (--port is ignored)\n"
+        )
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    @mock.patch.object(standalone_command, "prepare_project_home", autospec=True)
+    def test_folder_that_cannot_hold_the_history_is_refused(
+        self, mock_prepare_project_home, mock_execve, tmp_path, monkeypatch, capsys
+    ):
+        (tmp_path / "pyproject.toml").touch()
+        monkeypatch.chdir(tmp_path)
+        mock_prepare_project_home.side_effect = PermissionError(13, "Permission denied")
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        with pytest.raises(SystemExit) as ctx:
+            args.func(args)
+
+        assert ctx.value.code == 4
+        assert capsys.readouterr().err == (
+            f"Error: Cannot use {tmp_path / '.airflow'} for the project's history: "
+            "[Errno 13] Permission denied\n"
+        )
+        mock_execve.assert_not_called()
+
+    @mock.patch.object(standalone_command.os, "execve", autospec=True)
+    def test_folder_outside_a_project_is_refused(self, mock_execve, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        args = self.parser.parse_args(["standalone", "--project"])
+
+        with pytest.raises(
+            SystemExit, match=f"No project in {tmp_path}: run airflow standalone --project in"
+        ):
+            args.func(args)
+
+        mock_execve.assert_not_called()
+        assert not (tmp_path / ".airflow").exists()

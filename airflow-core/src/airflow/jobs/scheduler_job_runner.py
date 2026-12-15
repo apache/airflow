@@ -1842,6 +1842,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 isouter=True,
             )
             .where(func.coalesce(dr_task_concurrency_subquery.c.task_per_dr_count, 0) < DM.max_active_tasks)
+            .where(*self._get_extra_schedulable_ti_conditions())
         )
 
         # Starvation filters should be applied before computing the row_num based on the
@@ -1938,6 +1939,15 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             )
             .limit(max_tis)
         )
+
+    def _get_extra_schedulable_ti_conditions(self) -> Sequence[ColumnElement[bool]]:
+        """
+        Return what else a task instance must meet to be a candidate in ``_build_schedulable_tis_query``.
+
+        They apply before the candidates are ranked and capped, so a task instance they exclude takes
+        no place from one they do not.
+        """
+        return ()
 
     def _build_pre_assigning_executor_filter(self) -> ColumnElement[bool]:
         """Match the task instances routed to an executor that sets ``pre_assigns_external_executor_id``."""

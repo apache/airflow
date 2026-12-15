@@ -1557,6 +1557,7 @@ def _run_dag_run_to_completion(
     on_idle: Callable[[Collection[SchedulerTaskInstance]], bool] | None = None,
     task_context: Callable[[SchedulerTaskInstance], AbstractContextManager[object]] | None = None,
     execute_try: Callable[[SchedulerTaskInstance, Operator | SerializedOperator], object] | None = None,
+    on_awaiting_input: Callable[[list[SchedulerTaskInstance]], None] | None = None,
 ) -> None:
     """
     Drive a created Dag run until it finishes, running its tasks from the in-memory ``dag``.
@@ -1573,6 +1574,9 @@ def _run_dag_run_to_completion(
     :param execute_try: runs one try of a scheduled task instance in place of ``_run_task``, which
         runs it in this process; e.g. to run each try in a process of its own. Not used with
         ``use_executor``.
+    :param on_awaiting_input: called with the tasks that wait for a response, once when the run has nothing
+        else to do but wait for them and again when another task joins them. The response comes from outside
+        the loop, e.g. from the UI.
     """
     import re
     import time
@@ -1594,6 +1598,7 @@ def _run_dag_run_to_completion(
         executor.start()
 
     previous_unfinished: set[tuple[UUID, str | None]] = set()
+    announced_awaiting: set[UUID] = set()
     while dr.state == DagRunState.RUNNING:
         if should_stop is not None and should_stop():
             raise KeyboardInterrupt
@@ -1636,6 +1641,10 @@ def _run_dag_run_to_completion(
                     "Waiting for Human-in-the-loop input for tasks: %s",
                     sorted(x.task_id for x in awaiting_input_tis),
                 )
+                awaiting_ids = {x.id for x in awaiting_input_tis}
+                if on_awaiting_input is not None and not awaiting_ids <= announced_awaiting:
+                    announced_awaiting = awaiting_ids
+                    on_awaiting_input(sorted(awaiting_input_tis, key=lambda x: (x.task_id, x.map_index)))
             elif any(x.state in _WAITING_TO_RERUN for x in ids_unrunnable):
                 log.debug("Waiting for tasks to retry or reschedule: %s", ids_unrunnable)
             else:
