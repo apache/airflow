@@ -1408,6 +1408,29 @@ class TestDagFolders(TestPublicDagEndpoint):
         returned = {dag["dag_id"] for dag in response.json()["dags"]}
         assert returned & set(FOLDER_DAGS) == expected_dag_ids
 
+    # MySQL compares ``relative_fileloc`` with the database's (usually case-insensitive)
+    # default collation, so there ``team_a`` and ``TEAM_A`` are the same folder.
+    @pytest.mark.backend("sqlite", "postgres")
+    def test_folder_filter_is_case_sensitive(self, session, test_client):
+        session.add(
+            DagModel(
+                dag_id="folder_dag_upper_team_a",
+                bundle_name="dag_maker",
+                relative_fileloc="TEAM_A/upper.py",
+                fileloc="/tmp/TEAM_A/upper.py",
+                is_stale=False,
+                is_paused=False,
+            )
+        )
+        session.commit()
+
+        folders = test_client.get("/dags/folders").json()["folders"]
+        assert {"bundle_name": "dag_maker", "folder": "TEAM_A"} in folders
+
+        response = test_client.get("/dags", params={"relative_fileloc_prefix": "team_a"})
+        assert response.status_code == 200
+        assert "folder_dag_upper_team_a" not in {dag["dag_id"] for dag in response.json()["dags"]}
+
     def test_no_folder_filter_returns_all_folder_dags(self, test_client):
         response = test_client.get("/dags", params={"limit": 100})
         assert response.status_code == 200
