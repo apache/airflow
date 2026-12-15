@@ -1330,7 +1330,7 @@ def test_write_all_to_fd_handles_partial_writes_and_interrupted_error():
         chunks.append(part)
         return len(part)
 
-    with mock.patch("airflow.utils.cli.os.write", side_effect=fake_write):
+    with mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=fake_write):
         cli._write_all_to_fd(1, b"hello world!")
 
     assert b"".join(chunks) == b"hello world!"
@@ -1338,11 +1338,11 @@ def test_write_all_to_fd_handles_partial_writes_and_interrupted_error():
 
 @pytest.mark.parametrize("exc", [BlockingIOError(), BrokenPipeError(), OSError()])
 def test_sigquit_handler_ignores_os_write_errors(exc):
-    fake_stdout = mock.MagicMock()
+    fake_stdout = mock.MagicMock(spec=io.TextIOWrapper)
     fake_stdout.fileno.return_value = 99
     with (
         mock.patch.object(sys, "stdout", fake_stdout),
-        mock.patch("airflow.utils.cli.os.write", side_effect=exc),
+        mock.patch("airflow.utils.cli.os.write", autospec=True, side_effect=exc),
     ):
         cli.sigquit_handler(signal.SIGQUIT, None)
 
