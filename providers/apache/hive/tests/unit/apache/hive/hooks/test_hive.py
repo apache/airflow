@@ -1210,7 +1210,7 @@ class TestHiveCli:
     )
     def test_high_availability_rejects_invalid_extras(self, extra_dejson, match):
         hook = MockHiveCliHook()
-        returner = mock.MagicMock()
+        returner = mock.MagicMock(spec=Connection)
         returner.extra_dejson = extra_dejson
         returner.login = "admin"
         hook.use_beeline = True
@@ -1223,7 +1223,7 @@ class TestHiveCli:
     @pytest.mark.parametrize("ssl", [True, False, "true", "False"])
     def test_high_availability_accepts_boolean_ssl(self, ssl):
         hook = MockHiveCliHook()
-        returner = mock.MagicMock()
+        returner = mock.MagicMock(spec=Connection)
         returner.extra_dejson = {"ssl": ssl, "zoo_keeper_namespace": "hiveserver2-interactive"}
         returner.login = "admin"
         hook.use_beeline = True
