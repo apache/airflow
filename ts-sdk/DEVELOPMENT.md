@@ -57,6 +57,15 @@ prek run compile-ts-sdk --all-files
 prek run --hook-stage manual verify-ts-sdk-package --all-files
 ```
 
+## Newsfragments
+
+A pull request with a user-visible change to the SDK adds a newsfragment to
+`ts-sdk/newsfragments/`, named `<PR number>.<type>.rst`; the release notes are
+built from them. How and when to add one is described in
+[Newsfragments](../contributing-docs/18_contribution_workflow.rst#newsfragments)
+in the Airflow contribution workflow, and it applies to the SDK as it does to
+Airflow core.
+
 ## API reference
 
 The public API reference is generated from the TypeScript sources with
@@ -224,13 +233,9 @@ Build the release notes first, so the tagged commit carries them.
 
 ### Building the release notes
 
-A pull request with a user-visible change to the SDK adds a newsfragment to
-`ts-sdk/newsfragments/`, named `<PR number>.<type>.rst`. The types, and when a
-change deserves one, are the same as for
-[Airflow core](../contributing-docs/18_contribution_workflow.rst#newsfragments).
-
 Before tagging the first release candidate of a version, preview the notes
-towncrier builds from them:
+towncrier builds from the [newsfragments](#newsfragments) in
+`ts-sdk/newsfragments/`:
 
 ```bash
 uv run --project devel-common towncrier build --draft --version <VERSION> \
