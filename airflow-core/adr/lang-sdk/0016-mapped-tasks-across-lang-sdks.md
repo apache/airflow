@@ -126,9 +126,9 @@ async function report(args: { totals: XComSequence<number> }): Promise<void>;
 ```
 
 ```ts
-const rows = dag.task(extract)();
+const rows = dag.task(extract);
 const totals = dag.task(transform).partial({ region: "eu" }).expand({ row: rows });
-dag.task(report)({ totals });
+dag.task(report, { totals });
 ```
 
 `transform` runs once per element of `extract`'s output and receives one `row`; `report` runs once

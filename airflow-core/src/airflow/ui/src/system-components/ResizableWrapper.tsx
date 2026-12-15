@@ -45,9 +45,9 @@ export const ResizableWrapper = ({
   const [storedSize, setStoredSize] = useLocalStorage(storageKey, defaultSize);
 
   useEffect(() => {
-    const el = ref.current;
+    const element = ref.current;
 
-    if (!el) {
+    if (!element) {
       return undefined;
     }
 
@@ -66,7 +66,7 @@ export const ResizableWrapper = ({
       }
     });
 
-    observer.observe(el);
+    observer.observe(element);
 
     return () => {
       observer.disconnect();

@@ -905,7 +905,8 @@ class S3Hook(AwsBaseHook):
 
                 return [k["Key"] for k in keys if _is_in_period(k["LastModified"])]
 
-        :return: a list of matched keys
+        :return: the matched keys as a list of strings, in the order S3 lists them, or an empty list
+            when nothing matches. With ``object_filter``, whatever that function returns.
         """
         _original_prefix = prefix or ""
         _apply_wildcard = bool(apply_wildcard and "*" in _original_prefix)
@@ -1094,7 +1095,8 @@ class S3Hook(AwsBaseHook):
 
         :param key: S3 key that will point to the file
         :param bucket_name: Name of the bucket in which the file is stored
-        :return: the content of the key
+        :return: the whole object as UTF-8 text, read into memory. Raises ``UnicodeDecodeError`` for
+            binary content such as gzip or Parquet files.
         """
         obj = self.get_key(key, bucket_name)
         return obj.get()["Body"].read().decode("utf-8")
