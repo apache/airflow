@@ -82,6 +82,9 @@ DEFAULT_WAIT_TIMEOUT = 24 * 60 * 60
 
 _NOT_FOUND = "not_found"
 _DEFERRAL_TIMEOUT_MARGIN = timedelta(hours=1)
+# The error Airflow resumes a task with when its deferral timeout passes: "Trigger timeout" on Airflow 3,
+# "Trigger/execution timeout" on 2.11, which raises it as a plain TaskDeferralError.
+_DEFERRAL_TIMEOUT_ERRORS = ("Trigger timeout", "Trigger/execution timeout")
 _FINAL_EVENT_STATUSES = ("done", "failed", _NOT_FOUND)
 # Errors that say the job has finished: it failed, its result is gone, or its result timed out while
 # it downloaded.
@@ -150,6 +153,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
             raise ValueError("Pass exactly one of file_url and file_path.")
 
     _uploaded_file_id: int | None = None
+    _job_submitted: bool = False
     _job_finished: bool = False
 
     def get_processing_location(self) -> str | None:
@@ -310,7 +314,8 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
         except DatalabPollingTimeoutError as e:
             raise self._build_wait_timeout_error(str(e)) from e
         except DatalabError as e:
-            if not e.retryable:
+            # Once the job is submitted, only a retry that reconnects to it may handle the error.
+            if not e.retryable or (self._job_submitted and not self.durable):
                 raise AirflowFailException(f"{type(e).__name__}: {e}") from e
             raise
 
@@ -390,6 +395,7 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
     ) -> dict[str, Any]:
         """Fetch the finished job's result on the worker, after the trigger fires."""
         self._uploaded_file_id = uploaded_file_id
+        self._job_submitted = True
         try:
             return self._complete_from_event(event)
         finally:
@@ -397,6 +403,15 @@ class _DatalabJobOperator(ResumableJobMixin, BaseOperator):
                 self._delete_upload()
             else:
                 self._keep_upload("the Datalab job may still be running")
+
+    def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context) -> Any:
+        # Airflow's deferral timeout, a backstop for a trigger that could not fire its own timeout.
+        error = (next_kwargs or {}).get("error")
+        if next_method == "__fail__" and error in _DEFERRAL_TIMEOUT_ERRORS:
+            raise self._build_wait_timeout_error(
+                f"The Datalab job was still running when Airflow's deferral timeout fired: {error}"
+            )
+        return super().resume_execution(next_method, next_kwargs, context)
 
     def _complete_from_event(self, event: dict[str, Any]) -> dict[str, Any]:
         status, message = event["status"], event["message"]
@@ -503,6 +518,7 @@ class _DatalabDocumentOperator(_DatalabJobOperator):
     def submit_job(self, context: Context) -> str:
         with self._prepare_submission_input() as (file_path, file_url):
             submitted = self.submit(self.client, file_path, file_url)
+        self._job_submitted = True
         self.log.info(
             "Submitted Datalab %s request %s (check URL %s)",
             self.endpoint,
@@ -818,6 +834,7 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
                 processing_location=self.get_processing_location(),
                 max_polls=1,
             )
+        self._job_submitted = True
         self.log.info("Started Datalab pipeline %s execution %s", self.pipeline_id, execution.execution_id)
         return execution.execution_id
 
@@ -834,9 +851,23 @@ class DatalabRunPipelineOperator(_DatalabJobOperator):
         return status in _SUCCEEDED_PIPELINE_STATUSES
 
     def poll_until_complete(self, external_id: Any, context: Context) -> None:
-        execution = self.client.get_pipeline_execution(
-            external_id, max_polls=self.max_polls, poll_interval=self.poll_interval
-        )
+        # The SDK neither retries a failed check nor waits before its first one, so the operator polls:
+        # like the trigger, it checks again after a transient error, and its sleeps add up to
+        # wait_timeout, as the SDK's do for documents.
+        slept = 0.0
+        while True:
+            try:
+                execution = self.client.get_pipeline_execution(external_id)
+            except DatalabError as e:
+                if not e.retryable or slept >= self.wait_timeout:
+                    raise
+                self.log.warning("Checking %s failed, trying again: %s", external_id, e)
+            else:
+                if execution.status not in RUNNING_PIPELINE_STATUSES or slept >= self.wait_timeout:
+                    break
+            delay = min(self.poll_interval, self.wait_timeout - slept)
+            time.sleep(delay)
+            slept += delay
         self._output = self.finish(execution)
 
     def build_trigger(self, external_id: str, end_time: float) -> BaseTrigger:

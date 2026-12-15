@@ -82,9 +82,9 @@ with the SDK's ``delete_file()``:
 * Submitting the job failed in a way that means the API may have accepted it. The task logs a
   warning with the file's ID.
 * The triggerer couldn't finish the wait, and Airflow's backstop deferral timeout
-  (``wait_timeout`` plus one hour) failed the task without resuming it. Nothing is logged then:
-  the file's ID is in the task's earlier log line ``Uploaded <name> to Datalab storage as file
-  <id>``.
+  (``wait_timeout`` plus one hour) fired. The task fails as it does for a wait timeout, but it no
+  longer knows about the file: its ID is in the task's earlier log line ``Uploaded <name> to
+  Datalab storage as file <id>``.
 * The task was killed, or its worker crashed, before the job finished. A retry that reconnects
   to the job doesn't know about the file. The file's ID is in the same earlier log line.
 * The upload itself failed partway and the SDK couldn't delete the unfinished file. The task logs
@@ -137,9 +137,10 @@ need a hard limit on the whole task.
 
 With ``deferrable=True``, the task hands the wait to the triggerer and frees its worker slot. The
 trigger only checks the job's status; when the job finishes, the task resumes on a worker and
-downloads the result once. The trigger stops waiting after ``wait_timeout`` and the task handles
-the timeout as it does on a worker. Airflow's own deferral timeout is set an hour later, as a
-backstop for a triggerer that can't finish the wait. ``deferrable`` defaults to the
+downloads the result once. The trigger stops waiting after ``wait_timeout``, even when
+``poll_interval`` is longer, and the task handles the timeout as it does on a worker. Airflow's own
+deferral timeout is set an hour later, as a backstop for a triggerer that can't finish the wait;
+if it fires, the task fails the same way. ``deferrable`` defaults to the
 ``[operators] default_deferrable`` option.
 
 Retries and billing
@@ -166,11 +167,14 @@ How each outcome fails the task:
 * **The job is still running after** ``wait_timeout``:
   :class:`~airflow.providers.datalab.exceptions.DatalabWaitTimeoutError`, so the retries apply and
   the next try reconnects to the job. Without durable execution, the task fails without using its
-  retries instead. Deferred tasks behave the same way.
+  retries instead. Deferred tasks behave the same way, including when Airflow's backstop deferral
+  timeout fires.
 * **An error another try cannot fix,** such as an invalid API key or a rejected request: without
   using the retries.
-* **An error that may pass,** such as a rate limit, a timeout or a server error: raised as it is,
-  so the retries apply.
+* **An error that may pass,** such as a rate limit, a timeout or a server error: while the task
+  waits, the status check is tried again. Otherwise, or if the error persists, it is raised as it
+  is, so the retries apply. Once the job is submitted, that holds only with durable execution;
+  without it, the task fails without using its retries.
 
 Killing a task, or marking it failed while it waits, does not stop its Datalab job: the job keeps
 running and is billed. On Airflow 3.3 and later, the next try reconnects to it.
@@ -180,7 +184,8 @@ Templating
 
 ``file_url``, ``file_path``, ``options``, ``output_path`` and ``datalab_conn_id`` are templated
 (for the pipeline operator, also ``pipeline_id``, ``page_range`` and ``checkpoint_id``). Every
-string inside ``options`` is rendered with Jinja. An operator pushes its output as one XCom, so
+string inside an ``options`` dictionary is rendered with Jinja; an options object, such as a
+``ConvertOptions``, is passed as it is, so use the dictionary form to template options. An operator pushes its output as one XCom, so
 read a field of it with Jinja, as the extract example below does, rather than with
 ``task.output["field"]``, which looks for an XCom of that name.
 
