@@ -320,13 +320,13 @@ class TriggererJobRunner(BaseJobRunner, LoggingMixin):
         Called when there is an external kill command (via the heartbeat mechanism, for example).
         """
         # TODO: signal instead.
-        self.trigger_runner.stop = True
+        self.trigger_runner.request_stop()
 
     def _exit_gracefully(self, signum, frame) -> None:
         # The first time, try to exit nicely
         if self.trigger_runner and not self.trigger_runner.stop:
             self.log.info("Exiting gracefully upon receiving signal %s", signum)
-            self.trigger_runner.stop = True
+            self.trigger_runner.request_stop()
         else:
             self.log.warning("Forcing exit due to second exit signal %s", signum)
             if self.trigger_runner:
@@ -399,19 +399,22 @@ TRIGGER_RECOVERY_UPTIME = 120.0
 TRIGGER_BATCH_SIZE = 50
 TRIGGER_BATCH_BUDGET_SECONDS = 0.5
 RUNNER_SOCKET_DRAIN_BUDGET_SECONDS = 0.05
+TRIGGER_MAINTENANCE_INTERVAL_SECONDS = 1.0
+# Leave 20s of the chart's default 60s grace period for runner termination and log uploads.
+TRIGGER_SHUTDOWN_DRAIN_SECONDS = 40.0
 
 _T = TypeVar("_T")
 
 
-def _trigger_batch(queue: deque[_T]) -> Iterator[_T]:
+def _trigger_batch(queue: deque[_T], shutdown_deadline: float) -> Iterator[_T]:
     """Limit each queue separately so both make progress between heartbeats."""
     if not queue:
         return
-    deadline = time.monotonic() + TRIGGER_BATCH_BUDGET_SECONDS
+    deadline = min(time.monotonic() + TRIGGER_BATCH_BUDGET_SECONDS, shutdown_deadline)
     for _ in range(TRIGGER_BATCH_SIZE):
-        yield queue.popleft()
         if not queue or time.monotonic() >= deadline:
             break
+        yield queue.popleft()
 
 
 def format_trigger_error(exc: list[str] | None) -> str:
@@ -757,6 +760,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # +inf so the watchdog stays silent until the first message is handled — avoids false
     # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
+    _next_maintenance: float = attrs.field(init=False, default=-math.inf)
+    _shutdown_deadline: float = attrs.field(init=False, default=math.inf)
+    _events_for_redelivery: int = attrs.field(init=False, default=0)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
 
     decoder: ClassVar[TypeAdapter[ToTriggerSupervisor]] = TypeAdapter(ToTriggerSupervisor)
@@ -1134,12 +1140,25 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
                     break
                 self.run_once()
             # Keep ownership while draining, without loading more triggers.
-            while self.events:
+            if self._shutdown_deadline == math.inf:
+                # The runner can also exit without a stop request.
+                self._shutdown_deadline = time.monotonic() + TRIGGER_SHUTDOWN_DRAIN_SECONDS
+            while self.events or self.failed_triggers:
+                if time.monotonic() >= self._shutdown_deadline:
+                    log.warning(
+                        "Trigger shutdown drain timed out",
+                        remaining_events=len(self.events),
+                        remaining_failures=len(self.failed_triggers),
+                    )
+                    break
                 self.heartbeat()
-                self.handle_events()
-            while self.failed_triggers:
-                self.heartbeat()
-                self.handle_failed_triggers()
+                if self.events:
+                    self.handle_events()
+                else:
+                    self.handle_failed_triggers()
+            redeliveries = self._events_for_redelivery + sum(e.persist_seq is not None for e in self.events)
+            if redeliveries:
+                log.info("Leaving shared-stream events for redelivery", count=redeliveries)
 
     @contextmanager
     def run_context(self) -> Iterator[None]:
@@ -1184,6 +1203,12 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         """Wait for pending trigger log uploads to finish, then shut the pool down."""
         self._log_upload_executor.shutdown(wait=True)
 
+    def request_stop(self) -> None:
+        """Include time spent finishing the current iteration in the shutdown budget."""
+        if self._shutdown_deadline == math.inf:
+            self._shutdown_deadline = time.monotonic() + TRIGGER_SHUTDOWN_DRAIN_SECONDS
+        self.stop = True
+
     def should_stop(self) -> bool:
         """Return True when the run loop should exit."""
         return self.stop
@@ -1193,7 +1218,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def run_once(self) -> None:
         """Perform a single iteration of the run loop."""
-        self.load_triggers()
+        now = time.monotonic()
+        maintenance_due = now >= self._next_maintenance
+        if maintenance_due:
+            self._next_maintenance = now + TRIGGER_MAINTENANCE_INTERVAL_SECONDS
+            self.load_triggers()
 
         if self.events or self.failed_triggers:
             # Each read takes at most 4 KiB per socket. Make room for blocking log writes
@@ -1216,7 +1245,8 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
         self.handle_events()
         self.handle_recovered_triggers()
         self.handle_failed_triggers()
-        self.clean_unused()
+        if maintenance_due:
+            self.clean_unused()
         self.heartbeat()
         self.watcher_logs.maybe_handle_orphaned_trigger_logs(self.job.id if self.job is not None else None)
 
@@ -1279,10 +1309,11 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def handle_events(self):
         """Dispatch a bounded batch of events to wake the relevant task instances."""
-        for entry in _trigger_batch(self.events):
+        for entry in _trigger_batch(self.events, self._shutdown_deadline):
             # A broker advance needs confirmation on the next runner sync. Once stopping,
             # leave these events for redelivery instead of persisting them twice.
             if entry.persist_seq is not None and self._is_shutting_down():
+                self._events_for_redelivery += 1
                 continue
             # Tell the model to wake up its tasks
             self.on_trigger_event(trigger_id=entry.trigger_id, event=entry.event)
@@ -1403,7 +1434,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
 
     def handle_failed_triggers(self):
         """Fail dependent task instances for a bounded batch of failed triggers."""
-        for trigger_id, exc in _trigger_batch(self.failed_triggers):
+        for trigger_id, exc in _trigger_batch(self.failed_triggers, self._shutdown_deadline):
             self.on_trigger_failure(trigger_id=trigger_id, exc=exc)
             # Emit stat event
             stats.incr("triggers.failed", tags=self._trigger_kind_tags(trigger_id))

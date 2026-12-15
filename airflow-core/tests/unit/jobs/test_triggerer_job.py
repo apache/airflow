@@ -81,7 +81,9 @@ from airflow.jobs.triggerer_job_runner import (
     RUNNER_SOCKET_DRAIN_BUDGET_SECONDS,
     TRIGGER_BATCH_BUDGET_SECONDS,
     TRIGGER_BATCH_SIZE,
+    TRIGGER_MAINTENANCE_INTERVAL_SECONDS,
     TRIGGER_RECOVERY_UPTIME,
+    TRIGGER_SHUTDOWN_DRAIN_SECONDS,
     ToTriggerRunner,
     ToTriggerSupervisor,
     TriggerCommsDecoder,
@@ -715,6 +717,22 @@ def test_run_once_does_not_wait_between_batches(
     if not ready_reads:
         check_exit.assert_called_once_with(jobless_supervisor)
     TriggerRunnerSupervisor.heartbeat.assert_called_once()
+
+
+def test_backlog_limits_database_maintenance(jobless_supervisor, mocker, triggerer_clock):
+    _patch_run_once_database_work(mocker)
+    jobless_supervisor.failed_triggers.append((1, None))
+    jobless_supervisor.selector.select.return_value = []
+    mocker.patch.object(TriggerRunnerSupervisor, "_check_subprocess_exit", autospec=True)
+
+    for fraction, expected in [(0, 1), (0.5, 1), (1, 2)]:
+        triggerer_clock.return_value = fraction * TRIGGER_MAINTENANCE_INTERVAL_SECONDS
+        jobless_supervisor.run_once()
+        assert TriggerRunnerSupervisor.load_triggers.call_count == expected
+        assert TriggerRunnerSupervisor.clean_unused.call_count == expected
+
+    assert TriggerRunnerSupervisor.handle_failed_triggers.call_count == 3
+    assert TriggerRunnerSupervisor.heartbeat.call_count == 3
 
 
 @pytest.mark.parametrize("runner_died", [False, True], ids=["deadline", "runner-exit"])
@@ -6816,7 +6834,7 @@ def test_run_drains_queued_batches_on_exit(supervisor_builder, mocker, triggerer
 
 @pytest.mark.parametrize("runner_died", [False, True], ids=["stop", "runner-exit"])
 def test_shutdown_leaves_unconfirmed_events_for_redelivery(
-    jobless_supervisor, mocker, triggerer_clock, runner_died
+    jobless_supervisor, mocker, triggerer_clock, runner_died, cap_structlog
 ):
     """Only dispatch events that don't require another runner sync once shutdown starts."""
     supervisor = jobless_supervisor
@@ -6837,6 +6855,38 @@ def test_shutdown_leaves_unconfirmed_events_for_redelivery(
     assert not supervisor.events
     assert [call.kwargs["trigger_id"] for call in dispatch.call_args_list] == [1, 2, 4]
     assert list(supervisor.persisted_event_seqs) == [7]
+    assert {"event": "Leaving shared-stream events for redelivery", "count": 2} in cap_structlog
+
+
+def test_shutdown_deadline_is_shared_across_queues(
+    jobless_supervisor, mocker, triggerer_clock, cap_structlog
+):
+    supervisor = jobless_supervisor
+    supervisor.events.extend(
+        TriggerEventEntry(i, TriggerEvent(True), seq) for i, seq in enumerate([0, None, 2])
+    )
+    supervisor.failed_triggers.append((3, None))
+
+    def finish_at_deadline(*args, **kwargs):
+        triggerer_clock.return_value = TRIGGER_SHUTDOWN_DRAIN_SECONDS
+
+    mocker.patch.object(
+        TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=finish_at_deadline
+    )
+    failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+    mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
+    supervisor.request_stop()
+    triggerer_clock.return_value = TRIGGER_SHUTDOWN_DRAIN_SECONDS - TRIGGER_BATCH_BUDGET_SECONDS / 2
+    supervisor.run()
+
+    failure.assert_not_called()
+    assert [entry.trigger_id for entry in supervisor.events] == [2]
+    assert {
+        "event": "Trigger shutdown drain timed out",
+        "remaining_events": 1,
+        "remaining_failures": 1,
+    } in cap_structlog
+    assert {"event": "Leaving shared-stream events for redelivery", "count": 2} in cap_structlog
 
 
 def test_handle_events_enforces_count_limit(jobless_supervisor, mocker, triggerer_clock):
