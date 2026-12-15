@@ -135,10 +135,11 @@ const toTreeNodes = (bundleName: string, nodes: ReadonlyArray<FolderNode>): Arra
  */
 export const buildFolderTreeNodes = (
   folders: ReadonlyArray<{ readonly bundle_name: string; readonly folder: string }>,
+  { groupByBundle = false }: { readonly groupByBundle?: boolean } = {},
 ): Array<FolderTreeNode> => {
   const bundles = groupFoldersByBundle(folders);
 
-  if (bundles.length <= 1) {
+  if (!groupByBundle && bundles.length <= 1) {
     const [bundle] = bundles;
 
     return bundle === undefined ? [] : toTreeNodes(bundle.bundleName, bundle.tree);

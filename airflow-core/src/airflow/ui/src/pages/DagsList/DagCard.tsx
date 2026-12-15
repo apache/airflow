@@ -16,7 +16,7 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
+import { Badge, Box, Flex, Grid, GridItem, HStack, Text } from "@chakra-ui/react";
 import { useTranslation } from "react-i18next";
 
 import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
@@ -56,7 +56,7 @@ export const DagCard = ({
   runStateCountsLoading,
   stateCountLimit,
 }: Props) => {
-  const { t: translate } = useTranslation(["common", "dag"]);
+  const { t: translate } = useTranslation(["common", "dag", "dags"]);
   const [latestRun] = dag.latest_dag_runs;
   const multiTeamEnabled = Boolean(useConfig("multi_team"));
   const infoColumns = multiTeamEnabled ? 4 : 3;
@@ -84,6 +84,11 @@ export const DagCard = ({
               {dag.dag_display_name}
             </RouterLink>
           </Tooltip>
+          {Boolean(dag.bundle_name) ? (
+            <Badge colorPalette="gray" size="sm" variant="subtle">
+              {translate("dashboard:importErrors.bundle")}: {dag.bundle_name}
+            </Badge>
+          ) : undefined}
           <DagTags tags={dag.tags} />
         </HStack>
         <HStack data-testid="dag-card-actions" gap={1} minHeight="32px">

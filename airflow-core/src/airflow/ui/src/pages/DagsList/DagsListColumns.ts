@@ -23,6 +23,7 @@ import type { DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 import type { DataTableFeatures } from "src/components/DataTable/features";
 
 import {
+  BundleCell,
   DagNameCell,
   DeleteCell,
   FavoriteCell,
@@ -73,6 +74,12 @@ export const createColumns = (
     accessorKey: "dag_display_name",
     cell: DagNameCell,
     header: translate("dagId"),
+  },
+  {
+    accessorKey: "bundle_name",
+    cell: BundleCell,
+    enableSorting: false,
+    header: translate("dashboard:importErrors.bundle"),
   },
   {
     accessorKey: "timetable_description",

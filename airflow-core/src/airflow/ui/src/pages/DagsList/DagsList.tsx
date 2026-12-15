@@ -22,6 +22,7 @@ import { LuFolderInput, LuFolderOutput } from "react-icons/lu";
 import { useSearchParams } from "react-router-dom";
 import { useLocalStorage } from "usehooks-ts";
 
+import { useDagBundleServiceGetDagBundles } from "openapi/queries";
 import type { DagRunState, DAGWithLatestDagRunsResponse } from "openapi/requests/types.gen";
 
 import { ActionBar, IconButton, Tooltip } from "src/system-components";
@@ -67,7 +68,7 @@ import { MAX_RECENT_RUNS } from "./recentRunsLayout";
 import { usePausedDefault } from "./usePausedDefault";
 
 const {
-  DAG_BUNDLE,
+  BUNDLE_NAME,
   DAG_FOLDER,
   DAG_RUN_STATE,
   DAG_RUN_STATE_WITHIN_HOURS,
@@ -183,10 +184,25 @@ export const DagsList = () => {
   const owners = searchParams.getAll(OWNERS).filter((value) => value !== "");
   const teams = searchParams.getAll(TEAMS);
   const timetableType = searchParams.getAll(TIMETABLE_TYPE).filter((value) => value !== "");
+  // One bundle dimension, written only by the scope switcher in the folder panel, so the tree and
+  // the request cannot disagree. A folder path only means something inside its own bundle.
+  const selectedBundle = searchParams.get(BUNDLE_NAME) ?? undefined;
   const selectedFolder = searchParams.get(DAG_FOLDER) ?? undefined;
-  const selectedBundle = searchParams.get(DAG_BUNDLE) ?? undefined;
 
   const { folders, isLoading: foldersLoading } = useDagFolders();
+  // The bundle endpoint is the authoritative list; folder rows are merged in so the switcher still
+  // works where that endpoint is not readable.
+  const { data: dagBundlesData } = useDagBundleServiceGetDagBundles({ limit: 100, orderBy: ["name"] });
+  const bundleNames = [
+    ...new Set([
+      ...(dagBundlesData?.dag_bundles ?? []).map(({ name }) => name),
+      ...folders.map((folder) => folder.bundle_name),
+    ]),
+  ].sort((first, second) => first.localeCompare(second));
+  const scopedFolders =
+    selectedBundle === undefined
+      ? folders
+      : folders.filter((folder) => folder.bundle_name === selectedBundle);
   const [showFolders, setShowFolders] = useLocalStorage<boolean>(DAGS_LIST_SHOW_FOLDERS_KEY, true);
   // Keep the panel out of the way for flat deployments (all Dags at the bundle root). Still offer it
   // while loading, or when a folder/bundle is selected so the user can always navigate back to "All Dags".
@@ -232,10 +248,26 @@ export const DagsList = () => {
       searchParams.set(DAG_FOLDER, folder);
     }
     if (bundleName === undefined || bundleName === "") {
-      searchParams.delete(DAG_BUNDLE);
+      searchParams.delete(BUNDLE_NAME);
     } else {
-      searchParams.set(DAG_BUNDLE, bundleName);
+      searchParams.set(BUNDLE_NAME, bundleName);
     }
+    searchParams.delete(OFFSET);
+    setSearchParams(searchParams);
+  };
+
+  // Switching scope resets the folder: a path from another bundle would search the wrong place.
+  const handleBundleChange = (bundleName: string | undefined) => {
+    setTableURLState({
+      pagination: { ...pagination, pageIndex: 0 },
+      sorting,
+    });
+    if (bundleName === undefined) {
+      searchParams.delete(BUNDLE_NAME);
+    } else {
+      searchParams.set(BUNDLE_NAME, bundleName);
+    }
+    searchParams.delete(DAG_FOLDER);
     searchParams.delete(OFFSET);
     setSearchParams(searchParams);
   };
@@ -353,8 +385,11 @@ export const DagsList = () => {
             width="280px"
           >
             <DagFolderTree
-              folders={folders}
+              bundles={bundleNames}
+              folders={scopedFolders}
+              groupByBundle={selectedBundle === undefined && bundleNames.length > 1}
               isLoading={foldersLoading}
+              onSelectBundle={handleBundleChange}
               onSelectFolder={handleFolderChange}
               selectedBundle={selectedBundle}
               selectedFolder={selectedFolder}

@@ -24,6 +24,7 @@ export enum SearchParamsKeys {
   BASE_VERSION_NUMBER = "base_version_number",
   BEFORE = "before",
   BODY_SEARCH = "body_search",
+  BUNDLE_NAME = "bundle_name",
   BUNDLE_VERSION = "bundle_version",
   CALENDAR_DATE = "calendar-date",
   CALENDAR_GRANULARITY = "calendar-granularity",
