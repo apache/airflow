@@ -29,6 +29,7 @@ from airflow.providers.clickhousedb.hooks.clickhouse import (
     ClickHouseConnection,
     ClickHouseHook,
 )
+from airflow.providers.common.compat.sdk import BaseHook
 
 # ---------------------------------------------------------------------------
 # Fixtures / shared connection definitions
@@ -349,7 +350,7 @@ class TestClickHouseHookGetUri:
         assert "send_receive_timeout=600" in uri
         assert "compress=false" in uri
 
-    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_get_uri_null_tuning_params_not_forwarded(self, mock_get_connection):
         """Tuning keys stored as null (untouched connection form fields) must not reach the URI."""
         conn = Connection(
@@ -367,7 +368,7 @@ class TestClickHouseHookGetUri:
         uri = ClickHouseHook(clickhouse_conn_id="ch_tuning_null").get_uri()
         assert uri == "clickhousedb://user@host:8123/db?secure=true"
 
-    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_get_uri_null_verify_keeps_verification(self, mock_get_connection):
         """A verify extra stored as null must not add verify=false to the URI."""
         conn = Connection(
@@ -565,7 +566,7 @@ class TestClickHouseHookClientKwargs:
         assert "connect_timeout" not in kwargs
         assert "compress" not in kwargs
 
-    @patch("airflow.providers.clickhousedb.hooks.clickhouse.ClickHouseHook.get_connection")
+    @patch.object(BaseHook, "get_connection", autospec=True)
     def test_null_verify_defaults_to_true(self, mock_get_connection):
         """A verify extra stored as null must keep certificate verification on."""
         conn = Connection(
