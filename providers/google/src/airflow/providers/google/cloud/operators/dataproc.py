@@ -2549,7 +2549,9 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
             )
 
         if not (self.asynchronous or self.deferrable):
-            return self.execute_resumable(context)
+            # A reconnect returns what poll_until_complete returns, so build the result from self._batch.
+            self.execute_resumable(context)
+            return Batch.to_dict(self._batch)
 
         batch_id = self.submit_job(context)
 
@@ -2697,8 +2699,8 @@ class DataprocCreateBatchOperator(ResumableJobMixin, GoogleCloudBaseOperator):
         self._batch = batch
         self.handle_batch_status(context, batch.state.name, batch_id, batch.state_message)
 
-    def get_job_result(self, external_id: Any, context: Context) -> dict:
-        return Batch.to_dict(self._batch)
+    def get_job_result(self, external_id: Any, context: Context) -> Batch:
+        return self._batch
 
     def _resolve_requested_batch_id(self) -> str | None:
         if self.batch_id and self.batch_id_prefix:

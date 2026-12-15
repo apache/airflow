@@ -4770,14 +4770,18 @@ class TestDataprocCreateBatchOperatorDurable:
         ]
 
     def test_reconnects_to_running_batch_without_creating(self, mock_hook):
-        mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.RUNNING)
+        mock_hook.return_value.get_batch.side_effect = [
+            Batch(state=Batch.State.RUNNING),
+            Batch(state=Batch.State.SUCCEEDED),
+        ]
         mock_hook.return_value.wait_for_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
         context = self._context(BATCH_ID)
 
-        self._make_operator(batch_id=BATCH_ID).execute(context)
+        result = self._make_operator(batch_id=BATCH_ID).execute(context)
 
         mock_hook.return_value.create_batch.assert_not_called()
         assert mock_hook.return_value.wait_for_batch.call_args.kwargs["batch_id"] == BATCH_ID
+        assert result["state"] == Batch.State.SUCCEEDED
 
     def test_returns_succeeded_batch_without_creating_or_waiting(self, mock_hook):
         mock_hook.return_value.get_batch.return_value = Batch(state=Batch.State.SUCCEEDED)
