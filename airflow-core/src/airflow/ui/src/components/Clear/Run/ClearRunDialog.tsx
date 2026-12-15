@@ -25,7 +25,7 @@ import { CgRedo } from "react-icons/cg";
 import { useDagServiceGetDagDetails } from "openapi/queries";
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
-import { Checkbox, Modal, SegmentedControl } from "src/system-components";
+import { Alert, Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { getRunOnLatestVersionState } from "src/components/Clear/TaskInstance/runOnLatestVersion";
@@ -113,6 +113,7 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
   });
 
   const shouldShowBundleVersionOption = shouldShowRunOnLatestOption && !onlyNew;
+  const isFinishedDagRun = dagRun.state === "success" || dagRun.state === "failed";
 
   return (
     <Modal
@@ -200,6 +201,13 @@ const ClearRunDialog = ({ dagRun, onClose, open }: Props) => {
           ]}
         />
       </Flex>
+      {isFinishedDagRun ? (
+        <Alert my={3} status="warning">
+          {translate("dags:runAndTaskActions.clear.finishedRunWarning", {
+            state: dagRun.state,
+          })}
+        </Alert>
+      ) : undefined}
       <ActionAccordion affectedTasks={affectedTasks} note={note} setNote={setNote} />
     </Modal>
   );

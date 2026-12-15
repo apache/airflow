@@ -29,7 +29,7 @@ import type {
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
-import { Checkbox, Modal, SegmentedControl } from "src/system-components";
+import { Alert, Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { taskInstanceKey } from "src/components/ActionAccordion/columns";
@@ -211,6 +211,8 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const { data: dagRun } = useDagRunServiceGetDagRun({ dagId: dagId ?? "", dagRunId }, undefined, {
     enabled: openDialog && singleRun,
   });
+
+  const isFinishedDagRun = singleRun && (dagRun?.state === "success" || dagRun?.state === "failed");
 
   const runVersions = new Map((dagRun?.dag_versions ?? []).map((version) => [version.id, version]));
   const selectedVersions = targets.flatMap((target) => {
@@ -506,6 +508,13 @@ const ClearTaskInstanceDialog = (props: Props) => {
             ]}
           />
         </Flex>
+        {isFinishedDagRun ? (
+          <Alert my={3} status="warning">
+            {translate("dags:runAndTaskActions.clear.finishedRunWarning", {
+              state: dagRun.state,
+            })}
+          </Alert>
+        ) : undefined}
         <ErrorAlert error={dryRunError} />
         <ActionAccordion
           affectedTasks={data}
