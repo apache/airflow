@@ -1266,6 +1266,49 @@ class TestTIRunState:
         assert response.status_code == 200
         assert "arg_bindings" not in response.json()
 
+    def test_ti_run_returns_no_arg_bindings_for_a_group_argument_param(self, client, dag_maker):
+        """A spec with a ``param`` entry for a group argument is not sent until the wire models carry it."""
+        with dag_maker("test_group_arg_stub_ignored_args", serialized=True):
+
+            @task.stub
+            def transform(country: str): ...
+
+            @task_group
+            def group(country):
+                transform(country)
+
+            group.expand(country=["uk", "fr"])
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "group.transform" and t.map_index == 0)
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert "arg_bindings" not in response.json()
+
+    def test_ti_run_returns_no_arg_bindings_for_a_mapped_upstream_sequence(self, client, dag_maker):
+        """A spec with a ``sequence`` entry is not sent until the wire models carry that kind."""
+        with dag_maker("test_sequence_stub_ignored_args", serialized=True):
+
+            @task.stub
+            def produce(n: int): ...
+
+            @task.stub
+            def consume(values: list): ...
+
+            consume(produce.expand(n=[1, 2]))
+
+        dr = dag_maker.create_dagrun()
+        ti = next(t for t in dr.get_task_instances() if t.task_id == "consume")
+        ti.set_state(State.QUEUED)
+        dag_maker.session.flush()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+        assert response.status_code == 200
+        assert "arg_bindings" not in response.json()
+
     @pytest.mark.parametrize(
         ("decorator", "expected"),
         [
