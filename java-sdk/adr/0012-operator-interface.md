@@ -152,7 +152,7 @@ final class TaskOperator implements Operator<Object> {
 ## Reference implementations
 
 ```java
-package org.apache.airflow.providers.example;
+package org.apache.airflow.providers.java.example.operators;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -163,8 +163,8 @@ import org.apache.airflow.sdk.provider.OperatorContext;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
-@ProviderOperator(module = "airflow.providers.java.example.operators")
-public class BashOperator implements Operator<String> {
+@ProviderOperator(module = "airflow.providers.java.example.operators", name = "BashOperator")
+public class Bash implements Operator<String> {
   @Param(required = true, templated = true)
   public String bashCommand;
 
@@ -196,7 +196,7 @@ public class BashOperator implements Operator<String> {
 ```
 
 ```java
-package org.apache.airflow.providers.example;
+package org.apache.airflow.providers.java.example.operators;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -208,8 +208,8 @@ import org.apache.airflow.sdk.provider.OperatorContext;
 import org.apache.airflow.sdk.provider.Param;
 import org.apache.airflow.sdk.provider.ProviderOperator;
 
-@ProviderOperator(module = "airflow.providers.java.example.operators")
-public class SubmitJobOperator implements Operator<String> {
+@ProviderOperator(module = "airflow.providers.java.example.operators", name = "SubmitJobOperator")
+public class SubmitJob implements Operator<String> {
   @Param public String connId = "job_default";
 
   @Param(required = true, templated = true)
