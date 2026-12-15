@@ -19,9 +19,9 @@ Serialize the Dags of test_dags.yaml with Airflow's own serializer.
 
 Each Dag is built with the Python authoring API and written as ``DagSerialization.to_dict`` returns it,
 keyed by Dag id. ``--receive`` also takes a language SDK's output as Airflow receives it. It runs every Dag
-through the steps of the Dag processor and writes the resulting Dags. The steps include filling in the Dag
-and task defaults the SDK leaves to Airflow's config, building the timetable from a schedule and validating
-the Dag. compare.py runs it as::
+through the steps of the Dag processor, with the Python sidecar answering in this process, and writes the
+resulting Dags. The steps include filling in the Dag and task defaults the SDK leaves to Airflow's config,
+building the timetable from a schedule and validating the Dag. compare.py runs it as::
 
     uv run --project airflow-core --no-dev python scripts/ci/lang_sdk_serialization/serialize_python.py \
         scripts/ci/lang_sdk_serialization/test_dags.yaml serialized_python.json \
@@ -32,20 +32,43 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import importlib
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+import attrs
 import yaml
 
-from airflow.dag_processing.post_parse import PostParseContext, run_steps
+from airflow.dag_processing.post_parse import (
+    PostParseContext,
+    collect_requests,
+    run_steps,
+    steps as post_parse_steps,
+)
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
-from airflow.sdk import DAG, BaseOperator, Label, Param, TaskGroup
+from airflow.sdk import (
+    DAG,
+    Asset,
+    AssetAlias,
+    AssetAll,
+    AssetAny,
+    AssetWatcher,
+    BaseOperator,
+    Label,
+    Param,
+    TaskGroup,
+)
 from airflow.sdk.bases.branch import BaseBranchOperator
+from airflow.sdk.coordinators._sidecar.context import SidecarContext
+from airflow.sdk.coordinators._sidecar.jobs.parse import ResolvePythonValues, resolve
 from airflow.sdk.definitions._internal.loop import LoopTaskGroup, add_loop_gate
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy
-from airflow.serialization.serialized_objects import DagSerialization
+from airflow.serialization.serialized_objects import DagSerialization, LazyDeserializedDAG
+
+if TYPE_CHECKING:
+    from airflow.sdk.definitions.asset import BaseAsset
 
 
 class NoopOperator(BaseOperator):
@@ -97,6 +120,53 @@ def build_params(spec: dict[str, Any]) -> dict[str, Any]:
     return {**spec, "params": params}
 
 
+def import_class(path: str) -> Any:
+    module, _, name = path.rpartition(".")
+    return getattr(importlib.import_module(module), name)
+
+
+def build_asset(entry: dict[str, Any]) -> BaseAsset:
+    """
+    Build an asset or an alias of a case's ``assets`` table.
+
+    An entry with ``alias`` is an ``AssetAlias``. Any other holds the keywords of ``Asset`` and, as ``watchers``,
+    a list of ``{name, trigger: {classpath, kwargs}}``, where ``classpath`` names the class of the trigger.
+    """
+    if "alias" in entry:
+        return AssetAlias(name=entry["alias"], **{key: entry[key] for key in ("group",) if key in entry})
+    watchers = [
+        AssetWatcher(
+            name=watcher["name"],
+            trigger=import_class(watcher["trigger"]["classpath"])(**watcher["trigger"].get("kwargs", {})),
+        )
+        for watcher in entry.get("watchers", [])
+    ]
+    return Asset(**{key: value for key, value in entry.items() if key != "watchers"}, watchers=watchers)
+
+
+def build_condition(node: Any, assets: dict[str, BaseAsset]) -> BaseAsset:
+    """Build an asset condition: the key of an entry of ``assets``, or ``{all: [...]}`` or ``{any: [...]}``."""
+    if isinstance(node, str):
+        return assets[node]
+    ((kind, nodes),) = node.items()
+    return {"all": AssetAll, "any": AssetAny}[kind](*(build_condition(item, assets) for item in nodes))
+
+
+def resolve_assets(spec: dict[str, Any], assets: dict[str, BaseAsset]) -> dict[str, Any]:
+    """
+    Swap the asset keys in a ``spec`` for the assets of its case.
+
+    The keys sit in ``schedule: {assets: ...}``, ``inlets`` and ``outlets``.
+    """
+    resolved = dict(spec)
+    if isinstance(schedule := spec.get("schedule"), dict):
+        resolved["schedule"] = build_condition(schedule["assets"], assets)
+    for key in ("inlets", "outlets"):
+        if key in spec:
+            resolved[key] = [assets[name] for name in spec[key]]
+    return resolved
+
+
 def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseOperator:
     """Build one task of a case with the operator that stands for it."""
     task_id = task["task_id"]
@@ -126,7 +196,8 @@ def build_task(dag: DAG, task: dict[str, Any], group: TaskGroup | None) -> BaseO
 
 
 def build_dag(case: dict[str, Any]) -> DAG:
-    spec = dict(build_params(case.get("spec", {})))
+    assets = {key: build_asset(entry) for key, entry in case.get("assets", {}).items()}
+    spec = dict(resolve_assets(build_params(case.get("spec", {})), assets))
     if case.get("retry_policy"):
         spec["default_args"] = {
             **spec.get("default_args", {}),
@@ -158,7 +229,8 @@ def build_dag(case: dict[str, Any]) -> DAG:
     for task in case["tasks"]:
         group_id = task.get("group")
         qualified_id = f"{group_id}.{task['task_id']}" if group_id else task["task_id"]
-        tasks[qualified_id] = build_task(dag, task, groups.get(group_id))
+        resolved = {**task, "spec": resolve_assets(task.get("spec", {}), assets)}
+        tasks[qualified_id] = build_task(dag, resolved, groups.get(group_id))
     for qualified_id, task in zip(tasks, case["tasks"]):
         for upstream in task.get("upstream", []):
             tasks[upstream] >> tasks[qualified_id]
@@ -194,10 +266,14 @@ def get_node(tasks: dict[str, BaseOperator], groups: dict[str, TaskGroup], node_
 def receive(sdk_output: Path, received_output: Path) -> None:
     received = json.loads(sdk_output.read_text())
     ctx = PostParseContext(bundle_name="conformance")
+    batch = collect_requests(
+        [LazyDeserializedDAG(data=data) for data in received.values()], post_parse_steps.PRE_VALIDATE_STEPS
+    )
+    results = resolve(ResolvePythonValues(requests=batch.requests), SidecarContext()).results
     try:
-        for dag_id, data in received.items():
+        for position, (dag_id, data) in enumerate(received.items()):
             try:
-                run_steps(data, ctx)
+                run_steps(data, attrs.evolve(ctx, sidecar_results=batch.get_dag_results(position, results)))
             except Exception:
                 print(f"Airflow cannot load Dag {dag_id!r} as the SDK wrote it", file=sys.stderr)
                 raise

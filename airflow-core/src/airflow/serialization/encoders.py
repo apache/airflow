@@ -400,6 +400,33 @@ def get_builtin_timetable_classes() -> dict[str, type]:
     return {path: cls for cls, path in _Serializer.BUILTIN_TIMETABLES.items()}
 
 
+def get_builtin_partition_mapper_classes() -> dict[str, type]:
+    """
+    Return the partition mapper classes of ``airflow.sdk``, keyed by the import path a serialized Dag stores.
+
+    :meta private:
+    """
+    return {path: cls for cls, path in _Serializer.BUILTIN_PARTITION_MAPPERS.items()}
+
+
+def get_builtin_window_classes() -> dict[str, type]:
+    """
+    Return the window classes of ``airflow.sdk``, keyed by the import path a serialized Dag stores.
+
+    :meta private:
+    """
+    return {path: cls for cls, path in _Serializer.BUILTIN_WINDOWS.items()}
+
+
+def get_builtin_wait_policy_classes() -> dict[str, type]:
+    """
+    Return the wait policy classes of ``airflow.sdk``, keyed by the import path a serialized Dag stores.
+
+    :meta private:
+    """
+    return {path: cls for cls, path in _Serializer.BUILTIN_WAIT_POLICIES.items()}
+
+
 class _Serializer:
     """Serialization logic."""
 

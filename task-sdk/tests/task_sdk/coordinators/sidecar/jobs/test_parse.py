@@ -29,13 +29,21 @@ from urllib.parse import SplitResult
 
 import pytest
 
+from airflow.example_dags.plugins.custom_partition_mapper import PrefixStripMapper
+from airflow.example_dags.plugins.custom_partition_timetable import ScheduledRuntimePartitionTimetable
+from airflow.partition_mappers.base import PartitionMapper as CorePartitionMapper
+from airflow.partition_mappers.wait_policy import WaitForAll as CoreWaitForAll
 from airflow.providers.standard.triggers.file import FileDeleteTrigger, FileTrigger
-from airflow.sdk import Asset, AssetAccessControl
+from airflow.sdk import Asset, AssetAccessControl, StartOfDayMapper
 from airflow.sdk.coordinators._sidecar.app import SidecarApp
 from airflow.sdk.coordinators._sidecar.comms import SidecarCallDone, SidecarCallFailed
 from airflow.sdk.coordinators._sidecar.context import SidecarContext
 from airflow.sdk.coordinators._sidecar.jobs.parse import (
+    BuildPartitionMapperRef,
+    BuildTimetableRef,
     BuildWatcherTrigger,
+    BuiltPartitionMapper,
+    BuiltTimetable,
     BuiltWatcherTrigger,
     NormalizeAsset,
     NormalizedAsset,
@@ -48,7 +56,14 @@ from airflow.sdk.coordinators._sidecar.jobs.parse import (
 )
 from airflow.sdk.coordinators._sidecar.process import answer_call, build_decoder, read_reply
 from airflow.sdk.exceptions import AirflowTaskTimeout
-from airflow.serialization.encoders import encode_asset_like, encode_trigger
+from airflow.serialization.encoders import (
+    encode_asset_like,
+    encode_partition_mapper,
+    encode_timetable,
+    encode_trigger,
+)
+from airflow.timetables.base import DagRunInfo
+from airflow.timetables.trigger import CronTriggerTimetable as CoreCronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger, TriggerEvent
 
 from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
@@ -481,3 +496,293 @@ class TestBuildWatcherTrigger:
 
         assert isinstance(reply, RequestError)
         assert "is deprecated" in reply.error
+
+
+PREFIX_STRIP = "airflow.example_dags.plugins.custom_partition_mapper.PrefixStripMapper"
+
+
+class RecordingMapper(CorePartitionMapper):
+    """A mapper that stores the Python type of each argument it was constructed with."""
+
+    def __init__(self, **kwargs: Any):
+        super().__init__()
+        self.kwargs = kwargs
+
+    def to_downstream(self, key: str) -> str:
+        return key
+
+    def serialize(self) -> dict[str, Any]:
+        return {"types": {name: type(value).__name__ for name, value in self.kwargs.items()}}
+
+    @classmethod
+    def deserialize(cls, data: dict[str, Any]) -> CorePartitionMapper:
+        return cls()
+
+
+RECORDING = _classpath(RecordingMapper)
+CORE_PATH = "airflow.partition_mappers."
+
+
+def _mapper(path: str, **kwargs: Any) -> BuildPartitionMapperRef:
+    return BuildPartitionMapperRef(import_path=path, kwargs=kwargs, location="/mapper")
+
+
+@pytest.fixture
+def plugin_mappers():
+    registered = {PREFIX_STRIP: PrefixStripMapper, RECORDING: RecordingMapper}
+    with patch(
+        "airflow.plugins_manager.get_partition_mapper_plugins", autospec=True, return_value=registered
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("plugin_mappers")
+class TestBuildPartitionMapperRef:
+    def test_a_mapper_of_a_plugin_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_mapper(PREFIX_STRIP, prefix="eu", separator="/", max_downstream_keys=3))
+
+        expected = encode_partition_mapper(PrefixStripMapper("eu", separator="/", max_downstream_keys=3))
+        assert reply == BuiltPartitionMapper(envelope=expected)
+        assert reply.model_dump(mode="json")["envelope"] == {
+            "__type": PREFIX_STRIP,
+            "__var": {"prefix": "eu", "separator": "/", "max_downstream_keys": 3},
+        }
+
+    def test_a_mapper_of_core_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}temporal.StartOfDayMapper", timezone="Europe/Amsterdam"))
+
+        assert reply == BuiltPartitionMapper(
+            envelope=encode_partition_mapper(StartOfDayMapper(timezone="Europe/Amsterdam"))
+        )
+
+    @pytest.mark.parametrize("arguments", [{}, {"__kwargs": None}, {"__kwargs": {}}], ids=str)
+    def test_an_envelope_without_arguments_constructs_the_class_without_any(self, arguments):
+        envelope = {"__type": f"{CORE_PATH}temporal.StartOfDayMapper", **arguments}
+
+        [reply] = _resolve(BuildPartitionMapperRef.model_validate({**envelope, "location": "/mapper"}))
+
+        assert reply == BuiltPartitionMapper(envelope=encode_partition_mapper(StartOfDayMapper()))
+
+    def test_the_arguments_are_decoded_before_the_class_gets_them(self):
+        kwargs = {
+            "window": {"__type": "timedelta", "__var": 3},
+            "starts": {"__type": "datetime", "__var": 0},
+            "tags": {"__type": "dict", "__var": {"a": 1}},
+            "keys": ["a", "b"],
+            "limit": 2,
+        }
+
+        [reply] = _resolve(_mapper(RECORDING, **kwargs))
+
+        assert reply.envelope["__var"] == {
+            "types": {
+                "window": "timedelta",
+                "starts": "DateTime",
+                "tags": "dict",
+                "keys": "list",
+                "limit": "int",
+            }
+        }
+
+    def test_an_argument_that_python_has_no_value_for_is_an_error_of_its_request(self):
+        inner = {"__type": f"{CORE_PATH}identity.IdentityMapper", "__kwargs": {}}
+
+        [reply] = _resolve(_mapper(RECORDING, inner=inner))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error == (
+            "ValueError: inner: The value type 'airflow.partition_mappers.identity.IdentityMapper' is not supported"
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [RECORDING.replace("RecordingMapper", "Other"), "os.system", "no_such_package.Mapper"],
+        ids=["a class that no plugin registers", "a function", "a package that does not exist"],
+    )
+    def test_a_path_that_core_and_the_plugins_do_not_have_is_refused_before_it_is_imported(self, path):
+        with patch("airflow.sdk._shared.module_loading.import_string", autospec=True) as import_string:
+            [reply] = _resolve(_mapper(path))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("PartitionMapperNotFound: ")
+        import_string.assert_not_called()
+
+    def test_a_class_of_core_that_is_not_a_partition_mapper_is_refused_before_it_is_constructed(self):
+        with patch.object(CoreWaitForAll, "__init__", autospec=True) as init:
+            [reply] = _resolve(_mapper(f"{CORE_PATH}wait_policy.WaitForAll"))
+
+        assert reply == RequestError(
+            error="TypeError: airflow.partition_mappers.wait_policy.WaitForAll is not a PartitionMapper"
+        )
+        init.assert_not_called()
+
+    def test_a_path_of_core_that_is_not_a_class_is_refused(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}base.annotations"))
+
+        assert reply == RequestError(
+            error="TypeError: airflow.partition_mappers.base.annotations is not a PartitionMapper"
+        )
+
+    def test_a_module_of_core_that_does_not_exist_is_an_error_of_its_request(self):
+        [reply] = _resolve(_mapper(f"{CORE_PATH}nothing.Mapper"))
+
+        assert reply == RequestError(
+            error="ModuleNotFoundError: No module named 'airflow.partition_mappers.nothing'"
+        )
+
+    def test_a_class_that_cannot_be_constructed_is_an_error_of_its_request(self):
+        [abstract, empty] = _resolve(
+            _mapper(f"{CORE_PATH}base.PartitionMapper"), _mapper(PREFIX_STRIP, prefix="")
+        )
+
+        assert isinstance(abstract, RequestError)
+        assert abstract.error.startswith("TypeError: Can't instantiate abstract class PartitionMapper")
+        assert empty == RequestError(error="ValueError: prefix must be a non-empty string.")
+
+    def test_a_failing_mapper_does_not_fail_the_others(self):
+        replies = _resolve(_mapper("os.system"), _uri("gs://b/one/"), _mapper(PREFIX_STRIP, prefix="eu"))
+
+        assert [type(reply) for reply in replies] == [RequestError, NormalizedAsset, BuiltPartitionMapper]
+
+
+PLUGIN_TIMETABLE = (
+    "airflow.example_dags.plugins.custom_partition_timetable.ScheduledRuntimePartitionTimetable"
+)
+CORE_TIMETABLES = "airflow.timetables."
+
+
+class RecordingTimetable(ScheduledRuntimePartitionTimetable):
+    """A timetable that stores the Python type of each extra argument it was constructed with."""
+
+    def __init__(self, cron: str, *, timezone: str, **kwargs: Any):
+        super().__init__(cron, timezone=timezone)
+        self.kwargs = kwargs
+
+    def serialize(self) -> dict[str, Any]:
+        return {
+            **super().serialize(),
+            "types": {name: type(value).__name__ for name, value in self.kwargs.items()},
+        }
+
+
+RECORDING_TIMETABLE = _classpath(RecordingTimetable)
+
+
+def _timetable(path: str, **kwargs: Any) -> BuildTimetableRef:
+    return BuildTimetableRef(import_path=path, kwargs=kwargs, location="/timetable")
+
+
+@pytest.fixture
+def plugin_timetables():
+    registered = {
+        PLUGIN_TIMETABLE: ScheduledRuntimePartitionTimetable,
+        RECORDING_TIMETABLE: RecordingTimetable,
+    }
+    with patch("airflow.plugins_manager.get_timetables_plugins", autospec=True, return_value=registered):
+        yield
+
+
+@pytest.mark.usefixtures("plugin_timetables")
+class TestBuildTimetableRef:
+    def test_a_timetable_of_a_plugin_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(_timetable(PLUGIN_TIMETABLE, cron="0 5 * * *", timezone="Europe/Amsterdam"))
+
+        expected = encode_timetable(
+            ScheduledRuntimePartitionTimetable("0 5 * * *", timezone="Europe/Amsterdam")
+        )
+        assert reply == BuiltTimetable(envelope=expected)
+        assert reply.model_dump(mode="json")["envelope"]["__type"] == PLUGIN_TIMETABLE
+
+    def test_a_timetable_of_core_is_stored_as_a_python_dag_stores_it(self):
+        [reply] = _resolve(
+            _timetable(
+                f"{CORE_TIMETABLES}trigger.CronTriggerTimetable",
+                cron="@daily",
+                timezone="UTC",
+                interval={"__type": "timedelta", "__var": 300},
+            )
+        )
+
+        assert reply == BuiltTimetable(
+            envelope=encode_timetable(
+                CoreCronTriggerTimetable("@daily", timezone="UTC", interval=datetime.timedelta(minutes=5))
+            )
+        )
+
+    def test_the_arguments_are_decoded_before_the_class_gets_them(self):
+        kwargs = {
+            "window": {"__type": "timedelta", "__var": 3},
+            "starts": {"__type": "datetime", "__var": 0},
+            "tags": {"__type": "dict", "__var": {"a": 1}},
+            "keys": ["a", "b"],
+            "limit": 2,
+        }
+
+        [reply] = _resolve(_timetable(RECORDING_TIMETABLE, cron="@daily", timezone="UTC", **kwargs))
+
+        assert reply.envelope["__var"]["types"] == {
+            "window": "timedelta",
+            "starts": "DateTime",
+            "tags": "dict",
+            "keys": "list",
+            "limit": "int",
+        }
+
+    def test_an_argument_that_python_has_no_value_for_is_an_error_of_its_request(self):
+        inner = {"__type": f"{CORE_TIMETABLES}simple.OnceTimetable", "__kwargs": {}}
+
+        [reply] = _resolve(_timetable(RECORDING_TIMETABLE, cron="@daily", timezone="UTC", inner=inner))
+
+        assert reply == RequestError(
+            error="ValueError: inner: The value type 'airflow.timetables.simple.OnceTimetable' is not supported"
+        )
+
+    @pytest.mark.parametrize(
+        "path",
+        [PLUGIN_TIMETABLE.replace("Scheduled", "Other"), "os.system", "no_such_package.Timetable"],
+        ids=["a class that no plugin registers", "a function", "a package that does not exist"],
+    )
+    def test_a_path_that_core_and_the_plugins_do_not_have_is_refused_before_it_is_imported(self, path):
+        with patch("airflow.sdk._shared.module_loading.import_string", autospec=True) as import_string:
+            [reply] = _resolve(_timetable(path))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("TimetableNotRegistered: ")
+        import_string.assert_not_called()
+
+    def test_a_class_of_core_that_is_not_a_timetable_is_refused_before_it_is_constructed(self):
+        with patch.object(DagRunInfo, "__init__", autospec=True) as init:
+            [reply] = _resolve(_timetable(f"{CORE_TIMETABLES}base.DagRunInfo"))
+
+        assert reply == RequestError(error="TypeError: airflow.timetables.base.DagRunInfo is not a Timetable")
+        init.assert_not_called()
+
+    def test_a_path_of_core_that_is_not_a_class_is_refused(self):
+        [reply] = _resolve(_timetable(f"{CORE_TIMETABLES}base.annotations"))
+
+        assert reply == RequestError(
+            error="TypeError: airflow.timetables.base.annotations is not a Timetable"
+        )
+
+    def test_a_module_of_core_that_does_not_exist_is_an_error_of_its_request(self):
+        [reply] = _resolve(_timetable(f"{CORE_TIMETABLES}nothing.Timetable"))
+
+        assert reply == RequestError(
+            error="ModuleNotFoundError: No module named 'airflow.timetables.nothing'"
+        )
+
+    def test_a_class_that_cannot_be_constructed_is_an_error_of_its_request(self):
+        [reply] = _resolve(_timetable(PLUGIN_TIMETABLE, cron="@daily"))
+
+        assert isinstance(reply, RequestError)
+        assert reply.error.startswith("TypeError: ")
+        assert "timezone" in reply.error
+
+    def test_a_failing_timetable_does_not_fail_the_others(self):
+        replies = _resolve(
+            _timetable("os.system"),
+            _uri("gs://b/one/"),
+            _timetable(PLUGIN_TIMETABLE, cron="@daily", timezone="UTC"),
+        )
+
+        assert [type(reply) for reply in replies] == [RequestError, NormalizedAsset, BuiltTimetable]

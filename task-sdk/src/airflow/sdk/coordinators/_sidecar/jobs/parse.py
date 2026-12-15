@@ -33,10 +33,13 @@ import json
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import AfterValidator, AliasChoices, BaseModel, ConfigDict, Field, JsonValue
 
 from airflow.sdk.coordinators._sidecar.app import SidecarRouter
 from airflow.sdk.coordinators._sidecar.comms import SidecarCall, SidecarCallError
+
+# The parse sidecar runs in the Dag processor, which has airflow-core installed.
+from airflow.serialization.enums import Encoding  # noqa: SDK002
 
 if TYPE_CHECKING:
     from airflow.sdk.coordinators._sidecar.context import SidecarContext
@@ -78,6 +81,34 @@ class NormalizeAsset(BaseModel):
     type: Literal["NormalizeAsset"] = "NormalizeAsset"
 
 
+class _ConstructorRequest(BaseModel):
+    """The class at ``import_path`` to construct with ``kwargs``, in the envelope that a language SDK writes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    import_path: str = Field(validation_alias=AliasChoices(Encoding.TYPE.value, "import_path"))
+    kwargs: dict[str, JsonValue] | None = Field(
+        default=None, repr=False, validation_alias=AliasChoices(Encoding.KWARGS.value, "kwargs")
+    )
+    location: str
+
+
+class BuildTimetableRef(_ConstructorRequest):
+    """Construct a timetable class."""
+
+    subject: ClassVar[str] = "timetable"
+
+    type: Literal["BuildTimetableRef"] = "BuildTimetableRef"
+
+
+class BuildPartitionMapperRef(_ConstructorRequest):
+    """Construct a partition mapper class."""
+
+    subject: ClassVar[str] = "partition mapper"
+
+    type: Literal["BuildPartitionMapperRef"] = "BuildPartitionMapperRef"
+
+
 class TriggerReference(BaseModel):
     """The trigger that ``classpath`` constructs with ``kwargs``, for the triggerer ``queue``."""
 
@@ -101,7 +132,7 @@ class BuildWatcherTrigger(BaseModel):
     type: Literal["BuildWatcherTrigger"] = "BuildWatcherTrigger"
 
 
-SidecarRequest = NormalizeAsset | BuildWatcherTrigger
+SidecarRequest = NormalizeAsset | BuildTimetableRef | BuildPartitionMapperRef | BuildWatcherTrigger
 """What the sidecar resolves. ``subject`` is what the request is about, for the error of one that fails."""
 
 
@@ -110,6 +141,20 @@ class NormalizedAsset(BaseModel):
 
     asset: StoredForm = Field(repr=False)
     type: Literal["NormalizedAsset"] = "NormalizedAsset"
+
+
+class BuiltTimetable(BaseModel):
+    """The answer to ``BuildTimetableRef``: the stored form of the timetable."""
+
+    envelope: StoredForm = Field(repr=False)
+    type: Literal["BuiltTimetable"] = "BuiltTimetable"
+
+
+class BuiltPartitionMapper(BaseModel):
+    """The answer to ``BuildPartitionMapperRef``: the stored form of the partition mapper."""
+
+    envelope: StoredForm = Field(repr=False)
+    type: Literal["BuiltPartitionMapper"] = "BuiltPartitionMapper"
 
 
 class BuiltWatcherTrigger(BaseModel):
@@ -126,7 +171,7 @@ class RequestError(BaseModel):
     type: Literal["RequestError"] = "RequestError"
 
 
-SidecarReply = NormalizedAsset | BuiltWatcherTrigger
+SidecarReply = NormalizedAsset | BuiltTimetable | BuiltPartitionMapper | BuiltWatcherTrigger
 """What the sidecar answers a request with, when the request succeeds."""
 
 
@@ -175,8 +220,65 @@ def _build_watcher_trigger(request: BuildWatcherTrigger) -> BuiltWatcherTrigger:
     return BuiltWatcherTrigger(trigger=encode_trigger(construct_event_trigger(request.trigger)))
 
 
+def _build_timetable(request: BuildTimetableRef) -> BuiltTimetable:
+    """
+    Construct a timetable class and return the form a Python Dag stores for it.
+
+    The class is one of core or one that a plugin registers, and any other path is refused before it is
+    imported. It must be a timetable, which is checked before it is constructed.
+    """
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed.
+    from airflow.sdk._shared.module_loading import import_string
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.serialization.encoders import encode_timetable  # noqa: SDK002
+    from airflow.serialization.helpers import (  # noqa: SDK002
+        find_registered_custom_timetable,
+        is_core_timetable_import_path,
+    )
+    from airflow.timetables.base import Timetable  # noqa: SDK002
+
+    if is_core_timetable_import_path(request.import_path):
+        timetable_class = import_string(request.import_path)
+    else:
+        timetable_class = find_registered_custom_timetable(request.import_path)
+    # Timetable is a protocol with attributes, which issubclass does not take, and a plugin subclasses it.
+    if not (isinstance(timetable_class, type) and Timetable in timetable_class.__mro__):
+        raise TypeError(f"{request.import_path} is not a Timetable")
+    timetable = timetable_class(**decode_python_kwargs(request.kwargs or {}))
+    return BuiltTimetable(envelope=encode_timetable(timetable))
+
+
+def _build_partition_mapper(request: BuildPartitionMapperRef) -> BuiltPartitionMapper:
+    """
+    Construct a partition mapper class and return the form a Python Dag stores for it.
+
+    The class is one of core or one that a plugin registers, and any other path is refused before it is
+    imported. It must be a partition mapper, which is checked before it is constructed.
+    """
+    # The parse sidecar runs in the Dag processor, which has airflow-core installed.
+    from airflow.partition_mappers.base import PartitionMapper  # noqa: SDK002
+    from airflow.sdk._shared.module_loading import import_string
+    from airflow.sdk.coordinators._sidecar.jobs.python_kwargs import decode_python_kwargs
+    from airflow.serialization.encoders import encode_partition_mapper  # noqa: SDK002
+    from airflow.serialization.helpers import (  # noqa: SDK002
+        find_registered_custom_partition_mapper,
+        is_core_partition_mapper_import_path,
+    )
+
+    if is_core_partition_mapper_import_path(request.import_path):
+        mapper_class = import_string(request.import_path)
+    else:
+        mapper_class = find_registered_custom_partition_mapper(request.import_path)
+    if not (isinstance(mapper_class, type) and issubclass(mapper_class, PartitionMapper)):
+        raise TypeError(f"{request.import_path} is not a PartitionMapper")
+    mapper = mapper_class(**decode_python_kwargs(request.kwargs or {}))
+    return BuiltPartitionMapper(envelope=encode_partition_mapper(mapper))
+
+
 _REQUEST_HANDLERS: dict[type[Any], Callable[[Any], SidecarReply]] = {
     NormalizeAsset: _normalize_asset,
+    BuildTimetableRef: _build_timetable,
+    BuildPartitionMapperRef: _build_partition_mapper,
     BuildWatcherTrigger: _build_watcher_trigger,
 }
 """The function that answers each request type."""

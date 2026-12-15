@@ -27,6 +27,8 @@ from typing import Any
 import jsonschema
 import pytest
 
+from airflow.sdk import Asset
+from airflow.serialization.encoders import encode_asset_like, get_builtin_timetable_classes
 from airflow.serialization.lang_sdk.encoders import _get_envelope_model, build_timetable
 
 from tests_common.test_utils.paths import AIRFLOW_ROOT_PATH
@@ -61,20 +63,8 @@ class TestSnapshotFile:
     def test_is_sorted_by_import_path(self):
         assert list(snapshot) == sorted(snapshot)
 
-    def test_lists_the_time_based_built_ins_only(self):
-        assert set(snapshot) == {
-            "airflow.timetables.events.EventsTimetable",
-            "airflow.timetables.interval.CronDataIntervalTimetable",
-            "airflow.timetables.interval.DeltaDataIntervalTimetable",
-            "airflow.timetables.simple.ContinuousTimetable",
-            "airflow.timetables.simple.NullTimetable",
-            "airflow.timetables.simple.OnceTimetable",
-            "airflow.timetables.simple.PartitionedAtRuntime",
-            "airflow.timetables.trigger.CronPartitionTimetable",
-            "airflow.timetables.trigger.CronTriggerTimetable",
-            "airflow.timetables.trigger.DeltaTriggerTimetable",
-            "airflow.timetables.trigger.MultipleCronTriggerTimetable",
-        }
+    def test_lists_every_built_in(self):
+        assert set(snapshot) == set(get_builtin_timetable_classes())
 
 
 class TestSnapshotShape:
@@ -139,18 +129,26 @@ class TestClassesWithoutJsonForm:
         assert _get_envelope_model(Takes) is None
 
 
+ASSET = encode_asset_like(Asset("orders"))
+IDENTITY = {"__type": "airflow.partition_mappers.identity.IdentityMapper", "__kwargs": {}}
+
 VALUES: dict[str, Any] = {
+    "assets": ASSET,
+    "batch_asset_events": True,
     "cron": "0 3 * * *",
     "crons": ["0 3 * * *", "30 4 * * *"],
+    "default_mapper": IDENTITY,
     "delta": 3600,
     "description": "events",
     "event_dates": ["2026-03-01T00:00:00+00:00"],
     "expression": "0 3 * * *",
     "interval": 3600,
     "key_format": "%Y-%m-%d",
+    "mappers": [[ASSET, IDENTITY]],
     "restrict_to_events": True,
     "run_immediately": True,
     "run_offset": 1,
+    "timetable": {"__type": "airflow.timetables.simple.OnceTimetable", "__kwargs": {}},
     "timezone": "Europe/Amsterdam",
 }
 """A value that the builders accept for each argument."""

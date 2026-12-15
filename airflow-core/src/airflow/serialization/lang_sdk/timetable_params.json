@@ -1,4 +1,31 @@
 {
+  "airflow.timetables.assets.AssetAndTimeSchedule": {
+    "additionalProperties": false,
+    "properties": {
+      "assets": {},
+      "timetable": {}
+    },
+    "required": [
+      "assets",
+      "timetable"
+    ],
+    "type": "object"
+  },
+  "airflow.timetables.assets.AssetOrTimeSchedule": {
+    "additionalProperties": false,
+    "properties": {
+      "assets": {},
+      "timetable": {},
+      "batch_asset_events": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "assets",
+      "timetable"
+    ],
+    "type": "object"
+  },
   "airflow.timetables.events.EventsTimetable": {
     "additionalProperties": false,
     "properties": {
@@ -51,6 +78,19 @@
     ],
     "type": "object"
   },
+  "airflow.timetables.simple.AssetTriggeredTimetable": {
+    "additionalProperties": false,
+    "properties": {
+      "assets": {},
+      "batch_asset_events": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "assets"
+    ],
+    "type": "object"
+  },
   "airflow.timetables.simple.ContinuousTimetable": {
     "additionalProperties": false,
     "properties": {},
@@ -64,6 +104,32 @@
   "airflow.timetables.simple.OnceTimetable": {
     "additionalProperties": false,
     "properties": {},
+    "type": "object"
+  },
+  "airflow.timetables.simple.PartitionedAssetTimetable": {
+    "additionalProperties": false,
+    "properties": {
+      "assets": {},
+      "mappers": {
+        "items": {
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {},
+            {}
+          ],
+          "type": "array"
+        },
+        "type": "array"
+      },
+      "default_mapper": {},
+      "batch_asset_events": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "assets"
+    ],
     "type": "object"
   },
   "airflow.timetables.simple.PartitionedAtRuntime": {
