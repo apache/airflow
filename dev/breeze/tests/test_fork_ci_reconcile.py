@@ -1823,7 +1823,11 @@ def _finder(
     total_count=None,
     other_pulls=(),
     is_gated_base=lambda base_ref: True,
+    attempt_conclusions=None,
 ):
+    """:param attempt_conclusions: per earlier attempt number, its conclusion; None fails the read."""
+    attempt_conclusions = attempt_conclusions or {}
+
     def rest_get_pages(path):
         event = path.split("event=", 1)[1].split("&", 1)[0]
         event_runs = [run for run in runs if run["event"] == event]
@@ -1836,6 +1840,11 @@ def _finder(
             return {"files": [{"filename": name} for name in compare_files]}
         if "/pulls?head=" in path:
             return [{"number": 42, "closed_at": None}, *other_pulls]
+        if "/attempts/" in path:
+            attempt = int(path.rsplit("/", 1)[1])
+            if attempt_conclusions.get(attempt, "missing") is None:
+                raise GitHubError("gh api failed: HTTP 502")
+            return {"run_attempt": attempt, "conclusion": attempt_conclusions.get(attempt)}
         raise AssertionError(path)
 
     client.rest_get_pages.side_effect = rest_get_pages
@@ -2177,7 +2186,7 @@ def test_is_cancelled_gate_run(jobs, expected):
         pytest.param(
             [_run(7, minutes=1)], GATED_JOBS, (".github/workflows/ci-amd.yml",), [], id="workflows-changed"
         ),
-        pytest.param([_run(7, minutes=1, run_attempt=2)], GATED_JOBS, ("README.md",), [], id="re-run"),
+        pytest.param([_run(7, minutes=1, run_attempt=3)], GATED_JOBS, ("README.md",), [], id="re-run"),
         pytest.param(
             [_run(7, minutes=1)],
             GATED_JOBS,
@@ -2191,6 +2200,34 @@ def test_finder_finds_gated_runs(client, runs, jobs, compare_files, expected_ids
     finder = _finder(client, runs, jobs=jobs, compare_files=compare_files)
 
     assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+
+
+@pytest.mark.parametrize(
+    ("run_attempt", "attempt_conclusions", "expected_ids", "attempts_read"),
+    [
+        pytest.param(2, {1: "action_required"}, [7], [1], id="approved-after-waiting"),
+        pytest.param(2, {1: "failure"}, [], [1], id="earlier-attempt-ran"),
+        pytest.param(2, {1: None}, [], [1], id="earlier-attempt-unreadable"),
+        pytest.param(3, {1: "action_required", 2: "action_required"}, [], [], id="re-run-after-approval"),
+    ],
+)
+def test_finder_finds_gated_runs_approved_after_waiting(
+    client, run_attempt, attempt_conclusions, expected_ids, attempts_read
+):
+    finder = _finder(
+        client,
+        [_run(7, minutes=1, run_attempt=run_attempt)],
+        jobs=GATED_JOBS,
+        compare_files=("README.md",),
+        attempt_conclusions=attempt_conclusions,
+    )
+
+    assert [run.id for run in finder.find_gated_runs(_pr())] == expected_ids
+    assert [
+        int(call.args[0].rsplit("/", 1)[1])
+        for call in client.rest_get.call_args_list
+        if "/attempts/" in call.args[0]
+    ] == attempts_read
 
 
 # ---------------------------------------------------------------------------------------------
