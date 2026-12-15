@@ -99,6 +99,20 @@ class TestOdbcHook:
         )
         assert hook.odbc_connection_string == expected
 
+    @pytest.mark.parametrize(
+        ("login", "password", "expected_credentials"),
+        [
+            pytest.param("dom;user", "pa;ss", "UID={dom;user};PWD={pa;ss};", id="semicolon"),
+            pytest.param("login", "pa}ss", "UID=login;PWD={pa}}ss};", id="closing-brace"),
+            pytest.param("login", "{pass", "UID=login;PWD={{pass};", id="leading-brace"),
+            pytest.param("login", "{pa;ss}", "UID=login;PWD={pa;ss};", id="already-quoted"),
+        ],
+    )
+    def test_odbc_connection_string_brace_quotes_credentials(self, login, password, expected_credentials):
+        hook = mock_db_hook(OdbcHook, conn_params={"login": login, "password": password})
+
+        assert f"DATABASE=schema;{expected_credentials}PORT=1234;" in hook.odbc_connection_string
+
     def test_driver_in_both(self):
         conn_params = dict(extra=json.dumps(dict(Driver="Fake Driver", Fake_Param="Fake Param")))
         hook_params = dict(driver="ParamDriver")
