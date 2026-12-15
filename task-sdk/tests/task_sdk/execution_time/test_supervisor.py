@@ -610,6 +610,469 @@ class TestWatchedSubprocess:
             lambda: [EnvironmentVariablesBackend(), fresh_execution_backend()],
         )
 
+    @pytest.mark.parametrize("outcome", ["abnormal", "failed", "retry"])
+    def test_reports_exit_before_descendant_closes_stdout(
+        self, outcome, tmp_path, monkeypatch, captured_logs, make_ti_context_dict
+    ):
+        """An exited task is reported while its descendant still holds stdout."""
+        release = tmp_path / "release"
+        fallback = tmp_path / "fallback"
+        pid_file = tmp_path / "descendant-pid"
+        printed = tmp_path / "printed"
+        reports = []
+        observed = threading.Event()
+        reported = threading.Event()
+        watchdog = None
+        proc = None
+        started = []
+        original_register = ActivitySubprocess._register_pipe_readers
+
+        def register(self, *args, **kwargs):
+            started.append(self)
+            return original_register(self, *args, **kwargs)
+
+        monkeypatch.setattr(ActivitySubprocess, "_register_pipe_readers", register)
+        original_service = ActivitySubprocess._service_subprocess
+        monkeypatch.setattr(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.1)
+        monkeypatch.setattr(supervisor, "SOCKET_CLEANUP_TIMEOUT", 15.0)
+
+        def subprocess_main():
+            comms = CommsDecoder()
+            comms._get_response()
+            if outcome == "failed":
+                comms.send(TaskState(state=TaskInstanceState.FAILED))
+            elif outcome == "retry":
+                comms.send(RetryTask(end_date=timezone.parse("2024-10-31T12:00:00Z")))
+            script = """
+import os, pathlib, sys, time
+release, pid_file, printed = map(pathlib.Path, sys.argv[1:])
+pid_file.write_text(str(os.getpid()))
+deadline = time.monotonic() + 20
+while not release.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+printed.touch()
+print('late descendant output', flush=True)
+"""
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(release), str(pid_file), str(printed)],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            os._exit(1 if outcome == "abnormal" else 0)
+
+        def service(self, *args, **kwargs):
+            nonlocal watchdog
+            result = original_service(self, *args, **kwargs)
+            if self._exit_code is not None and list(self._open_sockets.values()) == ["stdout"]:
+                observed.set()
+                if watchdog is None:
+
+                    def unblock_baseline():
+                        if not reported.wait(3):
+                            fallback.touch()
+                            release.touch()
+
+                    watchdog = threading.Thread(target=unblock_baseline)
+                    watchdog.start()
+            return result
+
+        monkeypatch.setattr(ActivitySubprocess, "_service_subprocess", service)
+
+        def handle_request(request):
+            if request.url.path.endswith("/run"):
+                return httpx2.Response(200, json=make_ti_context_dict())
+            if request.url.path.endswith("/heartbeat"):
+                return httpx2.Response(204)
+            assert request.url.path.endswith("/state")
+            reports.append(
+                (
+                    json.loads(request.content),
+                    fallback.exists(),
+                    observed.is_set(),
+                    proc._exit_code,
+                    printed.exists(),
+                )
+            )
+            reported.set()
+            release.touch()
+            return httpx2.Response(204)
+
+        try:
+            proc = ActivitySubprocess.start(
+                dag_rel_path=os.devnull,
+                bundle_info=FAKE_BUNDLE,
+                what=TaskInstance(
+                    id=uuid7(),
+                    task_id="task",
+                    dag_id="dag",
+                    run_id="run",
+                    try_number=1,
+                    dag_version_id=uuid7(),
+                    queue="default",
+                ),
+                client=make_client(transport=httpx2.MockTransport(handle_request)),
+                target=subprocess_main,
+            )
+            assert proc.wait() == (1 if outcome == "abnormal" else 0)
+            assert proc.wait() == (1 if outcome == "abnormal" else 0)
+            assert len(reports) == 1
+            assert reports[0][0]["state"] == ("up_for_retry" if outcome == "retry" else "failed")
+            assert any(log.get("event") == "late descendant output" for log in captured_logs)
+            assert not proc._open_sockets
+            assert not proc.selector.get_map()
+            if reports[0][1]:
+                assert reports[0][2], "fallback requires stdout-only observation"
+            assert not reports[0][1], "state report followed fallback release"
+            assert reports[0][3] == (1 if outcome == "abnormal" else 0)
+            assert not reports[0][4], "descendant output preceded the report"
+        finally:
+            reported.set()
+            release.touch()
+            proc = proc or (started[0] if started else None)
+            if proc is not None:
+                if proc._exit_code is None:
+                    proc.kill(signal.SIGKILL, force=True)
+                    proc._check_subprocess_exit()
+                proc._cleanup_open_sockets()
+                proc.selector.close()
+            if watchdog is not None:
+                watchdog.join(timeout=5)
+            if pid_file.exists():
+                try:
+                    descendant = psutil.Process(int(pid_file.read_text()))
+                    descendant.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    descendant.kill()
+                    descendant.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+
+    def test_slow_state_report_drains_large_descendant_output(
+        self, tmp_path, monkeypatch, captured_logs, make_ti_context_dict
+    ):
+        release = tmp_path / "release"
+        pid_file = tmp_path / "pid"
+        payload = "large-log-" + "x" * 32768
+        reports = []
+        started = []
+        original_register = ActivitySubprocess._register_pipe_readers
+
+        def register(self, *args, **kwargs):
+            started.append(self)
+            return original_register(self, *args, **kwargs)
+
+        monkeypatch.setattr(ActivitySubprocess, "_register_pipe_readers", register)
+        monkeypatch.setattr(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.05)
+        monkeypatch.setattr(supervisor, "SOCKET_CLEANUP_TIMEOUT", 0.5)
+
+        def subprocess_main():
+            CommsDecoder()._get_response()
+            script = """
+import os, pathlib, sys, time
+release, pid_file = map(pathlib.Path, sys.argv[1:])
+pid_file.write_text(str(os.getpid()))
+deadline = time.monotonic() + 15
+while not release.exists() and time.monotonic() < deadline:
+    time.sleep(0.01)
+print('large-log-' + 'x' * 32768, flush=True)
+"""
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(release), str(pid_file)],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            os._exit(1)
+
+        def handle_request(request):
+            if request.url.path.endswith("/run"):
+                return httpx2.Response(200, json=make_ti_context_dict())
+            if request.url.path.endswith("/heartbeat"):
+                return httpx2.Response(204)
+            assert request.url.path.endswith("/state")
+            reports.append(json.loads(request.content))
+            release.touch()
+            sleep(1.0)  # Make this PATCH exceed the socket cleanup budget.
+            return httpx2.Response(204)
+
+        proc = None
+        try:
+            proc = ActivitySubprocess.start(
+                dag_rel_path=os.devnull,
+                bundle_info=FAKE_BUNDLE,
+                what=TaskInstance(
+                    id=uuid7(),
+                    task_id="task",
+                    dag_id="dag",
+                    run_id="run",
+                    try_number=1,
+                    dag_version_id=uuid7(),
+                    queue="default",
+                ),
+                client=make_client(transport=httpx2.MockTransport(handle_request)),
+                target=subprocess_main,
+            )
+            assert proc.wait() == 1
+            assert proc.wait() == 1
+            assert len(reports) == 1
+            assert [entry["event"] for entry in captured_logs if entry.get("event") == payload] == [payload]
+        finally:
+            release.touch()
+            proc = proc or (started[0] if started else None)
+            if proc is not None:
+                if proc._exit_code is None:
+                    proc.kill(signal.SIGKILL, force=True)
+                    proc._check_subprocess_exit()
+                proc._cleanup_open_sockets()
+                proc.selector.close()
+            if pid_file.exists():
+                try:
+                    descendant = psutil.Process(int(pid_file.read_text()))
+                    descendant.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    descendant.kill()
+                    descendant.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+
+    @pytest.mark.parametrize("outcome", ["abnormal", "retry"])
+    @pytest.mark.parametrize("second_status", [204, 404, 410])
+    def test_state_response_loss_uses_sdk_retry_without_supervisor_replay(
+        self, second_status, outcome, monkeypatch, captured_logs, make_ti_context_dict
+    ):
+        requests = []
+        uploads = []
+        monkeypatch.setattr(sdk_client.Client._request_with_retry.retry, "wait", lambda _: 0)
+        monkeypatch.setattr(ActivitySubprocess, "_upload_logs", lambda self: uploads.append(self.id))
+
+        def subprocess_main():
+            comms = CommsDecoder()
+            comms._get_response()
+            if outcome == "retry":
+                comms.send(
+                    RetryTask(
+                        end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                        retry_delay_seconds=17,
+                        retry_reason="response loss",
+                    )
+                )
+            print("transport-test-output", flush=True)
+            os._exit(0 if outcome == "retry" else 1)
+
+        def handle_request(request):
+            if request.url.path.endswith("/run"):
+                return httpx2.Response(200, json=make_ti_context_dict())
+            if request.url.path.endswith("/heartbeat"):
+                return httpx2.Response(204)
+            assert request.url.path.endswith("/state")
+            requests.append((request.method, str(request.url), request.content))
+            if len(requests) == 1:
+                raise httpx2.ReadTimeout("response lost after simulated commit", request=request)
+            return httpx2.Response(
+                second_status, json={"detail": "archived"} if second_status != 204 else None
+            )
+
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id=uuid7(),
+                task_id="task",
+                dag_id="dag",
+                run_id="run",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=make_client(transport=httpx2.MockTransport(handle_request)),
+            target=subprocess_main,
+        )
+        try:
+            if second_status != 204:
+                with pytest.raises(ServerResponseError) as raised:
+                    proc.wait()
+                assert raised.value.response.status_code == second_status
+            else:
+                assert proc.wait() == (0 if outcome == "retry" else 1)
+            assert proc.wait() == (0 if outcome == "retry" else 1)
+            assert len(requests) == 2
+            assert requests[0] == requests[1]
+            if outcome == "retry":
+                assert json.loads(requests[0][2])["retry_reason"] == "response loss"
+            assert uploads == [proc.id]
+            assert any(entry.get("event") == "transport-test-output" for entry in captured_logs)
+        finally:
+            if proc._exit_code is None:
+                proc.kill(signal.SIGKILL, force=True)
+                proc._check_subprocess_exit()
+            proc._cleanup_open_sockets()
+            proc.selector.close()
+
+    def test_buffered_retry_after_exit_wins_over_inferred_failure(
+        self, tmp_path, monkeypatch, make_ti_context_dict
+    ):
+        release = tmp_path / "exit-observed"
+        pid_file = tmp_path / "helper-pid"
+        reports = []
+        original_service = ActivitySubprocess._service_subprocess
+        monkeypatch.setattr(supervisor, "MIN_HEARTBEAT_INTERVAL", 0.05)
+        monkeypatch.setattr(supervisor, "SOCKET_CLEANUP_TIMEOUT", 5.0)
+
+        def subprocess_main():
+            comms = CommsDecoder()
+            comms._get_response()
+            msg = RetryTask(
+                end_date=timezone.parse("2024-10-31T12:00:00Z"),
+                retry_delay_seconds=17,
+                retry_reason="buffered retry",
+            )
+            frame = comms._make_frame(msg).as_bytes()
+            os.write(0, frame[:1])
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    os.close(1)
+                    os.close(2)
+                    pid_file.write_text(str(os.getpid()))
+                    deadline = time.monotonic() + 10
+                    while not release.exists() and time.monotonic() < deadline:
+                        sleep(0.01)
+                    os.write(0, frame[1:])
+                    os.read(0, 4096)
+                finally:
+                    os._exit(0)
+            os._exit(1)
+
+        def service(self, *args, **kwargs):
+            result = original_service(self, *args, **kwargs)
+            if self._exit_code is not None:
+                release.touch()
+            return result
+
+        monkeypatch.setattr(ActivitySubprocess, "_service_subprocess", service)
+
+        def handle_request(request):
+            if request.url.path.endswith("/run"):
+                return httpx2.Response(200, json=make_ti_context_dict())
+            if request.url.path.endswith("/heartbeat"):
+                return httpx2.Response(204)
+            assert release.exists()
+            reports.append(json.loads(request.content))
+            return httpx2.Response(204)
+
+        proc = ActivitySubprocess.start(
+            dag_rel_path=os.devnull,
+            bundle_info=FAKE_BUNDLE,
+            what=TaskInstance(
+                id=uuid7(),
+                task_id="task",
+                dag_id="dag",
+                run_id="run",
+                try_number=1,
+                dag_version_id=uuid7(),
+                queue="default",
+            ),
+            client=make_client(transport=httpx2.MockTransport(handle_request)),
+            target=subprocess_main,
+        )
+        try:
+            assert proc.wait() == 1
+            assert proc.wait() == 1
+            assert len(reports) == 1
+            assert reports[0]["state"] == "up_for_retry"
+            assert reports[0]["retry_delay_seconds"] == 17
+            assert reports[0]["retry_reason"] == "buffered retry"
+            assert reports[0]["end_date"].startswith("2024-10-31T12:00:00")
+        finally:
+            release.touch()
+            if proc._exit_code is None:
+                proc.kill(signal.SIGKILL, force=True)
+                proc._check_subprocess_exit()
+            proc._cleanup_open_sockets()
+            proc.selector.close()
+            if pid_file.exists():
+                try:
+                    helper = psutil.Process(int(pid_file.read_text()))
+                    helper.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    helper.kill()
+                    helper.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+
+    def test_startup_exception_cleans_started_task_and_descendant(
+        self, tmp_path, monkeypatch, make_ti_context_dict
+    ):
+        pid_file = tmp_path / "child-pid"
+        captured = []
+        original = ActivitySubprocess._on_child_started
+
+        def fail_after_child_started(self, **kwargs):
+            captured.append(self)
+            original(self, **kwargs)
+            deadline = time.monotonic() + 10
+            while not pid_file.exists() and time.monotonic() < deadline:
+                sleep(0.01)
+            assert pid_file.exists()
+            raise RuntimeError("injected startup exception")
+
+        monkeypatch.setattr(ActivitySubprocess, "_on_child_started", fail_after_child_started)
+
+        def subprocess_main():
+            CommsDecoder()._get_response()
+            script = "import os,pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text(str(os.getpid())); time.sleep(15)"
+            subprocess.Popen(
+                [sys.executable, "-c", script, str(pid_file)],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                close_fds=True,
+            )
+            sleep(15)
+
+        def handle_request(request):
+            assert request.url.path.endswith("/run")
+            return httpx2.Response(200, json=make_ti_context_dict())
+
+        try:
+            with pytest.raises(RuntimeError, match="injected startup exception"):
+                ActivitySubprocess.start(
+                    dag_rel_path=os.devnull,
+                    bundle_info=FAKE_BUNDLE,
+                    what=TaskInstance(
+                        id=uuid7(),
+                        task_id="task",
+                        dag_id="dag",
+                        run_id="run",
+                        try_number=1,
+                        dag_version_id=uuid7(),
+                        queue="default",
+                    ),
+                    client=make_client(transport=httpx2.MockTransport(handle_request)),
+                    target=subprocess_main,
+                )
+        finally:
+            if captured:
+                proc = captured[0]
+                proc.kill(signal.SIGKILL, force=True)
+                proc._check_subprocess_exit()
+                proc._cleanup_open_sockets()
+                assert proc._exit_code is not None
+                assert not proc._open_sockets
+                assert not proc.selector.get_map()
+                proc.selector.close()
+            if pid_file.exists():
+                try:
+                    descendant = psutil.Process(int(pid_file.read_text()))
+                    descendant.wait(timeout=5)
+                except psutil.TimeoutExpired:
+                    descendant.kill()
+                    descendant.wait(timeout=5)
+                except psutil.NoSuchProcess:
+                    pass
+        assert len(captured) == 1
+        assert pid_file.exists()
+
     def test_reading_from_pipes(self, captured_logs, time_machine, client_with_ti_start):
         def subprocess_main():
             # This is run in the subprocess!
@@ -4569,6 +5032,39 @@ class TestHandleRequest:
         else:
             assert warnings == []
 
+    def test_early_report_error_drains_before_propagating(self, watched_subprocess, mocker):
+        process, _ = watched_subprocess
+        log_socket, peer = socket.socketpair()
+        process._open_sockets[log_socket] = "stdout"
+        events = []
+        error = httpx2.ConnectError("response lost")
+        process.client.task_instances.finish.side_effect = error
+
+        def service(proc, *args, **kwargs):
+            if not events:
+                proc._exit_code = 1
+                proc._requests_eof = True
+                events.append("exit and control EOF")
+            else:
+                assert proc.client.task_instances.finish.call_count == 1
+                events.append("drain logs")
+                del proc._open_sockets[log_socket]
+            return 1
+
+        mocker.patch.object(ActivitySubprocess, "_service_subprocess", autospec=True, side_effect=service)
+        upload = mocker.patch.object(ActivitySubprocess, "_upload_logs", autospec=True)
+        try:
+            with pytest.raises(httpx2.ConnectError, match="response lost") as raised:
+                process.wait()
+            assert raised.value is error
+            assert events == ["exit and control EOF", "drain logs"]
+            upload.assert_called_once_with(process)
+            assert process.wait() == 1
+            process.client.task_instances.finish.assert_called_once()
+        finally:
+            log_socket.close()
+            peer.close()
+
     def test_wait_propagates_delayed_retry_report_failure(self, watched_subprocess, mocker):
         process, _ = watched_subprocess
         msg = RetryTask(end_date=timezone.utcnow())
@@ -7170,6 +7666,27 @@ class TestMakeBufferedSocketReader:
 
 
 class TestLengthPrefixedFrameReader:
+    @pytest.mark.parametrize(
+        ("wire", "clean"), [(b"", True), (b"\x00\x00", False), (b"\x00\x00\x00\x04x", False)]
+    )
+    def test_clean_eof_excludes_truncated_frames(self, wire, clean):
+        def consume():
+            while True:
+                yield
+
+        reader, writer = socket.socketpair()
+        on_eof = MagicMock()
+        cb, _ = supervisor.length_prefixed_frame_reader(consume(), on_close=MagicMock(), on_clean_eof=on_eof)
+        try:
+            writer.sendall(wire)
+            writer.close()
+            while cb(reader):
+                pass
+            assert on_eof.call_count == int(clean)
+        finally:
+            reader.close()
+            writer.close()
+
     def test_recovers_from_short_read_on_header(self):
         received: list[_RequestFrame] = []
 
