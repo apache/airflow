@@ -43,9 +43,10 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 4. **`BaseSensor<R>` is `BaseSensorOperator`.** It implements `Operator<R>` from Java ADR-0012. Its `execute` is
    the poke loop and is final, so the author writes only `poke`. On the interface surface, a class extends
    `BaseSensor` and overrides `settings()` to change a default.
-5. **`BaseSensor` is also a `Task`**, so `dag.task(id, Class)` and `bundle.register(dagId, taskId, Class)` take a
-   sensor class unchanged. The runtime runs a class that implements `Operator` as that operator, not through
-   `TaskOperator`, so the poke value becomes `return_value`.
+5. **`dag.sensor(id, Class)` and `bundle.registerSensor(dagId, taskId, Class)` add an interface-style sensor**, as
+   `dag.task` and `bundle.register` add a `Task`. A sensor is not a `Task`, because the two `execute` methods differ
+   only in their return type (Java ADR-0012). The runtime runs the sensor as an operator, so the poke value becomes
+   `return_value`.
 6. **A provider sensor is a `@ProviderOperator` class that extends `BaseSensor`.** The spec generator marks it a
    sensor and writes its Dag-side binding, as for any provider operator.
 7. **Settings are Python's sensor arguments.** Durations are ISO-8601 strings in the annotations, as `retryDelay`
@@ -57,20 +58,30 @@ loop. This ADR records the Java spelling on both surfaces of [ADR-0002](0002-nat
 package org.apache.airflow.sdk.provider;
 
 /** BaseSensorOperator: an Operator whose execute runs the poke loop. */
-public abstract class BaseSensor<R> implements Operator<R>, Task {
+public abstract class BaseSensor<R> implements Operator<R> {
   /** What the author writes in place of execute. */
-  public abstract PokeResult<R> poke(OperatorContext context) throws Exception;
+  public abstract PokeResult<R> poke(Context context, Client client) throws Exception;
 
   /** Override to change a default. */
   public SensorSettings settings();
 
   /** The poke loop. */
   @Override
-  public final R execute(OperatorContext context) throws Exception;
+  public final R execute(Context context, Client client) throws Exception;
+}
+```
 
-  /** Runs the same loop and pushes the value, so the class fits where a Task goes. */
-  @Override
-  public final void execute(Context context, Client client) throws Exception;
+```java
+package org.apache.airflow.sdk;
+
+public final class DagDef {
+  /** Adds an interface-style sensor, as task(id, Class) adds a Task. */
+  public <R> TaskRef<R> sensor(String id, Class<? extends BaseSensor<R>> definition);
+}
+
+public final class Bundle {
+  /** Registers a stub sensor, as register(dagId, taskId, Class) registers a Task. */
+  public Bundle registerSensor(String dagId, String taskId, Class<? extends BaseSensor<?>> definition);
 }
 ```
 
@@ -186,8 +197,8 @@ Interface surface:
 public class InterfaceReports {
   public static class WaitForReport extends BaseSensor<String> {
     @Override
-    public PokeResult<String> poke(OperatorContext context) {
-      var path = (String) context.client.getVariable("report_path");
+    public PokeResult<String> poke(Context context, Client client) {
+      var path = (String) client.getVariable("report_path");
       return Files.exists(Path.of(path)) ? PokeResult.done(path) : PokeResult.notDone();
     }
 
@@ -202,12 +213,12 @@ public class InterfaceReports {
 
   public static DagDef build() {
     var dag = new DagDef("reports").config("schedule", "@daily");
-    dag.task("wait_for_report_file", WaitForReport.class).config("retries", 1);
+    dag.sensor("wait_for_report_file", WaitForReport.class).config("retries", 1);
     return dag;
   }
 
   public static void registerHandlers(Bundle bundle) {
-    bundle.register("reports", "wait_for_report_file", WaitForReport.class);
+    bundle.registerSensor("reports", "wait_for_report_file", WaitForReport.class);
   }
 }
 ```
@@ -224,7 +235,7 @@ public class S3KeySensor extends BaseSensor<String> {
   public String bucketKey;
 
   @Override
-  public PokeResult<String> poke(OperatorContext context) {
+  public PokeResult<String> poke(Context context, Client client) {
     return headObject(bucketName, bucketKey) ? PokeResult.done(bucketKey) : PokeResult.notDone();
   }
 }
