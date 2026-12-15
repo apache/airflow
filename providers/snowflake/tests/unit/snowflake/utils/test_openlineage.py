@@ -245,8 +245,8 @@ _INVALID_QUERY_IDS = [
 
 @pytest.mark.parametrize("hook_class", [SnowflakeHook, SnowflakeSqlApiHook])
 @pytest.mark.parametrize("query_id", _INVALID_QUERY_IDS)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook")
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_api_hook", autospec=True)
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_invalid_query_id_is_not_queried(
     mock_run_single_query, mock_run_single_query_api, query_id, hook_class
 ):
@@ -261,7 +261,7 @@ def test_get_queries_details_from_snowflake_invalid_query_id_is_not_queried(
 
 @pytest.mark.parametrize("query_id", _INVALID_QUERY_IDS)
 @time_machine.travel(FROZEN_NOW, tick=False)
-@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook")
+@mock.patch("airflow.providers.snowflake.utils.openlineage._run_single_query_with_hook", autospec=True)
 def test_get_queries_details_from_snowflake_invalid_query_ids_are_left_out(mock_run_single_query, query_id):
     hook = SnowflakeHook(snowflake_conn_id="test_conn")
     uuid_query_id = "01b2c3d4-0000-1a2b-0000-0001000200e6"
