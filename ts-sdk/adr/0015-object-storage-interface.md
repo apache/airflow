@@ -35,7 +35,7 @@ ADR records the TypeScript spelling.
    through `getClient()`, so its methods take no client argument.
 2. On the first I/O call for a scheme, the SDK uses a backend registered with `registerStorageBackend`. If there is
    none, it loads the package of the chosen option with `await import()`: `@apache-airflow/ts-sdk-storage` for
-   option A, or the provider named in ADR-0025 metadata for option B.
+   option A, or the provider named in ADR-0026 metadata for option B.
 3. `toJSON()` writes the Python envelope, so a returned path is pushed as one. The runtime decodes envelopes in XCom
    pulls and argument bindings.
 
@@ -177,12 +177,12 @@ export const s3: OpenDalService = {
 };
 ```
 
-Option B, `@apache-airflow/providers-ts-amazon`: a backend built on the provider's hook (ADR-0011) and
+Option B, `@apache-airflow/providers-amazon`: a backend built on the provider's hook (ADR-0011) and
 `@aws-sdk/client-s3`.
 
 ```ts
 import type { StorageBackend } from "@apache-airflow/ts-sdk";
-import { S3Hook } from "@apache-airflow/providers-ts-amazon/hooks/s3";
+import { S3Hook } from "@apache-airflow/providers-amazon/hooks/s3";
 
 export const s3Backend: StorageBackend = {
   schemes: ["s3", "s3a", "s3n"],

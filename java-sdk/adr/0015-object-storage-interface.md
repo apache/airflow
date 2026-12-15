@@ -34,7 +34,7 @@ ADR records the Java spelling.
    task's `Client`, because Java has no ambient client to read connections from.
 2. Backends are found with `ServiceLoader` through `org.apache.airflow.sdk.StorageBackend`, from the
    `org.apache.airflow:airflow-sdk-storage` artifact for option A or a provider artifact such as
-   `org.apache.airflow:airflow-provider-java-amazon` for option B.
+   `org.apache.airflow:airflow-provider-amazon` for option B.
 3. Streams are `InputStream` and `OutputStream`, and failures are `IOException`. A killed task is interrupted, and
    backends stop the transfer.
 4. The runtime writes a returned or pushed path as the Python envelope, and decodes envelopes in XCom pulls and
@@ -199,7 +199,7 @@ public final class S3Backend extends OpenDalBackend {
 }
 ```
 
-Option B, `org.apache.airflow:airflow-provider-java-amazon`: a backend built on the provider's hook (ADR-0011).
+Option B, `org.apache.airflow:airflow-provider-amazon`: a backend built on the provider's hook (ADR-0011).
 
 ```java
 public final class S3StorageBackend implements StorageBackend {
