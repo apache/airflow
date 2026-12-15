@@ -49,6 +49,10 @@ type Connection struct {
 	Extra map[string]any
 }
 
+func normalizeScheme(scheme string) string {
+	return strings.ReplaceAll(strings.ToLower(scheme), "_", "-")
+}
+
 // GetURI renders the connection as a URL of the form
 // scheme://login:password@host:port/path?extra. It is the Go equivalent of
 // Python's Connection.get_uri and is handy when a client library wants a single
@@ -57,16 +61,12 @@ func (c Connection) GetURI() *url.URL {
 	uri := &url.URL{}
 
 	if c.Type != "" {
-		uri.Scheme = strings.ReplaceAll(strings.ToLower(c.Type), "_", "-")
+		uri.Scheme = normalizeScheme(c.Type)
 	}
 	if strings.Contains(c.Host, "://") {
 		parts := strings.SplitN(c.Host, "://", 2)
 		uri.Host = parts[1]
-
-		// Different protocol, add it to the URI
-		if parts[0] != c.Type {
-			uri.Scheme = parts[0]
-		}
+		uri.Scheme = normalizeScheme(parts[0])
 	} else {
 		uri.Host = c.Host
 	}

@@ -67,6 +67,16 @@ func (suite *ConnectionTestSuite) TestGetURI_TableDriven() {
 				Host:   "dbhost",
 			},
 		},
+		"host contains scheme with underscores and upper case": {
+			conn: Connection{
+				Type: "postgres",
+				Host: "My_Proto://dbhost",
+			},
+			expected: &url.URL{
+				Scheme: "my-proto",
+				Host:   "dbhost",
+			},
+		},
 		"host contains scheme different from type": {
 			conn: Connection{
 				Type: "postgres",
