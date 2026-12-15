@@ -39,6 +39,9 @@ from airflow.providers.google.cloud.operators.dataflow import (
 )
 from airflow.version import version
 
+from tests_common.test_utils.task_state import get_non_reserved_task_state_writes
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_3_PLUS
+
 TASK_ID = "test-dataflow-operator"
 JOB_ID = "test-dataflow-pipeline-id"
 JOB_NAME = "test-dataflow-pipeline-name"
@@ -333,12 +336,54 @@ class TestDataflowStartFlexTemplateOperator:
             impersonation_chain=None,
             poll_sleep=10,
         )
-        mock_dataflow.return_value.start_flex_template.assert_called_once_with(
+        mock_dataflow.return_value.launch_job_with_flex_template.assert_called_once_with(
             body={"launchParameter": TEST_FLEX_PARAMETERS},
             location=TEST_LOCATION,
             project_id=TEST_PROJECT,
-            on_new_job_callback=mock.ANY,
         )
+        mock_dataflow.return_value.wait_for_done.assert_called_once()
+
+    @pytest.mark.skipif(
+        not AIRFLOW_V_3_3_PLUS, reason="task_state_store (durable execution) requires Airflow 3.3+"
+    )
+    @pytest.mark.parametrize(
+        ("stored_state", "launches", "waits"),
+        [
+            pytest.param(DataflowJobStatus.JOB_STATE_RUNNING, 0, 1, id="reconnect"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DONE, 0, 0, id="already_done"),
+            pytest.param(DataflowJobStatus.JOB_STATE_FAILED, 1, 1, id="start_over_failed"),
+            pytest.param(DataflowJobStatus.JOB_STATE_DRAINED, 1, 1, id="start_over_drained"),
+            pytest.param("not_found", 1, 1, id="start_over_not_found"),
+        ],
+    )
+    @mock.patch(f"{DATAFLOW_PATH}.DataflowHook", autospec=True)
+    def test_durable_retry(self, mock_hook, sync_operator, stored_state, launches, waits):
+        hook = mock_hook.return_value
+        stored_job = {"id": JOB_ID, "name": "job", "currentState": stored_state}
+        new_job = {"id": "new-job-id", "name": "job", "currentState": DataflowJobStatus.JOB_STATE_DONE}
+        if stored_state == "not_found":
+            hook.get_job.side_effect = [HttpError(httplib2.Response({"status": 404}), b""), new_job]
+        else:
+            hook.get_job.side_effect = lambda job_id, **_: stored_job if job_id == JOB_ID else new_job
+        hook.launch_job_with_flex_template.return_value = new_job
+        hook.extract_job_id.side_effect = lambda job: job["id"]
+        task_store = mock.MagicMock(spec_set=["get", "set"])
+        task_store.get.return_value = JOB_ID
+        context = {
+            "ti": mock.MagicMock(spec_set=["stats_tags", "xcom_push"], stats_tags={}),
+            "task_instance": mock.MagicMock(spec_set=["xcom_push"]),
+            "task_state_store": task_store,
+        }
+
+        result = sync_operator.execute(context)
+
+        assert hook.launch_job_with_flex_template.call_count == launches
+        assert hook.wait_for_done.call_count == waits
+        expected_id = "new-job-id" if launches else JOB_ID
+        assert result["id"] == expected_id
+        context["task_instance"].xcom_push.assert_called_once_with(key="job_id", value=expected_id)
+        expected_writes = [mock.call("dataflow_job_id", "new-job-id")] if launches else []
+        assert get_non_reserved_task_state_writes(task_store) == expected_writes
 
     def test_on_kill(self, sync_operator):
         sync_operator.hook = mock.MagicMock()

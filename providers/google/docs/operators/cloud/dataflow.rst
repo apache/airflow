@@ -312,6 +312,28 @@ Also for this action you can use the operator in the deferrable mode:
     :start-after: [START howto_operator_start_flex_template_job_deferrable]
     :end-before: [END howto_operator_start_flex_template_job_deferrable]
 
+By default, in synchronous mode ``DataflowStartFlexTemplateOperator`` is *durable*: the launched job id is
+persisted to :doc:`task state store <apache-airflow:core-concepts/task-state-store>` before polling begins.
+If the task is retried, the operator checks the prior job's state:
+
+* if it is still running, pending or queued, the operator reconnects to it
+* if it is ``JOB_STATE_DONE``, the operator returns immediately without launching again
+* if it failed, was cancelled or drained, or is no longer found, the operator launches a new job
+
+Set ``durable=False`` to always launch a new job on retry. Durable execution requires Airflow 3.3 or newer
+and does not apply to ``deferrable=True``.
+
+Reconnecting helps when the worker dies without a chance to clean up, such as an OOM kill or a lost
+node. On SIGTERM or ``execution_timeout``, ``on_kill`` cancels the job when ``cancel_on_kill`` is on (the
+default), so the retry launches a new one.
+
+Clearing a task can keep the stored job id. On Airflow 3.3 every clear keeps it. On 3.4 only clearing
+task instances through the UI or REST API discards it. From Airflow 3.5 every clear discards it by
+default: tick **Keep task state and resume** in the Clear dialog, send ``"keep_task_state": true``, or
+run ``airflow tasks clear --keep-task-state`` to keep it. When the id is kept and the job is already
+``JOB_STATE_DONE``, the cleared task returns without launching again. See
+:doc:`apache-airflow:core-concepts/resumable-tasks` for every way of clearing.
+
 .. _howto/operator:DataflowStartYamlJobOperator:
 
 Dataflow YAML
