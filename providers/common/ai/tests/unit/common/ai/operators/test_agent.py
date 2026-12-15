@@ -614,16 +614,44 @@ class TestAgentOperatorToolsetTemplating:
         assert rendered._effective_spec.env == {"K": expected}
 
     @pytest.mark.parametrize("native", [False, True], ids=["default-rendering", "native-rendering"])
-    def test_sandbox_spec_env_template_that_does_not_parse_is_refused_naming_the_key(self, native):
-        toolset = SandboxToolset(
-            _NoopBackend(), spec=SandboxSpec(env={"LEN": "${#arr[@]}"}, block_network=False)
-        )
+    @pytest.mark.parametrize(
+        ("value", "fragment"),
+        [
+            pytest.param("${#arr[@]}", "arr", id="shell-length"),
+            pytest.param("x{%hunter2", "hunter2", id="unknown-tag"),
+            pytest.param("x{{ab cd", "cd", id="unclosed-expression"),
+        ],
+    )
+    def test_sandbox_spec_env_template_that_does_not_parse_is_refused_naming_only_the_key(
+        self, native, value, fragment
+    ):
+        toolset = SandboxToolset(_NoopBackend(), spec=SandboxSpec(env={"LEN": value}, block_network=False))
         op = self._build_operator_in_dag(native, toolsets=[toolset])
 
         with pytest.raises(SandboxTerminalError, match="LEN") as exc_info:
             op.render_template_fields(self.CONTEXT)
 
-        assert "arr" not in str(exc_info.value)
+        assert fragment not in str(exc_info.value)
+
+    def test_sandbox_spec_env_raw_block_that_native_rendering_reads_as_a_literal_is_refused_naming_the_key(
+        self,
+    ):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{% raw %}{{ 1 }}{% endraw %}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(True, toolsets=[toolset])
+
+        with pytest.raises(SandboxTerminalError, match="K"):
+            op.render_template_fields(self.CONTEXT)
+
+    def test_sandbox_spec_env_type_error_from_the_template_itself_is_not_rewritten(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"K": "{{ 1 + 'a' }}"}, block_network=False)
+        )
+        op = self._build_operator_in_dag(True, toolsets=[toolset])
+
+        with pytest.raises(TypeError):
+            op.render_template_fields(self.CONTEXT)
 
     @pytest.mark.parametrize(
         "spec",

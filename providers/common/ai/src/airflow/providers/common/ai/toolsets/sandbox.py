@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import concurrent.futures
 import contextvars
@@ -27,6 +28,7 @@ import math
 import sys
 import threading
 import time
+import traceback
 import uuid
 from typing import TYPE_CHECKING, Any, NamedTuple, Self
 
@@ -202,6 +204,22 @@ def refuse_none_output(value: Any) -> Any:
     if value is None:
         raise _RenderedNone
     return value
+
+
+def _is_native_literal_failure(err: TypeError) -> bool:
+    """
+    Whether ``err`` came from native rendering reading the rendered text as a Python literal.
+
+    ``native_concat`` runs the template lazily, so a ``TypeError`` from a filter or an expression
+    in the template also passes through it. What sets this one apart is where it ends: inside
+    ``ast``, not in the template or in code the template called.
+    """
+    frames = traceback.extract_tb(err.__traceback__)
+    return (
+        bool(frames)
+        and frames[-1].filename == ast.__file__
+        and any(frame.name == "native_concat" for frame in frames)
+    )
 
 
 def _check_env_values(env: Mapping[Any, Any] | None) -> None:
@@ -557,15 +575,25 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
             except _RenderedNone:
                 result = None
             except TemplateSyntaxError as err:
+                # Jinja's message quotes pieces of the template, which can be a credential.
                 raise SandboxTerminalError(
-                    f"SandboxSpec.env[{key!r}] is not a valid Jinja template ({err.message}, line "
-                    f"{err.lineno}). A value that contains {{{{, {{% or {{# is rendered; write a literal "
-                    "one inside {% raw %}...{% endraw %}."
+                    f"SandboxSpec.env[{key!r}] is not a valid Jinja template (line {err.lineno}). A value "
+                    "that contains {{, {% or {# is rendered; write a literal one inside "
+                    "{% raw %}...{% endraw %}."
+                ) from None
+            except TypeError as err:
+                if not _is_native_literal_failure(err):
+                    raise
+                raise SandboxTerminalError(
+                    f"SandboxSpec.env[{key!r}] renders to text that native rendering reads as a Python "
+                    "literal it cannot hold, such as {{ 1 }}. Put other text around it, or render the "
+                    "Dag without render_template_as_native_obj."
                 ) from None
             if result is None:
                 raise SandboxTerminalError(
-                    f"SandboxSpec.env[{key!r}] is a template that produced None, for example "
-                    "a connection without a password. Check the template or the value it reads."
+                    f"SandboxSpec.env[{key!r}] is a template that produced None (for example a connection "
+                    "without a password) or, under native rendering, no output at all. Check the "
+                    "template or the value it reads."
                 )
             rendered[key] = str(result) if isinstance(result, (int, float)) else result
         self._spec_env = rendered

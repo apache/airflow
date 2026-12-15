@@ -60,7 +60,9 @@ Changelog
 
   In 1.3.0 an ``env`` value reached the sandbox as written. Under ``AgentOperator`` a value
   that contains ``{{``, ``{%`` or ``{#`` is now a Jinja template, rendered when the task runs. A
-  literal that has to keep one of them is written ``{% raw %}...{% endraw %}``. A value without
+  literal that has to keep one of them is written ``{% raw %}...{% endraw %}``; on a native Dag
+  that does not work when the whole value is text Python reads as a set of literals, such as
+  ``{{ 1 }}``, and the task fails naming the key. A value without
   these markers is unchanged, also when the Dag renders templates natively.
 
   * A template that renders to a number or a bool is passed as its ``str()``.
