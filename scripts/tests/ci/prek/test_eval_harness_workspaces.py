@@ -21,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 from eval_harness import repo, workspaces
+from eval_harness.exceptions import EvalSetupError
 
 
 @pytest.fixture
@@ -81,3 +82,17 @@ def test_create_arm_baseline_has_no_guidance(source_repo, tmp_path):
 
     assert not (arm / "AGENTS.md").exists()
     assert not (arm / "CLAUDE.md").is_symlink()
+
+
+def test_create_arm_reports_a_failed_git_command(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        workspaces,
+        "run",
+        lambda cmd: SimpleNamespace(returncode=128, stdout="", stderr="fatal: no such repo\n"),
+    )
+
+    with pytest.raises(
+        EvalSetupError,
+        match=r"(?s)'git clone --quiet --shared \.\.\.' failed for arm 'main':\nfatal: no such repo$",
+    ):
+        workspaces.create_arm(tmp_path, "main", "abc123", None)

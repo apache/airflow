@@ -19,10 +19,10 @@
 from __future__ import annotations
 
 import shutil
-import sys
 from pathlib import Path
 
 from eval_harness import repo
+from eval_harness.exceptions import EvalSetupError
 from eval_harness.repo import run
 
 
@@ -58,11 +58,9 @@ def create_arm(
     ):
         result = run(cmd)
         if result.returncode != 0:
-            print(
-                f"Error: '{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}",
-                file=sys.stderr,
+            raise EvalSetupError(
+                f"'{' '.join(cmd[:4])} ...' failed for arm '{name}':\n{result.stderr.strip()}"
             )
-            sys.exit(1)
 
     # A base branch that still tracks the CLAUDE.md symlink would make the SDK
     # read CLAUDE.md files only (skipping nested AGENTS.md), unlike the other arms.

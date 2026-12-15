@@ -19,8 +19,9 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
+
+from eval_harness.exceptions import EvalSetupError
 
 SDK_PACKAGES = {
     "claude": "@anthropic-ai/claude-agent-sdk",
@@ -55,7 +56,7 @@ def get_runtime() -> str:
     runtime = os.environ.get("AGENT_RUNTIME", "claude").lower()
     if runtime not in SUPPORTED_RUNTIMES:
         choices = ", ".join(SUPPORTED_RUNTIMES)
-        raise ValueError(f"AGENT_RUNTIME must be one of: {choices}; got {runtime!r}")
+        raise EvalSetupError(f"AGENT_RUNTIME must be one of: {choices}; got {runtime!r}")
     return runtime
 
 
@@ -71,11 +72,9 @@ def read_claude_token_env(runtime: str) -> dict[str, str]:
     try:
         token = Path(token_file).expanduser().read_text().strip()
     except OSError as e:
-        print(f"Error: cannot read SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}): {e}", file=sys.stderr)
-        sys.exit(1)
+        raise EvalSetupError(f"cannot read SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}): {e}") from e
     if not token:
-        print(f"Error: SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}) is empty.", file=sys.stderr)
-        sys.exit(1)
+        raise EvalSetupError(f"SKILL_EVAL_CLAUDE_TOKEN_FILE ({token_file}) is empty.")
     return {"CLAUDE_CODE_OAUTH_TOKEN": token}
 
 

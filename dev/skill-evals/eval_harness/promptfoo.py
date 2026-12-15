@@ -21,10 +21,10 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
 
 from eval_harness import repo
+from eval_harness.exceptions import EvalSetupError
 from eval_harness.repo import run
 from eval_harness.runtimes import SDK_PACKAGES
 
@@ -72,12 +72,10 @@ def find_sdk_modules(runtime: str) -> Path:
             if install_root.joinpath(*sdk_package.split("/"), "package.json").is_file():
                 return install_root
     hook = "run-skill-eval-codex" if runtime == "codex" else "run-skill-eval"
-    print(
-        f"Error: promptfoo {PROMPTFOO_VERSION} with {sdk_package} not found. Run the eval via:\n"
-        f"  prek run {hook} --hook-stage manual --all-files",
-        file=sys.stderr,
+    raise EvalSetupError(
+        f"promptfoo {PROMPTFOO_VERSION} with {sdk_package} not found. Run the eval via:\n"
+        f"  prek run {hook} --hook-stage manual --all-files"
     )
-    sys.exit(1)
 
 
 def count_provider_errors(results_file: Path) -> int:

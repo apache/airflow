@@ -48,6 +48,7 @@ import tempfile
 from pathlib import Path
 
 from eval_harness import repo
+from eval_harness.exceptions import EvalSetupError
 from eval_harness.hashing import compute_guidance_hash, compute_skill_hash, write_recorded_hash
 from eval_harness.promptfoo import (
     PROMPTFOO_STATE_DIR,
@@ -56,6 +57,7 @@ from eval_harness.promptfoo import (
     find_sdk_modules,
 )
 from eval_harness.repo import git_show_file, resolve_base_branch, run
+from eval_harness.report import format_hash_status, format_results_location, format_run_header
 from eval_harness.runtimes import (
     OUTPUT_FORMAT,
     build_codex_provider,
@@ -77,12 +79,8 @@ SKILL_EVALS_DIR = SCRIPT_DIR / "skills"
 RESULTS_FILE = repo.REPO_ROOT / "files" / "skill-evals" / "results.json"
 
 
-def main() -> int:
-    try:
-        runtime = get_runtime()
-    except ValueError as error:
-        print(f"Error: {error}", file=sys.stderr)
-        return 1
+def run_eval() -> int:
+    runtime = get_runtime()
     sdk_modules = find_sdk_modules(runtime)
 
     model = os.environ.get("MODEL")
@@ -93,8 +91,7 @@ def main() -> int:
     if skill_name:
         skill_src = repo.REPO_ROOT / ".agents" / "skills" / skill_name / "SKILL.md"
         if not skill_src.is_file():
-            print(f"Error: {skill_src} not found", file=sys.stderr)
-            return 1
+            raise EvalSetupError(f"{skill_src} not found")
 
     # A skill with its own suite runs only that suite's cases, against its own output
     # schema, and records its own hash. Without one, SKILL_NAME runs the AGENTS.md cases.
@@ -107,8 +104,7 @@ def main() -> int:
     if skill_suite is not None:
         schema_file = skill_suite / "output-schema.json"
         if not schema_file.is_file():
-            print(f"Error: {schema_file} not found — every skill suite needs one", file=sys.stderr)
-            return 1
+            raise EvalSetupError(f"{schema_file} not found — every skill suite needs one")
         output_format = {"type": "json_schema", "schema": json.loads(schema_file.read_text())}
         cases_glob = f"{skill_suite}/cases/*.yaml"
         hash_file = skill_suite / "last-eval-hash.txt"
@@ -121,19 +117,18 @@ def main() -> int:
     repeat = os.environ.get("EVAL_REPEAT")
     if repeat:
         if not repeat.isdigit() or int(repeat) < 1:
-            print(f"Error: EVAL_REPEAT must be a positive integer, got {repeat!r}", file=sys.stderr)
-            return 1
+            raise EvalSetupError(f"EVAL_REPEAT must be a positive integer, got {repeat!r}")
         promptfoo_args += ["--repeat", repeat]
 
     if full_mode and skill_name:
-        print(
-            "Error: EVAL_FULL/--full cannot be combined with SKILL_NAME — the baseline"
-            " arm has no skill, so the 'skill-used' assertion would always fail on it.",
-            file=sys.stderr,
+        raise EvalSetupError(
+            "EVAL_FULL/--full cannot be combined with SKILL_NAME — the baseline"
+            " arm has no skill, so the 'skill-used' assertion would always fail on it."
         )
-        return 1
 
     base_branch = resolve_base_branch()
+    if base_branch != "main":
+        print(f"Warning: 'main' not found, using current branch '{base_branch}' as base")
 
     # Hash before building arms so edits made mid-run aren't recorded as tested.
     if skill_suite is not None and skill_src is not None:
@@ -213,20 +208,17 @@ def main() -> int:
         config_path = work_dir / "promptfooconfig.json"
         config_path.write_text(json.dumps(config, indent=2))
 
-        # Report
-        model_label = model or "runtime default"
-        if skill_name:
-            print(
-                f"Mode: {len(providers)} arms, skill '{skill_name}', runtime: {runtime}, model: {model_label}"
+        print(
+            format_run_header(
+                arm_count=len(providers),
+                skill_name=skill_name,
+                runtime=runtime,
+                model=model,
+                base_branch=base_branch,
+                agents_changed=agents_changed,
+                skill_changed=skill_changed,
             )
-        else:
-            print(f"Mode: {len(providers)} arms, AGENTS.md only, runtime: {runtime}, model: {model_label}")
-
-        print()
-        print(f"Changes detected (vs {base_branch}):")
-        print(f"  AGENTS.md — {'modified' if agents_changed else 'unchanged'}")
-        if skill_name:
-            print(f"  SKILL.md  — {'modified' if skill_changed else 'unchanged'} ({skill_name})")
+        )
         print()
 
         # Run promptfoo — state under .build, per-run report under files/
@@ -248,29 +240,45 @@ def main() -> int:
         # runs with provider errors (nothing was actually evaluated).
         partial_run = any(arg.startswith("--filter") for arg in promptfoo_args)
         provider_errors = count_provider_errors(RESULTS_FILE)
-        if result.returncode in (0, 100) and not partial_run and not provider_errors:
+        recorded = result.returncode in (0, 100) and not partial_run and not provider_errors
+        if recorded:
             write_recorded_hash(guidance_hash, hash_file, skill_name if skill_suite is not None else None)
+        hash_status = format_hash_status(
+            recorded_in=hash_file.relative_to(repo.REPO_ROOT) if recorded else None,
+            partial_run=partial_run,
+            provider_errors=provider_errors,
+        )
+        if hash_status:
             print()
-            print(
-                f"Recorded eval run in {hash_file.relative_to(repo.REPO_ROOT)} — commit it with your change."
-            )
-        elif partial_run:
-            print()
-            print("Partial run (--filter*) — hash not recorded; run the full case set to update it.")
-        elif provider_errors:
-            print()
-            print(f"{provider_errors} provider error(s) — hash not recorded; fix the setup and rerun.")
+            print(hash_status)
 
         print()
-        print(f"Results report: {RESULTS_FILE.relative_to(repo.REPO_ROOT)}")
         print(
-            f"View results: PROMPTFOO_CONFIG_DIR={PROMPTFOO_STATE_DIR.relative_to(repo.REPO_ROOT)}"
-            f" npx promptfoo@{PROMPTFOO_VERSION} view"
+            format_results_location(
+                results_file=RESULTS_FILE.relative_to(repo.REPO_ROOT),
+                state_dir=PROMPTFOO_STATE_DIR.relative_to(repo.REPO_ROOT),
+                promptfoo_version=PROMPTFOO_VERSION,
+            )
         )
         return result.returncode
 
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
+
+
+def report_error(message: str) -> int:
+    """Print an error for the user and return the exit code for it."""
+    # Flushed first so the error follows the progress lines when both streams go to one pipe.
+    sys.stdout.flush()
+    print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def main() -> int:
+    try:
+        return run_eval()
+    except EvalSetupError as error:
+        return report_error(str(error))
 
 
 if __name__ == "__main__":
