@@ -39,7 +39,9 @@ Here's the list of all the Database Migrations that are executed via when you ru
 +-------------------------+------------------+-------------------+--------------------------------------------------------------+
 | Revision ID             | Revises ID       | Airflow Version   | Description                                                  |
 +=========================+==================+===================+==============================================================+
-| ``0541ebdbf0e7`` (head) | ``feb8b1e719ee`` | ``3.5.0``         | Add tables for Dag bundle manifests stored in the metadata   |
+| ``806e4be38d60`` (head) | ``0541ebdbf0e7`` | ``3.5.0``         | Add ignore_upstream_deps to task_instance.                   |
++-------------------------+------------------+-------------------+--------------------------------------------------------------+
+| ``0541ebdbf0e7``        | ``feb8b1e719ee`` | ``3.5.0``         | Add tables for Dag bundle manifests stored in the metadata   |
 |                         |                  |                   | database.                                                    |
 +-------------------------+------------------+-------------------+--------------------------------------------------------------+
 | ``feb8b1e719ee``        | ``c64b10719069`` | ``3.5.0``         | Add health_check_result and owner_job_id to Job.             |

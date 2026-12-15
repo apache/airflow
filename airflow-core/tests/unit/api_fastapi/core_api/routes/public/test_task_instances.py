@@ -477,6 +477,7 @@ class TestGetTaskInstance(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -599,6 +600,7 @@ class TestGetTaskInstance(TestTaskInstanceEndpoint):
             "pool_slots": 1,
             "queue": "default",
             "priority_weight": 1,
+            "ignore_upstream_deps": False,
             "operator": "EmptyOperator",
             "operator_name": "EmptyOperator",
             "queued_when": None,
@@ -684,6 +686,7 @@ class TestGetTaskInstance(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -755,6 +758,7 @@ class TestGetTaskInstance(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -816,6 +820,7 @@ class TestGetTaskInstance(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -953,6 +958,7 @@ class TestGetMappedTaskInstance(TestTaskInstanceEndpoint):
                 "pool": "default_pool",
                 "pool_slots": 1,
                 "priority_weight": 14,
+                "ignore_upstream_deps": False,
                 "queue": "default_queue",
                 "queued_when": None,
                 "scheduled_when": None,
@@ -3211,6 +3217,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -3297,6 +3304,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -3382,6 +3390,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
                 "pool": "default_pool",
                 "pool_slots": 1,
                 "priority_weight": 14,
+                "ignore_upstream_deps": False,
                 "queue": "default_queue",
                 "queued_when": None,
                 "scheduled_when": None,
@@ -3453,6 +3462,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -3505,6 +3515,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
             "pool": "default_pool",
             "pool_slots": 1,
             "priority_weight": 14,
+            "ignore_upstream_deps": False,
             "queue": "default_queue",
             "queued_when": None,
             "scheduled_when": None,
@@ -3586,6 +3597,7 @@ class TestGetTaskInstanceTry(TestTaskInstanceEndpoint):
             "pool_slots": 1,
             "queue": "default",
             "priority_weight": 1,
+            "ignore_upstream_deps": False,
             "operator": "EmptyOperator",
             "operator_name": "EmptyOperator",
             "queued_when": None,
@@ -4679,7 +4691,172 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
             run_on_latest_version=False,
             whole_task_keys=set(),
             keep_task_state=False,
+            ignore_upstream_deps=False,
+            forced_ti_ids=None,
         )
+
+    @mock.patch(
+        "airflow.api_fastapi.core_api.routes.public.task_instances.clear_task_instances", autospec=True
+    )
+    def test_clear_taskinstance_passes_ignore_upstream_deps(self, mock_clearti, test_client, session):
+        self.create_task_instances(session)
+        dag_id = "example_python_operator"
+        payload = {
+            "dry_run": False,
+            "only_failed": False,
+            "ignore_upstream_deps": True,
+            "task_ids": ["print_the_context"],
+        }
+        response = test_client.post(
+            f"/dags/{dag_id}/clearTaskInstances",
+            json=payload,
+        )
+        assert response.status_code == 200
+        assert mock_clearti.call_args.kwargs["ignore_upstream_deps"] is True
+
+    @pytest.mark.parametrize("relative_option", ["include_upstream", "include_downstream"])
+    def test_clear_taskinstance_ignore_upstream_deps_rejects_relatives(
+        self, relative_option, test_client, session
+    ):
+        self.create_task_instances(session)
+        dag_id = "example_python_operator"
+        payload = {
+            "dry_run": False,
+            "ignore_upstream_deps": True,
+            "task_ids": ["print_the_context"],
+            relative_option: True,
+        }
+        response = test_client.post(
+            f"/dags/{dag_id}/clearTaskInstances",
+            json=payload,
+        )
+        assert response.status_code == 422
+        assert "ignore_upstream_deps cannot be combined with" in response.text
+
+    def test_clear_taskinstance_ignore_upstream_deps_end_to_end(self, test_client, session):
+        self.create_task_instances(session)
+        dag_id = "example_python_operator"
+        payload = {
+            "dry_run": False,
+            "only_failed": False,
+            "ignore_upstream_deps": True,
+            "task_ids": ["print_the_context"],
+        }
+        response = test_client.post(
+            f"/dags/{dag_id}/clearTaskInstances",
+            json=payload,
+        )
+        assert response.status_code == 200
+
+        session.expire_all()
+        ti = session.scalars(
+            select(TaskInstance).where(
+                TaskInstance.dag_id == dag_id, TaskInstance.task_id == "print_the_context"
+            )
+        ).one()
+        assert ti.ignore_upstream_deps is True
+
+        get_response = test_client.get(
+            f"/dags/{dag_id}/dagRuns/TEST_DAG_RUN_ID/taskInstances/print_the_context"
+        )
+        assert get_response.status_code == 200
+        assert get_response.json()["ignore_upstream_deps"] is True
+
+    @pytest.mark.parametrize("with_loop", [False, True], ids=["plain", "loop-aware"])
+    def test_clear_taskinstance_ignore_upstream_deps_spares_setups_and_teardowns(
+        self, test_client, dag_maker, session, with_loop
+    ):
+        @task_group
+        def body():
+            MockOperator(task_id="work")
+
+        with dag_maker(f"force_run_setup_teardown_{with_loop}", serialized=True):
+            if with_loop:
+                create_loop(body, max_iterations=2)
+            setup_t = MockOperator(task_id="setup_t").as_setup()
+            normal_t = MockOperator(task_id="normal_t")
+            teardown_t = MockOperator(task_id="teardown_t").as_teardown(setups=setup_t)
+            setup_t >> normal_t >> teardown_t
+        dr = dag_maker.create_dagrun()
+        for ti in dr.task_instances:
+            ti.state = State.FAILED
+        session.commit()
+
+        response = test_client.post(
+            f"/dags/{dr.dag_id}/clearTaskInstances",
+            json={
+                "dag_run_id": dr.run_id,
+                "dry_run": False,
+                "only_failed": False,
+                "ignore_upstream_deps": True,
+                "task_ids": ["normal_t"],
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        flags = dict(
+            session.execute(
+                select(TaskInstance.task_id, TaskInstance.ignore_upstream_deps).where(
+                    TaskInstance.dag_id == dr.dag_id,
+                    TaskInstance.task_id.in_(["setup_t", "normal_t", "teardown_t"]),
+                )
+            ).all()
+        )
+        assert flags == {"setup_t": False, "normal_t": True, "teardown_t": False}
+
+    @pytest.mark.parametrize(
+        ("run_on_latest_version", "latest_is_unmapped"),
+        [
+            pytest.param(False, False, id="run-version"),
+            pytest.param(True, False, id="latest-version"),
+            pytest.param(True, True, id="latest-version-unmapped"),
+        ],
+    )
+    def test_clear_taskinstance_ignore_upstream_deps_covers_whole_legacy_expansion(
+        self, test_client, dag_maker, session, run_on_latest_version, latest_is_unmapped
+    ):
+        dag_id = f"force_run_legacy_{run_on_latest_version}_{latest_is_unmapped}"
+        with dag_maker(dag_id=dag_id, serialized=True):
+            MockOperator.partial(task_id="mapped").expand(arg2=[1, 2])
+        dr = dag_maker.create_dagrun()
+        if latest_is_unmapped:
+            with dag_maker(dag_id=dag_id, serialized=True, session=session):
+                MockOperator(task_id="mapped")
+        session.execute(delete(TaskInstance).where(TaskInstance.dag_id == dr.dag_id))
+        session.execute(delete(DynamicRegion).where(DynamicRegion.dag_id == dr.dag_id))
+        tis = [
+            TaskInstance(
+                dag_maker.serialized_dag.get_task("mapped"),
+                run_id=dr.run_id,
+                dag_version_id=dr.created_dag_version_id,
+                region_index=index,
+                state=State.FAILED,
+            )
+            for index in range(2)
+        ]
+        session.add_all(tis)
+        session.commit()
+        selected_id = str(tis[0].id)
+
+        response = test_client.post(
+            f"/dags/{dr.dag_id}/clearTaskInstances",
+            json={
+                "dry_run": False,
+                "only_failed": False,
+                "dag_run_id": dr.run_id,
+                "task_instance_ids": [selected_id],
+                "whole_expansion_ids": [selected_id],
+                "run_on_latest_version": run_on_latest_version,
+                "ignore_upstream_deps": True,
+            },
+        )
+
+        assert response.status_code == 200, response.text
+        session.expire_all()
+        (replacement,) = session.scalars(select(TaskInstance).where(TaskInstance.dag_id == dr.dag_id)).all()
+        assert replacement.id not in {ti.id for ti in tis}
+        assert replacement.ignore_upstream_deps is True
 
     def test_clear_taskinstance_is_called_with_invalid_task_ids(self, test_client, session):
         """Test that dagrun is running when invalid task_ids are passed to clearTaskInstances API."""
@@ -4863,6 +5040,7 @@ class TestPostClearTaskInstances(TestTaskInstanceEndpoint):
                 "pool": "default_pool",
                 "pool_slots": 1,
                 "priority_weight": 14,
+                "ignore_upstream_deps": False,
                 "queue": "default_queue",
                 "queued_when": None,
                 "scheduled_when": None,
@@ -5812,6 +5990,7 @@ class TestGetTaskInstanceTries(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -5854,6 +6033,7 @@ class TestGetTaskInstanceTries(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -5974,6 +6154,7 @@ class TestGetTaskInstanceTries(TestTaskInstanceEndpoint):
                         "pool": "default_pool",
                         "pool_slots": 1,
                         "priority_weight": 14,
+                        "ignore_upstream_deps": False,
                         "queue": "default_queue",
                         "queued_when": None,
                         "scheduled_when": None,
@@ -6016,6 +6197,7 @@ class TestGetTaskInstanceTries(TestTaskInstanceEndpoint):
                         "pool": "default_pool",
                         "pool_slots": 1,
                         "priority_weight": 14,
+                        "ignore_upstream_deps": False,
                         "queue": "default_queue",
                         "queued_when": None,
                         "scheduled_when": None,
@@ -6089,6 +6271,7 @@ class TestGetTaskInstanceTries(TestTaskInstanceEndpoint):
             "pool_slots": 1,
             "queue": "default",
             "priority_weight": 1,
+            "ignore_upstream_deps": False,
             "operator": "EmptyOperator",
             "operator_name": "EmptyOperator",
             "queued_when": None,
@@ -6862,6 +7045,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -7135,6 +7319,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                             "pool": "default_pool",
                             "pool_slots": 1,
                             "priority_weight": 14,
+                            "ignore_upstream_deps": False,
                             "queue": "default_queue",
                             "queued_when": None,
                             "scheduled_when": None,
@@ -7277,6 +7462,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -7346,6 +7532,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -7462,6 +7649,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                         "pool": "default_pool",
                         "pool_slots": 1,
                         "priority_weight": 14,
+                        "ignore_upstream_deps": False,
                         "queue": "default_queue",
                         "queued_when": None,
                         "scheduled_when": None,
@@ -7552,6 +7740,7 @@ class TestPatchTaskInstance(TestTaskInstanceEndpoint):
                 "pool": "default_pool",
                 "pool_slots": 1,
                 "priority_weight": 14,
+                "ignore_upstream_deps": False,
                 "queue": "default_queue",
                 "queued_when": None,
                 "scheduled_when": None,
@@ -7754,6 +7943,7 @@ class TestPatchTaskInstanceDryRun(TestTaskInstanceEndpoint):
                     "pool": "default_pool",
                     "pool_slots": 1,
                     "priority_weight": 14,
+                    "ignore_upstream_deps": False,
                     "queue": "default_queue",
                     "queued_when": None,
                     "scheduled_when": None,
@@ -8039,6 +8229,7 @@ class TestPatchTaskInstanceDryRun(TestTaskInstanceEndpoint):
                             "pool": "default_pool",
                             "pool_slots": 1,
                             "priority_weight": 14,
+                            "ignore_upstream_deps": False,
                             "queue": "default_queue",
                             "queued_when": None,
                             "scheduled_when": None,

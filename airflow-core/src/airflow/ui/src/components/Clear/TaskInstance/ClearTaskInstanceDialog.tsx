@@ -29,7 +29,7 @@ import type {
   TaskInstanceResponse,
 } from "openapi/requests/types.gen";
 
-import { Checkbox, Modal, SegmentedControl } from "src/system-components";
+import { Alert, Checkbox, Modal, SegmentedControl } from "src/system-components";
 
 import { ActionAccordion } from "src/components/ActionAccordion";
 import { taskInstanceKey } from "src/components/ActionAccordion/columns";
@@ -47,6 +47,7 @@ import { useClearTaskInstancesDryRuns } from "src/queries/useClearTaskInstancesD
 import { isStatePending, useAutoRefresh } from "src/utils";
 
 import ClearTaskInstanceConfirmationDialog from "./ClearTaskInstanceConfirmationDialog";
+import { resolveClearOptions } from "./forceRun";
 import { getRunOnLatestVersionState } from "./runOnLatestVersion";
 
 /**
@@ -168,12 +169,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
     ? [...clearTaskInstanceDefaultOptions, LATER_ITERATIONS]
     : clearTaskInstanceDefaultOptions;
   const [selectedOptions, setSelectedOptions] = useState<Array<string>>(initialOptions);
+  const [forceRun, setForceRun] = useState(false);
 
-  const onlyFailed = selectedOptions.includes("onlyFailed");
-  const past = selectedOptions.includes("past");
-  const future = selectedOptions.includes("future");
-  const upstream = selectedOptions.includes("upstream");
-  const downstream = selectedOptions.includes("downstream");
+  const { downstream, future, onlyFailed, past, upstream } = resolveClearOptions(selectedOptions, forceRun);
   const laterLoopIterations = selectedOptions.includes(LATER_ITERATIONS);
   const wholeExpansions = selectedOptions.includes(WHOLE_EXPANSION);
   const [keepTaskState, setKeepTaskState] = useState(keepTaskStateDefault);
@@ -201,6 +199,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
   const onCloseDialog = () => {
     setNote(initialNote);
     setKeepTaskState(keepTaskStateDefault);
+    setForceRun(false);
     closeDialog();
   };
 
@@ -318,8 +317,13 @@ const ClearTaskInstanceDialog = (props: Props) => {
 
   // Loop clears expand on the server (later iterations, whole expansions), so the
   // affected list cannot be turned back into an explicit selection there.
-  const hasExclusions = !loopMode && excludedKeys.size > 0;
-  const keptTaskInstances = data.task_instances.filter((ti) => !excludedKeys.has(taskInstanceKey(ti)));
+  // A force run sends the original selection: a request rebuilt from the kept rows would list the
+  // setups and teardowns as selected, and the API forces every task instance it is given by id.
+  const canExclude = !loopMode && !forceRun;
+  const hasExclusions = canExclude && excludedKeys.size > 0;
+  const keptTaskInstances = hasExclusions
+    ? data.task_instances.filter((ti) => !excludedKeys.has(taskInstanceKey(ti)))
+    : data.task_instances;
 
   // The dry run already resolved the full affected set, so on confirm we send those
   // task instances explicitly (minus the unticked ones) with the graph-expansion flags
@@ -367,6 +371,7 @@ const ClearTaskInstanceDialog = (props: Props) => {
           note: noteChanged ? note : undefined,
           ...(keepTaskState ? { keep_task_state: true } : {}),
           ...(preventRunningTask ? { prevent_running_task: true } : {}),
+          ...(forceRun ? { ignore_upstream_deps: true } : {}),
         },
       });
     }
@@ -412,6 +417,9 @@ const ClearTaskInstanceDialog = (props: Props) => {
               onCheckedChange={(event) => setIncludeDependentDags(Boolean(event.checked))}
             >
               {translate("dags:runAndTaskActions.options.includeDependentDags")}
+            </Checkbox>
+            <Checkbox checked={forceRun} onCheckedChange={(event) => setForceRun(Boolean(event.checked))}>
+              {translate("dags:runAndTaskActions.options.forceRun")}
             </Checkbox>
             {shouldShowRunOnLatestOption ? (
               <Checkbox
@@ -468,14 +476,17 @@ const ClearTaskInstanceDialog = (props: Props) => {
                 value: "future",
               },
               {
+                disabled: forceRun,
                 label: translate("dags:runAndTaskActions.options.upstream"),
                 value: "upstream",
               },
               {
+                disabled: forceRun,
                 label: translate("dags:runAndTaskActions.options.downstream"),
                 value: "downstream",
               },
               {
+                disabled: forceRun,
                 label: translate("dags:runAndTaskActions.options.onlyFailed"),
                 value: "onlyFailed",
               },
@@ -499,11 +510,14 @@ const ClearTaskInstanceDialog = (props: Props) => {
           />
         </Flex>
         <ErrorAlert error={dryRunError} />
+        {forceRun ? (
+          <Alert status="warning" title={translate("dags:runAndTaskActions.forceRunWarning")} />
+        ) : undefined}
         <ActionAccordion
           affectedTasks={data}
           groupByRunId={!singleRun}
           note={note}
-          selection={loopMode ? undefined : { excludedKeys, onToggle: toggleTask }}
+          selection={canExclude ? { excludedKeys, onToggle: toggleTask } : undefined}
           setNote={setNote}
         />
       </Modal>
