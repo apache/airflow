@@ -294,7 +294,7 @@ class CloudWatchRemoteLogIO(LoggingMixin):  # noqa: D101
         messages: list[str] = []
         state = getattr(ti, "state", None)
         job = getattr(ti, "triggerer_job", None) if state == TaskInstanceState.DEFERRED else None
-        job_id = job.id if job else None
+        job_id = job.id if job and job.is_alive() else None
         if relative_path.endswith("/"):
             # Read as a stream name, a directory would give a "No log stream found" notice as a log line.
             # One that can't be listed raises, as the S3 reader does.
