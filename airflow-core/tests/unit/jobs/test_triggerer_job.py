@@ -83,7 +83,6 @@ from airflow.jobs.triggerer_job_runner import (
     TRIGGER_BATCH_SIZE,
     TRIGGER_MAINTENANCE_INTERVAL_SECONDS,
     TRIGGER_RECOVERY_UPTIME,
-    TRIGGER_SHUTDOWN_DRAIN_SECONDS,
     ToTriggerRunner,
     ToTriggerSupervisor,
     TriggerCommsDecoder,
@@ -6827,7 +6826,7 @@ def test_run_drains_queued_batches_on_exit(supervisor_builder, mocker, triggerer
 
     supervisor.run()
 
-    assert heartbeats == [(0, 0), (TRIGGER_BATCH_SIZE, 0), (len(ids), 0), (len(ids), TRIGGER_BATCH_SIZE)]
+    assert heartbeats == [(0, 0), (TRIGGER_BATCH_SIZE, TRIGGER_BATCH_SIZE)]
     assert [call.kwargs["trigger_id"] for call in events.call_args_list] == list(ids)
     assert [call.kwargs["trigger_id"] for call in failures.call_args_list] == list(ids)
 
@@ -6858,17 +6857,31 @@ def test_shutdown_leaves_unconfirmed_events_for_redelivery(
     assert {"event": "Leaving shared-stream events for redelivery", "count": 2} in cap_structlog
 
 
+@conf_vars({("triggerer", "shutdown_drain_timeout"): "0"})
+def test_zero_timeout_skips_drain_on_runner_exit(supervisor_builder, mocker, triggerer_clock):
+    supervisor = supervisor_builder()
+    supervisor._exit_code = 1
+    supervisor.failed_triggers.append((1, None))
+    failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
+
+    supervisor.run()
+
+    failure.assert_not_called()
+    assert list(supervisor.failed_triggers) == [(1, None)]
+
+
+@conf_vars({("triggerer", "shutdown_drain_timeout"): "2"})
 def test_shutdown_deadline_is_shared_across_queues(
-    jobless_supervisor, mocker, triggerer_clock, cap_structlog
+    supervisor_builder, mocker, triggerer_clock, cap_structlog
 ):
-    supervisor = jobless_supervisor
+    supervisor = supervisor_builder()
     supervisor.events.extend(
         TriggerEventEntry(i, TriggerEvent(True), seq) for i, seq in enumerate([0, None, 2])
     )
     supervisor.failed_triggers.append((3, None))
 
     def finish_at_deadline(*args, **kwargs):
-        triggerer_clock.return_value = TRIGGER_SHUTDOWN_DRAIN_SECONDS
+        triggerer_clock.return_value = 2.0
 
     mocker.patch.object(
         TriggerRunnerSupervisor, "on_trigger_event", autospec=True, side_effect=finish_at_deadline
@@ -6876,7 +6889,7 @@ def test_shutdown_deadline_is_shared_across_queues(
     failure = mocker.patch.object(TriggerRunnerSupervisor, "on_trigger_failure", autospec=True)
     mocker.patch.object(TriggerRunnerSupervisor, "heartbeat", autospec=True)
     supervisor.request_stop()
-    triggerer_clock.return_value = TRIGGER_SHUTDOWN_DRAIN_SECONDS - TRIGGER_BATCH_BUDGET_SECONDS / 2
+    triggerer_clock.return_value = 2.0 - TRIGGER_BATCH_BUDGET_SECONDS / 2
     supervisor.run()
 
     failure.assert_not_called()

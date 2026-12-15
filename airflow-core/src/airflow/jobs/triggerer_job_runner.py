@@ -400,8 +400,6 @@ TRIGGER_BATCH_SIZE = 50
 TRIGGER_BATCH_BUDGET_SECONDS = 0.5
 RUNNER_SOCKET_DRAIN_BUDGET_SECONDS = 0.05
 TRIGGER_MAINTENANCE_INTERVAL_SECONDS = 1.0
-# Leave 20s of the chart's default 60s grace period for runner termination and log uploads.
-TRIGGER_SHUTDOWN_DRAIN_SECONDS = 40.0
 
 _T = TypeVar("_T")
 
@@ -761,6 +759,9 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     # positives on slow/cold-start hosts where startup can exceed the threshold.
     _last_runner_comms: float = attrs.field(init=False, default=math.inf)
     _next_maintenance: float = attrs.field(init=False, default=-math.inf)
+    _shutdown_drain_timeout: int = attrs.field(
+        init=False, factory=lambda: conf.getint("triggerer", "shutdown_drain_timeout")
+    )
     _shutdown_deadline: float = attrs.field(init=False, default=math.inf)
     _events_for_redelivery: int = attrs.field(init=False, default=0)
     _runner_comms_silence_logged: bool = attrs.field(init=False, default=False)
@@ -1142,7 +1143,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
             # Keep ownership while draining, without loading more triggers.
             if self._shutdown_deadline == math.inf:
                 # The runner can also exit without a stop request.
-                self._shutdown_deadline = time.monotonic() + TRIGGER_SHUTDOWN_DRAIN_SECONDS
+                self._shutdown_deadline = time.monotonic() + self._shutdown_drain_timeout
             while self.events or self.failed_triggers:
                 if time.monotonic() >= self._shutdown_deadline:
                     log.warning(
@@ -1204,7 +1205,7 @@ class TriggerRunnerSupervisor(WatchedSubprocess):
     def request_stop(self) -> None:
         """Include time spent finishing the current iteration in the shutdown budget."""
         if self._shutdown_deadline == math.inf:
-            self._shutdown_deadline = time.monotonic() + TRIGGER_SHUTDOWN_DRAIN_SECONDS
+            self._shutdown_deadline = time.monotonic() + self._shutdown_drain_timeout
         self.stop = True
 
     def should_stop(self) -> bool:
