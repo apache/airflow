@@ -1412,7 +1412,7 @@ as many pages as that takes), and not older than the merge commit of the rebase 
 position in that list is how far behind it is. A base that fails either rule gets the same rebase
 request as a base that was too old when the run turned green, naming the reason. The list and the
 floor are read once per run, and only when a green pull request to `main` is reconciled; when they
-cannot be read, the bases are not judged again on that run, and one note for the run goes to Slack. The judgement is not kept in the marker,
+cannot be read, the bases are not judged again on that run. The judgement is not kept in the marker,
 which keeps the base as compared, so on such a run a rebase request already in `CI passed` is kept,
 with its reason, and a success is left as it is.
 
