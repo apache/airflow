@@ -17,7 +17,7 @@
  under the License.
  -->
 
-# ADR-0027: Sensors and Reschedule Mode Across Lang SDKs
+# ADR-0028: Sensors and Reschedule Mode Across Lang SDKs
 
 ## Status
 
@@ -35,7 +35,7 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 
 ## Decision
 
-1. **A sensor is an operator (ADR-0026), as `BaseSensorOperator` is a `BaseOperator`.** Each SDK has a base
+1. **A sensor is an operator (ADR-0027), as `BaseSensorOperator` is a `BaseOperator`.** Each SDK has a base
    sensor whose `execute` runs the poke loop, and the author writes only `poke`. A function sensor, like
    `@task.sensor`, is a base sensor made from a poke function. A provider sensor is a provider operator built
    on the base sensor.
@@ -56,13 +56,15 @@ task instance to `up_for_reschedule` until `reschedule_date`, and the run contex
 6. **Backoff follows Python's formula**, capped by `max_wait` and by the time left before `timeout`.
    In reschedule mode the poke count comes from the elapsed time, as in Python. The jitter does not
    have to match Python's.
-7. **A sensor goes wherever a task goes.** A Dag definition task and a stub TaskHandler take a sensor and run it
-   as the operator, where a task function would be wrapped as one, so there is no separate sensor handler. The settings travel with the sensor. A Dag
-   definition writes `_is_sensor: true` and `reschedule` on the task, as Python does. A Python stub task needs
-   no flag: the scheduler checks `reschedule_date` for every task instance in `up_for_reschedule`, and reads
-   `reschedule` only to skip that check for a task in no state.
+7. **A sensor goes wherever a task goes, with Python's spelling.** A Dag definition adds a function sensor with
+   `dag.sensor` in TypeScript, `dag.Sensor` in Go and `@Airflow.Task.Sensor` in Java, as Python does with
+   `@task.sensor`. A stub sensor is still a TaskHandler: `TaskHandler.sensor`, `airflow.TaskHandler` given
+   `airflow.Sensor`, and `@Airflow.TaskHandler.Sensor`. There is no separate sensor handler. A Dag definition
+   writes `_is_sensor: true` and `reschedule` on the task, as Python does. A Python stub task needs no flag: the
+   scheduler checks `reschedule_date` for every task instance in `up_for_reschedule`, and reads `reschedule` only
+   to skip that check for a task in no state.
 
-Deferrable sensors are out of scope (ADR-0028).
+Deferrable sensors are out of scope (ADR-0029).
 
 ## Consequences
 
