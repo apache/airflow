@@ -192,15 +192,22 @@ class TestInvokeDurably:
             task.run(interrupt_in=interrupt_in)
         assert "needs a human" not in str(exc_info.value)
 
-    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(self, task):
+    @pytest.mark.parametrize(
+        ("interrupt_in", "expected_calls"),
+        [
+            pytest.param(("first",), {"first": 1, "second": 1, "third": 1}, id="no tool finished first"),
+            pytest.param(("third",), {"first": 1, "second": 2, "third": 1}, id="a tool finished first"),
+        ],
+    )
+    def test_a_clear_after_an_interrupt_resumes_from_the_last_pause(self, task, interrupt_in, expected_calls):
         with pytest.raises(UnsupportedToolDeferralError):
-            task.run(interrupt_in=("first",))
+            task.run(interrupt_in=interrupt_in)
         assert task.store.store
 
         assert task.run() == "done"
 
         assert task.model_turns == [0, 1, 2]
-        assert task.tool_calls == {"first": 1, "second": 1, "third": 1}
+        assert task.tool_calls == expected_calls
 
     def test_a_retry_resumes_after_the_last_finished_cycle(self, task):
         with pytest.raises(RuntimeError, match="model unavailable at turn 1"):

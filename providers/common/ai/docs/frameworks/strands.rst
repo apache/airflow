@@ -213,6 +213,10 @@ it no longer interrupts, clearing the task with its task state kept resumes from
 state saved at the last pause. Whatever ran after that pause runs again: every tool
 of the cycle that stopped at the interrupt, the ones that already ran included. A
 clear that discards the task state starts the agent over (see :ref:`durable-clear`).
+With ``storage=``, no clear reaches the saved state, so a clear alone resumes and stops
+at the same interrupt again. To start over, pass a new ``session_id``: the saved state is
+keyed on it, so a new one finds nothing saved and the agent starts from the beginning. Keep
+the new value fixed across tries, or each retry would start over.
 To answer interrupts, call the agent yourself and handle ``result.interrupts``.
 
 A retry runs some work again:
