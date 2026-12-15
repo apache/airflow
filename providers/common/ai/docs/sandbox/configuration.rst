@@ -280,7 +280,8 @@ with the custom delimiters is not treated as a template.
 ``.filtered()``) or one in a top-level ``Toolset`` capability. A ``SandboxToolset`` that
 any other capability contributes, such as one inside a wrapper capability, is refused when
 the Dag loads if its ``env`` has a template or its ``spec`` is a function: it would reach
-the sandbox unrendered, with ``{{ conn.my_api.password }}`` as the text of the credential.
+the sandbox without being rendered, with ``{{ conn.my_api.password }}`` as the text of the
+credential.
 The error names the capability and the ``env`` keys. Move the toolset to ``toolsets`` or a
 top-level ``Toolset`` capability. A toolset in such a capability whose ``env`` has no
 templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
