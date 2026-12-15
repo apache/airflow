@@ -1082,6 +1082,29 @@ describe("Dag", () => {
         expect(staging.before(loaded)).toBe(staging);
       });
 
+      it("rejects an edge between a group and a node inside it", () => {
+        const dag = new Dag("grouped");
+        const staging = dag.taskGroup("staging");
+        const staged = staging.task("stage", async () => undefined);
+        const checks = staging.taskGroup("checks");
+        const nulls = checks.task("nulls", async () => undefined);
+
+        expect(() => staging.before(staged)).toThrowError(
+          'before() cannot draw an edge between task group "staging" of Dag "grouped" and ' +
+            '"staging.stage" inside it',
+        );
+        expect(() => staged.before(staging)).toThrowError(
+          /before\(\) cannot draw an edge between task group "staging" .* "staging.stage"/,
+        );
+        expect(() => staging.after(checks)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks"/,
+        );
+        expect(() => nulls.after(staging)).toThrowError(
+          /after\(\) cannot draw an edge between task group "staging" .* "staging.checks.nulls"/,
+        );
+        expect(getDagOrderEdges(dag)).toEqual([]);
+      });
+
       it("rejects a group from another Dag object with the same ID", () => {
         const first = new Dag("same_id");
         const second = new Dag("same_id");

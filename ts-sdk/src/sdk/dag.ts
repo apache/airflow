@@ -1588,14 +1588,19 @@ export class Dag {
   /** The loop holding `nodeId`, a task or a group nested in the loop, if any. */
   #findEnclosingLoop(nodeId: string): string | undefined {
     if (this.#loopDeclarations.size === 0) return undefined;
+    return this.#enclosingGroupIds(nodeId).find((groupId) => this.#loopDeclarations.has(groupId));
+  }
+
+  #enclosingGroupIds(nodeId: string): string[] {
+    const groupIds: string[] = [];
     let groupId = this.#groups.has(nodeId)
       ? this.#groups.get(nodeId)!.parentGroupId
       : this.#findTaskGroupId(nodeId);
     while (groupId !== undefined) {
-      if (this.#loopDeclarations.has(groupId)) return groupId;
+      groupIds.push(groupId);
       groupId = this.#groups.get(groupId)!.parentGroupId;
     }
-    return undefined;
+    return groupIds;
   }
 
   #findTaskGroupId(taskId: string): string | undefined {
@@ -1800,6 +1805,17 @@ export class Dag {
         `${verb}() cannot draw an edge from node "${upstreamId}" of Dag "${this.dagId}" to ` +
           "itself; an edge orders two different nodes",
       );
+    }
+    for (const [groupId, innerId] of [
+      [upstreamId, downstreamId],
+      [downstreamId, upstreamId],
+    ] as const) {
+      if (this.#enclosingGroupIds(innerId).includes(groupId)) {
+        throw new Error(
+          `${verb}() cannot draw an edge between task group "${groupId}" of Dag "${this.dagId}" ` +
+            `and "${innerId}" inside it; an edge connects a group to a task or a group outside it`,
+        );
+      }
     }
     return [upstreamId, downstreamId];
   }
