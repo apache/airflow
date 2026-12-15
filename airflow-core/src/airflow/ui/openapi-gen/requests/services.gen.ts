@@ -533,15 +533,44 @@ export class AssetService {
 export class BackfillService {
     /**
      * List Backfills
+     * List backfills.
+     *
+     * Leave out `dag_id` to list backfills across all Dags the user can read.
      * @param data The data for the request.
      * @param data.dagId
      * @param data.limit
      * @param data.offset
      * @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
+     * @param data.fromDateGte
+     * @param data.fromDateGt
+     * @param data.fromDateLte
+     * @param data.fromDateLt
+     * @param data.toDateGte
+     * @param data.toDateGt
+     * @param data.toDateLte
+     * @param data.toDateLt
+     * @param data.createdAtGte
+     * @param data.createdAtGt
+     * @param data.createdAtLte
+     * @param data.createdAtLt
+     * @param data.completedAtGte
+     * @param data.completedAtGt
+     * @param data.completedAtLte
+     * @param data.completedAtLt
+     * @param data.maxActiveRunsGte
+     * @param data.maxActiveRunsGt
+     * @param data.maxActiveRunsLte
+     * @param data.maxActiveRunsLt
+     * @param data.durationGte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationGt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationLte Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.durationLt Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     * @param data.reprocessBehavior
+     * @param data.active `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
      * @returns BackfillCollectionResponse Successful Response
      * @throws ApiError
      */
-    public static listBackfills(data: ListBackfillsData): CancelablePromise<ListBackfillsResponse> {
+    public static listBackfills(data: ListBackfillsData = {}): CancelablePromise<ListBackfillsResponse> {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/v2/backfills',
@@ -549,7 +578,33 @@ export class BackfillService {
                 dag_id: data.dagId,
                 limit: data.limit,
                 offset: data.offset,
-                order_by: data.orderBy
+                order_by: data.orderBy,
+                from_date_gte: data.fromDateGte,
+                from_date_gt: data.fromDateGt,
+                from_date_lte: data.fromDateLte,
+                from_date_lt: data.fromDateLt,
+                to_date_gte: data.toDateGte,
+                to_date_gt: data.toDateGt,
+                to_date_lte: data.toDateLte,
+                to_date_lt: data.toDateLt,
+                created_at_gte: data.createdAtGte,
+                created_at_gt: data.createdAtGt,
+                created_at_lte: data.createdAtLte,
+                created_at_lt: data.createdAtLt,
+                completed_at_gte: data.completedAtGte,
+                completed_at_gt: data.completedAtGt,
+                completed_at_lte: data.completedAtLte,
+                completed_at_lt: data.completedAtLt,
+                max_active_runs_gte: data.maxActiveRunsGte,
+                max_active_runs_gt: data.maxActiveRunsGt,
+                max_active_runs_lte: data.maxActiveRunsLte,
+                max_active_runs_lt: data.maxActiveRunsLt,
+                duration_gte: data.durationGte,
+                duration_gt: data.durationGt,
+                duration_lte: data.durationLte,
+                duration_lt: data.durationLt,
+                reprocess_behavior: data.reprocessBehavior,
+                active: data.active
             },
             errors: {
                 401: 'Unauthorized',

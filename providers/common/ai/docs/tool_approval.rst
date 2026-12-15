@@ -271,12 +271,14 @@ Requirements and limits
   when it pauses again; a later try deletes one left behind by a try that ended
   while waiting. With a ``tool_approval_timeout``, it also expires a day after the
   timeout.
-- If a templated connection id (see :ref:`sql-toolset-templated-connection`) renders
+- If a templated connection id (see :ref:`sql-toolset-templated-connection`) or a
+  templated ``SQLToolset.hook_params`` (see :ref:`sql-toolset-hook-params`) renders
   differently when the task resumes, the task fails rather than run an approved
-  call against a connection the reviewer did not see. Under durable execution, a retry
+  call against a connection or database the reviewer did not see. Under durable execution, a retry
   that renders it differently does not apply the earlier answers and asks again. The check compares toolset
   ids, which name the connection for ``SQLToolset``, ``MCPToolset`` and
-  ``HookToolset``; it does not notice an edit to the connection itself.
+  ``HookToolset``, and for ``SQLToolset`` also carry a digest of ``hook_params``; it
+  does not notice an edit to the connection itself.
 - Without durable execution, each resumed run gets its own pydantic-ai ``run_id``,
   ``<task-instance id>-resumed-<n>`` when it resumes from pause ``n``; with it, the resumed
   run keeps the durable run's id. The ``run_id`` XCom holds the last one, and the ``usage``

@@ -4233,13 +4233,54 @@ export type GetAssetPartitionsData = {
 export type GetAssetPartitionsResponse = AssetPartitionCollectionResponse;
 
 export type ListBackfillsData = {
-    dagId: string;
+    /**
+     * `true` returns backfills that have not completed yet, `false` returns completed or cancelled ones.
+     */
+    active?: boolean | null;
+    completedAtGt?: string | null;
+    completedAtGte?: string | null;
+    completedAtLt?: string | null;
+    completedAtLte?: string | null;
+    createdAtGt?: string | null;
+    createdAtGte?: string | null;
+    createdAtLt?: string | null;
+    createdAtLte?: string | null;
+    dagId?: string | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationGte?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLt?: number | null;
+    /**
+     * Seconds from creation to completion. Backfills that have not completed have no duration and never match.
+     */
+    durationLte?: number | null;
+    fromDateGt?: string | null;
+    fromDateGte?: string | null;
+    fromDateLt?: string | null;
+    fromDateLte?: string | null;
     limit?: number;
+    maxActiveRunsGt?: number | null;
+    maxActiveRunsGte?: number | null;
+    maxActiveRunsLt?: number | null;
+    maxActiveRunsLte?: number | null;
     offset?: number;
     /**
      * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id`
      */
     orderBy?: Array<(string)>;
+    reprocessBehavior?: ReprocessBehavior | null;
+    toDateGt?: string | null;
+    toDateGte?: string | null;
+    toDateLt?: string | null;
+    toDateLte?: string | null;
 };
 
 export type ListBackfillsResponse = BackfillCollectionResponse;
