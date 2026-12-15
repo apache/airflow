@@ -21,22 +21,24 @@
 
 ## Status
 
-Proposed. It records the TypeScript spelling of core ADR-0025.
+Proposed. It records the TypeScript spelling of core ADR-0026.
 
 ## Decision
 
 1. `Hook<TClient>`, `registerProvider()` and `defineProviderOperator()` are exported from `@apache-airflow/ts-sdk`.
    `getConn()` keeps the Python hook name, because `getClient()` already returns the Airflow client.
-2. A provider is the npm package `@apache-airflow/providers-ts-<name>`, with `@apache-airflow/ts-sdk` as a peer
+2. A provider is the npm package `@apache-airflow/providers-<name>`, with `@apache-airflow/ts-sdk` as a peer
    dependency. Its entry module (`.`) calls `registerProvider()` and imports nothing else eagerly. Its
    `package.json` has an `airflow` field, so the provider runner knows to import that entry.
 3. `defineProviderOperator(meta, OperatorClass)` declares an operator under its Python class path, and returns the
    function a Dag calls to add it as a task. The class extends `BaseOperator` (TS ADR-0012). Without a class, the
-   result binds an operator that Python or another SDK implements (core ADR-0026).
+   result binds an operator that Python or another SDK implements (core ADR-0025).
 4. The provider runner is a second `bin` of `@apache-airflow/ts-sdk`, `airflow-ts-provider-runner`, next to
    `airflow-ts-pack`. The Node coordinator starts it, in place of a bundle, for a task that no bundle declares, such as
    a Python Dag's task.
-5. The registry is internal to the runtime.
+5. `airflow-ts-provider-spec`, a third `bin` of the SDK, writes a provider's operator spec (core ADR-0026). It reads
+   each `defineProviderOperator` call's `TArgs` with the TypeScript compiler, because the types are gone at run time.
+6. The registry is internal to the runtime.
 
 ## Signature
 
@@ -113,7 +115,7 @@ export function loadProviderRegistry(nodeModules: readonly string[]): Promise<Pr
 The provider's hook, operator and entry module:
 
 ```ts
-// @apache-airflow/providers-ts-amazon, hooks/s3.ts
+// @apache-airflow/providers-amazon, hooks/s3.ts
 import { Hook } from "@apache-airflow/ts-sdk";
 import { S3Client } from "@aws-sdk/client-s3";
 
@@ -136,7 +138,7 @@ export class S3Hook extends Hook<S3Client> {
 ```
 
 ```ts
-// @apache-airflow/providers-ts-amazon, operators/s3.ts
+// @apache-airflow/providers-amazon, operators/s3.ts
 import { BaseOperator, defineProviderOperator } from "@apache-airflow/ts-sdk";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 import { S3Hook } from "../hooks/s3.js";
@@ -171,7 +173,7 @@ export const S3ListOperator = defineProviderOperator<S3ListOperatorArgs, string[
 ```
 
 ```ts
-// @apache-airflow/providers-ts-amazon, index.ts
+// @apache-airflow/providers-amazon, index.ts
 import { registerProvider } from "@apache-airflow/ts-sdk";
 
 registerProvider({
@@ -185,14 +187,14 @@ registerProvider({
 });
 ```
 
-A Dag definition installs it with `npm install @apache-airflow/providers-ts-amazon` and imports what it uses. It
+A Dag definition installs it with `npm install @apache-airflow/providers-amazon` and imports what it uses. It
 imports the entry module too only when the runtime has to find something by name, such as a storage backend.
 `airflow-ts-pack` builds it into the bundle, so workers need nothing more:
 
 ```ts
 import { Dag } from "@apache-airflow/ts-sdk";
-import { S3Hook } from "@apache-airflow/providers-ts-amazon/hooks/s3";
-import { S3ListOperator } from "@apache-airflow/providers-ts-amazon/operators/s3";
+import { S3Hook } from "@apache-airflow/providers-amazon/hooks/s3";
+import { S3ListOperator } from "@apache-airflow/providers-amazon/operators/s3";
 import { ListObjectsV2Command } from "@aws-sdk/client-s3";
 
 export const dag = new Dag("s3_report", { schedule: "@daily" });
@@ -212,7 +214,7 @@ For Python Dags and other SDKs, the worker image installs the SDK and the provid
 coordinator's `node_modules_path` names it:
 
 ```bash
-npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-ts-amazon
+npm install --prefix /opt/airflow/ts @apache-airflow/ts-sdk @apache-airflow/providers-amazon
 ```
 
 ```json
