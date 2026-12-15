@@ -273,6 +273,14 @@ rendered. Keys and the other ``SandboxSpec`` fields are used as written, and the
 rendered values are not stored with the task's rendered fields. A literal value that
 has to contain one of the three markers is written with ``{% raw %}...{% endraw %}``.
 
+``AgentOperator`` renders only a toolset in ``toolsets`` (also behind ``.prefixed()`` or
+``.filtered()``) or one in a top-level ``Toolset`` capability. A ``SandboxToolset`` inside
+a wrapper capability whose ``env`` has a template, or whose ``spec`` is a function, is
+refused when the Dag loads: it would reach the sandbox unrendered, with
+``{{ conn.my_api.password }}`` as the text of the credential. Move it to ``toolsets`` or a
+top-level ``Toolset`` capability. Inside a wrapper, a toolset whose ``env`` has no
+templates and whose ``spec`` is a ``SandboxSpec`` is accepted.
+
 What a template may render to, in both rendering modes: a string is used as it is, and a
 number or bool (which native rendering can produce) is converted with ``str()``. A
 template that renders to ``None``, such as the password of a connection that has none,
@@ -365,9 +373,11 @@ How it behaves:
   back and destroy the sandbox if it differs from the one requested.
 - The task log records the network policy the function chose (``block_network``,
   ``allow_egress_to``, ``allow_egress_to_cidrs``), never ``env``.
-- A function cannot be combined with ``attach_to``, and it is not supported for a
-  toolset inside a capability that is itself built by a function. Only ``AgentOperator``
-  calls it: used anywhere else, the run fails with an error saying so.
+- A function cannot be combined with ``attach_to``. Only ``AgentOperator`` calls it, and
+  only for a toolset in ``toolsets`` or in a top-level ``Toolset`` capability. A toolset
+  inside a wrapper capability is refused when the Dag loads, and one inside a capability
+  that is itself built by a function fails the run with an error saying the function was
+  not called.
 
 Whichever way you pass the spec, ``env`` keys and values must be strings. The result of a
 template is converted as described above; a function has to return strings itself, so

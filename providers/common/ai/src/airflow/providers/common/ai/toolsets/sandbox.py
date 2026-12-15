@@ -322,7 +322,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
         the task context as its only argument and uses the :class:`SandboxSpec` it
         returns. The ``env`` the callable returns is used as is, not rendered as a
         template. Without an ``AgentOperator`` nothing calls it and the run fails with
-        a message saying so; it is not supported inside a callable-factory capability.
+        a message saying so. Only a toolset in ``toolsets`` or in a top-level ``Toolset``
+        capability is rendered; ``AgentOperator`` refuses one inside a wrapper capability.
         Cannot be combined with ``attach_to``.
     :param default_command_timeout: Seconds allowed for a ``run_command`` call
         when the model does not ask for one. Default ``60``.
@@ -570,8 +571,8 @@ class SandboxToolset(ToolPrefixMixin, AirflowToolset):
                 raise SandboxTerminalError(
                     f"spec was given as a callable ({self._spec_factory!r}), but nothing called it: only "
                     "AgentOperator calls it, with the task context, when it renders the task. Pass the "
-                    "toolset through AgentOperator(toolsets=...) (not inside a callable-factory "
-                    "capability), or, in a @task, call the function yourself: "
+                    "toolset through AgentOperator(toolsets=...) (not inside a wrapper capability, or "
+                    "one built when the run starts), or, in a @task, call the function yourself: "
                     "SandboxToolset(backend, spec=build_spec(context))."
                 )
             _check_env_values(self._spec_factory.env)

@@ -579,6 +579,46 @@ class TestAgentOperatorToolsetTemplating:
 
         assert secret not in str(exc_info.value)
 
+    @pytest.mark.parametrize(
+        "spec",
+        [
+            pytest.param(
+                SandboxSpec(env={"API_TOKEN": "{{ conn.my_api.password }}"}, block_network=False),
+                id="env-template",
+            ),
+            pytest.param(lambda ctx: SandboxSpec(block_network=False), id="callable-spec"),
+        ],
+    )
+    def test_templated_sandbox_inside_a_wrapper_capability_is_refused_when_the_dag_loads(self, spec):
+        wrapped = PrefixTools(wrapped=Toolset(SandboxToolset(_NoopBackend(), spec=spec)), prefix="box")
+
+        with pytest.raises(ValueError, match="inside a PrefixTools capability is not rendered"):
+            AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    def test_literal_static_sandbox_inside_a_wrapper_capability_is_accepted(self):
+        toolset = SandboxToolset(
+            _NoopBackend(), spec=SandboxSpec(env={"PORT": "8080", "EMPTY": ""}, block_network=False)
+        )
+        wrapped = PrefixTools(wrapped=Toolset(toolset), prefix="box")
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", capabilities=[wrapped])
+
+    @pytest.mark.parametrize(
+        "kwargs_for",
+        [
+            pytest.param(lambda ts: {"toolsets": [ts]}, id="toolsets"),
+            pytest.param(lambda ts: {"toolsets": [ts.prefixed("box")]}, id="prefixed-toolset"),
+            pytest.param(lambda ts: {"capabilities": [Toolset(ts)]}, id="top-level-toolset-capability"),
+        ],
+    )
+    def test_templated_sandbox_that_is_rendered_is_accepted(self, kwargs_for):
+        toolset = SandboxToolset(
+            _NoopBackend(),
+            spec=SandboxSpec(env={"API_TOKEN": "{{ params.customer }}"}, block_network=False),
+        )
+
+        AgentOperator(task_id="t", prompt="p", llm_conn_id="llm", **kwargs_for(toolset))
+
     def test_sandbox_callable_spec_is_called_with_the_context_on_a_copy(self):
         calls = []
 

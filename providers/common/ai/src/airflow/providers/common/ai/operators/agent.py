@@ -938,6 +938,8 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "Human in the loop functionality needs Airflow 3.1+."
             )
 
+        self._reject_templated_sandbox_outside_rendering()
+
         if durable:
             if _contains_capability(self._declared_capabilities, AirflowDurability):
                 raise ValueError(
@@ -1056,6 +1058,35 @@ class AgentOperator(CancellableAgentRunMixin, BaseOperator, HITLReviewMixin, Usa
                 "provisioned (attach_to=...), drop enable_hitl_review=True, or move the sandbox work "
                 "into its own task."
             )
+
+    def _reject_templated_sandbox_outside_rendering(self) -> None:
+        """
+        Refuse a ``SandboxToolset`` that needs rendering where the operator does not render it.
+
+        Only a ``Toolset`` capability at the top level of ``capabilities`` is rendered. A
+        toolset a wrapper or any other capability contributes reaches the sandbox with its
+        ``env`` templates as literal text, which for a credential is a wrong value that looks
+        valid. One whose ``env`` has no templates and whose ``spec`` is not a callable is
+        unaffected. A capability whose ``get_toolset()`` fails here is skipped, as for durable
+        execution; the worker parses the Dag again.
+        """
+        for capability, top_level in _iter_capabilities(self._declared_capabilities):
+            if top_level and isinstance(capability, Toolset):
+                continue
+            try:
+                toolset = capability.get_toolset()
+            except Exception:
+                continue
+            if not isinstance(toolset, AbstractToolset):
+                continue
+            if any(sandbox.has_templated_spec for sandbox in _sandboxes_in([toolset])):
+                raise ValueError(
+                    f"A SandboxToolset inside a {type(capability).__name__} capability is not rendered, "
+                    "so its spec would reach the sandbox unrendered: a callable spec would not be "
+                    "called and a SandboxSpec.env template such as '{{ conn.my_api.password }}' would "
+                    "be passed as text. Pass the toolset in toolsets=... or as a top-level "
+                    "Toolset(...) capability, or write its env values without Jinja markers."
+                )
 
     def _sandbox_toolsets(self) -> list[SandboxToolset]:
         """Every ``SandboxToolset`` the agent was given, looked for inside wrappers and combinations."""
