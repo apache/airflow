@@ -561,7 +561,13 @@ the last 24 hours without the `fork ci required` label, plus any open pull reque
 reads too: the default branch's comes from the reconciler's checkout, any other base branch's
 from the contents API once per run. Those with a gated reason get the label. A base branch with
 neither gate file is never gated, as its gate job runs project CI (`base_without_gate`), and
-one with only one of the two files is reported as unknown. The
+one with only one of the two files is reported as unknown. The search index lists a pull
+request some minutes after it is opened or pushed to, so pass 1 also reads the 30 most recently
+updated open pull requests from the REST pull request list, which has them at once, and reads by
+number those updated in the window without the label that the search did not list. This is what
+lets the scheduled run a push's dispatch job leaves a pull request to (see "Targeted runs") label
+it. When that list cannot be read, the search's candidates are still discovered and the others are
+left to the next run. The
 24-hour window overlaps many monitor cadences, so a lost scheduled run changes nothing. A
 pull request whose author later becomes a committer keeps the label until a maintainer
 removes it or adds `use project ci`; the reconciler does not un-gate on its own.
@@ -1155,8 +1161,13 @@ run's failure or success, and its start when no targeted run sees it, reach a pu
 when a scheduled run sees them: they showed up to 15 minutes late, plus GitHub's delay of scheduled
 workflows. Unchanged pull requests cost no
 writes, so the faster cadence adds reads, about 45 a run, well within the token's quotas, and
-runner time: each run takes about two minutes on a GitHub-hosted runner, mostly installing
-Breeze, so the monitor uses about 24 runner minutes an hour instead of 8.
+runner time: each run takes about two minutes, mostly installing Breeze, so the monitor uses
+about 24 runner minutes an hour instead of 8. In `apache/airflow` its jobs, the push dispatch job
+included, run on the smallest RunsOn runner rather than GitHub-hosted runners: waiting for a
+runner in the ASF-wide pools took up to half an hour at busy times, and a scheduled run's
+`draft-state` job waiting for one held the concurrency group, so the scheduled runs queued behind
+it were cancelled. The repository variable `USE_PUBLIC_RUNNERS=true` moves them back to
+`ubuntu-latest`.
 
 These are estimates: the share of gated runs, the jobs per push and the pushes per pull request
 are assumptions, not measurements. Watch the monitor's call counts in its run log after enabling
@@ -1490,6 +1501,8 @@ green, plus one mutation per actual state change. Job statuses add a jobs call a
 per pull request with a fork run in progress or a completed run not yet reported, and up to two
 status mutations per job, at most the run's share of `JOB_STATUSES_PER_HOUR`; see "Write budget".
 Pull requests that pass 1 labelled and the search does not list yet add one GraphQL call per 25.
+Pass 1 adds one REST call for the recently updated pull requests, and one GraphQL call per 25 of
+them that the search does not list yet, usually none.
 The up-to-date check adds one REST call and one GraphQL call per 100 labelled pull requests for
 the cutoff, one GraphQL call per 50 open pull requests, and three REST calls per pull request whose head commit the search does not list. Well inside the `GITHUB_TOKEN` limits at a 5-minute cadence. The reconciler logs its call counts so
 the budget stays observable.

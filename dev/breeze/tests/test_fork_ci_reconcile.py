@@ -125,6 +125,7 @@ from airflow_breeze.utils.fork_ci_reconcile import (
     find_state_comment,
     find_tested_merge,
     find_time_since_previous_monitor_run,
+    find_unindexed_pull_requests,
     has_ci_change,
     is_cancelled_gate_run,
     is_gated_skip_run,
@@ -1862,6 +1863,16 @@ def mock_report_project_ci_passed():
         yield mock_report
 
 
+@pytest.fixture(autouse=True)
+def mock_find_unindexed():
+    """Full runs list recent pull requests from REST; tests of that set what it finds."""
+    with mock.patch(
+        "airflow_breeze.utils.fork_ci_reconcile.find_unindexed_pull_requests", autospec=True
+    ) as mock_find:
+        mock_find.return_value = []
+        yield mock_find
+
+
 @pytest.fixture
 def client():
     github = mock.create_autospec(GitHubClient, instance=True)
@@ -2741,6 +2752,79 @@ def test_discover_labels_an_older_pilot_pull_request_after_a_run_since_joining(c
 
     assert discovery.labelled == [2]
     client.add_labels.assert_called_once_with(2, ["fork ci required"])
+
+
+def _rest_pull(number, updated_at="2026-11-10T11:59:00Z", labels=()):
+    return {"number": number, "updated_at": updated_at, "labels": [{"name": name} for name in labels]}
+
+
+def test_find_unindexed_pull_requests(client):
+    client.rest_get.return_value = [
+        _rest_pull(1),
+        _rest_pull(2),
+        _rest_pull(3, labels=["fork ci required"]),
+        _rest_pull(4, updated_at="2026-11-09T11:00:00Z"),
+    ]
+
+    unindexed = find_unindexed_pull_requests(client, REPO, since=NOW - timedelta(hours=24), listed={2})
+
+    assert unindexed == [1]
+    client.rest_get.assert_called_once_with(
+        f"repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=30"
+    )
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_labels_pull_requests_the_search_does_not_list_yet(mock_fetch, mock_find_unindexed, client):
+    new = {**_pr_node(7), "labels": {"nodes": []}}
+    labelled_meanwhile = _pr_node(8)
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [7, 8]
+    mock_fetch.return_value = [new, labelled_meanwhile]
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=True)
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == [7]
+    client.add_labels.assert_called_once_with(7, ["fork ci required"])
+    mock_find_unindexed.assert_called_once_with(client, REPO, since=NOW - timedelta(hours=24), listed=set())
+    mock_fetch.assert_called_once_with(client, [7, 8], repo=REPO)
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.report_orphaned_ci_passed", autospec=True)
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.fetch_open_pull_requests", autospec=True)
+def test_discover_reads_ci_passed_of_an_unindexed_pull_request_from_rest(
+    mock_fetch, mock_report, mock_find_unindexed, client
+):
+    left_fork_ci = {
+        **_pr_node(7),
+        "labels": {"nodes": []},
+        "commits": _ci_passed_commit("PENDING", "x", "sha7"),
+    }
+    client.graphql.side_effect = [_search_result(), _search_result()]
+    mock_find_unindexed.return_value = [7]
+    mock_fetch.return_value = [left_fork_ci]
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=False)
+    )
+
+    discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert mock_report.call_args.args[2] == {**left_fork_ci, "commits": None}
+
+
+def test_discover_leaves_pull_requests_it_cannot_list_to_the_next_run(mock_find_unindexed, client):
+    client.graphql.side_effect = [_search_result({**_pr_node(1), "labels": {"nodes": []}}), _search_result()]
+    mock_find_unindexed.side_effect = GitHubError("gh api failed: HTTP 502")
+    configs = BaseGateConfigs(
+        client, repo=REPO, default_branch="main", default_config=GateConfig(enabled=True)
+    )
+
+    discovery = discover_by_search(client, configs, repo=REPO, now=NOW, unknown=[])
+
+    assert discovery.labelled == [1]
 
 
 def _ci_passed_commit(state, description, oid="sha1"):
@@ -4024,6 +4108,17 @@ def test_command_rejects_a_pull_request_that_is_not_a_number(mock_run, tmp_path,
 
     assert result.exit_code == 2
     mock_run.assert_not_called()
+
+
+@mock.patch("airflow_breeze.utils.fork_ci_reconcile.run_reconcile", autospec=True, return_value=False)
+def test_command_prints_no_local_reproduction_in_ci(mock_run, tmp_path, monkeypatch):
+    monkeypatch.setenv("CI", "true")
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+
+    result = CliRunner().invoke(fork_ci_reconcile, ["--output-file", str(tmp_path / "s.json")])
+
+    assert result.exit_code == 0, result.output
+    assert "HOW TO REPRODUCE LOCALLY" not in result.output
 
 
 def test_slack_payload_stays_within_slack_limits():

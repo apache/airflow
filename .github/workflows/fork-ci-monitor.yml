@@ -82,7 +82,11 @@ jobs:
       contents: read
       # Listing the pull requests of the head branch and reading their labels.
       pull-requests: read
-    runs-on: ubuntu-latest
+    # The smallest RunsOn runner in apache/airflow, as for the reconcile job.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: "Checkout the gate script from main"
@@ -213,8 +217,14 @@ jobs:
       # Marks a failure as reported. A targeted run starts for every gated push, so its failures are
       # marked apart and do not hide a scheduled run's.
       FAILURE_MARKER: ${{ inputs.pull-requests && 'failed-targeted' || 'failed' }}
-    # The breeze action frees disk space with sudo and docker, which ubuntu-slim does not provide.
-    runs-on: ubuntu-latest
+    # Not ubuntu-slim: the breeze action frees disk space with sudo and docker. In apache/airflow the
+    # smallest RunsOn runner: the ASF-wide GitHub-hosted pools queue for tens of minutes at busy
+    # times, and the next status of every gated pull request waits for the jobs of this workflow,
+    # which run no code of a pull request.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-latest' }}
     timeout-minutes: 20
     steps:
       # What earlier runs reported, so that a problem that persists is posted to Slack once
@@ -326,7 +336,11 @@ jobs:
       # The draft state, and removing `fork ci required` from a released pull request once it
       # is undrafted.
       pull-requests: write
-    runs-on: ubuntu-latest
+    # The smallest RunsOn runner in apache/airflow, as for the reconcile job.
+    runs-on: >-
+      ${{ github.repository == 'apache/airflow' && vars.USE_PUBLIC_RUNNERS != 'true' && format(
+      'runs-on={0}/env=flex/family=m8a+m8i+m7a+m7i+m6i/{1}', github.run_id,
+      'image=ubuntu24-full-x64/volume=150gb/spot=co/cpu=2+4/ram=8+16') || 'ubuntu-latest' }}
     timeout-minutes: 10
     steps:
       # The pull requests whose change failed last time, so a persisting failure is posted to
