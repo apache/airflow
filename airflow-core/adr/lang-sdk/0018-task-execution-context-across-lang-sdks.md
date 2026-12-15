@@ -106,7 +106,7 @@ TaskHandler gets its params the same way.
 | `loop` | [ADR-0017](0017-task-loops-across-lang-sdks.md) |
 | `inlets`, `outlets`, `inlet_events`, `outlet_events`, `triggering_asset_events` | ADR-0019 (assets) |
 | `exception`, `reason`, `callback` | ADR-0020 (callbacks) |
-| `task_reschedule_count` | ADR-0027 (sensors) |
+| `task_reschedule_count` | ADR-0028 (sensors) |
 | `task_state_store`, `asset_state_store` | Not supported yet, left to a later ADR |
 | `ds`, `ds_nodash`, `ts`, `ts_nodash`, `ts_nodash_with_tz`, `task_instance_key_str`, `macros` | Not supported. They are Jinja helpers; format `logicalDate` with the language's own tools |
 | `dag`, `task`, `templates_dict`, `map_index_template`, `test_mode` | Not supported. They are Python objects or belong to Python operators |

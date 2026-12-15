@@ -32,11 +32,13 @@ serialization writes empty params today, so a Dag definition gets no trigger for
 ## Decision
 
 1. `Param` is an immutable value: `Param.of(value)` or `Param.required()`, then `.description(...)` and
-   `.schema(Map<String, Object>)`. The schema is an ordinary `Map`, not a JSON string.
+   `.schema(Map<String, Object>)`. The schema is an ordinary `Map`, not a JSON string. `Param.required()` has no
+   default, so a run fails validation unless its conf sets the param, as a Python `Param` with no default does.
 2. Interface style: `DagDef.param(name, Param)` and `TaskRef.param(name, Param)`.
 3. Annotation style: attribute values have to be compile-time constants, so a `Map` can't go in
    one. Instead, `@Airflow.Params` marks a static method that returns `Map<String, Param>`, and the
-   generated builder calls that method. With `task` set, the method gives that task's own params.
+   generated builder calls that method. Without `task`, the method gives the Dag's params. With
+   `task = "<task id>"`, it gives that task's own params, which override the Dag's for that task.
    The trigger form lists params in the map's iteration order.
 4. A task reads `context.ti.params` as a `Map<String, Object>`, or binds it with
    `context.ti.getParams(Class<T>)`, the same way `DagRun.getConf` binds conf. Both work in a stub
@@ -83,6 +85,8 @@ public class Report {
   public static class ReportParams {
     public String region;
     public int days;
+    public String owner;
+    public boolean dryRun;
   }
 
   @Airflow.Params
@@ -90,7 +94,13 @@ public class Report {
     var params = new LinkedHashMap<String, Param>();
     params.put("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))));
     params.put("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)));
+    params.put("owner", Param.required().schema(Map.of("type", "string")));
     return params;
+  }
+
+  @Airflow.Params(task = "report")
+  static Map<String, Param> reportParams() {
+    return Map.of("dry_run", Param.of(false));
   }
 
   @Airflow.Task(id = "report")
@@ -107,6 +117,8 @@ public class ReportInterface {
   public static class ReportParams {
     public String region;
     public int days;
+    public String owner;
+    public boolean dryRun;
   }
 
   public static class Report implements Task {
@@ -121,7 +133,8 @@ public class ReportInterface {
         new DagDef("report")
             .config("schedule", "@daily")
             .param("region", Param.of("us").schema(Map.of("enum", List.of("us", "eu"))))
-            .param("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)));
+            .param("days", Param.of(7).description("Days to report").schema(Map.of("type", "integer", "minimum", 1)))
+            .param("owner", Param.required().schema(Map.of("type", "string")));
     dag.task("report", Report.class).param("dry_run", Param.of(false));
     return dag;
   }
